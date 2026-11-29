@@ -24,7 +24,7 @@ import { BudgetedFirecrawl, PgResearchBudget, ResearchBudgetError } from './fire
 import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchEvidence, webObservedAt, type Seen, type SourceVerification, type WebEvidence } from './source-evidence.js';
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
 import { draftRequest } from './draft-request.js';
-import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT } from './studio-draft-queries.js';
+import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS } from './studio-draft-queries.js';
 import { NARRATION_STYLES, SOURCE_TEXT_LIMIT, SOURCE_READ_LIMIT, parseNarration, parseSourceText, narrationPrompt, sourceMaterialBlock, readSourceMaterial } from './narration.js';
 import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, referencePresenterProblem, characterPolicyPrompt, type PresenterKind } from './character-policy.js';
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
@@ -903,6 +903,7 @@ export function creativePackageProblems(pkg:any, board:StoryboardT, ownerNote=''
 type Deps = {
   plannerSession?: PlannerSession;
   plannerFetch?: typeof fetch;
+  plannerNow?: () => number;
   models?: ModelSource;
   guard: (c: Context, next: Next) => Promise<any>;
   signAsset?: (key:string)=>Promise<string|null>;
@@ -1138,7 +1139,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         [id,patch,checkpoint.turn,JSON.stringify(events)]));
     };
     const plannerRequest = (key: string): typeof openaiResponse => (body, options) =>
-      plannerCalls(checkpoint, saveCalls).openai(key)(body, {...options,fetch:deps.plannerFetch??options.fetch});
+      plannerCalls(checkpoint, saveCalls, row.log).openai(key)(body, {...options,fetch:deps.plannerFetch??options.fetch,now:deps.plannerNow??options.now});
 
     // Poll the suspended operation directly. A still-queued nested source read
     // must not replay the main model result, logs or earlier tools on every tick.
@@ -1276,7 +1277,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         creative:row.creative,trendContext:row.trend_context,sourceCompacted,verificationCalls,
         attemptedVerification:[...attemptedVerification],sourceReviewTurn,sourceReviewEvidence,reviewedArt,
         submits,rejectedLemoSubmits,toolFailures:[...toolFailures].map(([key,values])=>[key,[...values]])};
-      checkpoint={version:1,provider:PROVIDER,turn,state,calls};
+      checkpoint={version:1,provider:PROVIDER,turn,state,calls,...(checkpoint.turn===turn && checkpoint.wait?{wait:checkpoint.wait}:{})};
       if (row.status==='queued') {
         verifyWrite(await db.query("UPDATE drafts SET status='researching', model=$2, reasoning=$3, planner_checkpoint=$4, updated_at=now() WHERE id=$1 AND removed_at IS NULL AND status='queued'",[id,useModel,useEffort,JSON.stringify(checkpoint)]));
         row.status='researching';
@@ -1580,7 +1581,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   async function pump() {
     if (busy) return;
     busy = true;
-    try { await runPlanner(db => drainStudioQueue(db, generate)); }
+    try { await runPlanner(db => drainStudioQueue(db, generate, deps.plannerNow)); }
     catch (e) { console.error('studio queue', e instanceof Error ? e.message : String(e)); }
     finally { busy = false; }
   }
@@ -1666,7 +1667,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   const summary = (r: any) => ({
     trend_context:r.trend_context||null,
     id: r.id, topic: r.topic, note: r.note, status: r.status, title: r.draft?.title_th ?? null, angle: r.draft?.angle ?? null, created_at: r.created_at,
-    planning:plannerStatus(r.status,r.planner_wait??r.planner_checkpoint?.wait),
+    planning:plannerStatus(r.status,r.planner_wait??r.planner_checkpoint?.wait,deps.plannerNow?.()), scene_progress:r.scene_progress??null,
     director_version:directorVersion(r.director_version), presentation_version:presentationVersion(r.presentation_version),
     recurring_character: r.recurring_character === true, presenter_kind:parsePresenterKind(r.presenter_kind, 'legacy'), has_character_reference:r.has_character_reference ?? (Array.isArray(r.characters) && r.characters.length > 0),
     narration_style: r.narration_style || 'standard', narration_custom: r.narration_custom || '', source_text_characters: String(r.source_text || '').length,
@@ -1779,7 +1780,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       d.narration_custom, d.source_text, d.estimated_credits, d.job_id, d.error, d.auto_produce, d.source_type, d.community_id,
       jsonb_build_object('title_th', d.draft->'title_th', 'angle', d.draft->'angle') AS draft,
       (d.log->-1)->>'msg' AS last,
-      d.planner_checkpoint->'wait' AS planner_wait,
+      d.planner_checkpoint->'wait' AS planner_wait, ${DRAFT_SCENE_PROGRESS},
       (jsonb_typeof(d.characters)='array' AND d.characters <> '[]'::jsonb) AS has_character_reference,
       j.status AS job_status, j.progress AS job_progress, e.number AS episode_number FROM drafts d
       LEFT JOIN jobs j ON j.id = d.job_id LEFT JOIN episodes e ON e.id = d.episode_id
@@ -1790,7 +1791,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   app.get('/app/api/studio/drafts/:id', g, async (c) => {
     const id = c.req.param('id');
     if (!isId(id)) return c.json({ error: 'not found' }, 404);
-    const r = (await pool.query(`SELECT d.*, j.status AS job_status, j.progress AS job_progress, j.error AS job_error, e.number AS episode_number FROM drafts d
+    const r = (await pool.query(`SELECT d.*, j.status AS job_status, j.progress AS job_progress, j.error AS job_error, e.number AS episode_number, ${DRAFT_SCENE_PROGRESS} FROM drafts d
       LEFT JOIN jobs j ON j.id = d.job_id LEFT JOIN episodes e ON e.id = d.episode_id WHERE d.id=$1 AND d.removed_at IS NULL AND ${IS_STUDIO_DRAFT}`, [id])).rows[0];
     if (!r) return c.json({ error: 'not found' }, 404);
     const dr = r.draft ? { ...r.draft } : null;

@@ -32,26 +32,33 @@ const waitLabels: Record<WaitState | 'slow' | 'studio', string> = {
   studio: 'รอคิวใน Studio',
   submitting: 'กำลังส่งงานให้ OpenAI',
   queued: 'รอคิว OpenAI',
-  in_progress: 'OpenAI กำลังเขียน',
+  in_progress: 'กำลังประมวลผล',
   slow: 'รอนานผิดปกติ · กำลังตรวจงานเดิม',
-  retry_read: 'รอนานผิดปกติ · กำลังตรวจงานเดิม',
+  retry_read: 'ตรวจสถานะสะดุด · กำลังตรวจงานเดิม',
   uncertain: 'ยังยืนยันผลการส่ง OpenAI ไม่ได้',
   blocked: 'เปิดคำขอ OpenAI เดิมไม่ได้',
   failed: 'OpenAI แจ้งว่างานล้มเหลว',
   cancelled: 'OpenAI ยืนยันว่าคำขอถูกยกเลิก',
 };
 
-function displayState(wait: Wait, now: number) {
-  return ((wait.state === 'queued' || wait.state === 'in_progress') && now-wait.started_at>=SLOW_MS) ? 'slow' : wait.state;
+function slowWait(wait: Wait, now: number) {
+  return ['queued','in_progress','retry_read'].includes(wait.state) && now-wait.started_at>=SLOW_MS;
 }
 
 // The API exposes only status/timestamps. Checkpoints can contain private input
 // and response bodies, and are not returned with draft cards.
-export function plannerStatus(status: string, wait?: Wait, now=Date.now()) {
-  if (status==='queued') return {phase:'studio',label:waitLabels.studio};
-  if (!wait || !['researching','writing','failed'].includes(status) || !Object.hasOwn(waitLabels,wait.state)) return null;
-  const phase=displayState(wait,now);
-  return {phase,label:waitLabels[phase],provider_status:wait.provider_status,started_at:wait.started_at,
+type PlannerStatus = Pick<Wait,'provider_status'|'checked_at'|'next_poll_at'> & {
+  phase: WaitState | 'studio' | 'slow'; label: string; notice?: string; started_at?: number;
+};
+export function plannerStatus(status: string, wait?: Wait, now=Date.now()): PlannerStatus | null {
+  if (status==='queued' && !wait) return {phase:'studio',label:waitLabels.studio};
+  if (!wait || !['queued','researching','writing','failed'].includes(status) || !Object.hasOwn(waitLabels,wait.state)) return null;
+  const slow=slowWait(wait,now);
+  const phase=slow && wait.state!=='retry_read'?'slow':wait.state;
+  const label=wait.state==='retry_read' && wait.provider_status ? waitLabels[wait.provider_status] : waitLabels[wait.state];
+  const retrying=wait.state==='retry_read' && wait.provider_status;
+  const notice=slow?waitLabels.slow:retrying?waitLabels.retry_read:undefined;
+  return {phase,label,...(notice?{notice}:{}),provider_status:wait.provider_status,started_at:wait.started_at,
     checked_at:wait.checked_at,next_poll_at:wait.next_poll_at};
 }
 
@@ -78,7 +85,7 @@ export function readPlannerCheckpoint(raw: any, provider: PlannerProvider): Plan
 
 // Each logical operation is unique within its turn. A durable empty receipt means a POST
 // may have been accepted. Only a known provider ID or stored foreground result permits replay.
-export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: string) => Promise<void>) {
+export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: string) => Promise<void>, log?: {msg:string;at:string}[]) {
   const {calls}=checkpoint;
   const persist = async (event?: string) => {
     try { await save(event); }
@@ -91,16 +98,25 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
         const prior=calls[key];
         if (prior?.result) return prior.result;
         let wait=checkpoint.wait?.key===key ? checkpoint.wait : undefined;
-        let started=wait?.started_at??prior?.requested_at??now();
-        const setWait = async (state: WaitState, values: Partial<Wait>={}, note?: string) => {
+        let started=prior?.requested_at??wait?.started_at??now();
+        if (prior?.response_id && prior.requested_at==null && Array.isArray(log)) {
+          // Older releases timestamped acceptance in the draft log but stored only the ID in calls.
+          const event=log.find(e=>e?.msg==='OpenAI รับงานแล้ว กำลังประมวลผลเบื้องหลัง ['+prior.response_id+']');
+          const acceptedAt=Date.parse(event?.at??'');
+          if (Number.isFinite(acceptedAt) && acceptedAt>0) started=Math.min(started,acceptedAt);
+        }
+        const setWait = async (state: WaitState, values: Partial<Wait>={}, note?: string, receipt?: string) => {
           const next: Wait={key,state,started_at:started,provider_status:wait?.provider_status,error:note,...values};
-          const phase=displayState(next,now());
-          const before=wait && displayState(wait,wait.checked_at??wait.started_at);
+          const becameSlow=slowWait(next,now()) && !(wait && slowWait(wait,wait.checked_at??wait.started_at));
           checkpoint.wait=next;
-          const event=phase!==before || wait?.state!==state || wait?.error!==note
-            ? waitLabels[phase]+(phase==='slow'&&state!==wait?.state?' · '+waitLabels[state]:'')+(note?' · '+note:'') : undefined;
+          const changed=wait?.state!==state || wait?.error!==note;
+          const event=[changed?waitLabels[state]:undefined, receipt, becameSlow?waitLabels.slow:undefined, changed?note:undefined].filter(Boolean).join(' · ');
           wait=next;
-          await persist(event);
+          await persist(event || undefined);
+        };
+        const schedule = (state: ProviderState, receipt?: string) => {
+          const checked_at=now();
+          return setWait(state,{provider_status:state,checked_at,next_poll_at:checked_at+POLL_MS},undefined,receipt);
         };
         if (wait && ['failed','blocked','cancelled'].includes(wait.state))
           throw new PlannerRecoveryError(waitLabels[wait.state]+(wait.error?' · '+wait.error:''));
@@ -120,9 +136,11 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
             // No polling loop and no retries under the Postgres session lock.
             responseId:prior?.response_id,keepAccepted:true,pollOnce:true,retryCreate:false,
             timeoutMs:prior?.response_id ? 5_000 : 15_000,
-            onAccepted:async response_id=>{
+            onAccepted:async (response_id,status)=>{
               calls[key]={...calls[key],response_id};
-              await persist('OpenAI รับคำขอแล้ว ['+response_id+']');
+              const receipt='OpenAI รับคำขอแล้ว ['+response_id+']';
+              if (status==='queued' || status==='in_progress') await schedule(status,receipt);
+              else await persist(receipt);
             },
           });
         } catch (e) {
@@ -141,11 +159,14 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
 
         // A version-1 receipt can predate the scheduling fields. Recover the original
         // start time from the provider when available.
-        const created=Number(response.created_at)*1000;
-        if (!prior?.requested_at && !wait && created>0 && created<=now()) started=created;
+        const created=response.created_at*1000;
+        if (prior && prior.requested_at==null && typeof response.created_at==='number' && created>0 && created<=now()) {
+          started=Math.min(started,created);
+          calls[key].requested_at=started;
+        }
         if (response.status==='queued'||response.status==='in_progress') {
-          const checked_at=now();
-          await setWait(response.status,{provider_status:response.status,checked_at,next_poll_at:checked_at+POLL_MS});
+          // The POST's first receipt already includes its poll schedule in the same database write.
+          if (prior) await schedule(response.status);
           throw new OpenAIReadUnavailable('OpenAI รับงานแล้ว รอตรวจรหัสเดิมในรอบถัดไป');
         }
         if (response.error || !['completed','incomplete'].includes(response.status)) {

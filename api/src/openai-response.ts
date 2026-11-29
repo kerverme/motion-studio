@@ -1,7 +1,7 @@
 // Long reasoning + hosted search must not hold a single HTTP request open.
 // Create once, then retry only reads of that response (never duplicate a paid POST).
 export type OpenAIResponseOptions = {
-  onAccepted?: (responseId: string) => Promise<void>; // mandatory receipt persistence before any polling
+  onAccepted?: (responseId: string, status?: string) => Promise<void>; // persist receipt before polling
   keepAccepted?: boolean; // durable planners retain the response for a future GET
   apiKey: string;
   baseUrl: string;
@@ -92,13 +92,15 @@ export async function openaiResponse(body: any, options: OpenAIResponseOptions):
   let response = responseId
     ? await readJson(`${base}/${responseId}`, {method:'GET'}, true)
     : await readJson(base, { method: 'POST', body: JSON.stringify({ ...body, background: true }) }, false);
-  if (responseId || options.onAccepted) {
+  if (responseId || options.onAccepted || options.pollOnce) {
     if (typeof response.id !== 'string' || !/^resp_[a-zA-Z0-9_-]+$/.test(response.id) || (responseId && response.id !== responseId))
       throw new Error('OpenAI ไม่ยืนยันรหัสคำขอเดิม');
-    if (!responseId) await options.onAccepted?.(response.id);
+    if (!responseId) {
+      responseId = response.id;
+      await options.onAccepted?.(response.id, response.status);
+    }
   }
   if (options.pollOnce) {
-    if (typeof response.id!=='string' || !/^resp_[a-zA-Z0-9_-]+$/.test(response.id) || (responseId && response.id!==responseId)) throw new Error('OpenAI ไม่ยืนยันรหัสคำขอเดิม');
     if (!['queued','in_progress','completed','incomplete','failed','cancelled'].includes(response.status))
       throw new OpenAIReadUnavailable('OpenAI ส่งสถานะที่ไม่รู้จัก'+idHint());
     return response;

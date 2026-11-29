@@ -23,6 +23,8 @@ test('one short request per step, schedules provider transitions and uses the sa
   }),OpenAIReadUnavailable);
   assert.deepEqual(methods,['POST']);
   assert.equal(snapshots[1].calls.main.response_id,'resp_main');
+  assert.equal(snapshots[1].calls.main.requested_at,20_000);
+  assert.deepEqual(snapshots[1].wait,checkpoint.wait,'the first durable receipt includes the status and due time');
   assert.equal(checkpoint.wait?.next_poll_at,30_000);
   assert.equal(plannerStatus('writing',checkpoint.wait,now)?.label,'รอคิว OpenAI');
 
@@ -35,15 +37,17 @@ test('one short request per step, schedules provider transitions and uses the sa
     return receipt('resp_main',status);
   });
   await assert.rejects(poll('queued'),OpenAIReadUnavailable);
-  assert.equal(events.filter(x=>x==='รอคิว OpenAI').length,1);
+  assert.equal(events.filter(x=>x.startsWith('รอคิว OpenAI')).length,1);
   now+=10_000;
   await assert.rejects(poll('in_progress'),OpenAIReadUnavailable);
   assert.deepEqual(plannerStatus('writing',checkpoint.wait,now),{
-    phase:'in_progress',label:'OpenAI กำลังเขียน',provider_status:'in_progress',started_at:20_000,checked_at:40_000,next_poll_at:50_000,
+    phase:'in_progress',label:'กำลังประมวลผล',provider_status:'in_progress',started_at:20_000,checked_at:40_000,next_poll_at:50_000,
   });
   now+=20*60_000;
   await assert.rejects(poll('in_progress'),OpenAIReadUnavailable);
   assert.equal(plannerStatus('writing',checkpoint.wait,now)?.phase,'slow');
+  assert.equal(plannerStatus('writing',checkpoint.wait,now)?.label,'กำลังประมวลผล');
+  assert.equal(plannerStatus('writing',checkpoint.wait,now)?.notice,'รอนานผิดปกติ · กำลังตรวจงานเดิม');
   assert.ok(events.includes('รอนานผิดปกติ · กำลังตรวจงานเดิม'));
   now+=10_000;
   const result=await poll('completed');
@@ -51,6 +55,28 @@ test('one short request per step, schedules provider transitions and uses the sa
   assert.equal(checkpoint.wait,undefined);
   assert.equal((await run(async()=>assert.fail('replaying completed step uses its stored result'))).id,'resp_main');
   assert.deepEqual(methods,['POST','GET','GET','GET','GET']);
+});
+
+test('a pre-schedule receipt recovers the original clock even after a transient read and restart',async()=>{
+  let checkpoint=cp({main:{response_id:'resp_old'}});
+  let now=2_000_000;
+  const log=['resp_other','resp_old'].map((id,i)=>({msg:'OpenAI รับงานแล้ว กำลังประมวลผลเบื้องหลัง ['+id+']',at:new Date(100_500+i*500).toISOString()}));
+  const read=(reply:Response)=>plannerCalls(checkpoint,async()=>{},log).openai('main')({}, {...opts,now:()=>now,fetch:async(url,init)=>{
+    assert.equal(init?.method,'GET');assert.match(String(url),/\/resp_old$/);return reply;
+  }});
+  await assert.rejects(read(new Response(null,{status:503})),OpenAIReadUnavailable);
+  assert.equal(checkpoint.wait?.started_at,101_000,'uses the matching legacy receipt while the provider is unreadable');
+  checkpoint=structuredClone(checkpoint);
+  now+=10_000;
+  await assert.rejects(read(receipt('resp_old','queued',{created_at:100})),OpenAIReadUnavailable);
+  assert.equal(checkpoint.calls.main.requested_at,100_000);
+  assert.equal(checkpoint.wait?.started_at,100_000);
+  assert.equal(plannerStatus('writing',checkpoint.wait,now)?.label,'รอคิว OpenAI');
+  assert.equal(plannerStatus('writing',checkpoint.wait,now)?.phase,'slow');
+  checkpoint=structuredClone(checkpoint);
+  now+=10_000;
+  await assert.rejects(read(receipt('resp_old','in_progress')),OpenAIReadUnavailable);
+  assert.equal(checkpoint.wait?.started_at,100_000);
 });
 
 test('ambiguous POST or failed intent write cannot reissue a paid operation',async()=>{

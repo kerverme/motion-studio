@@ -311,6 +311,7 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .draft:focus-visible{outline:2px solid var(--focus)}
 .draft b{font-family:var(--serif);font-weight:600;font-size:16.5px;line-height:1.45}
 .draft .sub{grid-column:1/3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.draft .planner-timing{white-space:normal;overflow-wrap:anywhere}
 .chip{font-size:12.5px;font-weight:500;padding:1px 9px;border-radius:999px;border:1px solid var(--line);white-space:nowrap;align-self:start;margin-top:3px}
 .chip.ok{color:var(--ok);border-color:currentColor} .chip.wait{color:var(--warn);border-color:currentColor} .chip.bad{color:var(--bad);border-color:currentColor} .chip.go{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .pulse{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--warn);margin-right:6px;animation:pl 1.2s ease-in-out infinite}
@@ -783,10 +784,15 @@ function draftState(d){
 }
 function plannerTiming(d, now=Date.now()){
   const p=d.planning;
-  if(!p)return '';
-  if(p.checked_at)return 'ตรวจล่าสุด '+new Date(p.checked_at).toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
-  const start=p.started_at||Date.parse(d.created_at);
-  return Number.isFinite(start)?'รอมา '+fmtDur((now-start)/1000):'';
+  const parts=[];
+  if(p){
+    const start=p.started_at??Date.parse(d.created_at);
+    const end=d.status==='failed'?(p.checked_at??Date.parse(d.updated_at)):now;
+    if(p.notice)parts.push(p.notice);
+    if(Number.isFinite(start)&&Number.isFinite(end))parts.push('รอมา '+fmtDur((end-start)/1000));
+  }
+  if(d.scene_progress)parts.push('วาดแล้ว '+d.scene_progress.done+'/'+d.scene_progress.total+' ฉาก');
+  return parts.join(' · ');
 }
 const inProgress = d => draftState(d)[2] === true;
 
@@ -1046,7 +1052,7 @@ function draftList(drafts) {
     const [cls,txt]=draftState(d), {box,del}=controls.row('d'+d.id,title(d));
     const open=h('button',{class:'draft',on:{click:()=>openDraft(d.id)}},
       h('b',{},d.source_type==='community'?'[Community] ':'',title(d)),h('span',{class:'chip '+cls},inProgress(d)?h('i',{class:'pulse','aria-hidden':'true'}):'',txt),
-      h('span',{class:'sub'},plannerTiming(d)||fmtD(d.created_at)+(d.last?' · '+d.last:'')));
+      h('span',{class:'sub planner-timing'},((inProgress(d)||d.status==='failed')&&plannerTiming(d))||fmtD(d.created_at)+(d.last?' · '+d.last:'')));
     return h('div',{class:'draft-row'},box,open,del);
   })) : h('section',{class:'empty',id:'recent-drafts'},h('h2',{},'ยังไม่มีร่าง'),h('p',{},'พิมพ์หัวข้อด้านบน แล้วระบบจะเริ่มค้นข้อมูลให้'));
 }
@@ -1638,7 +1644,7 @@ function openDraft(id){
           }catch(e){resumeError.textContent=e.message;this.disabled=false;}
         }}},'ทำร่างเดิมต่อ'):'';
         put(body, head, h('h2',{class:'d-title'}, receipt?'ร่างหยุดระหว่างค้นข้อมูล':draftState(d)[1]),
-          d.planning?h('p',{class:'sub'},plannerTiming(d)):'',
+          d.planning||d.scene_progress?h('p',{class:'sub'},plannerTiming(d)):'',
           receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):(d.error?h('div',{class:'err'},d.error):''),
           resumeButton,resumeError, d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
           logList(d), usage(d),
@@ -1814,7 +1820,7 @@ function patchDraft(c, d){
   setFeed(c, (d.log||[]).map((l,i)=>({k:l.at+i, t:tm(l.at), m:l.msg})));
   c.created = +new Date(d.created_at); c.ended = 0; c.stageStart = 0;
   if (!c.clock){ c.clock = h('div',{class:'clock'}); c.sub.before(c.clock); }
-  c.sub.textContent = c.planning?'':'เริ่มเมื่อ '+fmtD(d.created_at); c.act.replaceChildren(); c.bar.classList.remove('bad');
+  c.sub.textContent = c.planning?'':plannerTiming(d)||'เริ่มเมื่อ '+fmtD(d.created_at); c.act.replaceChildren(); c.bar.classList.remove('bad');
   c.bar.classList.toggle('indet',!!c.planning);
 }
 function working(w){

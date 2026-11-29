@@ -24,7 +24,7 @@ export async function withStudioPlannerSession(pool: pg.Pool, work: (db: Planner
   }
 }
 
-export async function drainStudioQueue(db: PlannerDb, generate: (id: string, db: PlannerDb) => Promise<void>) {
+export async function drainStudioQueue(db: PlannerDb, generate: (id: string, db: PlannerDb) => Promise<void>, now?: () => number) {
   // During rollout a previous release can still own an unjournaled draft. Its
   // background polling emits progress at least once per minute (15-minute deadline).
   await db.query(`UPDATE drafts SET status='failed', error='ระบบรีสตาร์ทระหว่างเขียน ยังไม่มีจุดบันทึกรอบที่ยืนยันคำขอเดิมได้', updated_at=now()
@@ -34,17 +34,17 @@ export async function drainStudioQueue(db: PlannerDb, generate: (id: string, db:
   for (;;) {
     const next = (await db.query(`WITH candidates AS (
       SELECT id, created_at, CASE
-        WHEN status='queued' THEN extract(epoch FROM created_at)*1000
         WHEN jsonb_typeof(planner_checkpoint#>'{wait,next_poll_at}')='number'
           THEN (planner_checkpoint#>>'{wait,next_poll_at}')::numeric
+        WHEN status='queued' THEN extract(epoch FROM created_at)*1000
         ELSE extract(epoch FROM updated_at)*1000
       END AS due_at
       FROM drafts
       WHERE (status='queued' OR (status IN ('researching','writing') AND planner_checkpoint IS NOT NULL))
         AND removed_at IS NULL AND ${IS_STUDIO_DRAFT} AND id<>ALL($1::uuid[])
     )
-    SELECT id FROM candidates WHERE due_at<=extract(epoch FROM clock_timestamp())*1000
-    ORDER BY due_at,created_at,id LIMIT 1`, [deferred])).rows[0];
+    SELECT id FROM candidates WHERE due_at<=COALESCE($2::numeric,extract(epoch FROM clock_timestamp())*1000)
+    ORDER BY due_at,created_at,id LIMIT 1`, [deferred,now?.()??null])).rows[0];
     if (!next) return;
     try {
       await generate(next.id, db);
