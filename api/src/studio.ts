@@ -1,5 +1,5 @@
 import { drainStudioQueue, withStudioPlannerSession, type PlannerDb, type PlannerSession } from './studio-queue.js';
-import { DEFAULT_OPENAI_MODEL, DEFAULT_REASONING as REASONING, REASONING_LEVELS, openAIModelLabel, readModels, type ModelSource } from './openai-models.js';
+import { DEFAULT_OPENAI_MODEL, DEFAULT_REASONING as REASONING, REASONING_LEVELS, registerOpenAIBrainCatalog, readModels, type ModelSource } from './openai-models.js';
 import {savedLemoDraft} from './lemo-recovery.js';
 import {needsFreshPlannerConsent,legacyPlannerReceipt, registerLegacyPlannerResume} from './legacy-planner-resume.js';
 import {CreativeSettings,CreativePlanToolSchema,creativeSourceEvidence,chooseStyle,creativePrompt,releaseGates,lemoStyles} from './creative.js';
@@ -1661,14 +1661,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     episode_number: r.episode_number ?? null, last: r.last ?? (r.log || []).slice(-1)[0]?.msg ?? null, error: r.error, auto_produce: r.auto_produce, source_type: r.source_type ?? 'studio', community_id: r.community_id ?? null,
   });
 
-  async function openAIBrainOptions(refreshNow = false) {
-    const catalog = await readModels(deps.models, refreshNow);
-    return {
-      models: catalog.ids.map(id => ({id, label:openAIModelLabel(id)})),
-      model_catalog: {source:catalog.source, checked_at:catalog.checked_at},
-    };
-  }
-  app.get('/app/api/studio/openai-models', g, async c => c.json(await openAIBrainOptions(c.req.query('refresh') === '1')));
+  const openAIBrainOptions=registerOpenAIBrainCatalog(app,g,deps.models);
 
   app.get('/app/api/studio/status', g, async (c) => {
     const n = (await pool.query(DAILY_STUDIO_DRAFT_COUNT)).rows[0].n;

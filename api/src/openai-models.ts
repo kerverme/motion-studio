@@ -1,3 +1,5 @@
+import type { Hono, MiddlewareHandler } from 'hono';
+
 // Studio sends reasoning, images and function tools to the Responses API. The
 // model index also lists speech, image, realtime and dated snapshot models.
 const GENERAL_GPT = /^gpt-(\d+)(?:\.\d+)*(?:-([a-z]+))?$/;
@@ -70,4 +72,17 @@ export type ModelSource = string[] | ((refreshNow?: boolean) => Promise<ModelCat
 // Fixed lists remain useful for API installations and tests that supply their own models.
 export async function readModels(source: ModelSource = getOpenAIModelCatalog, refreshNow = false): Promise<ModelCatalog> {
   return typeof source === 'function' ? source(refreshNow) : {ids: source, source: 'configured', checked_at: null};
+}
+
+export function registerOpenAIBrainCatalog(app:Hono, guard:MiddlewareHandler, source?:ModelSource) {
+  async function options(refreshNow=false) {
+    const catalog=await readModels(source,refreshNow);
+    return {
+      default_model: DEFAULT_OPENAI_MODEL,
+      models:catalog.ids.map(id=>({id,label:openAIModelLabel(id)})),
+      model_catalog:{source:catalog.source,checked_at:catalog.checked_at},
+    };
+  }
+  app.get('/app/api/studio/openai-models',guard,async c=>c.json(await options(c.req.query('refresh')==='1')));
+  return options;
 }
