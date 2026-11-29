@@ -260,6 +260,9 @@ export function registerRevideo(
       }
       const body = c.req.method === 'HEAD' ? null : await getStore().read(file.key, range);
       c.header('Content-Type', 'video/mp4');
+      if (c.req.query('download') === '1') {
+        c.header('Content-Disposition', `attachment; filename="revideo-${c.req.param('id')}.mp4"`);
+      }
       c.header('X-Content-Type-Options', 'nosniff');
       c.header('Accept-Ranges', 'bytes');
       c.header('Content-Length', String(range ? range.end - range.start + 1 : file.bytes));

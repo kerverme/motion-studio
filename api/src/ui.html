@@ -686,7 +686,14 @@ function detail(ep){
         }catch(e){note.textContent=e.message;return false;}finally{saving=false;}
       };
       field.addEventListener('input',()=>{note.textContent='';});
-      captionEditor=h('div',{},h('label',{},'แคปชันสำหรับโพสต์',field),h('button',{type:'button',class:'btn quiet',on:{click:saveCaption}},'บันทึกแคปชัน'),' ',note);
+      const copyCaption=h('button',{type:'button',class:'btn quiet',on:{click:async()=>{
+        const text=field.value.trim();
+        if(!text){field.focus();return;}
+        try{await navigator.clipboard.writeText(text);note.textContent='คัดลอกแคปชันแล้ว';}
+        catch{field.focus();field.select();note.textContent='เลือกข้อความแล้ว กดคัดลอกได้เลย';}
+      }}},'คัดลอกแคปชัน');
+      captionEditor=h('div',{},h('label',{},'แคปชันสำหรับโพสต์',field),
+        h('div',{class:'actions'},h('button',{type:'button',class:'btn quiet',on:{click:saveCaption}},'บันทึกแคปชัน'),copyCaption),note);
     }
     const remove = !used ? h('button',{class:'btn danger',on:{click:async()=>{
       if(!confirm('ลบคลิป “'+ep.title+'” ออกจากพร้อมใช้?\nระบบจะตั้ง Status เป็น deleted และติ๊ก Deleted ใน Notion โดยเก็บหน้าและประวัติไว้'))return;
@@ -713,7 +720,9 @@ function detail(ep){
       captionEditor||'',
       h('div',{class:'actions'},
         h('button',{class:'btn primary',on:{click:async()=>{if(await saveCaption())publish(ep, body, close);}}},'โพสต์คลิปนี้'),
-        h('button',{class:'btn',on:{click:async()=>{ try{ await navigator.clipboard.writeText(ep.video_url); toast('คัดลอกลิงก์วิดีโอแล้ว'); }catch{ prompt('ลิงก์วิดีโอ',ep.video_url); } }}},'คัดลอกลิงก์'),
+        ep.source_type==='revideo'
+          ? h('a',{class:'btn quiet',href:(ep.preview_url||ep.video_url)+'?download=1',download:true},'ดาวน์โหลด MP4')
+          : h('button',{class:'btn',on:{click:async()=>{ try{ await navigator.clipboard.writeText(ep.video_url); toast('คัดลอกลิงก์วิดีโอแล้ว'); }catch{ prompt('ลิงก์วิดีโอ',ep.video_url); } }}},'คัดลอกลิงก์'),
         h('button',{class:'btn quiet',on:{click:async()=>{ await api('/app/api/episodes/'+ep.id+'/used',{method:'POST',body:JSON.stringify({used:!used})}); toast(used?'ย้ายกลับไปพร้อมใช้แล้ว':'ย้ายไปเสร็จแล้ว'); close(true); }}}, used?'ย้ายกลับไปพร้อมใช้':'ย้ายไปเสร็จแล้ว'), remove),
       rows.length ? h('div',{}, h('h4',{},'แต่ละแพลตฟอร์ม'), h('div',{class:'plat'}, rows)) : '');
   });

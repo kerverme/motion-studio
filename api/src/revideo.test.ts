@@ -176,6 +176,9 @@ test('only a verified finished MP4 reaches Ready, with editable captions and an 
   mediaUrl = ep.video_url;
   const media = new URL(mediaUrl).pathname;
   assert.equal((await app.request(media)).status, 401);
+  const download = await app.request(media + '?download=1', { headers: owner });
+  assert.match(download.headers.get('content-disposition') || '', /^attachment; filename="revideo-[0-9a-f-]+\.mp4"$/);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), file);
   const range = await app.request(media, { headers: { ...owner, range: 'bytes=4-7' } });
   assert.equal(range.status, 206);
   assert.equal(await range.text(), 'ftyp');
