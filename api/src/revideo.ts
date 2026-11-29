@@ -128,8 +128,10 @@ export function registerRevideo(
   app: Hono,
   pool: pg.Pool,
   guard: MiddlewareHandler,
-  getStore: () => RevideoStore = revideoStore
+  createStore: () => RevideoStore = revideoStore
 ) {
+  let store: RevideoStore | undefined;
+  const getStore = () => (store ??= createStore());
   const internal = '/integrations/revideo/imports/:id';
   // Send storage or DB errors to the UI without exposing signed URLs or credentials.
   const safe = (handler: (c: Context) => Promise<Response>) => async (c: Context) => {
