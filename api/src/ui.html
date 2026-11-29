@@ -603,6 +603,7 @@ function brainControls(models,defaultModel,levels,defaultEffort,catalog,modelLab
   return {modelSel,effSel,notice,refreshBtn};
 }
 function clipDisplayTitle(ep){
+  if(ep.source_type==='revideo')return '[Re:Video'+(ep.video_model?' · '+ep.video_model:'')+'] '+ep.title;
   const model=typeof ep.generation_model==='string'&&ep.generation_model?ep.generation_model:null;
   const label=model?generationModelLabel(model):'ไม่ทราบโมเดล';
   const videoLabel=ep.video_model?({h3_max:'H3 Max',grok_15:'Grok Imagine Video 1.5'}[ep.video_model]||ep.video_model):null;
@@ -615,6 +616,17 @@ function clips(){
   const head = h('div',{class:'head'}, h('div',{},
     h('h1',{}, ready?'พร้อมใช้':'เสร็จแล้ว'),
     h('p',{}, ready ? (S.eps.length? S.eps.length+' คลิปที่ยังไม่ได้โพสต์' : '') : 'คลิปที่โพสต์ผ่าน Buffer แล้ว หรือย้ายมาเอง')));
+  if(ready){
+    const pick=h('button',{class:'btn',type:'button',on:{click:async()=>{
+      if(pick.disabled)return;
+      pick.disabled=true;pick.textContent='กำลังเปิด Re:Video…';
+      try{
+        const result=await api('/app/api/revideo/imports',{method:'POST',body:'{}'});
+        location.assign(result.picker_url);
+      }catch(e){pick.disabled=false;pick.textContent='นำเข้าจาก Re:Video';toast(e.message);}
+    }}},'นำเข้าจาก Re:Video');
+    head.append(pick);
+  }
   if (!S.eps.length){
     put(mainEl, head, h('div',{class:'empty'}, h('h2',{}, ready?'ยังไม่มีคลิปรอโพสต์':'ยังไม่มีคลิปที่ใช้แล้ว'),
       h('p',{}, ready?'คลิปใหม่จะขึ้นที่นี่เมื่อเรนเดอร์และอัปโหลดเสร็จ':'เมื่อโพสต์คลิปสำเร็จ คลิปจะย้ายมาที่นี่เอง')));
@@ -626,7 +638,7 @@ function clips(){
     const views = ep.publications.filter(p=>p.metrics&&p.metrics.views!=null).reduce((n,p)=>n+p.metrics.views,0);
     const hasViews = ep.publications.some(p=>p.metrics&&p.metrics.views!=null);
     return h('button',{class:'clip',on:{click:()=>detail(ep)},'aria-label':'เปิด '+displayTitle},
-      h('div',{class:'frame'}, ep.thumbnail_url?h('img',{src:ep.thumbnail_url,alt:'',loading:'lazy'}):'', ep.number?h('span',{class:'ep'},'EP'+String(ep.number).padStart(3,'0')):''),
+      h('div',{class:'frame'}, ep.thumbnail_url?h('img',{src:ep.thumbnail_url,alt:'',loading:'lazy'}):ep.source_type==='revideo'?h('video',{src:ep.preview_url||ep.video_url,preload:'metadata',muted:true,playsinline:true,'aria-hidden':'true',style:'width:100%;height:100%;object-fit:cover'}):'', ep.number?h('span',{class:'ep'},'EP'+String(ep.number).padStart(3,'0')):''),
       h('h3',{},displayTitle),
       Object.keys(by).length ? h('div',{class:'marks'}, ORDER.filter(s=>by[s]).map(s=>{ const st=postState(by[s]); return h('span',{class:'mark '+st.cls,title:st.text},h('i',{'aria-hidden':'true'}),SVC[s]); }))
         : h('div',{class:'sub'},'ส่งมอบ '+fmtD(ep.delivered_at)),
@@ -656,6 +668,33 @@ function detail(ep){
   drawer(({body, titleEl, close})=>{
     titleEl.textContent = ep.number ? 'EP'+String(ep.number).padStart(3,'0') : '';
     const used = ep.ui_status==='used';
+    let captionEditor=null,saveCaption=async()=>true;
+    if(ep.source_type==='revideo'&&!used){
+      const field=h('textarea',{class:'field',rows:3,maxlength:2200,'aria-label':'แคปชันสำหรับโพสต์'});
+      field.value=ep.captions.facebook||'';
+      const note=h('span',{class:'sub',role:'status'});
+      let saving=false;
+      saveCaption=async()=>{
+        if(saving)return false;
+        const caption=field.value.trim();
+        if(caption===ep.captions.facebook)return true;
+        saving=true;
+        try{
+          const r=await api('/app/api/episodes/'+ep.id+'/revideo-caption',{method:'PATCH',body:JSON.stringify({caption})});
+          for(const key of Object.keys(ep.captions))ep.captions[key]=r.caption;
+          note.textContent='บันทึกแล้ว';return true;
+        }catch(e){note.textContent=e.message;return false;}finally{saving=false;}
+      };
+      field.addEventListener('input',()=>{note.textContent='';});
+      const copyCaption=h('button',{type:'button',class:'btn quiet',on:{click:async()=>{
+        const text=field.value.trim();
+        if(!text){field.focus();return;}
+        try{await navigator.clipboard.writeText(text);note.textContent='คัดลอกแคปชันแล้ว';}
+        catch{field.focus();field.select();note.textContent='เลือกข้อความแล้ว กดคัดลอกได้เลย';}
+      }}},'คัดลอกแคปชัน');
+      captionEditor=h('div',{},h('label',{},'แคปชันสำหรับโพสต์',field),
+        h('div',{class:'actions'},h('button',{type:'button',class:'btn quiet',on:{click:saveCaption}},'บันทึกแคปชัน'),copyCaption),note);
+    }
     const remove = !used ? h('button',{class:'btn danger',on:{click:async()=>{
       if(!confirm('ลบคลิป “'+ep.title+'” ออกจากพร้อมใช้?\nระบบจะตั้ง Status เป็น deleted และติ๊ก Deleted ใน Notion โดยเก็บหน้าและประวัติไว้'))return;
       remove.disabled=true;remove.textContent='กำลังลบและอัปเดต Notion…';
@@ -674,13 +713,16 @@ function detail(ep){
         nums ? h('div',{class:'nums'},nums) : '');
     });
     put(body,
-      h('div',{class:'d-video'}, h('video',{controls:true,preload:'metadata',playsinline:true,poster:ep.thumbnail_url||false,src:ep.video_url})),
+      h('div',{class:'d-video'}, h('video',{controls:true,preload:'metadata',playsinline:true,poster:ep.thumbnail_url||false,src:ep.preview_url||ep.video_url})),
       h('h2',{class:'d-title'}, clipDisplayTitle(ep)),
       h('dl',{class:'facts'}, h('dt',{},'ส่งมอบ'), h('dd',{},fmtD(ep.delivered_at)), h('dt',{},'ขนาด'), h('dd',{}, ep.video_bytes?(ep.video_bytes/1048576).toFixed(1)+' MB':'—'),
         h('dt',{},'Notion'), h('dd',{}, ep.notion.url ? h('a',{href:ep.notion.url,target:'_blank',rel:'noopener'}, used?'บันทึกแล้ว · ติ๊กใช้แล้ว':'บันทึกแล้ว') : ep.notion.error ? h('span',{style:'color:var(--bad)'},'บันทึกไม่สำเร็จ') : 'รอซิงก์')),
+      captionEditor||'',
       h('div',{class:'actions'},
-        h('button',{class:'btn primary',on:{click:()=>publish(ep, body, close)}},'โพสต์คลิปนี้'),
-        h('button',{class:'btn',on:{click:async()=>{ try{ await navigator.clipboard.writeText(ep.video_url); toast('คัดลอกลิงก์วิดีโอแล้ว'); }catch{ prompt('ลิงก์วิดีโอ',ep.video_url); } }}},'คัดลอกลิงก์'),
+        h('button',{class:'btn primary',on:{click:async()=>{if(await saveCaption())publish(ep, body, close);}}},'โพสต์คลิปนี้'),
+        ep.source_type==='revideo'
+          ? h('a',{class:'btn quiet',href:(ep.preview_url||ep.video_url)+'?download=1',download:true},'ดาวน์โหลด MP4')
+          : h('button',{class:'btn',on:{click:async()=>{ try{ await navigator.clipboard.writeText(ep.video_url); toast('คัดลอกลิงก์วิดีโอแล้ว'); }catch{ prompt('ลิงก์วิดีโอ',ep.video_url); } }}},'คัดลอกลิงก์'),
         h('button',{class:'btn quiet',on:{click:async()=>{ await api('/app/api/episodes/'+ep.id+'/used',{method:'POST',body:JSON.stringify({used:!used})}); toast(used?'ย้ายกลับไปพร้อมใช้แล้ว':'ย้ายไปเสร็จแล้ว'); close(true); }}}, used?'ย้ายกลับไปพร้อมใช้':'ย้ายไปเสร็จแล้ว'), remove),
       rows.length ? h('div',{}, h('h4',{},'แต่ละแพลตฟอร์ม'), h('div',{class:'plat'}, rows)) : '');
   });
@@ -1942,7 +1984,17 @@ async function start(){
     if (!me.ui_enabled){ put(root, h('div',{class:'login'}, h('div',{}, h('h1',{},'Motion Studio'), h('p',{},'หน้านี้ยังปิดอยู่ ตั้งค่า MOTION_UI_PASSWORD บน Railway แล้ว deploy ใหม่')))); return; }
     if (!me.authed) return login();
     try{ const v=localStorage.getItem('ms.view'); if (v && VIEWS.some(x=>x[0]===v)) S.view=v; }catch{}
-    load();
+    const incoming=/^#revideo-(ready|used)(?:=([a-f0-9-]{36}))?$/.exec(location.hash);
+    if(incoming){
+      S.view=incoming[1];
+      try{localStorage.setItem('ms.view',S.view);}catch{}
+      history.replaceState(null,'',location.pathname+location.search);
+    }
+    await load();
+    if(incoming && incoming[2] && S.view===incoming[1]){
+      const selected=(S.eps||[]).find(ep=>ep.id===incoming[2]);
+      if(selected)detail(selected);
+    }
   }catch(x){ if (x.message!=='unauthorized') root.textContent=x.message; }
 }
 start();
