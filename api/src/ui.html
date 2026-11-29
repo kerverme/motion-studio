@@ -107,6 +107,28 @@ main{padding:36px 40px 80px;min-width:0;max-width:1180px}
 .d-body{padding:20px 22px 40px;display:flex;flex-direction:column;gap:18px}
 .d-video{display:flex;justify-content:center;background:#101513;border-radius:var(--r-lg);overflow:hidden}
 .d-video video{width:100%;max-height:78vh;aspect-ratio:9/16;background:#101513}
+.drawer.clip-dialog{inset:auto;top:50%;left:50%;transform:translate(-50%,-50%);width:min(960px,calc(100% - 32px));max-height:calc(100dvh - 32px);overscroll-behavior:contain;border:1px solid var(--line);border-radius:var(--r-lg);box-shadow:0 20px 75px rgba(0,0,0,.24);animation:fade .18s ease}
+.clip-layout{display:grid;grid-template-columns:minmax(0,.8fr) minmax(0,1.2fr);gap:24px;align-items:start}
+.clip-layout .d-video video{max-height:68dvh;object-fit:contain}
+.clip-info,.caption-editor{display:grid;gap:12px;min-width:0}
+.caption-editor{border-top:1px solid var(--line);padding-top:14px;gap:8px}
+.caption-editor h3{margin:0;font-size:17px}
+.caption-brain{display:flex;gap:5px 10px;align-items:end;flex-wrap:wrap}
+.caption-brain label{flex:1;min-width:150px}
+.caption-brain small{flex-basis:100%}
+.caption-platforms{display:flex;flex-wrap:wrap;gap:5px}
+.caption-platforms button{padding:6px 9px;font:inherit;font-size:13px;background:var(--surface);border:1px solid var(--line);border-radius:var(--r-sm);color:var(--ink-2);cursor:pointer}
+.caption-platforms button[aria-pressed=true]{border-color:var(--accent);color:var(--accent);font-weight:600}
+.caption-editor textarea{width:100%;resize:vertical}
+.caption-editor .count{margin-top:-5px}
+.caption-status:empty{display:none}
+@media(max-width:700px){
+  .drawer.clip-dialog{width:calc(100% - 16px);max-height:calc(100dvh - 16px)}
+  .clip-dialog .d-body{padding:14px}
+  .clip-layout{grid-template-columns:minmax(0,1fr);gap:16px}
+  .clip-layout .d-video video{height:27dvh;min-height:140px;max-height:260px}
+}
+@media(prefers-reduced-motion:reduce){.drawer.clip-dialog{animation:none}}
 .d-title{font-family:var(--serif);font-weight:600;font-size:22px;line-height:1.4;margin:0;overflow-wrap:anywhere}
 .facts{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;font-size:14px;margin:0}
 .facts dt{color:var(--ink-3)} .facts dd{margin:0}
@@ -377,6 +399,7 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 <div id="root"></div>
 <script src="/app/text-video.js"></script>
 <script src="/app/ugc.js"></script>
+<script src="/app/social-captions.js"></script>
 <script>
 'use strict';
 const root = document.getElementById('root');
@@ -548,11 +571,11 @@ function refreshVisibleBrains(force=false){
   for(const picker of brainPickers)if(!picker.modelSel.isConnected)brainPickers.delete(picker);
   if(!brainPickers.size || (!force && ![...brainPickers].some(p=>p.due())))return catalogRequest;
   if(!catalogRequest){
-    for(const p of brainPickers)p.refreshBtn.disabled=true;
+    for(const p of brainPickers){p.refreshBtn.disabled=true;p.refreshBtn.textContent='กำลังอัปเดต…';}
     catalogRequest=api('/app/api/studio/openai-models'+(force?'?refresh=1':''))
       .then(data=>{for(const p of brainPickers)if(p.modelSel.isConnected)p.showOptions(data.models,data.model_catalog);})
       .catch(()=>{for(const p of brainPickers)p.onError();})
-      .finally(()=>{catalogRequest=null;for(const p of brainPickers)p.refreshBtn.disabled=false;});
+      .finally(()=>{catalogRequest=null;for(const p of brainPickers){p.refreshBtn.disabled=false;p.refreshBtn.textContent='อัปเดตรายชื่อโมเดล';}});
   }
   return catalogRequest;
 }
@@ -571,6 +594,7 @@ function brainControls(models,defaultModel,levels,defaultEffort,catalog,modelLab
   const refreshBtn=catalog?h('button',{type:'button',class:'btn quiet',on:{click:()=>refreshVisibleBrains(true)}},'อัปเดตรายชื่อโมเดล'):null;
   let nextCheck=0;
   function showOptions(list,metadata){
+    modelSel.dataset.catalogSource=metadata?.source||'';
     const available=list.some(m=>m.id===selected);
     put(modelSel,available?null:h('option',{value:'',disabled:true},'เลือกโมเดลที่บัญชีใช้ได้'),list.map(m=>h('option',{value:m.id},m.label)));
     modelSel.value=available?selected:'';
@@ -655,9 +679,17 @@ function drawer(build, wide){
   const body = h('div',{class:'d-body'});
   const closeBtn = h('button',{class:'btn quiet',on:{click:()=>close()}},'ปิด');
   const titleEl = h('span',{class:'sub'});
-  const panel = h('div',{class:'drawer'+(wide?' wide':''),role:'dialog','aria-modal':'true','aria-label':wide?'ร่างคลิป':'รายละเอียดคลิป'}, h('div',{class:'d-top'}, titleEl, closeBtn), body);
-  const onKey = e=>{ if(e.key==='Escape') close(); };
-  function close(reload){ scrim.remove(); panel.remove(); document.removeEventListener('keydown',onKey); if(reload) load(); }
+  const previousFocus=document.activeElement;
+  const panel = h('div',{class:'drawer '+(wide?'wide':'clip-dialog'),role:'dialog','aria-modal':'true','aria-label':wide?'ร่างคลิป':'รายละเอียดคลิป'}, h('div',{class:'d-top'}, titleEl, closeBtn), body);
+  const onKey = e=>{
+    if(e.key==='Escape'){close();return;}
+    if(e.key!=='Tab' || !panel.classList.contains('clip-dialog'))return;
+    const items=[...panel.querySelectorAll('button:not(:disabled),a[href],select:not(:disabled),input:not(:disabled),textarea:not(:disabled),video[controls]')].filter(el=>el.getClientRects().length);
+    const first=items[0],last=items.at(-1);
+    if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}
+    if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}
+  };
+  function close(reload){ scrim.remove(); panel.remove(); document.removeEventListener('keydown',onKey); if(previousFocus?.isConnected)previousFocus.focus(); if(reload) load(); }
   document.addEventListener('keydown',onKey);
   document.body.append(scrim, panel);
   build({body, titleEl, close});
@@ -668,33 +700,7 @@ function detail(ep){
   drawer(({body, titleEl, close})=>{
     titleEl.textContent = ep.number ? 'EP'+String(ep.number).padStart(3,'0') : '';
     const used = ep.ui_status==='used';
-    let captionEditor=null,saveCaption=async()=>true;
-    if(ep.source_type==='revideo'&&!used){
-      const field=h('textarea',{class:'field',rows:3,maxlength:2200,'aria-label':'แคปชันสำหรับโพสต์'});
-      field.value=ep.captions.facebook||'';
-      const note=h('span',{class:'sub',role:'status'});
-      let saving=false;
-      saveCaption=async()=>{
-        if(saving)return false;
-        const caption=field.value.trim();
-        if(caption===ep.captions.facebook)return true;
-        saving=true;
-        try{
-          const r=await api('/app/api/episodes/'+ep.id+'/revideo-caption',{method:'PATCH',body:JSON.stringify({caption})});
-          for(const key of Object.keys(ep.captions))ep.captions[key]=r.caption;
-          note.textContent='บันทึกแล้ว';return true;
-        }catch(e){note.textContent=e.message;return false;}finally{saving=false;}
-      };
-      field.addEventListener('input',()=>{note.textContent='';});
-      const copyCaption=h('button',{type:'button',class:'btn quiet',on:{click:async()=>{
-        const text=field.value.trim();
-        if(!text){field.focus();return;}
-        try{await navigator.clipboard.writeText(text);note.textContent='คัดลอกแคปชันแล้ว';}
-        catch{field.focus();field.select();note.textContent='เลือกข้อความแล้ว กดคัดลอกได้เลย';}
-      }}},'คัดลอกแคปชัน');
-      captionEditor=h('div',{},h('label',{},'แคปชันสำหรับโพสต์',field),
-        h('div',{class:'actions'},h('button',{type:'button',class:'btn quiet',on:{click:saveCaption}},'บันทึกแคปชัน'),copyCaption),note);
-    }
+    const editor=used ? null : socialCaptionEditor(ep);
     const remove = !used ? h('button',{class:'btn danger',on:{click:async()=>{
       if(!confirm('ลบคลิป “'+ep.title+'” ออกจากพร้อมใช้?\nระบบจะตั้ง Status เป็น deleted และติ๊ก Deleted ใน Notion โดยเก็บหน้าและประวัติไว้'))return;
       remove.disabled=true;remove.textContent='กำลังลบและอัปเดต Notion…';
@@ -712,19 +718,19 @@ function detail(ep){
         p.link ? h('a',{href:p.link,target:'_blank',rel:'noopener'},'เปิดโพสต์') : (p.status==='pending' ? h('button',{class:'btn quiet',on:{click:async()=>{ await api('/app/api/publications/'+p.id+'/clear',{method:'POST'}); close(true); }}},'ล้างสถานะค้าง') : h('span',{})),
         nums ? h('div',{class:'nums'},nums) : '');
     });
-    put(body,
+    put(body,h('div',{class:'clip-layout'},
       h('div',{class:'d-video'}, h('video',{controls:true,preload:'metadata',playsinline:true,poster:ep.thumbnail_url||false,src:ep.preview_url||ep.video_url})),
-      h('h2',{class:'d-title'}, clipDisplayTitle(ep)),
+      h('div',{class:'clip-info'},h('h2',{class:'d-title'}, clipDisplayTitle(ep)),
       h('dl',{class:'facts'}, h('dt',{},'ส่งมอบ'), h('dd',{},fmtD(ep.delivered_at)), h('dt',{},'ขนาด'), h('dd',{}, ep.video_bytes?(ep.video_bytes/1048576).toFixed(1)+' MB':'—'),
         h('dt',{},'Notion'), h('dd',{}, ep.notion.url ? h('a',{href:ep.notion.url,target:'_blank',rel:'noopener'}, used?'บันทึกแล้ว · ติ๊กใช้แล้ว':'บันทึกแล้ว') : ep.notion.error ? h('span',{style:'color:var(--bad)'},'บันทึกไม่สำเร็จ') : 'รอซิงก์')),
-      captionEditor||'',
+      editor?.node,
       h('div',{class:'actions'},
-        h('button',{class:'btn primary',on:{click:async()=>{if(await saveCaption())publish(ep, body, close);}}},'โพสต์คลิปนี้'),
+        h('button',{class:'btn primary',on:{click:async()=>{if(!editor || await editor.save())publish(ep, body, close);}}},'โพสต์คลิปนี้'),
         ep.source_type==='revideo'
           ? h('a',{class:'btn quiet',href:(ep.preview_url||ep.video_url)+'?download=1',download:true},'ดาวน์โหลด MP4')
           : h('button',{class:'btn',on:{click:async()=>{ try{ await navigator.clipboard.writeText(ep.video_url); toast('คัดลอกลิงก์วิดีโอแล้ว'); }catch{ prompt('ลิงก์วิดีโอ',ep.video_url); } }}},'คัดลอกลิงก์'),
         h('button',{class:'btn quiet',on:{click:async()=>{ await api('/app/api/episodes/'+ep.id+'/used',{method:'POST',body:JSON.stringify({used:!used})}); toast(used?'ย้ายกลับไปพร้อมใช้แล้ว':'ย้ายไปเสร็จแล้ว'); close(true); }}}, used?'ย้ายกลับไปพร้อมใช้':'ย้ายไปเสร็จแล้ว'), remove),
-      rows.length ? h('div',{}, h('h4',{},'แต่ละแพลตฟอร์ม'), h('div',{class:'plat'}, rows)) : '');
+      rows.length ? h('div',{}, h('h4',{},'แต่ละแพลตฟอร์ม'), h('div',{class:'plat'}, rows)) : '')));
   });
 }
 

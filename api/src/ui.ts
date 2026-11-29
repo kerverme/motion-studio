@@ -14,6 +14,8 @@ import {IS_STUDIO_DRAFT} from './studio-draft-queries.js';
 import {removalRequest, removeStudioItems} from './studio-removal.js';
 import {registerRevideo,revideoMediaUrl} from './revideo.js';
 import type {RevideoStore} from './revideo-storage.js';
+import {registerSocialCaptions} from './social-captions.js';
+import type {ModelSource} from './openai-models.js';
 
 const env = process.env;
 const UI_PASSWORD = env.MOTION_UI_PASSWORD || '';
@@ -73,8 +75,9 @@ function titleOf(row: any) {
   return row.title_th as string;
 }
 
-export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; retryJob: (id: string) => Promise<{ ok: boolean; status?: string; error?: string }>; revideoStore?:()=>RevideoStore }) {
+export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; retryJob: (id: string) => Promise<{ ok: boolean; status?: string; error?: string }>; revideoStore?:()=>RevideoStore; models?:ModelSource }) {
   const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8');
+  app.get('/app/social-captions.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'social-caption-ui.js'),'utf8'));});
   app.get('/app/text-video.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'text-video-ui.js'),'utf8'));});
   app.get('/app/ugc.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'ugc-ui.js'),'utf8'));});
 
@@ -88,6 +91,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   }
 
   registerRevideo(app,pool,requireUi,deps.revideoStore);
+  registerSocialCaptions(app,pool,requireUi,deps.models);
   app.get('/app', (c) => {
     c.header('cache-control', 'no-store');
     c.header('x-frame-options', 'DENY');
@@ -131,7 +135,9 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   // Chat imports stored an author in model; their import marker must not be presented as model provenance.
   const CLIP_SQL = `
     SELECT e.id, e.number, e.title_th, e.topic, e.ui_status, e.used_at, e.created_at, e.notion_page_id, e.notion_synced_at, e.notion_error,
-           h.files, h.created_at AS delivered_at, j.package->'captions' AS captions, j.package->'thumbnail'->>'mode' AS thumbnail_mode,
+           h.files, h.created_at AS delivered_at, j.package->'captions' AS captions, sc.captions AS social_captions,
+           (SELECT id FROM episode_caption_requests WHERE episode_id=e.id AND state IN ('submitting','pending')) AS caption_request_id,
+           j.package->'thumbnail'->>'mode' AS thumbnail_mode,
            EXTRACT(EPOCH FROM (COALESCE(j.finished_at, h.created_at) - j.created_at))::int AS produce_seconds, j.package->>'series_tag' AS series_tag,
            CASE WHEN rv.episode_id IS NOT NULL THEN 'revideo' ELSE j.source_type END AS source_type, rv.media_id AS revideo_media_id, rv.caption AS revideo_caption,
            CASE WHEN j.kind='text_video' THEN j.package->>'generation_model'
@@ -145,6 +151,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
                      FROM publish_log p WHERE p.episode_id = e.id), '[]'::json) AS publications
     FROM episodes e
     LEFT JOIN revideo_clips rv ON rv.episode_id=e.id
+    LEFT JOIN episode_social_captions sc ON sc.episode_id=e.id
     JOIN LATERAL (SELECT * FROM publication_handoffs WHERE episode_id = e.id ORDER BY id DESC LIMIT 1) h ON true
     LEFT JOIN jobs j ON j.id = h.job_id
     LEFT JOIN drafts creator ON j.idempotency_key = 'draft:' || creator.id::text`;
@@ -160,9 +167,11 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       thumbnail_offset_ms: buffer.thumbnailOffsetFor(r.thumbnail_mode),
       video_url: video?.url ?? null, preview_url: r.revideo_media_id ? '/media/revideo/'+r.revideo_media_id+'/video.mp4' : null,
       thumbnail_url: thumb?.url ?? null, video_bytes: video?.bytes ?? null,
+      caption_request_id: r.caption_request_id ?? null,
       captions: {
         facebook: caps.facebook ?? '', instagram: caps.instagram ?? '', tiktok: caps.tiktok ?? '',
         twitter: caps.twitter ?? caps.tiktok ?? caps.instagram ?? '', youtube: caps.youtube ?? '',
+        ...r.social_captions,
       },
       publications: r.publications,
       notion: { url: r.notion_page_id ? `https://www.notion.so/${String(r.notion_page_id).replace(/-/g, '')}` : null, synced_at: r.notion_synced_at, error: r.notion_error },
@@ -382,6 +391,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     const data = {
       exported_at: new Date().toISOString(),
       episodes: await q('SELECT * FROM episodes ORDER BY number NULLS LAST'),
+      social_captions: await q('SELECT episode_id,captions FROM episode_social_captions'),
       scripts: await q('SELECT * FROM scripts'),
       research_sources: await q('SELECT * FROM research_sources'),
       publication_handoffs: await q('SELECT * FROM publication_handoffs'),

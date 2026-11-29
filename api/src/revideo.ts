@@ -221,8 +221,11 @@ export function registerRevideo(
       if (!uuid.safeParse(id).success || !body.success)
         return c.json({ error: 'ใส่แคปชันไม่เกิน 2,200 ตัวอักษร' }, 422);
       const saved = await pool.query(
-        `UPDATE revideo_clips c SET caption=$2 FROM episodes e
-      WHERE c.episode_id=$1 AND e.id=c.episode_id AND e.ui_status='ready'`,
+        `WITH ready AS (SELECT id FROM episodes WHERE id=$1 AND ui_status='ready' FOR UPDATE),
+         saved AS (UPDATE revideo_clips c SET caption=$2 FROM ready WHERE c.episode_id=ready.id RETURNING c.episode_id),
+         cleared AS (UPDATE episode_social_captions s SET captions=s.captions - ARRAY['instagram','facebook','tiktok','twitter']
+           FROM saved WHERE s.episode_id=saved.episode_id)
+         SELECT episode_id FROM saved`,
         [id, body.data.caption]
       );
       if (!saved.rowCount) fail(409, 'คลิปนี้ไม่ได้อยู่ในพร้อมใช้');
