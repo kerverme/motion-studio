@@ -238,6 +238,14 @@ Produced packages retain this choice in `thumbnail.mode`. The worker extracts th
 
 `016_draft_requests.sql` gives draft creation and rewrite requests a durable unique key and input hash. The UI stores the key before sending; a lost response or page reload reuses it for the same input. Concurrent requests and retries return the original draft ID, and reusing a key with different input returns HTTP 409. Older clients without a key remain compatible. Production submission still uses the existing `draft:<id>` job idempotency key. Normal pending work and artwork/source checkpoints are unchanged.
 
+### นำคลิป Re:Video มาเตรียมโพสต์
+
+ในหน้า **พร้อมใช้** กด **นำเข้าจาก Re:Video** แล้วเลือก MP4 จากรายการ Finish ของบัญชี Re:Video ที่เปิดอยู่ เมื่อนำเข้าสำเร็จ Studio เปิดคลิปให้ตรวจและบันทึกแคปชัน กด **โพสต์คลิปนี้** เมื่อต้องการเลือกช่องทางและยืนยันส่งเข้า Buffer
+
+Motion API ใช้ `MOTION_PUBLIC_URL` เป็นที่อยู่ HTTPS สำหรับส่งวิดีโอให้ Buffer และใช้คลังส่วนตัว `BUCKET*` เดิมสำหรับเก็บไฟล์ Migration `047_revideo_import.sql` ผูกคลิปกับรหัสไฟล์ต้นทาง การเลือกคลิปเดิมอีกครั้งจึงเปิดรายการเดิมได้ ระบบตรวจขนาดและ SHA-256 ก่อนเพิ่มคลิปในพร้อมใช้ หากการเชื่อมต่อสะดุด ให้เลือกคลิปเดิมอีกครั้ง
+
+สำหรับการเปิดใช้งาน ให้อัปเดต Re:Video ที่มีหน้าเลือกผลงานและ API ส่งออกก่อน แล้วอัปเดต motion-api ระบบใช้บัญชีเจ้าของของแต่ละเว็บตามเดิม และสร้างสิทธิ์นำเข้าอายุหนึ่งชั่วโมงสำหรับแต่ละครั้ง ทดสอบการนำเข้าได้ด้วย `cd api && npx tsx --test src/revideo.test.ts` กำหนด `REVIDEO_TEST_DATABASE_URL` เป็นฐาน PostgreSQL ทดสอบว่างชื่อ `revideo_import_test` เมื่อต้องการตรวจการนำเข้าพร้อมกัน
+
 ### Removing unused clips
 
 Open a clip in **พร้อมใช้** and choose **ลบคลิป**, then confirm. `DELETE /app/api/episodes/:id` requires `{confirm:true}` and the normal UI authentication. It marks the episode `ui_status: deleted` with `deleted_at`; the clip disappears from ready/used lists. Media, episode history and the existing Notion page are retained. Used clips and clips already reserved/sent to Buffer cannot be removed here.

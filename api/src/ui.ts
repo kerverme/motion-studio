@@ -12,6 +12,8 @@ import { analytics, syncPosts, reconcile } from './metrics.js';
 import {IS_STUDIO_DRAFT} from './studio-draft-queries.js';
 
 import {removalRequest, removeStudioItems} from './studio-removal.js';
+import {registerRevideo,revideoMediaUrl} from './revideo.js';
+import type {RevideoStore} from './revideo-storage.js';
 
 const env = process.env;
 const UI_PASSWORD = env.MOTION_UI_PASSWORD || '';
@@ -71,7 +73,7 @@ function titleOf(row: any) {
   return row.title_th as string;
 }
 
-export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; retryJob: (id: string) => Promise<{ ok: boolean; status?: string; error?: string }> }) {
+export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; retryJob: (id: string) => Promise<{ ok: boolean; status?: string; error?: string }>; revideoStore?:()=>RevideoStore }) {
   const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8');
   app.get('/app/text-video.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'text-video-ui.js'),'utf8'));});
   app.get('/app/ugc.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'ugc-ui.js'),'utf8'));});
@@ -81,10 +83,11 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     const bearer = (c.req.header('authorization') || '').replace(/^Bearer /, '');
     const okBearer = !!deps.API_TOKEN && !!bearer && safeEq(bearer, deps.API_TOKEN);
     if (!okBearer && !validSession(cookie(c, 'ms'))) return c.json({ error: 'unauthorized' }, 401);
-    if (c.req.method !== 'GET' && !okBearer && c.req.header('x-motion-ui') !== '1') return c.json({ error: 'bad request' }, 400); // CSRF guard on top of SameSite=Strict
+    if (!['GET','HEAD'].includes(c.req.method) && !okBearer && c.req.header('x-motion-ui') !== '1') return c.json({ error: 'bad request' }, 400); // CSRF guard on top of SameSite=Strict
     await next();
   }
 
+  registerRevideo(app,pool,requireUi,deps.revideoStore);
   app.get('/app', (c) => {
     c.header('cache-control', 'no-store');
     c.header('x-frame-options', 'DENY');
@@ -129,17 +132,19 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   const CLIP_SQL = `
     SELECT e.id, e.number, e.title_th, e.topic, e.ui_status, e.used_at, e.created_at, e.notion_page_id, e.notion_synced_at, e.notion_error,
            h.files, h.created_at AS delivered_at, j.package->'captions' AS captions, j.package->'thumbnail'->>'mode' AS thumbnail_mode,
-           EXTRACT(EPOCH FROM (COALESCE(j.finished_at, h.created_at) - j.created_at))::int AS produce_seconds, j.package->>'series_tag' AS series_tag, j.source_type,
+           EXTRACT(EPOCH FROM (COALESCE(j.finished_at, h.created_at) - j.created_at))::int AS produce_seconds, j.package->>'series_tag' AS series_tag,
+           CASE WHEN rv.episode_id IS NOT NULL THEN 'revideo' ELSE j.source_type END AS source_type, rv.media_id AS revideo_media_id, rv.caption AS revideo_caption,
            CASE WHEN j.kind='text_video' THEN j.package->>'generation_model'
                 WHEN j.package ? 'creative' THEN j.package->'creative'->>'model'
                 WHEN creator.log @> '[{"msg":"นำเข้าร่างที่เขียนในแชท (ค้นข้อมูลด้วย Firecrawl แล้ว)"}]'::jsonb
                 THEN NULL ELSE NULLIF(creator.model, 'claude-chat') END AS generation_model,
-           j.package->>'video_model' AS video_model,
+           COALESCE(rv.video_model,j.package->>'video_model') AS video_model,
            COALESCE((SELECT json_agg(json_build_object('id', p.id, 'channel_id', p.channel_id, 'channel_name', p.channel_name, 'service', p.service, 'mode', p.mode,
                      'due_at', p.due_at, 'status', p.status, 'error', COALESCE(p.post_error, p.error), 'created_at', p.created_at,
                      'post_status', p.post_status, 'link', p.external_link, 'sent_at', p.sent_at, 'metrics', p.metrics) ORDER BY p.id DESC)
                      FROM publish_log p WHERE p.episode_id = e.id), '[]'::json) AS publications
     FROM episodes e
+    LEFT JOIN revideo_clips rv ON rv.episode_id=e.id
     JOIN LATERAL (SELECT * FROM publication_handoffs WHERE episode_id = e.id ORDER BY id DESC LIMIT 1) h ON true
     LEFT JOIN jobs j ON j.id = h.job_id
     LEFT JOIN drafts creator ON j.idempotency_key = 'draft:' || creator.id::text`;
@@ -148,12 +153,13 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     const files: any[] = Array.isArray(r.files) ? r.files : [];
     const video = files.find((f) => String(f.name).endsWith('.mp4'));
     const thumb = files.find((f) => String(f.name).endsWith('_thumbnail.png'));
-    const caps = (r.captions || {}) as Record<string, string>;
+    const caps = (r.revideo_caption != null ? Object.fromEntries(buffer.SERVICES.map(service=>[service,r.revideo_caption])) : r.captions || {}) as Record<string, string>;
     return {
       id: r.id, number: r.number, title: titleOf(r), generation_model: typeof r.generation_model === 'string' && r.generation_model.trim() ? r.generation_model.trim() : null, topic: r.topic, series_tag: r.series_tag, ui_status: r.ui_status, used_at: r.used_at, delivered_at: r.delivered_at, produce_seconds: r.produce_seconds ?? null, source_type: r.source_type ?? 'studio',
       video_model: r.video_model || null,
       thumbnail_offset_ms: buffer.thumbnailOffsetFor(r.thumbnail_mode),
-      video_url: video?.url ?? null, thumbnail_url: thumb?.url ?? null, video_bytes: video?.bytes ?? null,
+      video_url: video?.url ?? null, preview_url: r.revideo_media_id ? '/media/revideo/'+r.revideo_media_id+'/video.mp4' : null,
+      thumbnail_url: thumb?.url ?? null, video_bytes: video?.bytes ?? null,
       captions: {
         facebook: caps.facebook ?? '', instagram: caps.instagram ?? '', tiktok: caps.tiktok ?? '',
         twitter: caps.twitter ?? caps.tiktok ?? caps.instagram ?? '', youtube: caps.youtube ?? '',
@@ -276,7 +282,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     if (!r.rowCount) return c.json({ error: 'episode not found' }, 404);
     const ep = shape(r.rows[0]);
     if (ep.ui_status === 'deleted') return c.json({error:'คลิปนี้ถูกลบแล้ว ไม่สามารถโพสต์ได้'},409);
-    if (!ep.video_url || !ep.video_url.startsWith('https://') || !ep.video_url.startsWith(MEDIA_BASE + '/')) {
+    const importedMedia=r.rows[0].revideo_media_id && ep.video_url===revideoMediaUrl(r.rows[0].revideo_media_id);
+    if (!ep.video_url || !ep.video_url.startsWith('https://') || (!importedMedia && !ep.video_url.startsWith(MEDIA_BASE + '/'))) {
       return c.json({ error: 'video is not on the permanent public media domain', video_url: ep.video_url }, 422);
     }
     let live: buffer.Channel[];
