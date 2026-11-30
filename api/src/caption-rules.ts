@@ -31,7 +31,12 @@ export type Version = {
   source_signature: string | null;
   review: Review | null;
 };
-type Profile = Rules & { sources: string[]; effective: string | null; verified_at: string; signature: string };
+type Profile = Rules & {
+  sources: string[];
+  effective: string | null;
+  verified_at: string;
+  signature: string;
+};
 const file = (name: string) => readFileSync(new URL('../config/captions/' + name, import.meta.url), 'utf8');
 export const voiceGuide = file('SKILL.md');
 const profiles = Object.fromEntries(platforms.map((p) => [p, JSON.parse(file(p + '.json'))])) as Record<
@@ -65,8 +70,8 @@ export function checkCaption(text: string, r: Rules) {
   const tags = tagsIn(text),
     length = lengthOf(text, r),
     limit = limitOf(r);
-  const error = !tags.length
-    ? 'เพิ่มแฮชแท็กที่ตรงกับคลิปอย่างน้อยหนึ่งแท็ก'
+  const error = !text.trim()
+    ? 'กรอกแคปชันก่อนบันทึก'
     : /(?:^|\s)#(?:\s|$|#)/u.test(text)
       ? 'พบแฮชแท็กว่าง'
       : /#[\p{L}\p{M}\p{N}_]+#/u.test(text)
@@ -91,30 +96,58 @@ export function usesCaptionLanguage(text: string, language: CaptionLanguage): bo
   return latinWords.length >= 2 && latinWords.join('').length > thaiLetters;
 }
 export class CaptionLanguageError extends Error {}
+export function filterGeneratedTags(text: string, allowed: readonly string[]) {
+  const allowedTags = new Set(allowed);
+  return text
+    .replace(/https?:\/\/\S+|[#＃][\p{L}\p{M}\p{N}_]+/gu, (t) =>
+      /^https?:/.test(t) || allowedTags.has(t) ? t : ''
+    )
+    .replace(/[ \t]+$/gm, '')
+    .trim();
+}
 
-export function assemble(value: unknown, rule: Rules, p: Platform, language: CaptionLanguage = 'th') {
+export function assemble(
+  value: unknown,
+  rule: Rules,
+  p: Platform,
+  language: CaptionLanguage = 'th',
+  allowed?: readonly string[]
+) {
   const v = value as { text?: unknown; hashtags?: unknown };
   if (
     !v ||
     typeof v.text !== 'string' ||
-    /(?:^|\s)#/u.test(v.text) ||
+    (allowed === undefined && /(?:^|\s)#/u.test(v.text)) ||
     !Array.isArray(v.hashtags) ||
-    !v.hashtags.every((t) => typeof t === 'string' && token.test(t)) ||
-    !distinct(v.hashtags) ||
-    (p === 'tiktok' && v.hashtags.some((t) => /^#(?:fyp|ไวรัล)$/iu.test(t)))
+    !v.hashtags.every((t) => typeof t === 'string' && (allowed !== undefined || token.test(t))) ||
+    (allowed === undefined &&
+      (!distinct(v.hashtags) || (p === 'tiktok' && v.hashtags.some((t) => /^#(?:fyp|ไวรัล)$/iu.test(t)))))
   )
     throw Error('รูปแบบข้อความหรือแฮชแท็กไม่ถูกต้อง');
-  if (!usesCaptionLanguage(v.text, language)) {
+  const prose = allowed === undefined ? v.text.trim() : filterGeneratedTags(v.text, []);
+  if (!usesCaptionLanguage(prose, language)) {
     const label = language === 'en' ? 'ภาษาอังกฤษ' : 'ภาษาไทย';
     throw new CaptionLanguageError('คำตอบจาก OpenAI ไม่ตรงกับภาษาที่เลือก (' + label + ') ร่างเดิมยังอยู่');
   }
   const max = Math.min(rule.studio.maxTags, rule.official.tagCap ?? Infinity);
-  if (v.hashtags.length < Math.min(rule.studio.minTags, max) || v.hashtags.length > max)
+  const tags =
+    allowed === undefined
+      ? v.hashtags
+      : [
+          ...new Set(
+            v.hashtags
+              .map((t) =>
+                allowed.find((a) => a.normalize('NFC').toLowerCase() === t.normalize('NFC').toLowerCase())
+              )
+              .filter((a): a is string => !!a)
+          ),
+        ].slice(0, max);
+  if (allowed === undefined && (tags.length < Math.min(rule.studio.minTags, max) || tags.length > max))
     throw Error('จำนวนแฮชแท็กไม่ตรงกฎของช่อง');
-  const result = v.text.trim() + (p === 'youtube' || p === 'twitter' ? ' ' : '\n\n') + v.hashtags.join(' ');
+  const result =
+    prose + (tags.length ? (p === 'youtube' || p === 'twitter' ? ' ' : '\n\n') + tags.join(' ') : '');
   const checked = checkCaption(result, rule);
-  if (checked.error || checked.tags.length !== v.hashtags.length)
-    throw Error(checked.error || 'ตรวจแฮชแท็กไม่ได้');
+  if (checked.error || checked.tags.length !== tags.length) throw Error(checked.error || 'ตรวจแฮชแท็กไม่ได้');
   return result;
 }
 
@@ -226,7 +259,9 @@ function policySections(pages: string[]) {
     .digest('hex');
   const dates = [
     ...new Set(
-      excerpts.flatMap((t) => [...t.matchAll(/effective(?: from| on)? (\d{4}-\d{2}-\d{2})/gi)].map((m) => m[1]))
+      excerpts.flatMap((t) =>
+        [...t.matchAll(/effective(?: from| on)? (\d{4}-\d{2}-\d{2})/gi)].map((m) => m[1])
+      )
     ),
   ];
   if (dates.length > 1) throw Error('ข้อมูลวันที่มีผลขัดกัน');
@@ -303,7 +338,8 @@ export async function reviewRules(db: pg.Pool, runKey: string, request: typeof f
         }
       } catch (e) {
         problem =
-          e instanceof Error && /^(แหล่ง|เอกสาร|ข้อมูล|ไม่พบ|ค่า|เข้าถึง|จำนวน|รูปแบบ|ข้อความ)/.test(e.message)
+          e instanceof Error &&
+          /^(แหล่ง|เอกสาร|ข้อมูล|ไม่พบ|ค่า|เข้าถึง|จำนวน|รูปแบบ|ข้อความ)/.test(e.message)
             ? e.message
             : 'ติดต่อแหล่งทางการไม่สำเร็จ';
       }

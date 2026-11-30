@@ -41,8 +41,10 @@ function socialCaptionEditor(ep) {
   let edits = saved.edits || {},
     offers = saved.offers || {},
     lineage = saved.lineage || {},
-    seen = saved.seen || null;
-  let pending = saved.pending || (ep.caption_request_id !== seen ? ep.caption_request_id : null);
+    seen = saved.seen || null,
+    batch = saved.batch || null,
+    receipts = saved.receipts || {};
+  let pending = saved.pending || ep.caption_request_id || batch?.id || null;
   let current = channels.includes(saved.current) ? saved.current : channels[0];
   let saving = false,
     model,
@@ -51,7 +53,11 @@ function socialCaptionEditor(ep) {
     sourceImage = null,
     initialReads = 0;
   const node = h('section', { class: 'caption-editor', 'aria-label': 'แคปชันสำหรับโพสต์' });
-  const modelBox = h('div', { class: 'caption-brain' }, h('span', { class: 'sub' }, 'กำลังโหลดโมเดล OpenAI…'));
+  const modelBox = h(
+    'div',
+    { class: 'caption-brain' },
+    h('span', { class: 'sub' }, 'กำลังโหลดโมเดล OpenAI…')
+  );
   const languages = { th: 'ไทย', en: 'English' };
   const languageGroup = h(
     'fieldset',
@@ -78,7 +84,11 @@ function socialCaptionEditor(ep) {
   const field = h('textarea', { class: 'field', rows: 4 }),
     count = h('small', { class: 'count' });
   const tabs = h('div', { class: 'caption-platforms', role: 'group', 'aria-label': 'แพลตฟอร์ม' });
-  const make = h('button', { class: 'btn primary', type: 'button', on: { click: () => generate([current]) } });
+  const make = h('button', {
+    class: 'btn primary',
+    type: 'button',
+    on: { click: () => generate([current]) },
+  });
   const all = h(
     'button',
     { class: 'btn quiet', type: 'button', on: { click: () => generate(channels) } },
@@ -89,6 +99,14 @@ function socialCaptionEditor(ep) {
     { class: 'btn', type: 'button', on: { click: () => save(true) } },
     'บันทึกแคปชัน'
   );
+  const useBatch = h('button', {
+    class: 'btn primary',
+    type: 'button',
+    hidden: true,
+    on: { click: applyBatch },
+  });
+  const batchInfo = h('small', { class: 'sub', hidden: true });
+  const tagInfo = h('div', { class: 'caption-tag-evidence', hidden: true });
   const copy = h(
     'button',
     {
@@ -147,6 +165,8 @@ function socialCaptionEditor(ep) {
       offers,
       lineage,
       seen,
+      batch,
+      receipts,
       language: selectedLanguage(),
       style: style.value,
       audience: audience.value,
@@ -166,6 +186,20 @@ function socialCaptionEditor(ep) {
     field.readOnly = saving;
     saveBtn.disabled = busy || !Object.keys(edits).length;
     copy.disabled = !field.value;
+    const remaining = Object.keys(batch?.captions || {});
+    useBatch.hidden = batchInfo.hidden = !remaining.length;
+    if (useBatch.parentElement) useBatch.parentElement.hidden = !remaining.length;
+    useBatch.disabled = busy;
+    useBatch.textContent =
+      remaining.length === 5
+        ? 'ใช้และบันทึกทั้ง 5 ช่อง'
+        : 'ใช้และบันทึกที่เหลือ ' + remaining.length + ' ช่อง';
+    const overwrites = remaining.filter(
+      (p) => (edits[p] !== undefined && edits[p] !== batch.captions[p]) || offers[p]
+    );
+    batchInfo.textContent = overwrites.length
+      ? 'แทนที่ฉบับที่แก้ใน ' + overwrites.map((p) => names[p]).join(', ')
+      : 'บันทึกลงคลิปได้ทันที';
     captionCounter(
       count,
       () => current,
@@ -186,7 +220,8 @@ function socialCaptionEditor(ep) {
     for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.dataset.platform === current));
     field.value = edits[current] ?? ep.captions[current] ?? '';
     field.setAttribute('aria-label', 'แคปชัน ' + names[current]);
-    policy.textContent = current === 'youtube' ? 'ชื่อคลิปพร้อมแฮชแท็ก สำหรับคัดลอกไปใช้ใน YouTube Shorts' : '';
+    policy.textContent =
+      current === 'youtube' ? 'ชื่อคลิปพร้อมแฮชแท็ก สำหรับคัดลอกไปใช้ใน YouTube Shorts' : '';
     policy.hidden = !policy.textContent;
     const o = offers[current];
     proposal.hidden = !o;
@@ -206,6 +241,12 @@ function socialCaptionEditor(ep) {
               class: 'btn quiet',
               on: {
                 click: () => {
+                  lineage[current] = offers[current].id;
+                  edits[current] = field.value;
+                  if (batch?.id === offers[current]?.id) {
+                    delete batch.captions[current];
+                    batch.skipped[current] = true;
+                  }
                   delete offers[current];
                   remember();
                   show();
@@ -251,7 +292,7 @@ function socialCaptionEditor(ep) {
   const refreshTrends = h(
     'button',
     { type: 'button', class: 'btn quiet', on: { click: () => refresh('examples') } },
-    'ค้นตัวอย่างภาษาไทย'
+    'ค้นหลักฐานของช่องนี้'
   );
   const feedback = h('small', { class: 'sub', role: 'status' });
   let refreshing = false;
@@ -302,6 +343,64 @@ function socialCaptionEditor(ep) {
   function showEvidence() {
     const v = guide?.rules?.[current];
     if (!v) return;
+    const candidates = guide.hashtags?.[current] || [],
+      chart = guide.hashtag_sources?.[current];
+    const eList = receipts[current]?.evidence || candidates;
+    tagInfo.hidden = false;
+    const used = new Set((field.value.match(/#[\p{L}\p{M}\p{N}_]+/gu) || []).map((t) => t.toLowerCase()));
+    const relevant = eList.filter((e) => used.has(e.tag.toLowerCase()));
+    const evidenceList = relevant.length ? relevant : candidates;
+    put(
+      tagInfo,
+      h(
+        'small',
+        { class: 'sub' },
+        evidenceList.length
+          ? relevant.length
+            ? 'ที่มาของแท็กในแคปชัน'
+            : 'แท็กที่ตรงกับคลิปและมีหลักฐานใน ' + names[current]
+          : 'ยังไม่พบแท็กที่มีหลักฐานว่ากำลังนิยมและตรงกับคลิปนี้ใน ' +
+              names[current] +
+              ' · ใช้แคปชันแบบไม่มีแท็กได้'
+      ),
+      ...evidenceList
+        .slice(0, 6)
+        .map((e) =>
+          h(
+            'div',
+            {},
+            h('a', { href: e.source_url, target: '_blank', rel: 'noopener noreferrer' }, e.tag),
+            ' · ' +
+              (e.signal === 'usage_growth'
+                ? e.before.toLocaleString() +
+                  ' → ' +
+                  e.after.toLocaleString() +
+                  ' ' +
+                  e.unit +
+                  ' ตั้งแต่ ' +
+                  fmtD(e.since)
+                : e.signal === 'chart_posts'
+                  ? 'พบใน ' +
+                    e.posts +
+                    (current === 'youtube'
+                      ? ' Shorts ที่ติดชาร์ตไทย'
+                      : ' บัญชีที่มีวิดีโอติดชาร์ต TikTok ไทย')
+                  : 'อันดับ ' + e.rank + ' ในรายการไทย') +
+              ' · ' +
+              fmtD(e.observed_at)
+          )
+        ),
+      chart?.problem
+        ? h(
+            'small',
+            { class: 'sub' },
+            'อัปเดต ' +
+              chart.name +
+              ' ไม่สำเร็จ' +
+              (chart.observed_at ? ' · ข้อมูลล่าสุด ' + fmtD(chart.observed_at) : '')
+          )
+        : null
+    );
     const { official, studio } = v.rules,
       ex = (guide.trends.examples || []).filter((e) => e.platform === current),
       analysis = guide.experiments[current];
@@ -325,7 +424,10 @@ function socialCaptionEditor(ep) {
       h(
         'div',
         {},
-        'ค่าเริ่มต้นของ Studio · ' + studio.minTags + '–' + studio.maxTags + ' แท็ก · ' + studio.style
+        'ใช้ได้ถึง ' +
+          Math.min(studio.maxTags, official.tagCap ?? Infinity) +
+          ' แท็กเมื่อมีหลักฐาน · ' +
+          studio.style
       ),
       v.problem
         ? h('div', { class: 'err' }, 'ตรวจครั้งล่าสุด ' + fmtD(v.attempted_at) + ' · ' + v.problem)
@@ -428,7 +530,7 @@ function socialCaptionEditor(ep) {
     try {
       const r = await draftPost(
         kind === 'rules' ? '/app/api/caption-rules/refresh' : path + '/examples',
-        kind === 'rules' ? {} : { confirm_credits: guide.trend_credits }
+        kind === 'rules' ? {} : { confirm_credits: guide.trend_credits, platform: current }
       );
       if (kind === 'rules' && r.state === 'running') await followSearch(r.id, true);
       if (r.search?.state === 'running') {
@@ -515,10 +617,12 @@ function socialCaptionEditor(ep) {
     modelBox,
     languageGroup,
     settings,
+    h('div', { class: 'actions', 'data-caption-batch': '' }, useBatch, batchInfo),
     tabs,
     policy,
     field,
     count,
+    tagInfo,
     proposal,
     h('div', { class: 'actions' }, make, all),
     h('div', { class: 'actions' }, saveBtn, copy),
@@ -586,6 +690,11 @@ function socialCaptionEditor(ep) {
         }),
       });
       Object.assign(ep.captions, r.captions);
+      for (const p of Object.keys(edits))
+        if (batch) {
+          delete batch.captions[p];
+          batch.skipped[p] = true;
+        }
       edits = {};
       remember();
       note.textContent = 'บันทึกแคปชันแล้ว';
@@ -598,10 +707,50 @@ function socialCaptionEditor(ep) {
       show();
     }
   }
+  async function applyBatch() {
+    if (!batch || saving || pending) return;
+    const selected = { ...batch.captions },
+      id = batch.id;
+    if (!Object.keys(selected).length) return;
+    saving = true;
+    controls();
+    try {
+      const result = await api(path, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          captions: selected,
+          apply_batch: id,
+          expected_saved: batch.expected,
+          approve_voice: true,
+          audience: audience.value,
+        }),
+      });
+      Object.assign(ep.captions, result.captions);
+      for (const p of Object.keys(selected)) {
+        delete edits[p];
+        delete offers[p];
+        delete lineage[p];
+      }
+      batch = null;
+      remember();
+      note.textContent = 'ใช้และบันทึกแคปชันแล้ว ' + Object.keys(selected).length + ' ช่อง';
+    } catch (e) {
+      note.textContent = e.message || 'บันทึกไม่สำเร็จ ลองใช้ชุดเดิมอีกครั้งได้';
+      if (e.status === 409 && e.body?.latest_saved) {
+        pending = id;
+        remember();
+        await check();
+        note.textContent = 'ฉบับที่บันทึกหรือหลักฐานเปลี่ยนแล้ว ตรวจแคปชันล่าสุดก่อนกดใช้อีกครั้ง';
+      }
+    } finally {
+      saving = false;
+      show();
+    }
+  }
   function finish(job) {
     if (!node.isConnected) return;
     const jobLanguage = job.language === 'en' ? 'en' : 'th';
-    if (selectedLanguage() !== jobLanguage) {
+    if (job.id !== seen && selectedLanguage() !== jobLanguage) {
       languageGroup.querySelector('input[value="' + jobLanguage + '"]').checked = true;
       remember();
     }
@@ -625,10 +774,31 @@ function socialCaptionEditor(ep) {
     pending = ep.caption_request_id = null;
     seen = job.id;
     if (job.state === 'done') {
+      const whole = job.platforms.length === channels.length;
+      const skipped = whole && batch?.id === job.id ? batch.skipped : {};
+      if (whole) batch = { id: job.id, captions: {}, expected: {}, skipped };
       for (const [p, text] of Object.entries(job.captions)) {
-        if (job.reviewed_platforms?.includes(p)) continue;
+        const previous = receipts[p];
+        receipts[p] = { id: job.id, text, evidence: job.hashtag_evidence?.[p] || [] };
+        if (job.reviewed_platforms?.includes(p)) {
+          if (previous?.id === job.id && edits[p] === previous.text) delete edits[p];
+          if (offers[p]?.id === job.id) delete offers[p];
+          if (job.latest_saved?.[p] != null) ep.captions[p] = job.latest_saved[p];
+          continue;
+        }
+        if (whole && skipped[p]) continue;
+        if (whole) {
+          batch.captions[p] = text;
+          batch.expected[p] = job.latest_saved?.[p] ?? null;
+        } else if (batch) {
+          delete batch.captions[p];
+          batch.skipped[p] = true;
+        }
         const latest = job.latest_saved?.[p] ?? ep.captions[p] ?? '';
-        if (edits[p] !== undefined || (job.baseline && job.baseline[p] !== latest)) {
+        if (
+          (edits[p] !== undefined && !(previous?.id === job.id && edits[p] === previous.text)) ||
+          (job.baseline && job.baseline[p] !== latest)
+        ) {
           offers[p] = { text, id: job.id };
         } else {
           edits[p] = text;
@@ -637,6 +807,7 @@ function socialCaptionEditor(ep) {
         }
         ep.captions[p] = latest;
       }
+      if (batch && !Object.keys(batch.captions).length) batch = null;
       note.textContent = Object.keys(offers).length
         ? 'มีผลใหม่ให้เลือกเทียบกับฉบับที่แก้'
         : 'สร้างแคปชัน' + (jobLanguage === 'en' ? 'ภาษาอังกฤษ' : 'ภาษาไทย') + 'ด้วย ' + job.model + ' แล้ว';
@@ -657,6 +828,7 @@ function socialCaptionEditor(ep) {
     } catch (e) {
       if (!node.isConnected || pending !== id) return;
       if (e.status === 404 && ++initialReads >= 3) {
+        if (batch?.id === id) batch = null;
         pending = ep.caption_request_id = null;
         remember();
         controls();

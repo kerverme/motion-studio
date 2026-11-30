@@ -9,7 +9,7 @@ const stop = new Set(
     ' '
   )
 );
-function words(value: string) {
+export function words(value: string) {
   return [
     ...new Set(
       [...segmenter.segment(value.normalize('NFKC').toLowerCase())]
@@ -46,7 +46,7 @@ function socialUrl(input: string) {
   if (u.protocol !== 'https:' || u.username || u.password || u.port) return null;
   const host = u.hostname.toLowerCase().replace(/^(www\.|m\.)/, '');
   const routes: [string, Platform, RegExp, RegExp?][] = [
-    ['instagram.com', 'instagram', /^\/(?:reel|p)\/[\w-]+\/?$/, /^\/explore\/tags\/[^/]+\/?$/],
+    ['instagram.com', 'instagram', /^\/(?:reel|p)\/[\w-]+\/?$/, /^\/(?:explore\/tags|popular)\/[^/]+\/?$/],
     ['tiktok.com', 'tiktok', /^\/@[^/]+\/video\/\d+\/?$/, /^\/tag\/[^/]+\/?$/],
     ['facebook.com', 'facebook', /^\/(?:reel\/\d+|[^/]+\/posts\/[\w-]+)\/?$/, /^\/hashtag\/[^/]+\/?$/],
     ['youtube.com', 'youtube', /^\/shorts\/[\w-]+\/?$/, /^\/hashtag\/[^/]+\/?$/],
@@ -63,6 +63,75 @@ function socialUrl(input: string) {
       }
     : null;
 }
+export type TagMeasurement = {
+  platform: Platform;
+  tag: string;
+  url: string;
+  observed_at: string;
+  unit: 'posts' | 'videos' | 'reels';
+  count: number;
+};
+function pageTag(link: NonNullable<ReturnType<typeof socialUrl>>) {
+  if (link.scope !== 'hashtag') return null;
+  try {
+    const tag = decodeURIComponent(new URL(link.url).pathname.split('/').filter(Boolean).pop()!);
+    return /^[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]{0,99}$/u.test(tag) ? '#' + tag.normalize('NFC') : null;
+  } catch {
+    return null;
+  }
+}
+function tagMeasurement(
+  link: NonNullable<ReturnType<typeof socialUrl>>,
+  data: any,
+  at: string
+): TagMeasurement | null {
+  const tag = pageTag(link);
+  if (!tag) return null;
+  // Only the tag page's own summary or an immediately adjacent heading/count pair.
+  // A number printed on one of the posts below the tag header measures a different thing.
+  const lines = String(data.markdown || '')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  const summaries = [data.metadata?.ogDescription, data.metadata?.description].filter(
+    (entry): entry is string => typeof entry === 'string'
+  );
+  const lower = tag.toLowerCase();
+  for (let i = 0; i < lines.length; i++) {
+    if (
+      lines[i]
+        .replace(/^#{1,6}\s+/, '')
+        .normalize('NFC')
+        .toLowerCase() === lower &&
+      lines[i + 1]
+    )
+      summaries.push(tag + ' ' + lines[i + 1]);
+  }
+  // Accept only a metric immediately adjacent to this exact tag in the page header.
+  const number = String.raw`([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)\s*(posts?|videos?|reels?|โพสต์|วิดีโอ|คลิป)`;
+  const gap = String.raw`[\s·|:–—-]{1,12}`;
+  const patterns = [
+    new RegExp('^' + tag + gap + number + String.raw`(?=$|[\s.,·|])`, 'iu'),
+    new RegExp('^' + number + gap + tag + String.raw`(?![\p{L}\p{M}\p{N}_])`, 'iu'),
+  ];
+  const counts = new Map<string, { count: number; unit: TagMeasurement['unit'] }>();
+  for (const line of summaries) {
+    for (const pattern of patterns) {
+      const m = pattern.exec(line.normalize('NFC').trim());
+      if (!m) continue;
+      const unit = /^(?:post|โพสต์)/iu.test(m[2]) ? 'posts' : /^reel/iu.test(m[2]) ? 'reels' : 'videos';
+      const count = Number(m[1].replaceAll(',', ''));
+      if (Number.isSafeInteger(count)) counts.set(unit + ':' + count, { unit, count });
+    }
+  }
+  if (counts.size !== 1) return null;
+  return { platform: link.platform, tag, url: link.url, observed_at: at, ...[...counts.values()][0] };
+}
+export const exampleScopes = (topic: string) => {
+  const base = contextKey(topic);
+  return [base, ...platforms.map((p) => base + ':' + p)];
+};
 function example(raw: any, checked: string, keys: string[]): Example | null {
   const link = socialUrl(String(raw.url || '')),
     content = String(raw.content || raw.description || '').trim(),
@@ -108,18 +177,27 @@ export const trendCredits =
   maxPages * priceRequest('/v2/scrape', { url: 'https://www.instagram.com/' }).maximum;
 export async function captionExamples(db: pg.Pool, topic: string) {
   const keys = words(topic),
-    key = contextKey(topic);
-  const [search, recent, observations] = await Promise.all([
-    previousSearch(db, key),
+    scopes = exampleScopes(topic);
+  const [history, recent, observations] = await Promise.all([
     db.query(
-      'SELECT id,state,problem,checked_at,started_at FROM caption_example_searches WHERE topic_key=$1 ORDER BY started_at DESC LIMIT 1',
-      [key]
+      "SELECT topic_key,checked_at,examples,tag_measurements FROM caption_example_searches WHERE topic_key=ANY($1::text[]) AND state='done' AND checked_at>now()-interval '30 days' ORDER BY checked_at DESC LIMIT 180",
+      [scopes]
+    ),
+    db.query(
+      'SELECT id,state,problem,checked_at,started_at FROM caption_example_searches WHERE topic_key=ANY($1::text[]) ORDER BY started_at DESC LIMIT 1',
+      [scopes]
     ),
     db.query(
       "SELECT evidence,observed_at FROM trend_post_observations WHERE observed_at>now()-interval '14 days' ORDER BY observed_at DESC LIMIT 200"
     ),
   ]);
-  const examples: Example[] = (search?.examples || []).slice();
+  const examples: Example[] = [];
+  const includedScopes = new Set<string>();
+  for (const row of history.rows) {
+    if (includedScopes.has(row.topic_key)) continue;
+    includedScopes.add(row.topic_key);
+    examples.push(...(row.examples || []));
+  }
   for (const row of observations.rows) {
     const e = example(row.evidence, new Date(row.observed_at).toISOString(), keys);
     if (e) examples.push(e);
@@ -129,14 +207,21 @@ export async function captionExamples(db: pg.Pool, topic: string) {
     if (!newest.has(e.url) && Date.now() - Date.parse(e.checked_at) < 30 * 86400000) newest.set(e.url, e);
   }
   return {
-    checked_at: search?.checked_at ?? null,
+    checked_at: history.rows[0]?.checked_at ?? null,
     latest: recent.rows[0] || null,
     examples: [...newest.values()].slice(0, 15),
+    measurements: history.rows.flatMap((row) => row.tag_measurements || []) as TagMeasurement[],
   };
 }
-export async function refreshExamples(db: pg.Pool, topic: string, id: string, credits: number) {
+export async function refreshExamples(
+  db: pg.Pool,
+  topic: string,
+  id: string,
+  credits: number,
+  channel?: Platform
+) {
   if (credits !== trendCredits) throw Error('ต้องอนุมัติงบค้นหาสูงสุด ' + trendCredits + ' เครดิต');
-  const topicKey = contextKey(topic);
+  const topicKey = contextKey(topic) + (channel ? ':' + channel : '');
   const same = (await db.query('SELECT * FROM caption_example_searches WHERE id=$1', [id])).rows[0];
   if (same) {
     if (same.topic_key !== topicKey) throw Error('รหัสคำขอถูกใช้กับหัวข้ออื่นแล้ว');
@@ -168,9 +253,18 @@ export async function refreshExamples(db: pg.Pool, topic: string, id: string, cr
       apiKey: process.env.FIRECRAWL_API_KEY,
       baseUrl: (process.env.FIRECRAWL_API_URL || 'https://api.firecrawl.dev').replace(/\/$/, ''),
     });
+    const sites = {
+      instagram: '(site:instagram.com/explore/tags OR site:instagram.com/popular)',
+      facebook: 'site:facebook.com/hashtag',
+      tiktok: 'site:tiktok.com/tag',
+      twitter: 'site:x.com',
+      youtube: 'site:youtube.com/hashtag',
+    };
     const query =
       topic.slice(0, 100) +
-      ' ประเทศไทย แคปชัน (site:tiktok.com OR site:instagram.com OR site:facebook.com OR site:x.com OR site:youtube.com/shorts)';
+      (channel
+        ? ' hashtag ' + sites[channel]
+        : ' ประเทศไทย แคปชัน (site:tiktok.com OR site:instagram.com OR site:facebook.com OR site:x.com OR site:youtube.com/shorts)');
     const result = await client.request(
       id,
       '/v2/search',
@@ -180,12 +274,14 @@ export async function refreshExamples(db: pg.Pool, topic: string, id: string, cr
     const checked = new Date(result.collected_at).toISOString(),
       keys = words(topic);
     const items: Example[] = [],
+      measurements: TagMeasurement[] = [],
       visited = new Set<string>();
     let failed = 0;
     for (const hit of result.payload?.data?.web || []) {
       const link = socialUrl(String(hit.url || ''));
       if (
         !link ||
+        (channel && link.platform !== channel) ||
         visited.has(link.url) ||
         !matches(keys, String(hit.title || '') + ' ' + String(hit.description || ''))
       )
@@ -208,10 +304,23 @@ export async function refreshExamples(db: pg.Pool, topic: string, id: string, cr
           source = { url: link.url, content: embed.html.replace(/<[^>]+>/g, ' ') };
           observed = new Date().toISOString();
         } else {
-          const read = await client.request(id, '/v2/scrape', { url: link.url }, { mode: 'caption_examples' });
+          const read = await client.request(
+            id,
+            '/v2/scrape',
+            { url: link.url },
+            { mode: 'caption_examples' }
+          );
           const data = read.payload?.data,
             u = socialUrl(String(data?.metadata?.sourceURL || data?.metadata?.url || ''));
-          if (!u || u.url.replace(/\/$/, '') !== link.url.replace(/\/$/, '')) throw Error();
+          if (
+            !u ||
+            u.platform !== link.platform ||
+            (u.url.replace(/\/$/, '') !== link.url.replace(/\/$/, '') &&
+              !(pageTag(link) && pageTag(u)?.toLowerCase() === pageTag(link)!.toLowerCase()))
+          )
+            throw Error();
+          const measurement = tagMeasurement(u, data, new Date(read.collected_at).toISOString());
+          if (measurement) measurements.push(measurement);
           source = {
             url: link.url,
             content: String(data.markdown).slice(0, 5000),
@@ -226,12 +335,12 @@ export async function refreshExamples(db: pg.Pool, topic: string, id: string, cr
         failed++;
       }
     }
-    if (failed && failed === visited.size) throw Error('อ่านโพสต์ต้นทางไม่สำเร็จ เก็บผลที่ตรวจได้ครั้งก่อนไว้');
-    await db.query("UPDATE caption_example_searches SET state='done',checked_at=$2,examples=$3 WHERE id=$1", [
-      id,
-      checked,
-      JSON.stringify(items),
-    ]);
+    if (failed && failed === visited.size)
+      throw Error('อ่านโพสต์ต้นทางไม่สำเร็จ เก็บผลที่ตรวจได้ครั้งก่อนไว้');
+    await db.query(
+      "UPDATE caption_example_searches SET state='done',checked_at=$2,examples=$3,tag_measurements=$4 WHERE id=$1",
+      [id, checked, JSON.stringify(items), JSON.stringify(measurements)]
+    );
   } catch (e) {
     await db.query("UPDATE caption_example_searches SET state='failed',problem=$2 WHERE id=$1", [
       id,
@@ -267,7 +376,9 @@ export async function channelLearning(
   const samples = Object.fromEntries(
     platforms.map((p) => {
       const score = (a: any) =>
-        (a.platform === p ? 100 : 0) + (a.audience === audience ? 10 : 0) + Math.min(8, matches(keys, a.topic));
+        (a.platform === p ? 100 : 0) +
+        (a.audience === audience ? 10 : 0) +
+        Math.min(8, matches(keys, a.topic));
       const choices = [...usable].sort((a, b) => score(b) - score(a));
       const seen = new Set<string>();
       return [
@@ -309,7 +420,11 @@ export async function channelLearning(
       )!;
       experiments[p] = {
         metric,
-        posts: [a, b].map((x) => ({ topic: x.topic, age_hours: Math.round(x.age), value: x.metrics[metric] })),
+        posts: [a, b].map((x) => ({
+          topic: x.topic,
+          age_hours: Math.round(x.age),
+          value: x.metrics[metric],
+        })),
         suggestion: 'รอบหน้าลองเปลี่ยนเฉพาะประโยคเปิด แล้วเทียบอีกครั้งเมื่อโพสต์มีอายุใกล้กัน',
       };
       break;

@@ -10,7 +10,8 @@ import { PGlite } from '@electric-sql/pglite';
 import pg from 'pg';
 import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
-import { trendCredits } from './caption-context.js';
+import { charts, parseChart, relevantTags, usageGrowth } from './caption-hashtags.js';
+import { contextKey, trendCredits } from './caption-context.js';
 import { monthlySlot, checkCaption, assemble, readRules } from './caption-rules.js';
 import { createOpenAIModelCatalog, registerOpenAIBrainCatalog } from './openai-models.js';
 
@@ -64,10 +65,10 @@ const bodies: Record<string, string> = {
   youtube: 'ได้คู่เต้นเป็นน้องหมา',
 };
 const tagSets: Record<string, string[]> = {
-  instagram: ['#เต้นกับหมา', '#คนรักหมา'],
+  instagram: ['#เต้นกับหมา', '#หมา'],
   facebook: ['#เต้นกับหมา'],
   tiktok: ['#เต้นกับหมา', '#น้องหมา'],
-  twitter: ['#คู่เต้น'],
+  twitter: ['#Dance'],
   youtube: ['#เต้นกับหมา'],
 };
 const englishBodies: Record<string, string> = {
@@ -77,13 +78,7 @@ const englishBodies: Record<string, string> = {
   twitter: 'Four paws count as a plus-one.',
   youtube: 'Dancing with a four-legged friend',
 };
-const englishTags: Record<string, string[]> = {
-  instagram: ['#DancingDogs', '#DogPeople'],
-  facebook: ['#DogDance'],
-  tiktok: ['#DancingDog'],
-  twitter: ['#DancePartner'],
-  youtube: ['#DancingDogs'],
-};
+const englishTags = tagSets; // Verified spellings remain unchanged when the prose language changes.
 const examples = Object.fromEntries(
   Object.entries(bodies).map(([p, t]) => [
     p,
@@ -94,6 +89,7 @@ let limitIG = 5,
   failTikTok = false,
   trendCalls = 0,
   facebookChange = '',
+  downSource = '',
   hitList: unknown[] = [];
 const app = new Hono();
 const { requireUi } = registerUi(app, pool, {
@@ -153,6 +149,11 @@ function done(id: string, body: any) {
       ];
     })
   );
+  if (mode === 'invented')
+    for (const [p, v] of Object.entries(captions) as [string, any][]) {
+      v.text += ' ＃MadeUp #wrong';
+      v.hashtags = [...tagSets[p], '#NewlyInvented', '#Election', ...(p === 'youtube' ? ['#Dance'] : [])];
+    }
   if (mode === 'invalid') captions.twitter = 'X'.repeat(281);
   return Response.json({
     id,
@@ -173,10 +174,74 @@ before(async () => {
     if (sql) await sql.query(statement);
     else await local!.exec(statement);
   }
+  for (const p of ['instagram', 'facebook']) {
+    for (const [age, count] of [
+      [26, 110],
+      [1, 240],
+    ]) {
+      const at = new Date(Date.now() - age * 3600000).toISOString();
+      const measured = tagSets[p].map((tag) => ({
+        platform: p,
+        tag,
+        url:
+          'https://www.' +
+          p +
+          '.com/' +
+          (p === 'instagram' ? 'explore/tags/' : 'hashtag/') +
+          encodeURIComponent(tag.slice(1)) +
+          '/',
+        count,
+        unit: 'posts',
+        observed_at: at,
+      }));
+      await query(
+        "INSERT INTO caption_example_searches(id,topic_key,state,started_at,checked_at,examples,tag_measurements) VALUES($1,$2,'done',$3,$3,'[]',$4)",
+        [randomUUID(), contextKey('เต้นกับหมา') + ':' + p, at, JSON.stringify(measured)]
+      );
+    }
+  }
   native = await episode(28, false);
   imported = await episode(31, true);
   globalThis.fetch = async (url, init) => {
     const u = new URL(String(url));
+    if (u.href === downSource) return new Response('', { status: 503 });
+    if (u.href === charts.tiktok.url)
+      return new Response(
+        '<time datetime="' +
+          new Date().toISOString() +
+          '"></time><section aria-labelledby="tiktok-hashtags-heading"><h2>Trending hashtags this week</h2><p>Thailand over the last 7 days</p><ol>' +
+          [...tagSets.tiktok, '#Election']
+            .map(
+              (t, i) =>
+                '<li id="hashtag-' +
+                (i + 1) +
+                '"><a href="https://www.tiktok.com/tag/' +
+                encodeURIComponent(t.slice(1)) +
+                '">' +
+                t +
+                '</a></li>'
+            )
+            .join('') +
+          '</ol></section>'
+      );
+    if (u.href === charts.youtube.url)
+      return new Response(
+        '<h1>Shorts in Thailand</h1><time datetime="' +
+          new Date().toISOString() +
+          '"></time><span class="win-pill">Last 24 hours</span><section><h2>Popular Hashtags</h2><ul class="tag-cloud"><li>#เต้นกับหมา<span>3</span></li><li>#DogDance<span>1</span></li></ul></section>'
+      );
+    if (u.href === charts.twitter.url) {
+      const jst = new Date(Date.now() + 8 * 3600000);
+      return new Response(
+        '<div id="1hour"><div class="card-header">' +
+          (jst.getUTCMonth() + 1) +
+          '月' +
+          jst.getUTCDate() +
+          '日 ' +
+          jst.getUTCHours() +
+          '時</div><p class="trend"><span>4.</span><a href="https://twitter.com/search?q=%23Dance">#Dance</a></p></div>'
+      );
+    }
     if (u.hostname === 'www.threads.com')
       return new Response('Instagram will allow up to ' + limitIG + ' hashtags in a reel or post');
     if (u.hostname === 'www.facebook.com')
@@ -207,10 +272,13 @@ before(async () => {
       }
       assert.equal(u.pathname, '/v2/scrape');
       const target = JSON.parse(String(init?.body)).url;
-      const hit = hitList.find((h: any) => h.url === target) as any;
+      const hit = hitList.find((h: any) => h.url.replace(/\/$/, '') === target.replace(/\/$/, '')) as any;
       return Response.json({
         success: true,
-        data: { markdown: hit?.description || '', metadata: { sourceURL: target, title: hit?.title } },
+        data: {
+          markdown: hit?.description || '',
+          metadata: { sourceURL: target, title: hit?.title, description: hit?.nativeSummary },
+        },
         creditsUsed: 1,
       });
     }
@@ -241,7 +309,9 @@ before(async () => {
     assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer mock-caption');
     if (u.pathname === '/v1/models') {
       listCalls++;
-      return offline ? new Response(null, { status: 503 }) : Response.json({ data: ids.map((id) => ({ id })) });
+      return offline
+        ? new Response(null, { status: 503 })
+        : Response.json({ data: ids.map((id) => ({ id })) });
     }
     if (u.pathname === '/v1/responses' && init?.method === 'POST') {
       const body = JSON.parse(String(init.body)),
@@ -341,7 +411,10 @@ test('an imported shared caption, per-channel overrides and the legacy edit rema
   assert.match(creates.at(-1).input, /คนเต้นกับหมา/);
   await query("UPDATE episodes SET ui_status='used' WHERE id=$1", [imported]);
   assert.equal((await json(jobPath(imported), 'POST', input(['twitter']))).status, 409);
-  assert.equal((await json(prefix + '/captions', 'PATCH', { captions: { instagram: 'x #หมา' } })).status, 409);
+  assert.equal(
+    (await json(prefix + '/captions', 'PATCH', { captions: { instagram: 'x #หมา' } })).status,
+    409
+  );
   await query("UPDATE episodes SET ui_status='ready' WHERE id=$1", [imported]);
 });
 
@@ -459,13 +532,13 @@ test('Bangkok monthly slot is idempotent; jobs keep their booked rules while new
   assert.equal(next.rule_versions.instagram, 2);
   assert.equal(next.rule_versions.tiktok, 1);
   assert.ok(next.captions.instagram.endsWith('#เต้นกับหมา'));
-  assert.ok(!next.captions.instagram.includes('#คนรักหมา'));
+  assert.ok(!next.captions.instagram.includes('#หมา'));
   const reqBody = creates.at(-1);
   assert.equal(JSON.parse(reqBody.input).platform_rules.instagram.version, 2);
   assert.deepEqual(JSON.parse(reqBody.input).output_limits.instagram, {
     total_limit: 2200,
     unit: 'codepoints',
-    min_tags: 1,
+    min_tags: 0,
     max_tags: 1,
   });
   failTikTok = false;
@@ -707,7 +780,11 @@ test('evidence stays within country, topic and platform; tag totals and clip met
       title: 'แก้วเก็บความเย็น',
       description: 'ในไทย เลือกแก้วแบบไหน 150 posts',
     },
-    { url: 'https://www.tiktok.com/@other/video/2234', title: 'แก้ว', description: 'รีวิวแก้ว ควรใช้ฝาแบบไหน' },
+    {
+      url: 'https://www.tiktok.com/@other/video/2234',
+      title: 'แก้ว',
+      description: 'รีวิวแก้ว ควรใช้ฝาแบบไหน',
+    },
     { url: 'https://www.example.com/video/1', title: 'แก้วในไทย', description: 'คนไทยชอบแก้วแบบไหน?' },
   ];
   const p = '/app/api/episodes/' + e + '/captions',
@@ -769,4 +846,209 @@ test('writing experiment uses two related posts on the same service at comparabl
     [0, 8]
   );
   assert.equal(result.experiments.facebook, undefined);
+});
+test('only recent, related, same-platform tags survive the model, with explicit native or chart evidence', async () => {
+  const e = await episode(170, false),
+    path = jobPath(e);
+  const request = input(['instagram', 'facebook', 'tiktok', 'twitter', 'youtube']);
+  const before = creates.length;
+  mode = 'invented';
+  try {
+    const job = await (await json(path, 'POST', request)).json();
+    assert.deepEqual(job.captions, examples);
+    const submitted = creates.at(-1),
+      ctx = JSON.parse(submitted.input);
+    assert.deepEqual(ctx.verified_hashtags.twitter, ['#Dance']);
+    assert.deepEqual(ctx.verified_hashtags.youtube, ['#เต้นกับหมา']);
+    assert.deepEqual(
+      submitted.text.format.schema.properties.youtube.properties.hashtags.items.enum,
+      ctx.verified_hashtags.youtube
+    );
+    assert.equal(job.hashtag_evidence.twitter[0].rank, 4);
+    assert.equal(job.hashtag_evidence.youtube[0].posts, 3);
+    assert.equal(job.hashtag_evidence.instagram[0].before, 110);
+    assert.equal(job.hashtag_evidence.facebook[0].after, 240);
+    assert.ok(job.hashtag_evidence.instagram[0].source_url.includes('instagram.com/'));
+    assert.ok(!JSON.stringify(job.captions).match(/Election|NewlyInvented/));
+    // Old, unreviewed results predate evidence. Their owner-edited saved captions are independent.
+    await query("UPDATE episode_caption_requests SET editorial=editorial-'hashtag_evidence' WHERE id=$1", [
+      job.id,
+    ]);
+    const recovered = await (await app.request(path + '/' + job.id, { headers })).json();
+    assert.deepEqual(recovered.captions, bodies);
+    assert.equal(creates.length, before + 1);
+    await query("UPDATE episodes SET title_th='นาฬิกาดาราศาสตร์',topic='นาฬิกาดาราศาสตร์' WHERE id=$1", [e]);
+    await query("UPDATE jobs SET package=package-'script' WHERE episode_id=$1", [e]);
+    const unrelated = await (await json(path, 'POST', input(request.platforms))).json();
+    assert.deepEqual(unrelated.captions, bodies);
+    assert.deepEqual(unrelated.hashtag_evidence.youtube, []);
+    assert.equal(
+      (await json(path.replace('/requests', ''), 'PATCH', { captions: unrelated.captions })).status,
+      200
+    );
+  } finally {
+    mode = 'complete';
+  }
+});
+
+test('chart updates retain the actual observation date on failure; past entries and isolated totals do not qualify', async () => {
+  const p = '/app/api/episodes/' + native + '/captions/guide';
+  const first = await (await app.request(p, { headers })).json();
+  assert.ok(first.hashtags.youtube.length);
+  downSource = charts.youtube.url;
+  try {
+    await query(
+      "UPDATE caption_hashtag_charts SET next_check_at=now()-interval '2 hours' WHERE platform='youtube'"
+    );
+    const next = await (await app.request(p, { headers })).json();
+    assert.match(next.hashtag_sources.youtube.problem, /503/);
+    assert.equal(next.hashtag_sources.youtube.observed_at, first.hashtag_sources.youtube.observed_at);
+    assert.deepEqual(next.hashtags.youtube, first.hashtags.youtube);
+  } finally {
+    downSource = '';
+  }
+  const now = Date.now(),
+    at = (age: number) => new Date(now - age * 3600000).toISOString();
+  assert.deepEqual(
+    relevantTags([{ ...first.hashtags.twitter[0], observed_at: at(240) }], { title: 'เต้น' }, now).twitter,
+    []
+  );
+  assert.deepEqual(
+    relevantTags(
+      [{ ...first.hashtags.twitter[0], tag: '#DogParty' }],
+      { title: 'หมา', imported_caption: '#DogParty' },
+      now
+    ).twitter,
+    []
+  );
+  const sample = {
+    platform: 'instagram' as const,
+    tag: '#หมา',
+    url: 'https://www.instagram.com/popular/dog/',
+    unit: 'posts' as const,
+    count: 700,
+    observed_at: at(0),
+  };
+  assert.deepEqual(usageGrowth([sample], now), []);
+  assert.deepEqual(usageGrowth([sample, { ...sample, count: 690, observed_at: at(24) }], now), []);
+  assert.deepEqual(
+    usageGrowth([sample, { ...sample, count: 500, platform: 'facebook', observed_at: at(24) }], now),
+    []
+  );
+  assert.deepEqual(
+    usageGrowth([sample, { ...sample, count: 100, unit: 'reels', observed_at: at(24) }], now),
+    []
+  );
+  assert.deepEqual(usageGrowth([sample, { ...sample, count: 400, observed_at: at(1) }], now), []);
+  assert.equal(
+    usageGrowth([sample, { ...sample, count: 400, observed_at: at(24) }], now)[0].signal,
+    'usage_growth'
+  );
+  const nativeVideo = (owner: string, id: number, tags: string) =>
+    '<li id="video-' +
+    id +
+    '"><a href="https://www.tiktok.com/@' +
+    owner +
+    '/video/' +
+    id +
+    '">' +
+    tags +
+    '</a></li>';
+  const daily =
+    '<section aria-labelledby="tiktok-videos-heading"><h2>Most viewed in the last 24 hours</h2><p>Thailand</p>' +
+    nativeVideo('alpha', 11, '#Food #Food #OneCreator') +
+    nativeVideo('alpha', 12, '#OneCreator') +
+    nativeVideo('beta', 13, '#Food') +
+    '</section>';
+  const weekly =
+    '<section aria-labelledby="tiktok-hashtags-heading"><h2>Trending hashtags this week</h2><p>Thailand</p><li id="hashtag-1"><a href="https://www.tiktok.com/tag/FYP">#FYP</a></li></section>';
+  const observed = parseChart('tiktok', '<time datetime="' + at(1) + '"></time>' + weekly + daily, now);
+  assert.deepEqual(
+    observed.entries.map((e) => [e.tag, e.signal, e.signal === 'chart_posts' && e.posts]),
+    [['#Food', 'chart_posts', 2]]
+  );
+  assert.throws(() => parseChart('youtube', '<time datetime="' + at(1000) + '"></time>'));
+});
+
+test('channel-specific collection only records exact tag-header counts, with the original source time', async () => {
+  const e = await episode(171, false),
+    topic = 'ร้านกาแฟ';
+  await query('UPDATE episodes SET topic=$2 WHERE id=$1', [e, topic]);
+  process.env.FIRECRAWL_API_KEY = 'mock';
+  process.env.FIRECRAWL_API_URL = 'https://firecrawl.test';
+  const p = '/app/api/episodes/' + e + '/captions/examples';
+  const item = (service: string, tag: string, summary: string) => ({
+    url:
+      'https://www.' +
+      service +
+      '.com/' +
+      (service === 'instagram' ? 'explore/tags/' : 'hashtag/') +
+      tag +
+      '/',
+    title: topic + ' ประเทศไทย',
+    description: 'รีวิวร้านกาแฟในไทย',
+    nativeSummary: summary,
+  });
+  hitList = [
+    item('facebook', 'coffee', '#coffee 8,000 posts'),
+    item('instagram', 'coffee', '#coffee · 1,200 posts'),
+    item('instagram', 'brew', '#brew โปรโมชั่นคลิปของร้าน 2,000 posts'),
+    item('instagram', 'latte', '#latte 1.4K posts'),
+  ];
+  try {
+    const r = await app.request(p, {
+      method: 'POST',
+      headers: { ...headers, 'idempotency-key': randomUUID() },
+      body: JSON.stringify({ platform: 'instagram', confirm_credits: trendCredits }),
+    });
+    const s = (await r.json()).search;
+    assert.equal(s.state, 'done', s.problem);
+    assert.deepEqual(
+      s.tag_measurements.map((t: any) => [t.platform, t.tag, t.count]),
+      [['instagram', '#coffee', 1200]]
+    );
+    assert.ok(s.tag_measurements[0].observed_at);
+    assert.equal((await app.request(p + '/' + s.id, { headers })).status, 200);
+  } finally {
+    hitList = [];
+    delete process.env.FIRECRAWL_API_KEY;
+  }
+});
+
+test('batch apply is atomic, compares owner edits, and replays without changing a later saved caption', async () => {
+  const e = await episode(172, true),
+    p = '/app/api/episodes/' + e + '/captions';
+  const request = input(['instagram', 'facebook', 'tiktok', 'twitter', 'youtube']);
+  const before = creates.length,
+    sent = bufferWrites;
+  const result = await (await json(p + '/requests', 'POST', request)).json();
+  const expected = Object.fromEntries(request.platforms.map((p) => [p, null]));
+  const apply = (captions = result.captions, expected_saved = expected) =>
+    json(p, 'PATCH', { captions, apply_batch: result.id, expected_saved, approve_voice: true });
+  assert.equal((await apply({ ...result.captions, youtube: 'ชื่ออื่น' })).status, 409);
+  assert.equal(
+    (await query('SELECT 1 FROM episode_social_captions WHERE episode_id=$1', [e])).rows.length,
+    0
+  );
+  await json(p, 'PATCH', { captions: { facebook: 'เจ้าของแก้ระหว่างเปิดสองแท็บ' } });
+  const stale = await apply();
+  assert.equal(stale.status, 409);
+  const actual = (await stale.json()).latest_saved;
+  assert.equal(actual.instagram, undefined);
+  const payload = { ...expected, ...actual };
+  const saved = await Promise.all([apply(result.captions, payload), apply(result.captions, payload)]);
+  assert.ok(saved.every((r) => r.status === 200));
+  assert.deepEqual((await saved[0].json()).captions, result.captions);
+  await json(p, 'PATCH', { captions: { twitter: 'เจ้าของแก้ภายหลัง' } });
+  const replay = await (await apply()).json();
+  assert.equal(replay.captions.twitter, 'เจ้าของแก้ภายหลัง');
+  const flags = (
+    await query('SELECT reviewed_platforms,reviewed_at FROM episode_caption_requests WHERE id=$1', [
+      result.id,
+    ])
+  ).rows[0];
+  assert.equal(flags.reviewed_platforms.length, 5);
+  assert.ok(flags.reviewed_at);
+  assert.equal(creates.length, before + 1);
+  assert.equal(bufferWrites, sent);
 });

@@ -9,6 +9,7 @@ import {
   captionLanguages,
   CaptionLanguageError,
   checkCaption,
+  filterGeneratedTags,
   confirmRuleReview,
   limitOf,
   manualRuleRun,
@@ -23,9 +24,16 @@ import {
   channelLearning,
   refreshExamples,
   trendCredits,
-  contextKey,
+  exampleScopes,
 } from './caption-context.js';
 
+import { hashtagsForClip, currentTag, type TagEvidence } from './caption-hashtags.js';
+
+function visibleTags(row: any, p: Platform) {
+  return ((row.editorial?.hashtag_evidence?.[p] || []) as TagEvidence[]).filter((e) => currentTag(e));
+}
+// A pending pre-upgrade job (or an old opened proposal) may contain tags without provenance.
+// Limit the AI proposal only. Saved captions remain the owner's text.
 const uuid = z.string().uuid(),
   platform = z.enum(platforms);
 const audience = z.enum(['regular', 'teens', 'adults', 'older']);
@@ -74,7 +82,18 @@ function serialise(row: any) {
     model: row.model,
     language: row.editorial?.language ?? 'th',
     platforms: row.platforms,
-    captions: row.captions,
+    captions:
+      row.captions &&
+      Object.fromEntries(
+        row.platforms.map((p: Platform) => [
+          p,
+          filterGeneratedTags(
+            row.captions[p],
+            visibleTags(row, p).map((e) => e.tag)
+          ),
+        ])
+      ),
+    hashtag_evidence: Object.fromEntries(row.platforms.map((p: Platform) => [p, visibleTags(row, p)])),
     error: row.error,
     created_at: row.created_at,
     provider_state: row.provider_state,
@@ -113,7 +132,11 @@ function safeThumb(files: any[]) {
 }
 function smallJpeg(data: string) {
   const bytes = Buffer.from(data.split(',')[1], 'base64');
-  if (bytes.length < 12 || bytes.readUInt16BE(0) !== 0xffd8 || bytes.readUInt16BE(bytes.length - 2) !== 0xffd9)
+  if (
+    bytes.length < 12 ||
+    bytes.readUInt16BE(0) !== 0xffd8 ||
+    bytes.readUInt16BE(bytes.length - 2) !== 0xffd9
+  )
     return false;
   for (let i = 2; i + 9 < bytes.length; ) {
     if (bytes[i++] !== 0xff) return false;
@@ -164,19 +187,27 @@ function captionPrompt(input: Input, facts: ReturnType<typeof sources>, snapshot
   const targets = Object.fromEntries(
     input.platforms.map((p) => {
       const rule = snapshot.rules[p].rules as Version['rules'];
-      const maximum = Math.min(rule.studio.maxTags, rule.official.tagCap ?? Infinity);
+      const maximum = Math.min(
+        rule.studio.maxTags,
+        rule.official.tagCap ?? Infinity,
+        snapshot.hashtag_evidence[p].length
+      );
       return [
         p,
         {
           total_limit: limitOf(rule),
           unit: rule.official.unit,
-          min_tags: Math.min(rule.studio.minTags, maximum),
+          min_tags: 0,
           max_tags: maximum,
         },
       ];
     })
   );
+  const verified = Object.fromEntries(
+    input.platforms.map((p) => [p, (snapshot.hashtag_evidence[p] as TagEvidence[]).map((e) => e.tag)])
+  );
   const context = {
+    verified_hashtags: verified,
     output_language: input.language,
     facts,
     requested_style: input.style,
@@ -197,8 +228,8 @@ function captionPrompt(input: Input, facts: ReturnType<typeof sources>, snapshot
     instructions:
       voiceGuide +
       (input.language === 'en'
-        ? '\nWrite the caption and hashtags in casual, idiomatic English even when the clip notes are in Thai. Keep names and official tags when relevant.'
-        : '\nเขียนแคปชันและแฮชแท็กเป็นภาษาไทยแบบคุยเล่น แม้ข้อมูลคลิปเป็นภาษาอังกฤษ คงชื่อเฉพาะหรือแท็กทางการได้') +
+        ? '\nWrite the caption in casual, idiomatic English even when the clip notes are in Thai. Keep verified hashtag spellings unchanged.'
+        : '\nเขียนแคปชันเป็นภาษาไทยแบบคุยเล่น แม้ข้อมูลคลิปเป็นภาษาอังกฤษ คงตัวสะกดของแท็กที่ตรวจสอบแล้ว') +
       '\nเขียนสำหรับช่องที่ระบุ ใช้จำนวนแท็กและความยาวรวมตาม output_limits ของแต่ละช่อง ห้ามเดาภาพจาก storyboard เขียนเนื้อความโดยไม่ใส่แท็ก และส่ง hashtags เป็นสตริงที่ขึ้นต้นด้วย # แยกกัน',
     input: image
       ? [
@@ -219,7 +250,22 @@ function captionPrompt(input: Input, facts: ReturnType<typeof sources>, snapshot
         schema: {
           type: 'object',
           additionalProperties: false,
-          properties: Object.fromEntries(input.platforms.map((p) => [p, responseSchema])),
+          properties: Object.fromEntries(
+            input.platforms.map((p) => [
+              p,
+              {
+                ...responseSchema,
+                properties: {
+                  ...responseSchema.properties,
+                  hashtags: {
+                    type: 'array',
+                    maxItems: targets[p].max_tags,
+                    items: verified[p].length ? { type: 'string', enum: verified[p] } : { type: 'string' },
+                  },
+                },
+              },
+            ])
+          ),
           required: input.platforms,
         },
       },
@@ -299,7 +345,13 @@ export function registerSocialCaptions(
             captions = Object.fromEntries(
               row.platforms.map((p: Platform) => [
                 p,
-                assemble(v[p], row.editorial.rules[p].rules, p, row.editorial.language),
+                assemble(
+                  v[p],
+                  row.editorial.rules[p].rules,
+                  p,
+                  row.editorial.language,
+                  visibleTags(row, p).map((e) => e.tag)
+                ),
               ])
             );
           } else {
@@ -356,9 +408,11 @@ export function registerSocialCaptions(
       channelLearning(pool, id, clip.topic),
       pool.query('SELECT id FROM caption_rule_manual_runs WHERE finished_at IS NULL LIMIT 1'),
     ]);
+    const { measurements, ...examples } = trends;
     return c.json({
       rules,
-      trends,
+      trends: examples,
+      ...(await hashtagsForClip(pool, sources(clip), measurements)),
       rule_run: manual.rows[0]?.id || null,
       experiments: learning.experiments,
       trend_credits: trendCredits,
@@ -407,8 +461,12 @@ export function registerSocialCaptions(
       clip = await clipFor(c.req.param('id'));
     if (!clip || !id.success) return c.json({ error: 'ไม่พบคลิปหรือรหัสคำขอ' }, 422);
     try {
+      const input = z
+        .object({ confirm_credits: z.number(), platform: platform.optional() })
+        .strict()
+        .parse(await c.req.json());
       return c.json({
-        search: await refreshExamples(pool, clip.topic, id.data, (await c.req.json())?.confirm_credits),
+        search: await refreshExamples(pool, clip.topic, id.data, input.confirm_credits, input.platform),
       });
     } catch (e) {
       return c.json({ error: e instanceof Error ? e.message : 'ค้นตัวอย่างไม่สำเร็จ' }, 422);
@@ -419,13 +477,13 @@ export function registerSocialCaptions(
       id = uuid.safeParse(c.req.param('search'));
     if (!clip || !id.success) return c.json({ error: 'ไม่พบคำขอ' }, 404);
     await pool.query(
-      "UPDATE caption_example_searches SET state='failed',problem='ยังยืนยันผลไม่ได้ กรุณาตรวจงบก่อนค้นใหม่' WHERE id=$1 AND topic_key=$2 AND state='running' AND started_at<now()-interval '10 minutes'",
-      [id.data, contextKey(clip.topic)]
+      "UPDATE caption_example_searches SET state='failed',problem='ยังยืนยันผลไม่ได้ กรุณาตรวจงบก่อนค้นใหม่' WHERE id=$1 AND topic_key=ANY($2::text[]) AND state='running' AND started_at<now()-interval '10 minutes'",
+      [id.data, exampleScopes(clip.topic)]
     );
     const row = (
       await pool.query(
-        'SELECT id,state,problem,checked_at FROM caption_example_searches WHERE id=$1 AND topic_key=$2',
-        [id.data, contextKey(clip.topic)]
+        'SELECT id,state,problem,checked_at FROM caption_example_searches WHERE id=$1 AND topic_key=ANY($2::text[])',
+        [id.data, exampleScopes(clip.topic)]
       )
     ).rows[0];
     return row ? c.json(row) : c.json({ error: 'ไม่พบคำขอ' }, 404);
@@ -435,6 +493,8 @@ export function registerSocialCaptions(
       b = z
         .object({
           captions: fields,
+          apply_batch: uuid.optional(),
+          expected_saved: z.record(platform, z.string().nullable()).optional(),
           request_ids: z.record(platform, uuid).optional(),
           audience: audience.optional(),
           approve_voice: z.boolean().default(false),
@@ -451,19 +511,58 @@ export function registerSocialCaptions(
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      let toSave = b.data.captions;
+      if (b.data.apply_batch) {
+        const ready = await client.query(
+          "SELECT id FROM episodes WHERE id=$1 AND ui_status='ready' AND EXISTS(SELECT 1 FROM publication_handoffs WHERE episode_id=$1) FOR UPDATE",
+          [id]
+        );
+        const job = (
+          await client.query(
+            "SELECT * FROM episode_caption_requests WHERE episode_id=$1 AND id=$2 AND state='done' FOR UPDATE",
+            [id, b.data.apply_batch]
+          )
+        ).rows[0];
+        if (!ready.rowCount || !job || job.platforms.length !== platforms.length || !b.data.expected_saved) {
+          await client.query('ROLLBACK');
+          return c.json({ error: 'ไม่พบชุดแคปชันทั้ง 5 ช่องที่บันทึกได้' }, 409);
+        }
+        const latest =
+          (await client.query('SELECT captions FROM episode_social_captions WHERE episode_id=$1', [id]))
+            .rows[0]?.captions || {};
+        const proposed = serialise(job).captions;
+        const remaining = entries.filter(([p]) => !job.reviewed_platforms.includes(p));
+        for (const [p, text] of remaining) {
+          if (text !== proposed[p] || b.data.expected_saved[p as Platform] !== (latest[p] ?? null)) {
+            await client.query('ROLLBACK');
+            return c.json(
+              {
+                error: 'ฉบับที่บันทึกหรือหลักฐานแท็กเปลี่ยนแล้ว กรุณาตรวจข้อเสนออีกครั้ง',
+                latest_saved: latest,
+              },
+              409
+            );
+          }
+        }
+        if (!remaining.length) {
+          await client.query('COMMIT');
+          return c.json({ captions: latest });
+        }
+        toSave = Object.fromEntries(remaining);
+      }
       const saved = await client.query(
         `INSERT INTO episode_social_captions AS s(episode_id,captions) SELECT e.id,$2::jsonb FROM episodes e WHERE e.id=$1 AND e.ui_status='ready'
         AND EXISTS(SELECT 1 FROM publication_handoffs h WHERE h.episode_id=e.id) FOR UPDATE OF e
         ON CONFLICT(episode_id) DO UPDATE SET captions=s.captions||EXCLUDED.captions RETURNING captions`,
-        [id, JSON.stringify(b.data.captions)]
+        [id, JSON.stringify(toSave)]
       );
       if (!saved.rowCount) {
         await client.query('ROLLBACK');
         return c.json({ error: 'คลิปนี้ไม่ได้อยู่ในพร้อมใช้' }, 409);
       }
-      for (const [p, text] of entries) {
+      for (const [p, text] of Object.entries(toSave)) {
         const key = p as Platform,
-          req = b.data.request_ids?.[key];
+          req = b.data.apply_batch || b.data.request_ids?.[key];
         const job = req
           ? (
               await client.query(
@@ -543,7 +642,9 @@ export function registerSocialCaptions(
     ]);
     const facts = sources(clip),
       map = (fn: (p: Platform) => unknown) => Object.fromEntries(selected.map((p) => [p, fn(p)]));
+    const { hashtags } = await hashtagsForClip(pool, facts, trends.measurements);
     const snapshot = {
+      hashtag_evidence: map((p) => hashtags[p]),
       rules: map((p) => ({
         version: versions[p].version,
         rules: versions[p].rules,
