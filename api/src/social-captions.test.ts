@@ -1,6 +1,6 @@
 import { after, before, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -57,11 +57,11 @@ const sentMessages: string[] = [];
 const creates: any[] = [],
   receipts = new Map<string, any>();
 const bodies: Record<string, string> = {
-  instagram: 'คนหนึ่งมีสองขา อีกคนมีสี่ขา แต่เป็นคู่เต้นกันได้',
-  facebook: 'ส่งให้เพื่อนที่ชอบชวนหมาเต้นหน่อย บ้านอื่นมีคู่เต้นแบบนี้เหมือนกันไหม',
-  tiktok: 'เต้นกับหมา จะนับจังหวะตามใครดี',
-  twitter: 'พอพูดถึงคู่เต้น เรานึกถึงคนสองคนก่อนทุกที ลืมนึกถึงหมาไปเลย',
-  youtube: 'เมื่อคนกับหมาเป็นคู่เต้น',
+  instagram: 'คนก็เต้น หมาก็เอาด้วย 🐾',
+  facebook: 'ขอคู่เต้นสี่ขาแบบนี้บ้าง 🐾',
+  tiktok: 'มีหมาเต้นด้วย น่ารักอะ',
+  twitter: 'คู่เต้นสี่ขาก็นับนะ',
+  youtube: 'ได้คู่เต้นเป็นน้องหมา',
 };
 const tagSets: Record<string, string[]> = {
   instagram: ['#เต้นกับหมา', '#คนรักหมา'],
@@ -69,6 +69,20 @@ const tagSets: Record<string, string[]> = {
   tiktok: ['#เต้นกับหมา', '#น้องหมา'],
   twitter: ['#คู่เต้น'],
   youtube: ['#เต้นกับหมา'],
+};
+const englishBodies: Record<string, string> = {
+  instagram: 'The best dance partner has four paws 🐾',
+  facebook: 'Adding a dog to the dance party is always a good call.',
+  tiktok: 'Dog dance break 🐾',
+  twitter: 'Four paws count as a plus-one.',
+  youtube: 'Dancing with a four-legged friend',
+};
+const englishTags: Record<string, string[]> = {
+  instagram: ['#DancingDogs', '#DogPeople'],
+  facebook: ['#DogDance'],
+  tiktok: ['#DancingDog'],
+  twitter: ['#DancePartner'],
+  youtube: ['#DancingDogs'],
 };
 const examples = Object.fromEntries(
   Object.entries(bodies).map(([p, t]) => [
@@ -123,12 +137,19 @@ async function episode(number: number, imported: boolean) {
   return id;
 }
 function done(id: string, body: any) {
+  const ctx = JSON.parse(typeof body.input === 'string' ? body.input : body.input[0].content[0].text);
+  const english = ctx.output_language === 'en' && mode !== 'wrong-language';
   const captions = Object.fromEntries(
     body.text.format.schema.required.map((p: string) => {
-      const ctx = JSON.parse(typeof body.input === 'string' ? body.input : body.input[0].content[0].text);
       return [
         p,
-        { text: bodies[p], hashtags: tagSets[p].slice(0, ctx.platform_rules[p].rules.official.tagCap ?? 5) },
+        {
+          text: (english ? englishBodies : bodies)[p],
+          hashtags: (english ? englishTags : tagSets)[p].slice(
+            0,
+            ctx.platform_rules[p].rules.official.tagCap ?? 5
+          ),
+        },
       ];
     })
   );
@@ -376,6 +397,8 @@ test(
       assert.equal(creates[count].model, latest);
       assert.equal(creates[count].text.format.schema.required.length, 1);
       assert.equal(creates[count + 1].text.format.schema.required.length, 5);
+      assert.equal(JSON.parse(creates[count].input).output_language, 'en');
+      assert.equal(JSON.parse(creates[count + 1].input).output_language, 'th');
       assert.ok(listCalls > lists);
       assert.equal(bufferWrites, 2);
       const logs = (
@@ -465,7 +488,9 @@ test('five Thai platform outputs share the EP031 facts; hashtags, Unicode, owner
   assert.deepEqual(result.captions, examples);
   assert.equal(creates.length, prior + 1);
   const ctx = JSON.parse(creates.at(-1).input);
-  assert.equal(ctx.channel, '@neewhatif');
+  assert.equal(ctx.output_language, 'th');
+  assert.equal(ctx.channel, undefined);
+  assert.doesNotMatch(creates.at(-1).instructions, /@neewhatif/);
   assert.equal(ctx.image, false);
   const editor = '/app/api/episodes/' + clip + '/captions';
   const savePart = async (platforms: string[]) =>
@@ -508,6 +533,103 @@ test('five Thai platform outputs share the EP031 facts; hashtags, Unicode, owner
     .rows[0].editorial;
   assert.ok(stored.source_types.includes('preview_frame'));
   assert.ok(!JSON.stringify(stored).includes('data:image'));
+});
+
+test('a queued five-channel English job keeps its language, natural writing examples and receipt', async () => {
+  const ref = await episode(165, true);
+  const englishSample = 'This dance partner has paws. #DogDance';
+  assert.equal(
+    (
+      await json('/app/api/episodes/' + ref + '/captions', 'PATCH', {
+        captions: { instagram: englishSample, facebook: 'Did you know dogs can dance? #Dogs' },
+        approve_voice: true,
+      })
+    ).status,
+    200
+  );
+  const clip = await episode(166, true),
+    path = jobPath(clip);
+  const req = { ...input(['facebook', 'twitter', 'instagram', 'youtube', 'tiktok']), language: 'en' };
+  const before = creates.length;
+  mode = 'queued';
+  const started = await (await json(path, 'POST', req)).json();
+  assert.equal(started.state, 'pending');
+  assert.equal(started.language, 'en');
+  assert.equal((await (await json(path, 'POST', req)).json()).id, started.id);
+  assert.equal((await json(path, 'POST', { ...req, language: 'th' })).status, 409);
+  const submitted = creates.at(-1),
+    context = JSON.parse(submitted.input);
+  assert.equal(submitted.model, req.model);
+  assert.match(submitted.instructions, /casual, idiomatic English/);
+  assert.doesNotMatch(submitted.instructions, /@neewhatif/);
+  assert.equal(context.output_language, 'en');
+  assert.equal(context.facts.title, 'คนเต้นกับหมา');
+  assert.ok(context.owner_examples.instagram.some((s: any) => s.text === englishSample));
+  assert.doesNotMatch(JSON.stringify(context.owner_examples), /Did you know|[ก-ฮ]/u);
+  const stored = await query('SELECT editorial,response_id FROM episode_caption_requests WHERE id=$1', [
+    req.request_id,
+  ]);
+  assert.equal(stored.rows[0].editorial.language, 'en');
+  assert.ok(stored.rows[0].response_id);
+  await query('UPDATE episode_caption_requests SET poll_after=now() WHERE id=$1', [req.request_id]);
+  mode = 'complete';
+  const done = await (await app.request(path + '/' + req.request_id, { headers })).json();
+  assert.equal(done.language, 'en');
+  for (const p of req.platforms) {
+    const separator = p === 'youtube' || p === 'twitter' ? ' ' : '\n\n';
+    assert.equal(done.captions[p], englishBodies[p] + separator + englishTags[p].join(' '));
+  }
+  assert.equal(creates.length, before + 1);
+  assert.equal((await json(path, 'POST', { ...input(['facebook']), language: 'fr' })).status, 422);
+  assert.equal(creates.length, before + 1);
+  mode = 'wrong-language';
+  const wrong = { ...input(['facebook']), language: 'en' };
+  const failed = await (await json(path, 'POST', wrong)).json();
+  assert.equal(failed.state, 'failed');
+  assert.match(failed.error, /ภาษาอังกฤษ/);
+  await json(path, 'POST', wrong);
+  assert.equal(creates.length, before + 2);
+  mode = 'complete';
+});
+
+test('pre-language Thai requests replay with their existing option hash; links and tags cannot determine the language', async () => {
+  const clip = await episode(167, true),
+    path = jobPath(clip),
+    count = creates.length;
+  const req = input(['tiktok']);
+  const result = await (await json(path, 'POST', req)).json();
+  const preUpgradeHash = createHash('sha256')
+    .update(
+      JSON.stringify({
+        request_id: req.request_id,
+        model: req.model,
+        platforms: req.platforms,
+        style: '',
+        audience: 'regular',
+        preview: 'none',
+      })
+    )
+    .digest('hex');
+  await query(
+    "UPDATE episode_caption_requests SET editorial=(editorial-'language') || jsonb_build_object('options_hash',$2::text) WHERE id=$1",
+    [req.request_id, preUpgradeHash]
+  );
+  for (const request of [req, { ...req, language: 'th' }]) {
+    const replay = await (await json(path, 'POST', request)).json();
+    assert.equal(replay.id, result.id);
+    assert.equal(replay.language, 'th');
+    assert.deepEqual(replay.captions, result.captions);
+  }
+  assert.equal((await json(path, 'POST', { ...req, language: 'en' })).status, 409);
+  assert.equal(creates.length, count + 1);
+  const rule = (await readRules(pool)).facebook.rules;
+  const line = (text: string, language: 'th' | 'en', tag: string) =>
+    assemble({ text, hashtags: [tag] }, rule, 'facebook', language);
+  assert.throws(() => line('🐾 https://dog.test', 'en', '#Dogs'), /ภาษาอังกฤษ/);
+  assert.throws(() => line('คู่เต้นคนโปรด PS5', 'en', '#Dogs'), /ภาษาอังกฤษ/);
+  assert.throws(() => line('A dance break', 'th', '#คู่เต้น'), /ภาษาไทย/);
+  assert.match(line('Dancing with น้องเบล today', 'en', '#Dance'), /น้องเบล/);
+  assert.match(line('ได้เวลาเล่น GTA VI แล้ว', 'th', '#GTAVI'), /GTA VI/);
 });
 
 test('optional research uses one approved search, reuses timestamped empty results and never holds up generation', async () => {
@@ -608,7 +730,8 @@ test('evidence stays within country, topic and platform; tag totals and clip met
   await json(jobPath(e), 'POST', input(['tiktok', 'instagram', 'twitter', 'facebook', 'youtube']));
   assert.equal(trendCalls, queries);
   const ctx = JSON.parse(creates.at(-1).input);
-  assert.equal(ctx.writing_examples.length, 2);
+  assert.equal(ctx.writing_examples.length, 1);
+  assert.ok(ctx.writing_examples.every((e: any) => !e.technique.includes('คำถาม')));
   assert.ok(!JSON.stringify(ctx.writing_examples).includes('1,260'));
   assert.ok(!JSON.stringify(ctx.writing_examples).includes('ทำไมถึงชอบใบนี้'));
   delete process.env.FIRECRAWL_API_KEY;
