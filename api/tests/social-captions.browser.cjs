@@ -17,6 +17,10 @@ const [base, episode] = process.argv.slice(2);
       });
       const page = await context.newPage(),
         errors = [];
+      let submissions = 0;
+      page.on('request', (r) => {
+        if (r.method() === 'POST' && r.url().endsWith('/captions/requests')) submissions++;
+      });
       page.on('pageerror', (e) => errors.push(e.message));
       await page.route('**/*', (route) => {
         const url = new URL(route.request().url());
@@ -38,6 +42,15 @@ const [base, episode] = process.argv.slice(2);
         refresh.click(),
       ]);
       await model.selectOption('gpt-7.1-nova');
+      const thai = dialog.getByRole('radio', { name: 'ไทย', exact: true });
+      const english = dialog.getByRole('radio', { name: 'English' });
+      const field = dialog.getByRole('textbox', { name: 'แคปชัน Instagram' });
+      const original = await field.inputValue();
+      assert.ok(await thai.isChecked());
+      await english.check();
+      if (width <= 700) await thai.check();
+      assert.equal(await field.inputValue(), original);
+      assert.equal(submissions, 0);
       const box = await dialog.boundingBox();
       assert.ok(
         Math.abs(box.x + box.width / 2 - width / 2) < 2 && Math.abs(box.y + box.height / 2 - height / 2) < 2
@@ -57,7 +70,7 @@ const [base, episode] = process.argv.slice(2);
           })
           .dblclick(),
       ]);
-      const field = dialog.getByRole('textbox', { name: 'แคปชัน Instagram' });
+      assert.ok(await english.isDisabled());
       if (width > 700) {
         await field.fill('ฉบับที่ยังเขียนอยู่ #ร่าง');
         await dialog.getByRole('button', { name: 'Facebook', exact: true }).click();
@@ -67,23 +80,27 @@ const [base, episode] = process.argv.slice(2);
         await page.goto(base + '/app?resume=1#revideo-ready=' + episode);
         await dialog.getByRole('button', { name: 'Instagram', exact: true }).click();
         await dialog.getByRole('button', { name: 'ใช้ข้อความนี้' }).waitFor();
+        assert.ok(await english.isChecked());
         assert.equal(await field.inputValue(), 'ฉบับที่ยังเขียนอยู่ #ร่าง');
         await dialog.getByRole('button', { name: 'ใช้ข้อความนี้' }).click();
       }
-      await page.waitForFunction(() =>
-        document.querySelector('.caption-editor textarea')?.value.includes('สองขา')
+      await page.waitForFunction(
+        (sample) => document.querySelector('.caption-editor textarea')?.value.includes(sample),
+        width > 700 ? 'four paws' : 'หมาก็เอาด้วย'
       );
+      assert.equal(submissions, 1);
       if (process.env.CAPTION_TEST_ARTIFACT_DIR) {
         const fs = require('node:fs'),
           path = require('node:path');
         fs.mkdirSync(process.env.CAPTION_TEST_ARTIFACT_DIR, { recursive: true });
-        await dialog
-          .locator('.caption-editor')
-          .screenshot({
-            path: path.join(process.env.CAPTION_TEST_ARTIFACT_DIR, width > 700 ? 'desktop.png' : 'mobile.png'),
-          });
+        await dialog.locator('.caption-editor').screenshot({
+          path: path.join(process.env.CAPTION_TEST_ARTIFACT_DIR, width > 700 ? 'desktop.png' : 'mobile.png'),
+        });
       }
       await field.fill('รูปของฉัน · Instagram #เต้นกับหมา');
+      await (width > 700 ? thai : english).check();
+      assert.equal(await field.inputValue(), 'รูปของฉัน · Instagram #เต้นกับหมา');
+      assert.equal(submissions, 1);
       await dialog.getByRole('button', { name: 'Facebook', exact: true }).click();
       const facebook = dialog.getByRole('textbox', { name: 'แคปชัน Facebook' });
       if (width > 700) assert.equal(await facebook.inputValue(), 'ร่างอีกช่อง #เพื่อน');
@@ -100,6 +117,7 @@ const [base, episode] = process.argv.slice(2);
         await page.reload();
         await page.goto(base + '/app?reopen=1#revideo-ready=' + episode);
         await dialog.getByRole('button', { name: 'Instagram', exact: true }).click();
+        assert.ok(await thai.isChecked());
         assert.equal(
           await page.getByRole('textbox', { name: 'แคปชัน Instagram' }).inputValue(),
           'รูปของฉัน · Instagram #เต้นกับหมา'

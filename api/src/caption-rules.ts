@@ -5,6 +5,8 @@ import { createRequire } from 'node:module';
 
 export const platforms = ['instagram', 'facebook', 'tiktok', 'twitter', 'youtube'] as const;
 export type Platform = (typeof platforms)[number];
+export const captionLanguages = ['th', 'en'] as const;
+export type CaptionLanguage = (typeof captionLanguages)[number];
 export type Rules = {
   studio: { limit: number; minTags: number; maxTags: number; style: string };
   official: {
@@ -78,12 +80,23 @@ export function checkCaption(text: string, r: Rules) {
               : null;
   return { length, limit, tags, error };
 }
-export function assemble(value: unknown, rule: Rules, p: Platform) {
+// Inspect the prose independently of links, account names and hashtags, which may use either script.
+export function usesCaptionLanguage(text: string, language: CaptionLanguage): boolean {
+  const prose = text.replace(/https?:\/\/\S+|[#@][\p{L}\p{M}\p{N}_]+/gu, '');
+  const thaiLetters = prose.match(/[ก-ฮ]/gu)?.length ?? 0;
+  if (language === 'th') return thaiLetters > 0;
+  const latinWords = prose.match(/\p{Script=Latin}+/gu) ?? [];
+  if (!thaiLetters) return latinWords.length > 0;
+  // A proper name can stay in its original script inside an otherwise conversational sentence.
+  return latinWords.length >= 2 && latinWords.join('').length > thaiLetters;
+}
+export class CaptionLanguageError extends Error {}
+
+export function assemble(value: unknown, rule: Rules, p: Platform, language: CaptionLanguage = 'th') {
   const v = value as { text?: unknown; hashtags?: unknown };
   if (
     !v ||
     typeof v.text !== 'string' ||
-    !/[ก-๙]/u.test(v.text) ||
     /(?:^|\s)#/u.test(v.text) ||
     !Array.isArray(v.hashtags) ||
     !v.hashtags.every((t) => typeof t === 'string' && token.test(t)) ||
@@ -91,6 +104,10 @@ export function assemble(value: unknown, rule: Rules, p: Platform) {
     (p === 'tiktok' && v.hashtags.some((t) => /^#(?:fyp|ไวรัล)$/iu.test(t)))
   )
     throw Error('รูปแบบข้อความหรือแฮชแท็กไม่ถูกต้อง');
+  if (!usesCaptionLanguage(v.text, language)) {
+    const label = language === 'en' ? 'ภาษาอังกฤษ' : 'ภาษาไทย';
+    throw new CaptionLanguageError('คำตอบจาก OpenAI ไม่ตรงกับภาษาที่เลือก (' + label + ') ร่างเดิมยังอยู่');
+  }
   const max = Math.min(rule.studio.maxTags, rule.official.tagCap ?? Infinity);
   if (v.hashtags.length < Math.min(rule.studio.minTags, max) || v.hashtags.length > max)
     throw Error('จำนวนแฮชแท็กไม่ตรงกฎของช่อง');

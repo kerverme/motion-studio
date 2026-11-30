@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { createHash } from 'node:crypto';
 import { BudgetedFirecrawl, PgResearchBudget, priceRequest } from './firecrawl-budget.js';
-import { platforms, type Platform } from './caption-rules.js';
+import { platforms, usesCaptionLanguage, type CaptionLanguage, type Platform } from './caption-rules.js';
 
 const segmenter = new Intl.Segmenter('th', { granularity: 'word' });
 const stop = new Set(
@@ -241,7 +241,13 @@ export async function refreshExamples(db: pg.Pool, topic: string, id: string, cr
   return (await db.query('SELECT * FROM caption_example_searches WHERE id=$1', [id])).rows[0];
 }
 
-export async function channelLearning(db: pg.Pool, episode: string, topic: string, audience = 'regular') {
+export async function channelLearning(
+  db: pg.Pool,
+  episode: string,
+  topic: string,
+  audience = 'regular',
+  language: CaptionLanguage = 'th'
+) {
   const keys = words(topic);
   const approved = (
     await db.query(`SELECT * FROM (
@@ -249,12 +255,20 @@ export async function channelLearning(db: pg.Pool, episode: string, topic: strin
     UNION ALL SELECT l.episode_id,l.service,l.caption,NULL,e.topic,COALESCE(l.sent_at,l.created_at) FROM publish_log l JOIN episodes e ON e.id=l.episode_id
       WHERE l.status='sent' AND l.post_status='sent' AND (l.mode<>'external' OR lower(COALESCE(l.channel_name,'')) LIKE '%neewhatif%')) q WHERE trim(caption)<>'' ORDER BY at DESC NULLS LAST LIMIT 300`)
   ).rows;
+  const usable = approved.filter(
+    (a) =>
+      a.episode_id !== episode &&
+      platforms.includes(a.platform) &&
+      usesCaptionLanguage(a.caption, language) &&
+      !/^\s*(?:รู้(?:หรือไม่|ไหม|มั้ย)|เคยสงสัย|สงสัย(?:ไหม|มั้ย)|did you know\b|(?:have you )?ever wonder)/iu.test(
+        a.caption
+      )
+  );
   const samples = Object.fromEntries(
     platforms.map((p) => {
-      const choices = approved.filter((a) => a.episode_id !== episode && platforms.includes(a.platform));
       const score = (a: any) =>
         (a.platform === p ? 100 : 0) + (a.audience === audience ? 10 : 0) + Math.min(8, matches(keys, a.topic));
-      choices.sort((a, b) => score(b) - score(a));
+      const choices = [...usable].sort((a, b) => score(b) - score(a));
       const seen = new Set<string>();
       return [
         p,

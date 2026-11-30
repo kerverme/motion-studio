@@ -52,6 +52,27 @@ function socialCaptionEditor(ep) {
     initialReads = 0;
   const node = h('section', { class: 'caption-editor', 'aria-label': 'แคปชันสำหรับโพสต์' });
   const modelBox = h('div', { class: 'caption-brain' }, h('span', { class: 'sub' }, 'กำลังโหลดโมเดล OpenAI…'));
+  const languages = { th: 'ไทย', en: 'English' };
+  const languageGroup = h(
+    'fieldset',
+    { class: 'caption-language' },
+    h('legend', {}, 'ภาษาแคปชัน'),
+    Object.entries(languages).map(([value, label]) =>
+      h(
+        'label',
+        {},
+        h('input', {
+          type: 'radio',
+          name: 'caption-language-' + ep.id,
+          value,
+          checked: value === (saved.language === 'en' ? 'en' : 'th'),
+        }),
+        label
+      )
+    )
+  );
+  const selectedLanguage = () => languageGroup.querySelector('input:checked').value;
+  languageGroup.addEventListener('change', remember);
   const note = h('div', { class: 'sub caption-status', role: 'status' }),
     policy = h('small', { class: 'sub' });
   const field = h('textarea', { class: 'field', rows: 4 }),
@@ -126,6 +147,7 @@ function socialCaptionEditor(ep) {
       offers,
       lineage,
       seen,
+      language: selectedLanguage(),
       style: style.value,
       audience: audience.value,
     };
@@ -138,6 +160,7 @@ function socialCaptionEditor(ep) {
   audience.addEventListener('change', remember);
   function controls() {
     const busy = !!pending || saving;
+    languageGroup.disabled = busy;
     make.disabled = all.disabled = busy || !model?.value || model.dataset.catalogSource === 'fallback';
     make.textContent = pending ? 'กำลังสร้างแคปชัน…' : 'สร้างแคปชัน ' + names[current];
     field.readOnly = saving;
@@ -490,6 +513,7 @@ function socialCaptionEditor(ep) {
     node,
     h('h3', {}, 'แคปชันสำหรับโพสต์'),
     modelBox,
+    languageGroup,
     settings,
     tabs,
     policy,
@@ -576,6 +600,11 @@ function socialCaptionEditor(ep) {
   }
   function finish(job) {
     if (!node.isConnected) return;
+    const jobLanguage = job.language === 'en' ? 'en' : 'th';
+    if (selectedLanguage() !== jobLanguage) {
+      languageGroup.querySelector('input[value="' + jobLanguage + '"]').checked = true;
+      remember();
+    }
     if (job.state === 'submitting' || job.state === 'pending') {
       const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(job.created_at)) / 1000));
       note.textContent =
@@ -610,7 +639,7 @@ function socialCaptionEditor(ep) {
       }
       note.textContent = Object.keys(offers).length
         ? 'มีผลใหม่ให้เลือกเทียบกับฉบับที่แก้'
-        : 'สร้างด้วย ' + job.model + ' แล้ว แก้ไขและบันทึกได้';
+        : 'สร้างแคปชัน' + (jobLanguage === 'en' ? 'ภาษาอังกฤษ' : 'ภาษาไทย') + 'ด้วย ' + job.model + ' แล้ว';
     } else note.textContent = job.error || 'สร้างแคปชันไม่สำเร็จ';
     remember();
     show();
@@ -653,6 +682,7 @@ function socialCaptionEditor(ep) {
             request_id: pending,
             model: model.value,
             platforms: selected,
+            language: selectedLanguage(),
             style: style.value,
             audience: audience.value,
             preview: sourceImage?.kind || 'none',

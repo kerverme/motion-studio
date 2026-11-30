@@ -6,6 +6,8 @@ import { readModels, type ModelSource } from './openai-models.js';
 import { openaiResponse, OpenAIReadUnavailable } from './openai-response.js';
 import {
   assemble,
+  captionLanguages,
+  CaptionLanguageError,
   checkCaption,
   confirmRuleReview,
   limitOf,
@@ -39,6 +41,7 @@ const createBody = z
       .refine((ps) => new Set(ps).size === ps.length),
     style: z.string().trim().max(400).default(''),
     audience: audience.default('regular'),
+    language: z.enum(captionLanguages).default('th'),
     preview: z.enum(['none', 'thumbnail', 'frame']).default('none'),
     frame: z
       .string()
@@ -49,10 +52,15 @@ const createBody = z
   .strict()
   .refine((x) => (x.preview === 'frame' ? !!x.frame : !x.frame));
 type Input = z.infer<typeof createBody>;
-const optionsHash = (data: Input) =>
-  createHash('sha256')
-    .update(JSON.stringify({ ...data, platforms: [...data.platforms].sort() }))
-    .digest('hex');
+function optionsHash({ language, ...options }: Input) {
+  // Thai was the only option before the selector. Its old idempotency keys must still match.
+  const key = {
+    ...options,
+    platforms: [...options.platforms].sort(),
+    ...(language === 'th' ? {} : { language }),
+  };
+  return createHash('sha256').update(JSON.stringify(key)).digest('hex');
+}
 const audienceLabel = {
   regular: 'ผู้ชมประจำของช่อง',
   teens: 'วัยรุ่น',
@@ -64,6 +72,7 @@ function serialise(row: any) {
     id: row.id,
     state: row.state,
     model: row.model,
+    language: row.editorial?.language ?? 'th',
     platforms: row.platforms,
     captions: row.captions,
     error: row.error,
@@ -168,14 +177,16 @@ function captionPrompt(input: Input, facts: ReturnType<typeof sources>, snapshot
     })
   );
   const context = {
-    channel: '@neewhatif',
+    output_language: input.language,
     facts,
     requested_style: input.style,
     audience: audienceLabel[input.audience],
     owner_examples: snapshot.samples,
     platform_rules: snapshot.rules,
     output_limits: targets,
-    writing_examples: snapshot.examples.map((e: any) => ({ platform: e.platform, technique: e.technique })),
+    writing_examples: snapshot.examples
+      .filter((e: any) => !e.technique.startsWith('เปิดด้วยคำถาม'))
+      .map((e: any) => ({ platform: e.platform, technique: e.technique })),
     image: !!image,
     planned_events_are_storyboard_intent: true,
   };
@@ -185,6 +196,9 @@ function captionPrompt(input: Input, facts: ReturnType<typeof sources>, snapshot
     max_output_tokens: 4800,
     instructions:
       voiceGuide +
+      (input.language === 'en'
+        ? '\nWrite the caption and hashtags in casual, idiomatic English even when the clip notes are in Thai. Keep names and official tags when relevant.'
+        : '\nเขียนแคปชันและแฮชแท็กเป็นภาษาไทยแบบคุยเล่น แม้ข้อมูลคลิปเป็นภาษาอังกฤษ คงชื่อเฉพาะหรือแท็กทางการได้') +
       '\nเขียนสำหรับช่องที่ระบุ ใช้จำนวนแท็กและความยาวรวมตาม output_limits ของแต่ละช่อง ห้ามเดาภาพจาก storyboard เขียนเนื้อความโดยไม่ใส่แท็ก และส่ง hashtags เป็นสตริงที่ขึ้นต้นด้วย # แยกกัน',
     input: image
       ? [
@@ -283,7 +297,10 @@ export function registerSocialCaptions(
           if (Object.keys(v).length !== row.platforms.length) throw Error('จำนวนช่องไม่ครบ');
           if (row.editorial) {
             captions = Object.fromEntries(
-              row.platforms.map((p: Platform) => [p, assemble(v[p], row.editorial.rules[p].rules, p)])
+              row.platforms.map((p: Platform) => [
+                p,
+                assemble(v[p], row.editorial.rules[p].rules, p, row.editorial.language),
+              ])
             );
           } else {
             // Pre-upgrade receipts used a string schema; resume the already-paid response.
@@ -299,9 +316,12 @@ export function registerSocialCaptions(
             captions = v;
           }
           state = 'done';
-        } catch {
+        } catch (cause) {
           state = 'failed';
-          error = 'OpenAI ส่งข้อความหรือแฮชแท็กไม่ตรงกฎของช่อง เก็บร่างที่แก้อยู่ไว้แล้ว';
+          error =
+            cause instanceof CaptionLanguageError
+              ? cause.message
+              : 'OpenAI ส่งข้อความหรือแฮชแท็กไม่ตรงกฎของช่อง เก็บร่างที่แก้อยู่ไว้แล้ว';
           captions = null;
         }
       } else if (!['queued', 'in_progress'].includes(providerState)) {
@@ -495,6 +515,7 @@ export function registerSocialCaptions(
       selected = platforms.filter((p) => input.platforms.includes(p));
     const replay = (row: any) =>
       row.model === input.model &&
+      (row.editorial?.language ?? 'th') === input.language &&
       row.platforms.join() === selected.join() &&
       (!row.editorial || row.editorial.options_hash === hash)
         ? c.json(serialise(row))
@@ -517,7 +538,7 @@ export function registerSocialCaptions(
       return c.json({ error: 'ภาพตัวอย่างไม่พร้อม เลือกสร้างจากข้อความได้' }, 422);
     const [versions, learning, trends] = await Promise.all([
       readRules(pool),
-      channelLearning(pool, id, clip.topic, input.audience),
+      channelLearning(pool, id, clip.topic, input.audience, input.language),
       captionExamples(pool, clip.topic),
     ]);
     const facts = sources(clip),
@@ -544,6 +565,7 @@ export function registerSocialCaptions(
           ''
       ),
       audience: input.audience,
+      language: input.language,
       style: input.style,
       preview: input.preview,
       options_hash: hash,
