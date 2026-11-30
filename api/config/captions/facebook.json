@@ -1,0 +1,22 @@
+{
+  "studio": {
+    "limit": 2200,
+    "minTags": 1,
+    "maxTags": 2,
+    "style": "เขียนเหมือนเล่าให้เพื่อนฟังหรือส่งคลิปให้เพื่อน มีบริบทในประโยคแรก"
+  },
+  "official": {
+    "length": null,
+    "tagCap": null,
+    "unit": "codepoints",
+    "advice": [
+      "ใช้แท็กบอกหัวข้อของโพสต์"
+    ]
+  },
+  "sources": [
+    "https://www.facebook.com/help/587836257914341?locale=en_US"
+  ],
+  "effective": null,
+  "verified_at": "2026-11-30T05:08:45.507Z",
+  "signature": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

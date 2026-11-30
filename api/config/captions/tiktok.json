@@ -1,0 +1,22 @@
+{
+  "studio": {
+    "limit": 2200,
+    "minTags": 1,
+    "maxTags": 3,
+    "style": "ฮุกสั้นและคำค้นตรงเนื้อหา ห้ามใช้ #FYP หรือ #ไวรัล เป็นแท็กเริ่มต้น"
+  },
+  "official": {
+    "length": 2200,
+    "tagCap": null,
+    "unit": "utf16",
+    "advice": [
+      "คั่นแท็กด้วยช่องว่างหรือขึ้นบรรทัดใหม่"
+    ]
+  },
+  "sources": [
+    "https://developers.tiktok.com/docs/en/content-posting-api-reference-direct-post"
+  ],
+  "effective": null,
+  "verified_at": "2026-11-30T05:08:47.911Z",
+  "signature": "5534f8d7d87f237f6765ed24cc37ef70badc3e0bcbd040764b709ce43ce01930"
+}

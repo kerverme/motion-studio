@@ -160,7 +160,7 @@ test('only a verified finished MP4 reaches Ready, with editable captions and an 
   assert.equal((await query('SELECT id FROM publication_handoffs')).rows.length, 1);
   assert.equal((await query('SELECT id FROM jobs')).rows.length, 0);
   assert.equal((await query('SELECT id FROM publish_log')).rows.length, 0);
-  const caption = 'คลิปทะเลสำหรับวันหยุด';
+  const caption = 'คลิปทะเลสำหรับวันหยุด #เที่ยวทะเล';
   const detail = '/app/api/episodes/' + a.episode_id;
   const saved = await app.request(detail + '/revideo-caption', {
     method: 'PATCH',

@@ -15,6 +15,7 @@ import {removalRequest, removeStudioItems} from './studio-removal.js';
 import {registerRevideo,revideoMediaUrl} from './revideo.js';
 import type {RevideoStore} from './revideo-storage.js';
 import {registerSocialCaptions} from './social-captions.js';
+import {checkCaption,readRules,type Platform} from './caption-rules.js';
 import type {ModelSource} from './openai-models.js';
 
 const env = process.env;
@@ -136,7 +137,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   const CLIP_SQL = `
     SELECT e.id, e.number, e.title_th, e.topic, e.ui_status, e.used_at, e.created_at, e.notion_page_id, e.notion_synced_at, e.notion_error,
            h.files, h.created_at AS delivered_at, j.package->'captions' AS captions, sc.captions AS social_captions,
-           (SELECT id FROM episode_caption_requests WHERE episode_id=e.id AND state IN ('submitting','pending')) AS caption_request_id,
+           (SELECT CASE WHEN state IN ('submitting','pending') OR (state='done' AND editorial IS NOT NULL AND reviewed_at IS NULL) THEN id END
+              FROM episode_caption_requests WHERE episode_id=e.id ORDER BY created_at DESC LIMIT 1) AS caption_request_id,
            j.package->'thumbnail'->>'mode' AS thumbnail_mode,
            EXTRACT(EPOCH FROM (COALESCE(j.finished_at, h.created_at) - j.created_at))::int AS produce_seconds, j.package->>'series_tag' AS series_tag,
            CASE WHEN rv.episode_id IS NOT NULL THEN 'revideo' ELSE j.source_type END AS source_type, rv.media_id AS revideo_media_id, rv.caption AS revideo_caption,
@@ -269,7 +271,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     confirm: z.literal(true),
     mode: z.enum(['shareNow', 'addToQueue', 'customScheduled']),
     dueAt: z.string().optional(),
-    posts: z.array(z.object({ channelId: z.string().min(1).max(200), text: z.string().max(2200) })).min(1).max(8),
+    posts: z.array(z.object({ channelId: z.string().min(1).max(200), text: z.string().max(16000) })).min(1).max(8),
   });
 
   app.post('/app/api/episodes/:id/publish', requireUi, async (c) => {
@@ -299,6 +301,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     try { live = await buffer.channels(true); } catch (e) { return c.json({ error: `cannot load Buffer channels: ${e instanceof Error ? e.message : e}` }, 502); }
 
     const seen = new Set<string>();
+    const rules=await readRules(pool);
     const plan: { ch: buffer.Channel; text: string }[] = [];
     for (const p of body.posts) {
       if (seen.has(p.channelId)) return c.json({ error: 'duplicate channel in request' }, 422);
@@ -307,7 +310,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       if (!ch) return c.json({ error: `unknown Buffer channel ${p.channelId}` }, 422);
       const svc = buffer.normService(ch.service);
       if (!(buffer.SERVICES as readonly string[]).includes(svc)) return c.json({ error: `${ch.service} is not supported by this tool` }, 422);
-      if (svc === 'twitter' && p.text.length > 280) return c.json({ error: 'X/Twitter text is over 280 characters' }, 422);
+      const issue=checkCaption(p.text,rules[svc as Platform].rules).error;
+      if(issue)return c.json({error:svc+' · '+issue},422);
       plan.push({ ch, text: p.text });
     }
 
@@ -329,10 +333,11 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       }
       const svc = buffer.normService(ch.service);
       const ins = await pool.query(
-        `INSERT INTO publish_log (episode_id, channel_id, channel_name, service, mode, due_at, caption, status)
-         SELECT e.id,$2,$3,$4,$5,$6,$7,'pending' FROM episodes e WHERE e.id=$1 AND e.ui_status <> 'deleted'
+        `INSERT INTO publish_log (episode_id, channel_id, channel_name, service, mode, due_at, caption, status,caption_tags,caption_rule_version)
+         SELECT e.id,$2,$3,$4,$5,$6,$7,'pending',$8,COALESCE(a.rule_version,$9)
+         FROM episodes e LEFT JOIN caption_approvals a ON a.episode_id=e.id AND a.platform=$4 WHERE e.id=$1 AND e.ui_status <> 'deleted'
          FOR UPDATE OF e ON CONFLICT DO NOTHING RETURNING id`,
-        [id, ch.id, ch.displayName || ch.name, svc, body.mode, dueIso ?? null, text]);
+        [id, ch.id, ch.displayName || ch.name, svc, body.mode, dueIso ?? null, text,checkCaption(text,rules[svc as Platform].rules).tags,rules[svc as Platform].version]);
       if (!ins.rowCount) { results.push({ channel_id: ch.id, service: svc, status: 'skipped', error: 'already published or pending for this channel' }); continue; }
       const logId = ins.rows[0].id;
       try {

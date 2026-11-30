@@ -1,0 +1,21 @@
+{
+  "studio": {
+    "limit": 2200,
+    "minTags": 2,
+    "maxTags": 4,
+    "style": "เปิดด้วยรายละเอียดของตอน แยกบรรทัดอ่านง่าย เลือกแท็กหัวข้อและกลุ่มความสนใจ"
+  },
+  "official": {
+    "length": null,
+    "tagCap": 5,
+    "unit": "codepoints",
+    "advice": []
+  },
+  "sources": [
+    "https://www.threads.com/@creators/post/DSalXGPCWM4/embed",
+    "https://www.facebook.com/help/instagram/351460621611097?locale=en_US"
+  ],
+  "effective": null,
+  "verified_at": "2026-11-30T05:08:45.566Z",
+  "signature": "31e6cd0b170c1c0eaa7b0967cd264c7e9ad94bf9ee2728ffdaec3ed615f6cf31"
+}

@@ -88,9 +88,9 @@ test('a stale ready sync cannot acknowledge a deletion that happened while Notio
 
 test('publication reservation SQL rechecks deletion and does not create a pending post',async()=>{
  const id=await episode();await req(id);
- const sql=readFileSync(new URL('./ui.ts',import.meta.url),'utf8').match(/`INSERT INTO publish_log \(episode_id, channel_id, channel_name, service, mode, due_at, caption, status\)[\s\S]*?RETURNING id`/)![0].slice(1,-1);
- const ins=await db.query(sql,[id,'channel','Channel','instagram','addToQueue',null,'caption']);assert.equal(ins.rows.length,0);
- const ready=await episode();assert.equal((await db.query(sql,[ready,'channel','Channel','instagram','addToQueue',null,'caption'])).rows.length,1);
+ const sql=readFileSync(new URL('./ui.ts',import.meta.url),'utf8').match(/`INSERT INTO publish_log \(episode_id, channel_id, channel_name, service, mode, due_at, caption, status,caption_tags,caption_rule_version\)[\s\S]*?RETURNING id`/)![0].slice(1,-1);
+ const ins=await db.query(sql,[id,'channel','Channel','instagram','addToQueue',null,'caption #หมา',['#หมา'],1]);assert.equal(ins.rows.length,0);
+ const ready=await episode();assert.equal((await db.query(sql,[ready,'channel','Channel','instagram','addToQueue',null,'caption #หมา',['#หมา'],1])).rows.length,1);
  assert.equal((await req(ready)).status,409,'reserved publication blocks deletion');
 });
 
