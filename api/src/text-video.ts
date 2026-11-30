@@ -104,6 +104,25 @@ JSON shape: {title,synopsis,kind:"educational"|"fiction",visual_bible,sources:[{
     }catch(e){return c.json({error:e instanceof Error?e.message:'ข้อมูลไม่ถูกต้อง'},422);}
   });
   app.get(PREFIX+'/plans/:id',options.guard,async c=>{if(!UUID.safeParse(c.req.param('id')).success)return c.json({error:'not found'},404);const row=(await pool.query('SELECT p.*,b.quality AS repair_quality,j.status AS job_status,j.error AS job_error,j.qa_report,j.created_at AS job_created_at,j.updated_at AS job_updated_at,(SELECT message FROM job_events WHERE job_id=j.id ORDER BY id DESC LIMIT 1) AS job_stage,e.number AS episode_number FROM text_video_plans p LEFT JOIN jobs j ON j.id=p.job_id LEFT JOIN episodes e ON e.id=j.episode_id LEFT JOIN video_model_benchmarks b ON b.id=p.repair_benchmark_id WHERE p.id=$1',[c.req.param('id')])).rows[0];const readOnly=c.get('workforceRead') || c.req.header('x-workforce-read-only')==='1';if(row?.status==='queued'&&!readOnly)kick();return row?c.json(shape(readOnly?row:await reconcileSound(row))):c.json({error:'not found'},404);});
+  // Copy an existing storyboard without scheduling the planner or inheriting approvals, jobs or charges.
+  app.post(PREFIX+'/plans/:id/draft-copy',options.guard,async c=>{
+    const source=UUID.safeParse(c.req.param('id')), target=UUID.safeParse(c.req.header('idempotency-key'));
+    const input=z.object({revision:UUID}).strict().safeParse(await c.req.json().catch(()=>null));
+    if(!source.success || !target.success || !input.success || target.data===source.data) return c.json({error:'invalid draft copy'},422);
+    const revision=input.data.revision;
+    const binding=digest({kind:'storyboard-copy',source:source.data,revision});
+    const previous=await get(target.data);
+    if(previous) return previous.request_hash===binding ? c.json(shape(previous)) : c.json({error:'draft key conflict'},409);
+    const copied=await pool.query(
+      `INSERT INTO text_video_plans(id,request_hash,request,status,plan)
+       SELECT $1,$2,request,'ready',plan FROM text_video_plans
+       WHERE id=$3 AND revision=$4 AND status='ready' AND plan IS NOT NULL AND request->>'engine_version'='2'
+       ON CONFLICT(id) DO NOTHING RETURNING *`,[target.data,binding,source.data,revision]);
+    if(copied.rows[0]) return c.json(shape(copied.rows[0]),201);
+    const concurrent=await get(target.data);
+    if(concurrent?.request_hash===binding) return c.json(shape(concurrent));
+    return c.json({error:'source revision unavailable or target already used'},409);
+  });
   app.post(PREFIX+'/plans/:id/resume',options.guard,async c=>{if(!UUID.safeParse(c.req.param('id')).success)return c.json({error:'not found'},404);const row=await get(c.req.param('id'));if(!row?.response_id||row.plan||row.job_id||row.status!=='failed')return c.json({error:'ไม่มีงาน OpenAI เดิมที่รอตรวจ'},409);await pool.query("UPDATE text_video_plans SET status='queued',error=NULL WHERE id=$1",[row.id]);kick();return c.json({id:row.id,status:'queued'});});
   app.patch(PREFIX+'/plans/:id',options.guard,async c=>{
     try{if(!UUID.safeParse(c.req.param('id')).success)return c.json({error:'not found'},404);const raw=await c.req.json();const row=await get(c.req.param('id'));

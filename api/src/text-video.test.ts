@@ -97,3 +97,19 @@ test('provider readiness and user ElevenLabs rate are required; no assumed free 
   delete process.env.FAL_KEY;assert.equal((await send(app,path+'/'+p.id+'/quote',{eleven_usd_per_1000_credits:.3})).status,503);process.env.FAL_KEY='test-only';
   await query("UPDATE integrations SET updated_at=now()-interval '5 minutes' WHERE provider='text_video_worker'");assert.equal((await send(app,path+'/'+p.id+'/quote',{eleven_usd_per_1000_credits:.3})).status,503);
 });
+
+test('a reviewed v2 storyboard can be copied once without ever queuing the planner or carrying a production receipt',async()=>{
+  const {app}=server();
+  const source=randomUUID(),revision=randomUUID(),target=randomUUID();
+  await query("INSERT INTO text_video_plans(id,request_hash,request,status,plan,revision,quote,approval) VALUES($1,'original',$2,'ready',$3,$4,$5,$5)",[source,JSON.stringify({engine_version:2}),JSON.stringify({shots:[{id:'shot_01'}]}),revision,JSON.stringify({id:'old'})]);
+  const route=path+'/'+source+'/draft-copy';
+  const results=await Promise.all([send(app,route,{revision},'POST',target),send(app,route,{revision},'POST',target)]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[200,201]);
+  const draft=await results[0].json();
+  assert.equal(draft.id,target);assert.equal(draft.status,'ready');assert.equal(draft.plan.shots.length,1);
+  assert.notEqual(draft.revision,revision);assert.equal(draft.job_id,null);assert.equal(draft.quote,null);assert.equal(draft.approval,null);assert.equal(draft.usage,null);
+  assert.equal((await send(app,route,{revision:randomUUID()},'POST',target)).status,409);
+  assert.equal((await send(app,route,{revision:randomUUID()})).status,409);
+  assert.equal((await send(app,route,{revision},'POST',source)).status,422);
+  assert.equal((await query('SELECT status,approval FROM text_video_plans WHERE id=$1',[source])).rows[0].approval.id,'old');
+});
