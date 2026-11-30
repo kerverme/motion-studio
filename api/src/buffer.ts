@@ -121,7 +121,7 @@ export function buildMutation(p: PostRequest) {
 }
 
 export type PostInfo = {
-  id: string; status: string; sentAt?: string | null; dueAt?: string | null; externalLink?: string | null;
+  id: string; status: string; text?: string | null; sentAt?: string | null; dueAt?: string | null; externalLink?: string | null;
   error?: { message: string } | null; metrics?: { type: string; value: number; unit: string }[] | null; metricsUpdatedAt?: string | null;
 };
 
@@ -131,7 +131,7 @@ export function metricsAvailable() {
   return Date.now() >= metricsDeniedUntil;
 }
 export async function getPost(id: string): Promise<{ post: PostInfo | null; metrics: boolean }> {
-  const base = 'id status sentAt dueAt externalLink error { message }';
+  const base = 'id status text sentAt dueAt externalLink error { message }';
   const q = (withM: boolean) => `query { post(input: {id: ${JSON.stringify(id)}}) { ${base}${withM ? ' metrics { type value unit } metricsUpdatedAt' : ''} } }`;
   if (metricsAvailable()) {
     try {
@@ -147,7 +147,7 @@ export async function getPost(id: string): Promise<{ post: PostInfo | null; metr
   return { post: d.post, metrics: false };
 }
 
-export type BufferPostSummary = { id: string; status: string; channelId: string; createdAt: string; assets: { source?: string | null; thumbnail?: string | null }[] };
+export type BufferPostSummary = { id: string; status: string; text?:string|null; channelId: string; createdAt: string; assets: { source?: string | null; thumbnail?: string | null }[] };
 
 // Recent posts of the organisation (optionally per channel). Used to detect a clip that is already in Buffer,
 // whether it was posted from this UI, retried inside Buffer, or posted by hand.
@@ -155,7 +155,7 @@ export async function recentPosts(opts: { channelIds?: string[]; statuses?: stri
   const org = await organization();
   const st = (opts.statuses ?? ['needs_approval', 'scheduled', 'sending', 'sent', 'error']).map((s) => s.replace(/[^a-z_]/g, '')).join(', ');
   const ch = opts.channelIds?.length ? `, channelIds: ${JSON.stringify(opts.channelIds)}` : '';
-  const q = `query { posts(first: ${opts.first ?? 100}, input: {organizationId: ${JSON.stringify(org.id)}, filter: {status: [${st}]${ch}}}) { edges { node { id status channelId createdAt assets { source thumbnail } } } } }`;
+  const q = `query { posts(first: ${opts.first ?? 100}, input: {organizationId: ${JSON.stringify(org.id)}, filter: {status: [${st}]${ch}}}) { edges { node { id status text channelId createdAt assets { source thumbnail } } } } }`;
   const d = await gql<{ posts: { edges: { node: BufferPostSummary }[] } }>(q, 2);
   return d.posts.edges.map((e) => ({ ...e.node, status: String(e.node.status || '').toLowerCase() }));
 }

@@ -1,0 +1,22 @@
+{
+  "studio": {
+    "limit": 280,
+    "minTags": 1,
+    "maxTags": 2,
+    "style": "จบความในประโยคเดียว ใช้หนึ่งแท็กเป็นหลัก เพิ่มแท็กที่สองเฉพาะเมื่อเจาะจงคนละประเด็น"
+  },
+  "official": {
+    "length": 280,
+    "tagCap": null,
+    "unit": "weighted",
+    "advice": [
+      "URL ที่ระบบ X ย่อ นับเป็น 23 หน่วย"
+    ]
+  },
+  "sources": [
+    "https://docs.x.com/fundamentals/counting-characters.md"
+  ],
+  "effective": null,
+  "verified_at": "2026-11-30T05:08:45.243Z",
+  "signature": "1d220d7dbaad9574d794b9eb9ae75d909346dc22a3fc08a7c4cce346b04b461e"
+}

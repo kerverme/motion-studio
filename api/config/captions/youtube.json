@@ -1,0 +1,24 @@
+{
+  "studio": {
+    "limit": 90,
+    "minTags": 1,
+    "maxTags": 2,
+    "style": "ส่งออกเป็นชื่อ YouTube Shorts เท่านั้น ใส่คำค้นและแท็กไว้ในชื่อให้ยังอ่านรู้เรื่อง"
+  },
+  "official": {
+    "length": 100,
+    "tagCap": 60,
+    "unit": "codepoints",
+    "advice": [
+      "เกินเพดานแท็กแล้ว YouTube จะละเว้นแท็กทั้งหมด",
+      "แท็กต้องเกี่ยวกับเนื้อหาและไม่มีช่องว่าง"
+    ]
+  },
+  "sources": [
+    "https://support.google.com/youtube/answer/10059070?hl=en",
+    "https://support.google.com/youtube/answer/6390658?hl=en"
+  ],
+  "effective": null,
+  "verified_at": "2026-11-30T05:08:46.921Z",
+  "signature": "cc8bb29e9f596e39a0a2424d4941828a41b7a3083312b27c0a9e0ac069530855"
+}

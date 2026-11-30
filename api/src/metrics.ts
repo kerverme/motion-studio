@@ -1,6 +1,7 @@
 // Follows each post sent to Buffer: publishing status, the live link, and per-post analytics (Buffer refreshes metrics about daily).
 import type pg from 'pg';
 import * as buffer from './buffer.js';
+import {tagsIn} from './caption-rules.js';
 
 export const KEY_METRICS = ['views', 'reach', 'impressions', 'reactions', 'comments', 'shares', 'saves', 'reposts', 'engagementRate'] as const;
 
@@ -36,11 +37,13 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
         }
         const status = String(post.status || '').toLowerCase();
         const m: Record<string, number> = {};
-        for (const x of post.metrics ?? []) m[x.type] = Number(x.value);
+        for (const x of post.metrics ?? []) if(typeof x.value==='number' && Number.isFinite(x.value))m[x.type]=x.value;
         const hasMetrics = Object.keys(m).length > 0;
         await pool.query(`UPDATE publish_log SET post_status=$2, sent_at=COALESCE($3::timestamptz, sent_at), external_link=COALESCE($4, external_link),
-            post_error=$5, metrics=COALESCE($6::jsonb, metrics), metrics_updated_at=COALESCE($7::timestamptz, metrics_updated_at), checked_at=now() WHERE id=$1`,
-          [r.id, status, post.sentAt ?? null, post.externalLink ?? null, post.error?.message ?? null, hasMetrics ? JSON.stringify(m) : null, post.metricsUpdatedAt ?? null]);
+            post_error=$5, metrics=COALESCE($6::jsonb, metrics), metrics_updated_at=COALESCE($7::timestamptz, metrics_updated_at), checked_at=now(),
+            caption=COALESCE($8,caption),caption_tags=COALESCE($9::text[],caption_tags) WHERE id=$1`,
+          [r.id, status, post.sentAt ?? null, post.externalLink ?? null, post.error?.message ?? null, hasMetrics ? JSON.stringify(m) : null, post.metricsUpdatedAt ?? null,
+            status==='sent' && typeof post.text==='string'?post.text:null,status==='sent' && typeof post.text==='string'?tagsIn(post.text):null]);
         // The platform refused the post after Buffer accepted it (e.g. Facebook permissions): record it as failed so the
         // channel can be published again from the UI once the connection is fixed.
         if (r.row_status === 'failed' && status !== 'error') {
@@ -71,6 +74,10 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
 }
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+function reportedSum(rows:Record<string,number>[],key:string){
+  const known=rows.map(m=>m[key]).filter(Number.isFinite);
+  return known.length?sum(known):null;
+}
 
 export async function analytics(pool: pg.Pool, days = 30) {
   const posts = (await pool.query(`
@@ -104,7 +111,7 @@ export async function analytics(pool: pg.Pool, days = 30) {
     SELECT s.publish_log_id, s.metrics, COALESCE(s.metrics_updated_at, s.captured_at) AS at
     FROM metric_snapshots s WHERE COALESCE(s.metrics_updated_at, s.captured_at) > now() - ($1 || ' days')::interval - interval '60 days'
     ORDER BY at`, [String(days)])).rows;
-  const series: { date: string; views: number; reactions: number; comments: number }[] = [];
+  const series: { date: string; views: number|null; reactions: number|null; comments: number|null }[] = [];
   if (snaps.length) {
     // start at the first day we actually have numbers for: days before that are unknown, not zero
     const windowStart = Date.now() - (days - 1) * 86400_000;
@@ -117,7 +124,7 @@ export async function analytics(pool: pg.Pool, days = 30) {
       const last = new Map<string, any>();
       for (const s of snaps) if (new Date(s.at).getTime() <= end) last.set(String(s.publish_log_id), s.metrics);
       const vals = [...last.values()];
-      series.push({ date: d.toISOString().slice(0, 10), views: sum(vals.map((m) => m.views ?? 0)), reactions: sum(vals.map((m) => m.reactions ?? 0)), comments: sum(vals.map((m) => m.comments ?? 0)) });
+      series.push({ date: d.toISOString().slice(0, 10), views: reportedSum(vals,'views'), reactions: reportedSum(vals,'reactions'), comments: reportedSum(vals,'comments') });
     }
   }
 
@@ -132,8 +139,8 @@ export async function analytics(pool: pg.Pool, days = 30) {
   }
   const clips = [...byEp.values()].map((c) => {
     const ms = c.posts.filter((p: any) => p.metrics).map((p: any) => p.metrics);
-    return { ...c, totals: { views: ms.length ? sum(ms.map((m: any) => m.views ?? 0)) : null, reactions: ms.length ? sum(ms.map((m: any) => m.reactions ?? 0)) : null,
-      comments: ms.length ? sum(ms.map((m: any) => m.comments ?? 0)) : null, shares: ms.length ? sum(ms.map((m: any) => m.shares ?? 0)) : null } };
+    return { ...c, totals: { views: reportedSum(ms,'views'), reactions: reportedSum(ms,'reactions'),
+      comments: reportedSum(ms,'comments'), shares: reportedSum(ms,'shares') } };
   });
 
   const last = (await pool.query('SELECT max(checked_at) AS checked, max(metrics_updated_at) AS metrics FROM publish_log')).rows[0];
@@ -157,9 +164,9 @@ export async function reconcile(pool: pg.Pool, onlyEpisode?: string): Promise<st
     if (known.rowCount) continue;
     const ch = chans.find((c) => c.id === p.channelId);
     const ins = await pool.query(
-      `INSERT INTO publish_log (episode_id, channel_id, channel_name, service, mode, status, buffer_post_id, post_status, created_at)
-       VALUES ($1,$2,$3,$4,'external','sent',$5,$6,$7) ON CONFLICT DO NOTHING RETURNING id`,
-      [ep.id, p.channelId, ch ? ch.displayName || ch.name : null, ch ? buffer.normService(ch.service) : null, p.id, p.status, p.createdAt]);
+      `INSERT INTO publish_log (episode_id, channel_id, channel_name, service, mode, status, buffer_post_id, post_status, created_at, caption, caption_tags)
+       VALUES ($1,$2,$3,$4,'external','sent',$5,$6,$7,$8,$9) ON CONFLICT DO NOTHING RETURNING id`,
+      [ep.id, p.channelId, ch ? ch.displayName || ch.name : null, ch ? buffer.normService(ch.service) : null, p.id, p.status, p.createdAt, p.text??null,typeof p.text==='string'?tagsIn(p.text):null]);
     if (ins.rowCount) {
       changed.push(ep.id);
       await pool.query("UPDATE episodes SET ui_status='used', used_at=COALESCE(used_at, now()) WHERE id=$1 AND ui_status <> 'deleted'", [ep.id]);

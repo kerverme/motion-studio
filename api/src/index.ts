@@ -12,6 +12,7 @@ import { registerUi } from './ui.js';
 import * as buffer from './buffer.js';
 import { alertSweep, retention } from './ops.js';
 import { syncPosts } from './metrics.js';
+import {monthlySlot,reviewRules} from './caption-rules.js';
 import { registerStudio, configured as studioConfigured } from './studio.js';
 import { registerTopicSuggestions } from './topic-suggestions.js';
 import { registerNarrationPreviews } from './narration-previews.js';
@@ -480,6 +481,10 @@ suggestions.start().catch(e=>console.error('topic suggestions startup', e instan
 narrationPreviews.start().catch(e=>console.error('narration previews startup', e instanceof Error ? e.message : 'failed'));
 textVideo.start().catch(e=>console.error('text video startup', e instanceof Error ? e.message : 'failed'));
 // Buffer post status + metrics every 10 minutes; changed episodes are mirrored to Notion
+// The API owns the Bangkok monthly review. Every replica uses the same durable slot.
+const checkCaptionRules=()=>reviewRules(pool,monthlySlot()).catch(()=>console.error('caption rule review unavailable'));
+setTimeout(checkCaptionRules,12000).unref();
+setInterval(checkCaptionRules,60_000).unref();
 setInterval(() => {
   syncPosts(pool).then((r) => notion.syncLater(pool, r.changed)).catch((e) => console.error('post sync', e instanceof Error ? e.message : e));
 }, 10 * 60_000).unref();

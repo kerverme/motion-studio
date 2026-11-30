@@ -122,6 +122,12 @@ main{padding:36px 40px 80px;min-width:0;max-width:1180px}
 .caption-editor textarea{width:100%;resize:vertical}
 .caption-editor .count{margin-top:-5px}
 .caption-status:empty{display:none}
+.caption-details,.caption-source,.caption-proposal{display:grid;gap:7px;min-width:0;overflow-wrap:anywhere}
+.caption-details,.caption-proposal{padding:10px 0}
+.caption-editor summary{font-size:14px;cursor:pointer;color:var(--ink-2)}
+.caption-proposal{border-left:3px solid var(--accent);padding-left:12px}
+.caption-proposal p{margin:0;white-space:pre-wrap}
+.caption-proposal[hidden]{display:none}
 @media(max-width:700px){
   .drawer.clip-dialog{width:calc(100% - 16px);max-height:calc(100dvh - 16px)}
   .clip-dialog .d-body{padding:14px}
@@ -713,7 +719,7 @@ function detail(ep){
     const by = latestByService(ep.publications);
     const rows = ORDER.filter(s=>by[s]).map(s=>{
       const p = by[s], st = postState(p), m = p.metrics||{};
-      const nums = p.metrics ? ['ดู '+fmtN(m.views), 'ถูกใจ '+fmtN(m.reactions), 'คอมเมนต์ '+fmtN(m.comments), 'แชร์ '+fmtN(m.shares)].join('   ') : (p.post_status==='sent' ? 'สถิติจะขึ้นภายในราว 24 ชั่วโมงหลังเผยแพร่' : '');
+      const nums = Object.entries({views:'ดู',reach:'เข้าถึง',impressions:'แสดงผล',reactions:'ถูกใจ',comments:'คอมเมนต์',shares:'แชร์',saves:'บันทึก',searchViews:'ดูจากการค้นหา'}).filter(([k])=>Number.isFinite(m[k])).map(([k,label])=>label+' '+fmtN(m[k])).join('   ') || (p.post_status==='sent'?'ยังไม่มีข้อมูล':'');
       return h('div',{class:'plat-row'}, h('b',{},SVC[s]), h('span',{class:'st '+st.cls},st.text, p.error?h('div',{class:'sub'},p.error):''),
         p.link ? h('a',{href:p.link,target:'_blank',rel:'noopener'},'เปิดโพสต์') : (p.status==='pending' ? h('button',{class:'btn quiet',on:{click:async()=>{ await api('/app/api/publications/'+p.id+'/clear',{method:'POST'}); close(true); }}},'ล้างสถานะค้าง') : h('span',{})),
         nums ? h('div',{class:'nums'},nums) : '');
@@ -751,7 +757,7 @@ async function publish(ep, body, close){
     const ta = h('textarea',{'aria-label':'ข้อความสำหรับ '+SVC[ch.service]});
     ta.value = ep.captions[ch.service]||'';
     const cnt = h('div',{class:'count','aria-live':'polite'});
-    const upd = ()=>{ const n=[...ta.value].length; if(ch.service==='twitter'){ cnt.textContent=n+' / 280'; cnt.className='count'+(n>280?' over':''); } else cnt.textContent=n+' ตัวอักษร'; };
+    const upd = ()=>captionCounter(cnt,()=>ch.service,()=>ta.value);
     ta.addEventListener('input',upd); upd();
     const edit = h('div',{hidden:true}, ta, cnt);
     cb.addEventListener('change',()=>{ edit.hidden=!cb.checked; });
@@ -780,23 +786,30 @@ async function publish(ep, body, close){
       note?h('div',{class:'note'},note):'', h('div',{},chans,missing), h('h4',{},'เวลา'), modeBox, err,
       h('div',{class:'actions'}, h('button',{class:'btn quiet',on:{click:()=>{ close(); detail(ep); }}},'ยกเลิก'), h('button',{class:'btn primary',on:{click:review}},'ตรวจทานก่อนโพสต์')));
   }
-  function review(){
+  async function review(){
     err.textContent='';
     const picked = sel.filter(s=>s.cb.checked);
     if (!picked.length){ err.textContent='เลือกอย่างน้อยหนึ่งช่อง'; return; }
-    if (picked.some(s=>s.ch.service==='twitter' && [...s.ta.value].length>280)){ err.textContent='ข้อความสำหรับ X ยาวเกิน 280 ตัวอักษร'; return; }
+    const reviewed=picked.map(s=>({ch:s.ch,text:s.ta.value}));
+    try{
+      for(const s of reviewed){
+        const measured=await api('/app/api/caption-rules/measure',{method:'POST',body:JSON.stringify({captions:{[s.ch.service]:s.text}})});
+        if(measured[s.ch.service].error){err.textContent=SVC[s.ch.service]+' · '+measured[s.ch.service].error;return;}
+      }
+    }catch(e){err.textContent=e.message;return;}
+    if(picked.some((s,i)=>s.ta.value!==reviewed[i].text || !s.cb.checked) || sel.filter(s=>s.cb.checked).length!==picked.length){err.textContent='ข้อความหรือช่องถูกแก้ กรุณาตรวจทานอีกครั้ง';return;}
     let dueIso;
     if (mode==='customScheduled'){ const t=due.value?new Date(due.value):null; if(!t||t.getTime()<Date.now()+120000){ err.textContent='เลือกเวลาที่ห่างจากตอนนี้อย่างน้อย 2 นาที'; return; } dueIso=t.toISOString(); }
     const label = modes.find(m=>m[0]===mode)[1] + (dueIso?' — '+fmtD(dueIso):'');
     const err2 = h('div',{class:'err',role:'alert'});
     const go = h('button',{class:'btn primary',on:{click:async()=>{
       go.disabled=true; go.textContent='กำลังโพสต์…';
-      try{ const res = await api('/app/api/episodes/'+ep.id+'/publish',{method:'POST',body:JSON.stringify({confirm:true,mode,dueAt:dueIso,posts:picked.map(s=>({channelId:s.ch.id,text:s.ta.value}))})}); result(res); }
+      try{ const res = await api('/app/api/episodes/'+ep.id+'/publish',{method:'POST',body:JSON.stringify({confirm:true,mode,dueAt:dueIso,posts:reviewed.map(s=>({channelId:s.ch.id,text:s.text}))})}); result(res); }
       catch(x){ err2.textContent=x.message; go.disabled=false; go.textContent='ยืนยันและโพสต์'; }
     }}},'ยืนยันและโพสต์');
     put(body, h('h2',{class:'d-title'},'ตรวจทานก่อนโพสต์'),
       h('dl',{class:'facts'}, h('dt',{},'คลิป'), h('dd',{},ep.title), h('dt',{},'เวลา'), h('dd',{},label)),
-      h('ul',{class:'summary'}, picked.map(s=>h('li',{}, h('b',{},SVC[s.ch.service]+' · '+s.ch.name), h('div',{class:'cap'}, s.ta.value.length>220? s.ta.value.slice(0,220)+'…' : s.ta.value || '(ไม่มีข้อความ)')))),
+      h('ul',{class:'summary'}, reviewed.map(s=>h('li',{}, h('b',{},SVC[s.ch.service]+' · '+s.ch.name), h('div',{class:'cap'},s.text)))),
       h('p',{class:'note'},'กดยืนยันแล้วจะส่งไป Buffer ทันที คลิปจะย้ายไปแท็บเสร็จแล้วและติ๊กว่าใช้แล้วใน Notion'),
       err2, h('div',{class:'actions'}, h('button',{class:'btn quiet',on:{click:pick}},'กลับไปแก้'), go));
   }
@@ -1914,7 +1927,7 @@ function analytics(a, integ){
   if (a.series.length===1){
     chartPanel = h('section',{class:'panel'}, h('h2',{},'ยอดดูสะสม ทุกแพลตฟอร์ม'), h('p',{class:'sub',style:'margin:6px 0 0'},'มีข้อมูลวันเดียว ('+fmtDay(a.series[0].date)+': ดู '+fmtN(a.series[0].views)+') กราฟแนวโน้มจะขึ้นเมื่อ Buffer ส่งสถิติมาครบสองวันขึ้นไป'));
   } else if (a.series.length){
-    chartPanel = h('section',{class:'panel'}, h('h2',{},'ยอดดูสะสม ทุกแพลตฟอร์ม'), h('div',{class:'sub'},'นับจากสถิติที่ Buffer ดึงมาวันละครั้ง'), lineChart(a.series,'views'),
+    chartPanel = h('section',{class:'panel'}, h('h2',{},'ยอดดูสะสม ทุกแพลตฟอร์ม'), h('div',{class:'sub'},'นับจากสถิติที่ Buffer ดึงมาวันละครั้ง'), lineChart(a.series.filter(row=>Number.isFinite(row.views)),'views'),
       h('details',{}, h('summary',{},'ดูเป็นตารางรายวัน'), h('div',{class:'scroll'}, h('table',{}, h('thead',{},h('tr',{},h('th',{},'วันที่'),h('th',{},'ยอดดู'),h('th',{},'ถูกใจ'),h('th',{},'คอมเมนต์'))),
         h('tbody',{}, a.series.slice().reverse().map(r=>h('tr',{},h('td',{},fmtDay(r.date)),h('td',{},fmtN(r.views)),h('td',{},fmtN(r.reactions)),h('td',{},fmtN(r.comments)))))))));
   }
@@ -1952,6 +1965,7 @@ function analytics(a, integ){
 }
 
 function lineChart(series, key){
+  if(!series.length)return h('p',{class:'sub'},'ยังไม่มีข้อมูลยอดดู');
   const W=720, H=240, L=48, R=12, T=14, B=28;
   const vals = series.map(d=>d[key]||0), max = Math.max(1, ...vals);
   const step = niceStep(max/4), top = Math.ceil(max/step)*step;

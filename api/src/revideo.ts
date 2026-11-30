@@ -224,7 +224,9 @@ export function registerRevideo(
         `WITH ready AS (SELECT id FROM episodes WHERE id=$1 AND ui_status='ready' FOR UPDATE),
          saved AS (UPDATE revideo_clips c SET caption=$2 FROM ready WHERE c.episode_id=ready.id RETURNING c.episode_id),
          cleared AS (UPDATE episode_social_captions s SET captions=s.captions - ARRAY['instagram','facebook','tiktok','twitter']
-           FROM saved WHERE s.episode_id=saved.episode_id)
+           FROM saved WHERE s.episode_id=saved.episode_id),
+         legacy_edits AS (UPDATE caption_approvals a SET caption=$2,request_id=NULL,rule_version=NULL,approved=false
+           FROM saved WHERE a.episode_id=saved.episode_id AND a.platform IN ('instagram','facebook','tiktok','twitter') AND a.caption<>$2)
          SELECT episode_id FROM saved`,
         [id, body.data.caption]
       );
