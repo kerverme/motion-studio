@@ -1,3 +1,4 @@
+import {workforceAuthorized} from "./workforce-access.js";
 // Personal web UI: password login (signed session cookie), clip list with ready/used tabs, publish to Buffer.
 import type { Hono, Context, Next } from 'hono';
 import type pg from 'pg';
@@ -83,6 +84,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   app.get('/app/ugc.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'ugc-ui.js'),'utf8'));});
 
   async function requireUi(c: Context, next: Next) {
+    if (workforceAuthorized(c.req.method,c.req.path,c.req.header("authorization") || "")) { c.set("workforceRead", true); return next(); }
     if (!UI_PASSWORD) return c.json({ error: 'ui disabled: MOTION_UI_PASSWORD is not set' }, 503);
     const bearer = (c.req.header('authorization') || '').replace(/^Bearer /, '');
     const okBearer = !!deps.API_TOKEN && !!bearer && safeEq(bearer, deps.API_TOKEN);

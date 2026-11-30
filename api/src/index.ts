@@ -1,3 +1,4 @@
+import {workforceAuthorized} from "./workforce-access.js";
 import { Hono, type Context, type Next } from 'hono';
 import { serve } from '@hono/node-server';
 import pg from 'pg';
@@ -75,6 +76,7 @@ function safeEq(a: string, b: string) {
 }
 
 async function requireAuth(c: Context, next: Next) {
+  if (workforceAuthorized(c.req.method,c.req.path,c.req.header("authorization") || "")) return next();
   const h = c.req.header('authorization') || '';
   const tok = h.startsWith('Bearer ') ? h.slice(7) : '';
   if (!API_TOKEN || !tok || !safeEq(tok, API_TOKEN)) return c.json({ error: 'unauthorized' }, 401);
