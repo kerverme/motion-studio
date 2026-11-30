@@ -17,8 +17,11 @@ const [base, episode] = process.argv.slice(2);
       });
       const page = await context.newPage(),
         errors = [];
-      let submissions = 0;
+      let submissions = 0,
+        applications = 0;
       page.on('request', (r) => {
+        if (r.method() === 'PATCH' && r.url().endsWith('/captions') && r.postDataJSON()?.apply_batch)
+          applications++;
         if (r.method() === 'POST' && r.url().endsWith('/captions/requests')) submissions++;
       });
       page.on('pageerror', (e) => errors.push(e.message));
@@ -62,7 +65,9 @@ const [base, episode] = process.argv.slice(2);
       else assert.ok(preview.y + preview.height <= editor.y);
       // A queued request must survive a reload while hand edits remain editable.
       await Promise.all([
-        page.waitForResponse((r) => r.url().endsWith('/captions/requests') && r.request().method() === 'POST'),
+        page.waitForResponse(
+          (r) => r.url().endsWith('/captions/requests') && r.request().method() === 'POST'
+        ),
         dialog
           .getByRole('button', {
             name: width > 700 ? 'สร้างแคปชัน Instagram' : 'สร้างทั้ง 5 ช่อง',
@@ -89,6 +94,43 @@ const [base, episode] = process.argv.slice(2);
         width > 700 ? 'four paws' : 'หมาก็เอาด้วย'
       );
       assert.equal(submissions, 1);
+      if (width <= 700) {
+        // Restore from the server even on a browser without the local draft.
+        await page.evaluate(() => localStorage.clear());
+        await page.reload();
+        await page.goto(base + '/app?batch=1#revideo-ready=' + episode);
+        const apply = dialog.getByRole('button', { name: 'ใช้และบันทึกทั้ง 5 ช่อง' });
+        await apply.waitFor();
+        await dialog.getByText('ที่มาของแท็กในแคปชัน', { exact: true }).waitFor();
+        assert.equal(submissions, 1);
+        if (process.env.CAPTION_TEST_ARTIFACT_DIR) {
+          const fs = require('node:fs'),
+            path = require('node:path');
+          fs.mkdirSync(process.env.CAPTION_TEST_ARTIFACT_DIR, { recursive: true });
+          await dialog
+            .locator('.caption-editor')
+            .screenshot({ path: path.join(process.env.CAPTION_TEST_ARTIFACT_DIR, 'apply-all.png') });
+        }
+        await apply.evaluate((b) => {
+          b.click();
+          b.click();
+        });
+        await dialog.getByText('ใช้และบันทึกแคปชันแล้ว 5 ช่อง', { exact: true }).waitFor();
+        const [eps] = await Promise.all([
+          page
+            .waitForResponse((r) => r.ok() && r.url().endsWith('/app/api/episodes?tab=ready'))
+            .then((r) => r.json()),
+          page.goto(base + '/app?applied=1#revideo-ready=' + episode),
+        ]);
+        await field.waitFor();
+        const clip = eps.episodes.find((e) => e.id === episode);
+        assert.equal(clip.caption_request_id, null);
+        assert.ok(['instagram', 'facebook', 'tiktok', 'twitter', 'youtube'].every((p) => clip.captions[p]));
+        assert.match(clip.captions.youtube, /คู่เต้นเป็นน้องหมา/);
+        assert.equal(await apply.count(), 0);
+        assert.equal(applications, 1);
+        assert.equal(submissions, 1);
+      }
       if (process.env.CAPTION_TEST_ARTIFACT_DIR) {
         const fs = require('node:fs'),
           path = require('node:path');
