@@ -210,6 +210,9 @@ class Canvas:
         self.poly(self._ring(x, y, r, r), color, alpha, outline, ow)
 
     def ellipse(self, x, y, rx, ry, color, rot=0, alpha=1.0, outline=None, ow=6):
+        if not isinstance(color, (str, tuple, list)):
+            raise ArtError('c.ellipse(x, y, rx, ry, color, rot=0, alpha=1, outline=None, ow=6): '
+                           'supply the fill color before the rotation angle')
         pts = self._ring(0, 0, rx, ry)
         if rot:
             s, k = math.sin(math.radians(rot)), math.cos(math.radians(rot))

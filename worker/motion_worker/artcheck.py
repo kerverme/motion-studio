@@ -37,7 +37,7 @@ def check(payload):
                 out['scenes'].append(res)
                 continue
             s = segs[seg]
-            t0 = time.time()
+            render_cpu = 0.0
             fractions = (0.0,) + FRAMES if payload.get('opening_frame_cover') and seg == script[0]['id'] else FRAMES
             for f in fractions:
                 try:
@@ -47,18 +47,23 @@ def check(payload):
                         raw = render.scene_frame(mod, seg, 0.0).resize(THUMB).convert('L')
                         if ImageStat.Stat(raw).stddev[0] < 6:
                             res['errors'].append('opening frame is almost blank: show the subject and headline at t=0 without an entrance delay')
-                    im = render.frame(mod, t).convert('RGB')
-                except Exception as e:   # the engine never raises for scene art (it falls back); anything here is a real problem
+                    # Charge only the final video frame's render CPU. Thumbnail/JPEG processing,
+                    # the opening-cover inspection and time waiting for a CPU are preview overhead.
+                    # The renderer still enforces its wall-time and shape limits on every draw.
+                    started = time.process_time()
+                    im = render.frame(mod, t)
+                    render_cpu += time.process_time() - started
+                except Exception as e:
                     res['errors'].append(f'render failed: {type(e).__name__}: {e}')
                     break
-                small = im.resize(THUMB)
+                small = im.convert('RGB').resize(THUMB)
                 if f == FRAMES[0] and ImageStat.Stat(small.convert('L')).stddev[0] < 6:
                     res['errors'].append('the frame is almost blank: draw the scene (c.grad for the sky/wall first, then the subject)')
                 b = io.BytesIO(); small.save(b, 'JPEG', quality=80)
                 res['frames'].append(base64.b64encode(b.getvalue()).decode())
-            res['ms'] = int((time.time() - t0) * 1000 / max(1, len(fractions)))
+            res['ms'] = round(render_cpu * 1000 / max(1, len(res['frames'])))
             res['errors'] += [e[1] for e in templates.ERRORS if e[0] == seg]
-            if res['ms'] > 1800:
+            if not res['errors'] and res['ms'] > 1800:
                 res['errors'].append(f'drawing is slow ({res["ms"]} ms per frame); use fewer shapes or smaller loops')
             out['scenes'].append(res)
         if payload.get('motion_review'):

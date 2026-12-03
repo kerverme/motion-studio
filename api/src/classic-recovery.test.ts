@@ -1,0 +1,85 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {Hono} from 'hono';
+import {checkpointSubmission,registerClassicRecovery} from './classic-recovery.js';
+
+const metadata={title_th:'ซื้อของขวัญวันพ่อ พ่อขอใบเสร็จ'}, receipt='resp_original_submit';
+const script=['open','tin'].map(id=>({id,text:id+' narration'}));
+function fixture() {
+  const app=new Hono(), id=randomUUID(), path='/app/api/studio/drafts/'+id+'/classic-review';
+  const row:any={id,status:'failed',revision:'old',storyboard:{script},draft:null,actualArt:'current drawing',
+    creative:{engine:'classic'},log:[
+      {msg:'รอคิว OpenAI · OpenAI รับคำขอแล้ว ['+receipt+']'},
+      {msg:'ส่งภาพที่โมเดลเขียนโค้ดให้ worker ลองวาด'},
+      {msg:'รอคิว OpenAI · OpenAI รับคำขอแล้ว [resp_final_repair]'},
+      {msg:'บันทึกภาพฉาก tin แล้ว (2/2)'}]};
+  const checks:any[]=[],reads:string[]=[];
+  const db:any={query:async(sql:string,a:any[]=[])=>{
+    if(sql.startsWith('SELECT *,updated_at::text'))return {rows:a[0]===id?[structuredClone(row)]:[]};
+    if(sql.startsWith('SELECT * FROM art_checks')) return {rows:checks.filter(c=>c.payload.owner_review.revision===a[1]).slice(-1)};
+    if(sql.startsWith('INSERT INTO art_checks')) {
+      const check={id:randomUUID(),status:'pending',payload:JSON.parse(a[1]),created_at:new Date()};checks.push(check);return {rows:[check]};
+    }
+    if(sql.startsWith('UPDATE drafts SET draft=')){
+      assert.equal(a[1],row.revision);row.status='ready';row.draft=JSON.parse(a[2]);return {rowCount:1};
+    }
+    assert.ok(['BEGIN','COMMIT','ROLLBACK'].includes(sql),sql);return {rows:[]};
+  },connect:async()=>db,release(){}};
+  registerClassicRecovery(app,db,{guard:async(_,next)=>next(),
+    readReceipt:async id=>{reads.push(id);assert.equal(id,receipt);return {id,status:'completed',output:[
+      {type:'function_call',name:'submit_episode',arguments:JSON.stringify(metadata)}]};},
+    build:async(row,input)=>{assert.deepEqual(input,metadata);return {
+      draft:{...input,real_art:row.actualArt},estimated:12,
+      payload:{script,cast:[],art:row.actualArt,presentation_version:1,motion_review:true,opening_frame_cover:true}
+    };}
+  });
+  const post=async(body:any,suffix='')=>app.request(path+suffix,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  const finish=()=>{const c=checks.at(-1);c.status='done';c.result={presentation_version:1,scenes:script.map(({id},i)=>({
+    seg:id,errors:[],frames:Array(i===0?3:2).fill('ZnJhbWU='),motion:{samples:3,complete:true},motion_strip:'c3RyaXA='}))};};
+  return {app,path,row,checks,reads,post,finish};
+}
+
+test('local Classic review resumes one archived submission, then uses the last repaired art and explicit reviewed frames',async()=>{
+  const {app,path,row,checks,reads,post,finish}=fixture();
+  assert.equal((await app.request(path)).status,404);
+  const first=await (await post({})).json() as any;
+  assert.equal(first.status,'pending');assert.deepEqual(reads,[receipt]);
+  await post({});assert.equal(checks.length,1);assert.deepEqual(reads,[receipt]);
+  const approval={review_id:first.review_id,reviewed:true,motion_review:'ตัวละครยกกล่องโชว์ก่อนเปิดฝาในฉาก tin และค้างให้อ่านได้'};
+  assert.equal((await post(approval,'/approve')).status,409);
+  finish();const preview=await (await app.request(path)).json() as any;
+  assert.equal(preview.status,'done');assert.deepEqual(preview.scenes.map((s:any)=>s.images.length),[3,2]);
+  assert.deepEqual(preview.scenes.map((s:any)=>s.seg),['open','tin']);
+  assert.equal((await post({...approval,reviewed:false},'/approve')).status,422);
+  assert.equal((await post({...approval,motion_review:''},'/approve')).status,422);
+  assert.equal((await post(approval,'/approve')).status,200);
+  assert.equal(row.status,'ready');assert.equal(row.draft.real_art,'current drawing');
+  assert.equal((await post(approval,'/approve')).status,200);assert.deepEqual(reads,[receipt]);
+});
+
+test('a saved checkpoint avoids provider reads and stale or incomplete previews cannot be approved',async()=>{
+  const {row,post,reads,checks,finish}=fixture();
+  row.planner_checkpoint={state:{classicSubmit:metadata}};
+  const first=await (await post({})).json() as any;finish();
+  const approval={review_id:first.review_id,reviewed:true,motion_review:'a specific scene review of the artwork and movement'};
+  checks[0].result.scenes[1].motion.complete=false;
+  assert.equal((await post(approval,'/approve')).status,409);
+  const second=await (await post({retry:true})).json() as any;
+  assert.notEqual(second.review_id,first.review_id);finish();
+  assert.equal((await post(approval,'/approve')).status,409);
+  row.actualArt='changed after inspection';
+  assert.equal((await post({...approval,review_id:second.review_id},'/approve')).status,409);
+  row.revision='new';assert.equal((await post({...approval,review_id:second.review_id},'/approve')).status,409);
+  row.status='writing';assert.equal((await post({})).status,409);
+  assert.deepEqual(reads,[]);assert.equal(checks.length,2);
+});
+test('unrelated receipt IDs, ambiguous submissions and non-Classic drafts cannot open a new worker check',async()=>{
+  const {row,post,reads,checks}=fixture();
+  assert.equal((await post({response_id:'resp_unrelated'})).status,422);
+  row.planner_checkpoint={calls:{main:{}}};assert.equal((await post({})).status,409);
+  row.planner_checkpoint=null;row.creative.engine='lemo';assert.equal((await post({})).status,409);
+  assert.deepEqual(reads,[]);assert.deepEqual(checks,[]);
+  assert.deepEqual(checkpointSubmission({planner_checkpoint:{state:{history:[{
+    type:'function_call',name:'submit_episode',arguments:JSON.stringify(metadata)}]}}}),metadata);
+});
