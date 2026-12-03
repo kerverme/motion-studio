@@ -63,6 +63,7 @@ export function registerTrendRoutes(app:Hono,pool:pg.Pool,guard:(c:Context,next:
       finished_at:row.finished_at,error:row.error,budget:{committed:budget.committed,limit:25},stage:row.details?.openai_stage,
       provider_status:row.details?.provider_status,legacy:!quick,can_resume_openai:!quick && !!row.can_resume_openai,
       results:quick?row.details?.ranked||[]:legacy.map(t=>({title:t.title,reason:t.research_summary,sources:[{url:t.source_url,title:t.title}]})),
+      source_report:quick?row.details?.source_report??null:null,source_leads:quick?row.details?.source_leads??[]:[],
       warnings:quick?(row.details?.warnings||[]):[]};
   };
   app.get('/app/api/studio/trends/current',guard,async c=>{

@@ -81,7 +81,11 @@ for(const tool of ['openai_search','read_page']){
       }).openai(callKey);
       const options={request,model:'test-model',apiKey:'mock',baseUrl:'https://mock.test',fetch:async(target:unknown,init?:RequestInit)=>{
         methods.push(String(init?.method));
-        if(init?.method==='GET')assert.equal(String(target),'https://mock.test/v1/responses/resp_observation');
+        if(init?.method==='GET'){
+          const readUrl=new URL(String(target));
+          assert.equal(readUrl.origin+readUrl.pathname,'https://mock.test/v1/responses/resp_observation');
+          assert.deepEqual(readUrl.searchParams.getAll('include[]'),['web_search_call.action.sources']);
+        }
         return Response.json({id:'resp_observation',status:'completed',created_at:1777777777,output:[
           {type:'web_search_call',status:'completed',action:{type:'open_page',url}},
           {type:'message',content:[{type:'output_text',text:'Source text with its original limitations.'}]}

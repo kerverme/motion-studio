@@ -5,7 +5,7 @@ import { sourceKey } from './source-evidence.js';
 
 export const RESEARCH_CREDIT_LIMIT = 25;
 export class ResearchBudgetError extends Error {
-  constructor(public code: string, message: string) { super(message); }
+  constructor(public code: string, message: string, public httpStatus?: number) { super(message); }
 }
 export type Budget = { research_job_id: string; limit: number; committed: number; remaining: number; reserved: number; reported: number; calls: number; blocked_reason: string | null };
 export type SafeRequest = { path: string; body: Record<string, unknown>; maximum: number; urls: string[]; key: string };
@@ -62,14 +62,14 @@ export class BudgetedFirecrawl {
       let response: Response, payload: any;
       try {
         response = await (this.options.fetch || fetch)(this.options.baseUrl + path, {method:'POST', headers:{authorization:`Bearer ${this.options.apiKey}`,'content-type':'application/json'}, body:JSON.stringify(req.body), signal:AbortSignal.timeout(90000)});
-        payload = await response.json();
+        payload = response.ok ? await response.json() : await response.json().catch(() => null);
       } catch {
         await this.store.finish(job,id,req,null,'Ambiguous response; reserved maximum retained. No automatic retry.',true);
         throw new ResearchBudgetError('uncertain_charge','Firecrawl response is uncertain. Reservation retained; further Firecrawl calls are stopped for this Research Job.');
       }
       if (!response.ok || payload?.success !== true) {
         await this.store.finish(job,id,req,payload,`Firecrawl HTTP ${response.status}; maximum retained.`);
-        const err = new ResearchBudgetError('provider_error',`Firecrawl HTTP ${response.status}; no automatic retry, reserved maximum retained.`);
+        const err = new ResearchBudgetError('provider_error',`Firecrawl HTTP ${response.status}; no automatic retry, reserved maximum retained.`,response.status);
         if ([402,429].includes(response.status)) Object.assign(err,{fcDown:true});
         throw err;
       }

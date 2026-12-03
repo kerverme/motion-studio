@@ -61,6 +61,11 @@ const base = process.argv[2];
       await context.request.post(base + '/fixture/tick/completed');
       await panel.getByText('ค้นหาเสร็จแล้ว', { exact: true }).waitFor();
       assert.equal(await panel.locator('ol li').count(), 5);
+      if (width === 390) {
+        await panel.getByText(/ใช้แหล่งจาก OpenAI Web Search/).waitFor();
+        assert.match(await panel.textContent(), /Firecrawl ค้นข้อมูลไม่ได้ \(HTTP 403\)/);
+        assert.equal(await panel.locator('ol a[href^="https://web.example.com/"]').count(), 5);
+      }
       assert.equal(await panel.getByRole('button', { name: 'ค้นหาเทรนด์', exact: true }).isEnabled(), true);
       await page.reload();
       await panel.getByText('ค้นหาเสร็จแล้ว', { exact: true }).waitFor();

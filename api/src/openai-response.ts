@@ -89,8 +89,15 @@ export async function openaiResponse(body: any, options: OpenAIResponseOptions):
     }
   }
 
+  // OpenAI applies `include` per HTTP request, including retrieval of a background response.
+  const fields = new URLSearchParams();
+  if (Array.isArray(body?.include)) for (const field of body.include) {
+    if (typeof field === 'string') fields.append('include[]', field);
+  }
+  const query = fields.toString();
+  const retrieve = (id: string) => readJson(`${base}/${id}${query ? '?' + query : ''}`, {method:'GET'}, true);
   let response = responseId
-    ? await readJson(`${base}/${responseId}`, {method:'GET'}, true)
+    ? await retrieve(responseId)
     : await readJson(base, { method: 'POST', body: JSON.stringify({ ...body, background: true }) }, false);
   if (responseId || options.onAccepted || options.pollOnce) {
     if (typeof response.id !== 'string' || !/^resp_[a-zA-Z0-9_-]+$/.test(response.id) || (responseId && response.id !== responseId))
@@ -111,7 +118,7 @@ export async function openaiResponse(body: any, options: OpenAIResponseOptions):
     if (!responseId) throw new Error('OpenAI ไม่คืน response ID สำหรับตรวจสถานะ');
     await progress(`OpenAI รับงานแล้ว กำลังประมวลผลเบื้องหลัง [${responseId}]`);
   }
-  while (['queued', 'in_progress'].includes(response.status)) {
+  while (responseId && ['queued', 'in_progress'].includes(response.status)) {
     if (now() >= deadline) {
       if (options.keepAccepted) throw new OpenAIReadUnavailable('OpenAI ยังประมวลผล เก็บรหัสไว้ตรวจงานเดิมต่อ'+idHint());
       // Best-effort cancellation stops an abandoned request accruing more work.
@@ -127,7 +134,7 @@ export async function openaiResponse(body: any, options: OpenAIResponseOptions):
     }
     await sleep(Math.min(3000, Math.max(0, deadline - now())));
     if (now() >= deadline) continue;
-    response = await readJson(`${base}/${responseId}`, { method: 'GET' }, true);
+    response = await retrieve(responseId);
     if (response.id !== responseId) throw new Error('OpenAI ไม่ยืนยันรหัสคำขอเดิม');
     if (now() - lastNotice >= 60_000 && ['queued', 'in_progress'].includes(response.status)) {
       await progress(`OpenAI ยังประมวลผลอยู่ (${Math.floor((now() - started) / 60_000)} นาที · ${response.status})`);

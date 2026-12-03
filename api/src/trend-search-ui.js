@@ -46,6 +46,7 @@ function trendSearchPanel(settings, chooseTopic) {
   const modelNotice = h('small', { class: 'sub', hidden: true });
   const state = h('div', { class: 'sub', role: 'status', 'aria-live': 'polite' });
   const resume = h('button', { type: 'button', class: 'btn quiet', hidden: true }, 'ตรวจคำขอเดิม');
+  const provenance = h('div', { class: 'sub' });
   const results = h('div', { 'aria-label': 'ผลค้นหาเทรนด์' });
   const form = h(
     'form',
@@ -56,6 +57,7 @@ function trendSearchPanel(settings, chooseTopic) {
     modelNotice,
     h('small', { class: 'sub' }, '5 ไอเดียจากเว็บ · Firecrawl สูงสุด 25 เครดิตต่องาน และ OpenAI Web Search'),
     state,
+    provenance,
     resume,
     results
   );
@@ -111,14 +113,18 @@ function trendSearchPanel(settings, chooseTopic) {
     if (active(displayed)) showSavedModel(displayed.model || displayed.request?.model);
     refreshControls();
   });
-  function sourceLink(source, index) {
+  function sourceLink(source, index, showTitle = false) {
     try {
       const url = new URL(source.url);
       if (['https:', 'http:'].includes(url.protocol))
         return h(
           'a',
           { href: url.href, target: '_blank', rel: 'noopener noreferrer' },
-          'แหล่ง ' + (index + 1) + ' · ' + url.hostname
+          showTitle === true && source.title && source.title !== source.url
+            ? source.title
+            : showTitle === true
+              ? url.hostname
+              : 'แหล่ง ' + (index + 1) + ' · ' + url.hostname
         );
     } catch {}
     return null;
@@ -177,6 +183,7 @@ function trendSearchPanel(settings, chooseTopic) {
     displayed = job;
     busy = !!active(job);
     resume.hidden = !(job?.status === 'failed' && job.can_resume_openai);
+    put(provenance);
     if (job) {
       if (busy || !query.value) {
         query.value = job.query || job.request?.query || query.value;
@@ -193,17 +200,52 @@ function trendSearchPanel(settings, chooseTopic) {
       const msg = { queued: 'รอคิว', in_progress: 'กำลังประมวลผล', retry_read: 'กำลังตรวจคำขอ OpenAI เดิม' }[
         job.provider_status
       ];
+      const count = (job.results || job.trends || []).length;
       state.textContent = busy
         ? (job.stage || job.details?.openai_stage
             ? 'OpenAI ' + (msg || 'กำลังตรวจคำขอเดิม')
             : 'กำลังค้นข้อมูลจากเว็บ') + ' · กลับมาดูงานเดิมได้'
         : job.error ||
           (job.status === 'partial'
-            ? 'หลักฐานเพียงพอสำหรับ ' + (job.results || job.trends || []).length + ' จาก 5 เรื่อง'
+            ? count
+              ? 'พบ ' + count + ' จาก 5 เรื่องที่มีแหล่งยืนยัน'
+              : 'ยังไม่มีหัวข้อที่ยืนยันได้ตามคำค้น'
             : job.status === 'done'
               ? 'ค้นหาเสร็จแล้ว'
               : 'งานค้นหาจบแล้ว');
-      if (!busy && job.warnings?.length) state.textContent += ' · ' + job.warnings.join(' · ');
+      if (!busy) {
+        const report = job.source_report;
+        const provider =
+          report?.openai_sources > 0
+            ? report.firecrawl_sources > 0
+              ? 'ใช้แหล่งจาก Firecrawl และ OpenAI Web Search'
+              : 'ใช้แหล่งจาก OpenAI Web Search'
+            : report?.openai_searches > 0
+              ? 'OpenAI Web Search ค้นแล้ว แต่ไม่มีลิงก์จากเครื่องมือให้ยืนยัน'
+              : '';
+        const warnings = (job.warnings || []).map((w) =>
+          typeof w === 'string' && /^Firecrawl HTTP (\d{3});/.test(w)
+            ? 'Firecrawl อ่านแหล่งข้อมูลไม่ได้ (HTTP ' + w.match(/\d{3}/)[0] + ')'
+            : w
+        );
+        const leads = job.source_leads || [];
+        put(
+          provenance,
+          [provider, ...warnings].filter(Boolean).join(' · '),
+          leads.length
+            ? h(
+                'details',
+                {},
+                h('summary', {}, 'แหล่งที่ค้นพบ ' + leads.length + ' แห่ง'),
+                h(
+                  'ul',
+                  {},
+                  leads.map((s) => h('li', {}, sourceLink(s, 0, true)))
+                )
+              )
+            : null
+        );
+      }
       if (!busy && job.results?.length) lastResult = job;
     } else state.textContent = settings.enabled ? '' : 'ยังไม่ได้เปิดบริการค้นหาเทรนด์';
     const retired = model.querySelector('option[data-saved-job]');
@@ -319,6 +361,7 @@ function trendSearchPanel(settings, chooseTopic) {
     refreshControls();
     if (displayed?.results?.length) lastResult = displayed;
     showList(lastResult, true);
+    put(provenance);
     state.textContent = 'กำลังส่งคำค้น…';
     try {
       const job = await api(root + '/refresh', { method: 'POST', body: JSON.stringify(request) });
