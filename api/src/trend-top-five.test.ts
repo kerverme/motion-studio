@@ -1,0 +1,335 @@
+import { after, before, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { PGlite } from '@electric-sql/pglite';
+import { Hono } from 'hono';
+import { serve } from '@hono/node-server';
+import pg from 'pg';
+import { registerTrendRoutes } from './trends/routes.js';
+import { processResearchQueue } from './trends/run-job.js';
+
+const pgUrl = process.env.TOP_FIVE_TEST_DATABASE_URL,
+  sql = pgUrl ? new pg.Pool({ connectionString: pgUrl }) : null;
+const local = sql ? null : new PGlite();
+async function query(statement: string, args: any[] = []) {
+  if (sql) return sql.query(statement, args);
+  const v = await local!.query(statement, args);
+  return { rows: v.rows as any[], rowCount: v.affectedRows || v.rows.length };
+}
+let tail = Promise.resolve();
+const pool =
+  sql ||
+  ({
+    query,
+    connect: async () => {
+      const previous = tail;
+      let release!: () => void;
+      tail = new Promise<void>((done) => (release = done));
+      await previous;
+      return { query, release };
+    },
+  } as pg.Pool);
+const app = new Hono(),
+  path = '/app/api/studio/trends',
+  model = 'gpt-6.2-sol',
+  original = globalThis.fetch;
+const post = (body: any) =>
+  app.request(path + '/refresh', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+const current = async () => (await app.request(path + '/current')).json() as Promise<any>;
+const job = async (id: string) => (await app.request(path + '/runs/' + id)).json() as Promise<any>;
+const tick = () => processResearchQueue(pool, pool, randomUUID(), () => {});
+const due = (id: string) =>
+  query("UPDATE trend_research_runs SET details=details-'next_poll_at' WHERE id=$1", [id]);
+let state = 'queued',
+  failCreate = false,
+  badCitations = false;
+const calls: string[] = [],
+  bodies: any[] = [];
+const links = [1, 2, 3, 4, 5].map((i) => 'https://example.org/article-' + i);
+before(async () => {
+  if (sql)
+    assert.equal((await sql.query('select current_database() as name')).rows[0].name, 'trend_search_test');
+  for (const f of readdirSync(new URL('../migrations/', import.meta.url))
+    .filter((x) => x.endsWith('.sql'))
+    .sort()) {
+    const source = readFileSync(new URL('../migrations/' + f, import.meta.url), 'utf8');
+    if (sql) await sql.query(source);
+    else await local!.exec(source);
+  }
+  Object.assign(process.env, {
+    MOTION_TREND_RESEARCH_ENABLED: '1',
+    FIRECRAWL_API_KEY: 'fixture',
+    FIRECRAWL_API_URL: 'https://firecrawl.test',
+    OPENAI_API_KEY: 'fixture',
+    OPENAI_BASE_URL: 'https://openai.test',
+  });
+  registerTrendRoutes(
+    app,
+    pool,
+    async (_c, next) => next(),
+    async () => ({ ids: [model, 'gpt-6.1-terra'], source: 'openai', checked_at: new Date().toISOString() })
+  );
+  globalThis.fetch = async (url, init) => {
+    const u = new URL(String(url)),
+      method = init?.method || 'GET';
+    calls.push(method + ' ' + u.hostname + u.pathname);
+    if (u.hostname === 'firecrawl.test') {
+      const input = JSON.parse(String(init?.body));
+      if (u.pathname === '/v2/search') {
+        assert.equal(input.tbs, 'qdr:w');
+        assert.equal(input.limit, 5);
+        return Response.json({
+          success: true,
+          creditsUsed: 2,
+          data: {
+            web: links.map((url, i) => ({
+              url,
+              title: 'รายงาน ' + i,
+              description: 'หลักฐานล่าสุดเกี่ยวกับคำค้น ' + input.query,
+            })),
+          },
+        });
+      }
+      assert.equal(u.pathname, '/v2/scrape');
+      assert.deepEqual(input.formats, ['markdown']);
+      return Response.json({
+        success: true,
+        creditsUsed: 1,
+        data: { markdown: 'เนื้อหาที่อ่านได้จากต้นทาง', metadata: { sourceURL: input.url } },
+      });
+    }
+    assert.equal(u.hostname, 'openai.test');
+    if (method === 'POST') {
+      assert.equal(u.pathname, '/v1/responses');
+      bodies.push(JSON.parse(String(init!.body)));
+      if (failCreate) throw Error('connection lost after provider received POST');
+    }
+    const id = method === 'GET' ? u.pathname.split('/').pop() : 'resp_fixture_' + bodies.length;
+    if (method === 'GET' && state === 'transient') return new Response('{}', { status: 503 });
+    const topics = links.map((url, i) => ({
+      title: 'ไอเดียที่ ' + (i + 1),
+      reason: 'ประเด็นจากแหล่งข้อมูลที่พบ',
+      urls: [badCitations && i >= 2 ? 'https://unknown.test/unseen' : url],
+    }));
+    return Response.json({
+      id,
+      status: state,
+      created_at: Math.floor(Date.now() / 1000),
+      ...(state === 'completed'
+        ? {
+            usage: { input_tokens: 55, output_tokens: 81 },
+            output: [
+              {
+                type: 'web_search_call',
+                status: 'completed',
+                action: {
+                  type: 'search',
+                  query: 'คลิปที่กำลังเป็นกระแส',
+                  sources: [{ url: links[0], title: 'รายงาน' }],
+                },
+              },
+              {
+                type: 'message',
+                content: [{ type: 'output_text', text: JSON.stringify({ ideas: topics }) }],
+              },
+            ],
+          }
+        : {}),
+    });
+  };
+});
+after(async () => {
+  globalThis.fetch = original;
+  if (sql) await sql.end();
+  else await local!.close();
+});
+const input = (q: string) => ({ mode: 'web_top5', model, request_id: randomUUID(), query: q });
+test('one search and model response survive concurrent tabs, a restart, a slow queue and a transient GET; Top 5 is retained', async () => {
+  const a = input('หาคอนเทน viral'),
+    b = { ...a, request_id: randomUUID() };
+  const [one, two] = await Promise.all([post(a), post(b)]);
+  const id = ((await one.json()) as any).id;
+  assert.equal(((await two.json()) as any).id, id);
+  assert.equal(
+    ((await (await post({ ...input('คำค้นจากอีกแท็บ'), model: 'gpt-6.1-terra' })).json()) as any).id,
+    id
+  );
+  assert.equal(
+    (
+      (await (
+        await post({ ...input('แท็บที่ยังใช้รายชื่อโมเดลเก่า'), model: 'retired-model' })
+      ).json()) as any
+    ).id,
+    id
+  );
+  assert.equal((await query('SELECT count(*)::int AS n FROM trend_alexandria_jobs')).rows[0].n, 1);
+  await tick();
+  let live = (await current()).current;
+  assert.equal(live.id, id);
+  assert.equal(live.provider_status, 'queued');
+  assert.equal(live.query, a.query);
+  assert.equal(calls.filter((p) => p === 'POST firecrawl.test/v2/search').length, 1);
+  assert.equal(calls.filter((p) => p === 'POST firecrawl.test/v2/scrape').length, 3);
+  assert.equal(bodies.length, 1);
+  assert.equal(bodies[0].model, model);
+  assert.equal(bodies[0].max_tool_calls, 1);
+  assert.deepEqual(
+    bodies[0].tools.map((t: any) => t.type),
+    ['web_search']
+  );
+  assert.equal((await job(b.request_id)).id, id);
+  await tick();
+  assert.equal(calls.filter((c) => c.startsWith('GET')).length, 0);
+  await query("UPDATE trend_provider_calls SET created_at=now()-interval '2 days' WHERE research_run_id=$1", [
+    id,
+  ]);
+  for (const status of ['queued', 'transient', 'in_progress', 'completed']) {
+    state = status;
+    await due(id);
+    await tick();
+  }
+  const finished = await job(id);
+  assert.equal(finished.status, 'done');
+  assert.equal(finished.results.length, 5);
+  assert.deepEqual(
+    finished.results.map((t: any) => t.sources[0].url),
+    links
+  );
+  assert.ok(finished.budget.committed <= 25);
+  assert.equal(bodies.length, 1);
+  assert.equal(calls.filter((p) => p === 'GET openai.test/v1/responses/resp_fixture_1').length, 4);
+  const n = calls.length;
+  assert.deepEqual((await current()).current.results, finished.results);
+  assert.equal(((await (await post(a)).json()) as any).id, id);
+  assert.equal(calls.length, n);
+  const next = (await (await post(input('ไอเดียอีกรอบ'))).json()) as any;
+  assert.notEqual(next.id, id);
+  assert.equal((await current()).last_result.id, id);
+  badCitations = true;
+  await tick();
+  badCitations = false;
+  assert.equal((await job(next.id)).status, 'partial');
+  assert.equal((await job(next.id)).results.length, 2);
+});
+test('unknown OpenAI POST and interrupted Firecrawl submission do not spend twice', async () => {
+  const req = input('ไม่ทราบผล');
+  const j = (await (await post(req)).json()) as any;
+  await query('UPDATE trend_alexandria_jobs SET checkpoint=$2 WHERE run_id=$1', [
+    j.id,
+    JSON.stringify({ web_steps: { search: { state: 'started', sources: [] } } }),
+  ]);
+  const before = calls.length,
+    n = bodies.length;
+  failCreate = true;
+  await tick();
+  failCreate = false;
+  assert.equal((await job(j.id)).status, 'failed');
+  assert.equal(bodies.length, n + 1);
+  assert.deepEqual(calls.slice(before), ['POST openai.test/v1/responses']);
+  assert.equal(
+    (await app.request(path + '/runs/' + j.id + '/retry', { method: 'POST', body: '{}' })).status,
+    409
+  );
+  // A new session / request ID after the ten-minute click window still finds this uncertain send.
+  await query(
+    "UPDATE trend_research_runs SET request_key='older-window:'||id, created_at=now()-interval '2 days' WHERE id=$1",
+    [j.id]
+  );
+  assert.equal(((await (await post({ ...req, request_id: randomUUID() })).json()) as any).id, j.id);
+  // Even forced queue recovery after a crash must not replay an unknown acceptance.
+  await query("UPDATE trend_alexandria_jobs SET state='queued' WHERE run_id=$1", [j.id]);
+  await tick();
+  assert.match((await job(j.id)).error, /คิดเงินซ้ำ/);
+  assert.equal(bodies.length, n + 1);
+  const history = await current();
+  assert.equal((history.last_result ?? history.current).results.length, 2);
+});
+test(
+  'desktop and mobile restore the run and ranked list through the published Studio panel',
+  { skip: !process.env.TOP_FIVE_TEST_BROWSER },
+  async () => {
+    // Real route, queue, PostgreSQL and production UI assets. Only the paid providers are substituted.
+    const models = [
+      { id: model, label: 'GPT-6.2 Sol' },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+    ];
+    const settings = {
+      enabled: true,
+      research_model: model,
+      models,
+      model_catalog: { source: 'openai', checked_at: new Date().toISOString() },
+    };
+    const fixture = new Hono();
+    fixture.route('/', app);
+    fixture.get('/app', (c) => c.html(readFileSync(new URL('./ui.html', import.meta.url), 'utf8')));
+    for (const [route, file] of Object.entries({
+      'trend-search': 'trend-search-ui',
+      'text-video': 'text-video-ui',
+      'social-captions': 'social-caption-ui',
+      ugc: 'ugc-ui',
+    }))
+      fixture.get('/app/' + route + '.js', (c) =>
+        c.body(readFileSync(new URL('./' + file + '.js', import.meta.url), 'utf8'), 200, {
+          'content-type': 'application/javascript',
+        })
+      );
+    fixture.get('/app/api/me', (c) => c.json({ authed: true, ui_enabled: true }));
+    fixture.get('/app/api/studio/status', (c) =>
+      c.json({
+        provider: 'openai',
+        llm: true,
+        web_search: true,
+        model,
+        models,
+        model_catalog: settings.model_catalog,
+        reasoning_levels: ['high'],
+        reasoning: 'high',
+        formats: {},
+        daily_limit: 20,
+        drafts_today: 0,
+        max_credits: 4500,
+        trend_research: settings,
+      })
+    );
+    fixture.get('/app/api/episodes', (c) => c.json({ counts: {}, episodes: [] }));
+    fixture.get('/app/api/studio/drafts', (c) => c.json({ drafts: [] }));
+    fixture.get('/app/api/studio/characters', (c) => c.json({ characters: [] }));
+    fixture.get('/app/api/studio/openai-models', (c) => c.json(settings));
+    fixture.get('/app/api/studio/styles', (c) => c.json({ styles: [] }));
+    fixture.get('/app/api/studio/music', (c) => c.json({ tracks: [] }));
+    fixture.get('/app/api/*', (c) => c.json({}));
+    fixture.post('/fixture/tick/:status', async (c) => {
+      state = c.req.param('status');
+      const j = (await current()).current;
+      if (j) {
+        await due(j.id);
+        await tick();
+      }
+      return c.json({ ok: true });
+    });
+    let listening!: (port: number) => void;
+    const ready = new Promise<number>((resolve) => {
+      listening = resolve;
+    });
+    const server = serve({ fetch: fixture.fetch, hostname: '127.0.0.1', port: 0 }, (address) =>
+      listening(address.port)
+    );
+    const port = await ready;
+    const prior = bodies.length;
+    try {
+      const script = fileURLToPath(new URL('../tests/trend-search.browser.cjs', import.meta.url));
+      await promisify(execFile)(process.execPath, [script, 'http://127.0.0.1:' + port], { timeout: 120000 });
+      assert.equal(bodies.length, prior + 2);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+);

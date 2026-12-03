@@ -70,7 +70,7 @@ async function freePort(){const s=createServer();const n=await port(s);await new
 async function wait(message,fn,ms=40000){
   const end=Date.now()+ms;
   while(Date.now()<end){if(await fn())return;await delay(80);}
-  throw Error('Timed out: '+message);
+  throw Error('Timed out: '+message+' '+JSON.stringify({posts,gets,errors}));
 }
 let pgUrl,providerUrl;
 async function start(){
@@ -106,13 +106,14 @@ async function takeover(stage,oldReplica){
   const count=()=>gets.filter(s=>s===stage).length;
   await wait('original owner polling '+stage,()=>count()>0);
   const next=await start();
-  const original=posts.length;
   assert.equal(posts.filter(s=>s===stage).length,1);
   await stop(oldReplica);
   const before=count();
-  await wait('new owner reads accepted '+stage,()=>count()>before);
-  assert.equal(posts.length,original,'a takeover must use GET before continuing');
+  // Complete this request on the successor's first due GET. Later independent
+  // turns may start before the test process reads the notification.
   released.add(stage);
+  await wait('new owner reads accepted '+stage,()=>count()>before);
+  assert.equal(posts.filter(s=>s===stage).length,1,'takeover must not recreate this operation');
   return next;
 }
 try{

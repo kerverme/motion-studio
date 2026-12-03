@@ -112,6 +112,8 @@ main{padding:36px 40px 80px;min-width:0;max-width:1180px}
 .clip-layout .d-video video{max-height:68dvh;object-fit:contain}
 .clip-info,.caption-editor{display:grid;gap:12px;min-width:0}
 .caption-editor{border-top:1px solid var(--line);padding-top:14px;gap:8px}
+.research-panel .spin{display:inline-block;width:.9em;height:.9em;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;margin-inline-end:.45em;animation:trend-pulse .8s linear infinite}@keyframes trend-pulse{to{transform:rotate(360deg)}}@media(prefers-reduced-motion:reduce){.research-panel .spin{animation:none}}
+.trend-top-five{padding-inline-start:26px;margin:8px 0}.trend-top-five li{padding:7px 0}.trend-top-five a{display:inline-block;margin-right:10px}.trend-pick{padding:0;border:0;background:none;text-align:left;font:inherit;font-weight:650;cursor:pointer;color:var(--ink)}
 .caption-tag-evidence{display:grid;gap:3px;font-size:13px;overflow-wrap:anywhere;color:var(--ink-2)}
 .caption-tag-evidence a{text-underline-offset:2px}
 .caption-editor h3{margin:0;font-size:17px}
@@ -346,6 +348,7 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .draft:focus-visible{outline:2px solid var(--focus)}
 .draft b{font-family:var(--serif);font-weight:600;font-size:16.5px;line-height:1.45}
 .draft .sub{grid-column:1/3;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.draft .planner-timing{white-space:normal;overflow-wrap:anywhere}
 .chip{font-size:12.5px;font-weight:500;padding:1px 9px;border-radius:999px;border:1px solid var(--line);white-space:nowrap;align-self:start;margin-top:3px}
 .chip.ok{color:var(--ok);border-color:currentColor} .chip.wait{color:var(--warn);border-color:currentColor} .chip.bad{color:var(--bad);border-color:currentColor} .chip.go{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .pulse{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--warn);margin-right:6px;animation:pl 1.2s ease-in-out infinite}
@@ -413,6 +416,7 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 <script src="/app/text-video.js"></script>
 <script src="/app/ugc.js"></script>
 <script src="/app/social-captions.js"></script>
+<script src="/app/trend-search.js"></script>
 <script>
 'use strict';
 const root = document.getElementById('root');
@@ -832,7 +836,7 @@ async function publish(ep, body, close){
 
 
 /* ---------- studio: topic -> research -> draft -> produce ---------- */
-const DSTATE = {queued:['wait','รอคิว',true], researching:['wait','กำลังค้นข้อมูล',true], writing:['wait','กำลังเขียน',true], ready:['go','รอตรวจ'], failed:['bad','ไม่สำเร็จ'], discarded:['','ทิ้งแล้ว']};
+const DSTATE = {queued:['wait','รอคิวใน Studio',true], researching:['wait','กำลังค้นข้อมูล',true], writing:['wait','กำลังเตรียมบทและฉาก',true], ready:['go','รอตรวจ'], failed:['bad','ไม่สำเร็จ'], discarded:['','ทิ้งแล้ว']};
 const TPL = {custom:'ภาพที่โค้ดวาดเฉพาะเรื่อง', chat:'แชทมือถือ', versus:'ปะทะ VS', scale:'เทียบขนาด', hook:'เปิดเรื่อง', number:'ตัวเลขนับขึ้น', compare:'เทียบแท่ง', bars:'จัดอันดับ', list:'รายการ', quiz:'ทายก่อน', reveal:'เฉลย', dots:'x ใน N', timeline:'ไทม์ไลน์', truth:'จริงหรือไม่', scenario:'ฉากสมมติ', icons:'ไอคอน', outro:'ปิดท้าย'};
 const IDEAS = ['ถ้าคนไทยทุกคนเลิกดื่มชานมไข่มุก 1 ปี จะเกิดอะไรขึ้น?','ถ้ากรุงเทพฯ ไม่มีรถติดเลย 1 วัน เราจะได้เวลาคืนกี่ชั่วโมง?','ถ้าคนไทยนอนครบ 8 ชั่วโมงทุกคน จะเกิดอะไรขึ้น?'];
 // every clip opens with "คนชื่อ X ในประเทศไทย มีกี่คน" and then follows the story (owner's default)
@@ -846,7 +850,21 @@ function draftState(d){
     if (d.job_status==='CANCELLED') return ['','ยกเลิกการผลิตแล้ว'];
     return ['wait','กำลังผลิต · '+(STAGE[d.job_status]||d.job_status),true];
   }
-  return DSTATE[d.status]||['',d.status];
+  const [style,label,busy]=DSTATE[d.status]||['',d.status];
+  return [style,d.planning?.label||label,busy];
+}
+function plannerTiming(d, now=Date.now()){
+  const p=d.planning;
+  const parts=[];
+  if(p){
+    const start=p.started_at??Date.parse(d.created_at);
+    const end=d.status==='failed'?(p.checked_at??Date.parse(d.updated_at)):now;
+    if(p.notice)parts.push(p.notice);
+    if(p.next_poll_at && p.started_at && now-p.started_at>=3600_000 && d.status!=='failed')parts.push('ตรวจรหัสเดิมอีกครั้ง '+new Date(p.next_poll_at).toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit'}));
+    if(Number.isFinite(start)&&Number.isFinite(end))parts.push('รอมา '+fmtDur((end-start)/1000));
+  }
+  if(d.scene_progress)parts.push('วาดแล้ว '+d.scene_progress.done+'/'+d.scene_progress.total+' ฉาก');
+  return parts.join(' · ');
 }
 const inProgress = d => draftState(d)[2] === true;
 
@@ -1106,7 +1124,7 @@ function draftList(drafts) {
     const [cls,txt]=draftState(d), {box,del}=controls.row('d'+d.id,title(d));
     const open=h('button',{class:'draft',on:{click:()=>openDraft(d.id)}},
       h('b',{},d.source_type==='community'?'[Community] ':'',title(d)),h('span',{class:'chip '+cls},inProgress(d)?h('i',{class:'pulse','aria-hidden':'true'}):'',txt),
-      h('span',{class:'sub'},fmtD(d.created_at)+(d.last?' · '+d.last:'')));
+      h('span',{class:'sub planner-timing'},((inProgress(d)||d.status==='failed')&&plannerTiming(d))||fmtD(d.created_at)+(d.last?' · '+d.last:'')));
     return h('div',{class:'draft-row'},box,open,del);
   })) : h('section',{class:'empty',id:'recent-drafts'},h('h2',{},'ยังไม่มีร่าง'),h('p',{},'พิมพ์หัวข้อด้านบน แล้วระบบจะเริ่มค้นข้อมูลให้'));
 }
@@ -1210,119 +1228,11 @@ function studio(st, drafts){
   const saveIdeaStore=(key,value)=>{try{if(value===null)sessionStorage.removeItem(key);else sessionStorage.setItem(key,JSON.stringify(value));}catch{}};
   const topicMode=h('select',{class:'field','aria-label':'วิธีแนะนำหัวข้อ'},h('option',{value:'smart_mix'},'Smart Mix · ผสมไอเดียใหม่กับเทรนด์'),h('option',{value:'creative'},'Creative · ไอเดียใหม่'),h('option',{value:'trending'},'Trending · จากหลักฐานเทรนด์'),h('option',{value:'web'},'Web Research · ไอเดียจากข้อมูลเว็บ'));
   topicMode.value=readIdeaStore('ms.topic_mode','smart_mix');topicMode.addEventListener('change',()=>saveIdeaStore('ms.topic_mode',topicMode.value));
-  const trendPlatform=h('select',{class:'field','aria-label':'แพลตฟอร์มเทรนด์'},h('option',{value:'both'},'TikTok + Instagram'),h('option',{value:'tiktok'},'TikTok'),h('option',{value:'instagram'},'Instagram'),h('option',{value:'youtube'},'YouTube'));
-  trendPlatform.value=readIdeaStore('ms.trend_platform','both');trendPlatform.addEventListener('change',()=>saveIdeaStore('ms.trend_platform',trendPlatform.value));
   const topicCount=h('select',{class:'field','aria-label':'จำนวนหัวข้อ'},[5,10,15].map(n=>h('option',{value:n},n+' หัวข้อ')));topicCount.value='10';
-  const researchStatus=h('div',{class:'sub',role:'status','aria-live':'polite'}),researchResults=h('div',{'aria-label':'ผลค้นหาเทรนด์'});
-  const researchQuery=h('input',{class:'field','aria-label':'หัวข้อค้นหาเทรนด์',placeholder:'หัวข้อกว้างที่อยากสำรวจ เช่น ภาษากาย หรือกระแสอาหารไทย',maxlength:400});
-  const researchAudience=h('input',{class:'field','aria-label':'กลุ่มผู้ชม',placeholder:'กลุ่มผู้ชม',value:'คนไทยทั่วไป',maxlength:200});
-  const researchSettings=st.trend_research||{};
-  const {modelSel:trendModel,notice:trendNotice,refreshBtn:refreshTrendModels}=brainControls(
-    researchSettings.models||[],researchSettings.research_model,[],null,researchSettings.model_catalog,'สมองค้นหาเทรนด์',null,'ms.trend_brain');
-  const researchCount=h('select',{class:'field','aria-label':'จำนวนเทรนด์ที่ต้องการ'},[1,5,10].map(n=>h('option',{value:n},n+' เรื่อง')));
-  researchCount.value=readIdeaStore('ms.trend_count','10');
-  researchCount.addEventListener('change',()=>saveIdeaStore('ms.trend_count',researchCount.value));
-  for(const [field,key] of [[researchQuery,'ms.trend_query'],[researchAudience,'ms.trend_audience']]){
-    field.value=readIdeaStore(key,field.value);field.addEventListener('input',()=>saveIdeaStore(key,field.value));
-  }
   const trendDate=v=>v?new Intl.DateTimeFormat('th-TH',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Bangkok'}).format(new Date(v)):'ยังไม่มีข้อมูล';
   const socialLabel=p=>({tiktok:'TikTok',instagram:'Instagram',youtube:'YouTube',web:'เว็บ'}[p]||p);
   const sourceCard=s=>h('div',{class:'sub',style:'padding:8px 0'},h('a',{href:s.url,target:'_blank',rel:'noopener noreferrer'},s.title||s.url),h('div',{},socialLabel(s.platform)+' · ผู้ให้บริการ '+(s.provider||'ยังไม่ระบุ')),
     h('div',{},'เผยแพร่ '+trendDate(s.published_at)),h('div',{},'สถิติจากผู้ให้บริการ: '+[['views','ยอดดู'],['likes','ไลก์'],['comments','ความเห็น']].map(([k,label])=>label+' '+(s[k]==null?'ไม่มีข้อมูล':Number(s[k]).toLocaleString('th-TH'))).join(' · ')));
-  let researching=false,viewedRun=null;
-  const trendSlot='ms.trend_research_pending';
-  const refreshTrends=h('button',{class:'btn primary',type:'button',on:{click:()=>{
-    if(researching)return;
-    const previous=readIdeaStore(trendSlot,null);
-    if(!previous && !trendModel.value)return;
-    const pending=previous||{request_id:crypto.randomUUID(),model:trendModel.value,platform:trendPlatform.value,query:researchQuery.value.trim()||topic.value.trim()||'เรื่องใกล้ตัว วิทยาศาสตร์ เทคโนโลยี และกระแสสังคมไทย',audience:researchAudience.value.trim()||'คนไทยทั่วไป',count:Number(researchCount.value)};
-    saveIdeaStore(trendSlot,pending);void discoverTrends(pending);
-  }}},'ค้นหาเทรนด์');
-  function updateResearchButton(){
-    refreshTrends.disabled=researching || !researchSettings.enabled || (!trendModel.value && !readIdeaStore(trendSlot,null));
-    refreshTrends.textContent=researching?'กำลังค้นหา…':'ค้นหาเทรนด์';
-    trendModel.disabled=researching;
-  }
-  trendModel.addEventListener('change',updateResearchButton);
-  trendModel.addEventListener('catalogchange',updateResearchButton);
-  updateResearchButton();
-  const renderResearch=data=>{
-    const latest=viewedRun?(data.runs?.find(r=>r.id===viewedRun.id)||viewedRun):data.runs?.find(r=>r.firecrawl),b=latest?.firecrawl;
-    const runModel=latest?.request?.model||latest?.details?.model||latest?.model;
-    const shownTrends=(viewedRun?viewedRun.trends:data.trends)||[];
-    const pendingStage=['queued','running'].includes(latest?.status)?({planner:'OpenAI กำลังวางแผนค้นเว็บ',score:'OpenAI กำลังวิเคราะห์ข้อมูลโซเชียล'}[latest?.details?.openai_stage]):null;
-    researchStatus.textContent=latest?'ผลการค้นหา'+(runModel?'ด้วย '+generationModelLabel(runModel):'')+' · '+(pendingStage||{queued:'รอคิว',running:'กำลังค้นคว้า',done:'เสร็จแล้ว',partial:latest.eligible_count?'ผลค้นหาบางส่วน':'หลักฐานยังไม่ครบ',blocked:'ติดข้อจำกัด',failed:'ไม่สำเร็จ'}[latest.status]||latest.status)+' · ผ่านเกณฑ์ '+(latest.eligible_count??0)+' เรื่อง'+(latest.created_at?' · '+trendDate(latest.created_at)+' (กรุงเทพฯ)':'')+(b?' · Firecrawl ใช้จริง '+(b.actual==null?'ยังยืนยันไม่ได้':b.actual+' เครดิต'):''):'ยังไม่มีผลค้นหาเทรนด์';
-    const knownUSD=Number(latest?.known_estimated_usd)||0;
-    const coverageLabels={complete:'ค้นสำเร็จ',partial:'ดึงข้อมูลได้บางส่วน',no_results:'ยังไม่พบโพสต์ที่ตรงเงื่อนไข',unavailable:'ดึงข้อมูลไม่ได้',not_checked:'ยังไม่ได้ตรวจ'};
-    const coverage=(latest?.details?.platforms||[]).map(p=>h('div',{class:'sub'},
-      socialLabel(p.platform)+' · '+(coverageLabels[p.state]||p.state)+(p.posts>0?' · '+p.posts+' โพสต์ใน 7 วัน':'')+
-      (p.errors?.length?' · '+p.errors.join(', '):'')));
-    const openAICost=latest?.known_estimated_usd==null || (!knownUSD&&latest.unpriced_calls) ? 'ค่า OpenAI ยังไม่มีราคาประเมิน'
-      : 'ค่า OpenAI ที่ประเมินได้ $'+knownUSD.toFixed(4)+(latest.unpriced_calls?' · ยังมีรายการรอราคา':'');
-    put(researchResults,[
-      latest?.request?.query?h('div',{class:'sub'},'เรื่องที่ค้นหา · '+latest.request.query):'',
-      latest?.finished_at && latest.details?.received_count!=null?h('div',{class:'sub'},'ตรวจโพสต์ย้อนหลัง 7 วัน '+latest.evidence_count+' โพสต์ · แหล่งเว็บ '+(latest.details.web_sources||[]).length+' แหล่ง'):'',
-      ...coverage,
-      latest?.details?.notion_synced_count!=null&&latest.eligible_count>0?h('div',{class:'sub'},'ซิงก์ Notion แล้ว '+latest.details.notion_synced_count+' / '+latest.eligible_count+' เรื่อง'):'',
-      latest?.error?h('div',{class:'err'},latest.error):'',
-      latest?.details?.limitation?h('div',{class:'sub'},latest.details.limitation):'',
-      ...[...new Map((latest?.details?.warnings||[]).map(w=>[w.code,w])).values()].map(w=>h('div',{class:'sub'},({uncertain_cost:'ยังยืนยันราคาของเครื่องมือโซเชียลภายในวงเงินไม่ได้ ระบบจึงหยุดก่อนเรียกข้อมูล',insufficient_credits:'เครดิต Firecrawl ไม่พอ กรุณาตรวจยอดในบัญชี แล้วค้นคว้าใหม่ · ยังใช้ไอเดียจากเว็บได้',THIRD_PARTY_DATA_TERMS_REQUIRED:'เจ้าของบัญชีต้องตรวจและยอมรับข้อกำหนดผู้ให้บริการก่อน',budget_stopped:'หยุดเรียกข้อมูลเพื่อรักษางบ 25 เครดิต',capability_unavailable:'ผู้ให้บริการยังไม่มีเครื่องมือที่ต้องใช้',uncertain_charge:'การตอบกลับขาดหาย จึงหยุดไว้เพื่อป้องกันการคิดเงินซ้ำ',notion_sync_pending:'กำลังรอบันทึกลง Notion'}[w.code]||'ข้อจำกัด: '+w.code),w.action_url?h('a',{href:w.action_url,target:'_blank',rel:'noopener noreferrer'},' เปิดข้อกำหนดผู้ให้บริการ'):'')),
-      latest?.can_resume_openai?h('div',{},
-        h('div',{class:'sub'},'ระบบจะตรวจคำขอ OpenAI เดิมก่อน หากยืนยันว่าถูกยกเลิก จะส่งใหม่เฉพาะขั้นนั้นหนึ่งครั้งและคิดค่า OpenAI ตามการใช้งาน'),
-        h('button',{class:'btn',type:'button',on:{click:()=>{
-          if(researching)return;
-          const pending={...latest.request,request_id:latest.id,resume_only:true};saveIdeaStore(trendSlot,pending);void discoverTrends(pending,'openai');
-        }}},'ทำงานต่อจากข้อมูลเดิม')):'',
-      latest?.can_retry_pricing?h('button',{class:'btn',type:'button',on:{click:()=>{
-        if(researching)return;
-        const pending={...latest.request,request_id:latest.id,resume_only:true};saveIdeaStore(trendSlot,pending);void discoverTrends(pending,'pricing');
-      }}},'ตรวจราคาแล้วค้นต่อจากงานเดิม'):'',
-      latest?.details?.web_summary?h('details',{},h('summary',{},'ข้อมูลจากเว็บ · ยังไม่ใช่หลักฐานยืนยันเทรนด์โซเชียล'),h('p',{class:'sub'},latest.details.web_summary),...(latest.details.web_sources||[]).map(s=>h('div',{},h('a',{href:s.url,target:'_blank',rel:'noopener noreferrer'},s.title||s.url)))):'',
-      shownTrends.length?h('h4',{},viewedRun?'เทรนด์ที่พบในงานนี้':'เทรนด์ที่ผ่านเกณฑ์ในช่วง 7 วัน'):'',
-      ...shownTrends.map(t=>{
-        const signal={growing:'กำลังโต',interest:'คนสนใจ'}[t.interest_signal]||'พบประเด็นร่วม';
-        const scope=(t.platforms?.length?t.platforms:[t.platform]).map(socialLabel).join(' + ');
-        const growth=t.interest_signal==='growing'?(t.score_details?.growth||[]):[];
-        return h('details',{style:'padding:10px 0;border-bottom:1px solid var(--line)'},
-          h('summary',{},t.title+' · '+signal+' บน '+scope),
-          h('p',{class:'sub'},t.score+'/100 · ตรวจ '+trendDate(t.last_verified)+(t.notion_synced?' · ซิงก์ Notion แล้ว':' · รอซิงก์ Notion')),
-          t.score_details?.creators_count?h('p',{class:'sub'},'หลักฐานจาก '+t.score_details.creators_count+' ครีเอเตอร์'):'',
-          ...growth.map(g=>h('div',{class:'sub'},h('a',{href:g.url,target:'_blank',rel:'noopener noreferrer'},socialLabel(g.platform)+' · '+g.author),
-            ' · ยอดดู '+Number(g.views_before).toLocaleString('th-TH')+' → '+Number(g.views_after).toLocaleString('th-TH')+
-              ' · '+trendDate(g.from)+' ถึง '+trendDate(g.to))),
-          h('p',{},'AI วิเคราะห์ · '+t.summary),h('div',{class:'sub'},t.score_details?.reason||''),
-          h('div',{class:'sub'},(t.score_details?.missing||[]).join(' · ')),...(t.supporting_sources||[]).map(sourceCard));
-      }),
-      latest?h('details',{},h('summary',{},'ค่าใช้จ่ายและการเรียกข้อมูล'),h('p',{class:'sub'},'เพดานทั้งงาน 25 เครดิต · เครดิตที่สำรองค้างยังใช้ซ้ำไม่ได้ · ค่าประมวลผล OpenAI แยกต่างหาก'),...(latest.details?.calls||[]).map(c=>h('div',{class:'sub'},c.provider+' / '+c.capability+' · สูงสุด '+c.max_credits+' · จริง '+(c.actual_credits==null?'ยังไม่ทราบ':c.actual_credits)+(c.cache_hit?' · ใช้แคช':'')+(c.error?' · '+c.error:''))),h('div',{class:'sub'},openAICost)):''
-    ]);
-  };
-  async function loadResearch(){const data=await api('/app/api/studio/trends?platform='+trendPlatform.value);if(researchResults.isConnected)renderResearch(data);return data;}
-  async function followRecentResearch(){
-    while(researchResults.isConnected && !viewedRun){
-      const data=await loadResearch();
-      const latest=data.runs?.find(run=>run.firecrawl);
-      if(!['queued','running'].includes(latest?.status))return;
-      await new Promise(resolve=>setTimeout(resolve,5000));
-    }
-  }
-  async function discoverTrends(pending,resumeStage=null){
-    if(researching)return;
-    researching=true;viewedRun={id:pending.request_id,status:'queued',model:pending.model||researchSettings.research_model};updateResearchButton();
-    researchStatus.textContent='กำลังค้นหาด้วย '+generationModelLabel(pending.model||researchSettings.research_model||'OpenAI')+'…';
-    try{
-      if(resumeStage){
-        try{await api('/app/api/studio/trends/runs/'+pending.request_id+'/retry',{method:'POST',body:JSON.stringify({replace_cancelled:resumeStage==='openai'})});}catch(e){if(e.status!==409)throw e;}
-      }
-      let job;try{job=await api('/app/api/studio/trends/runs/'+pending.request_id);}catch(e){if(e.status!==404||pending.resume_only)throw e;job=await api('/app/api/studio/trends/refresh',{method:'POST',body:JSON.stringify(pending)});}
-      viewedRun=job;
-      while(['queued','running'].includes(job.status)){
-        await new Promise(resolve=>setTimeout(resolve,2500));if(!researchResults.isConnected)return;
-        job=await api('/app/api/studio/trends/runs/'+job.id);viewedRun=job;await loadResearch();
-      }
-      saveIdeaStore(trendSlot,null);await loadResearch();
-    }catch(e){researchStatus.textContent=e.message;if(e.status>=400&&e.status<500&&e.status!==408&&e.status!==429)saveIdeaStore(trendSlot,null);}
-    finally{researching=false;updateResearchButton();}
-  }
   const drawIdeas=()=>{
     const visible=ideaSet&&ideaSet.story_mode===modeSel.value;
     put(ideaList,visible?ideaSet.ideas.map((title,index)=>{const detail=ideaSet.details?.[index];return h('div',{style:'width:100%;padding:12px 0;border-bottom:1px solid var(--line)'},
@@ -1340,26 +1250,23 @@ function studio(st, drafts){
   const suggestBtn=h('button',{class:'btn',type:'button',disabled:!st.ai_suggestions,on:{click:()=>{
     if(modeSel.value==='general'&&sourceText.value.length>sourceLimit){ideaError.textContent='เนื้อหาเกิน '+sourceLimit.toLocaleString('th-TH')+' ตัวอักษร กรุณาลดหรือแบ่งเป็นหลายเรื่องก่อนสุ่มหัวข้อ';return;}
     const previous=readIdeaStore(suggestionSlot,null);
-    const pending=previous||{request_id:crypto.randomUUID(),model:'gpt-6.1-terra',topic_mode:topicMode.value,platform:trendPlatform.value,count:Number(topicCount.value),reasoning:effSel?effSel.value:'low',story_mode:modeSel.value,topic:topic.value.trim(),source_text:modeSel.value==='general'?sourceText.value:'',note:note.value,hero:modeSel.value==='name_story'?heroName.value:'',exclude:[...new Set([...IDEAS,...readIdeaStore('ms.idea_history',[])])].slice(-60)};
+    const pending=previous||{request_id:crypto.randomUUID(),model:'gpt-6.1-terra',topic_mode:topicMode.value,platform:'both',count:Number(topicCount.value),reasoning:effSel?effSel.value:'low',story_mode:modeSel.value,topic:topic.value.trim(),source_text:modeSel.value==='general'?sourceText.value:'',note:note.value,hero:modeSel.value==='name_story'?heroName.value:'',exclude:[...new Set([...IDEAS,...readIdeaStore('ms.idea_history',[])])].slice(-60)};
     saveIdeaStore(suggestionSlot,pending);void getIdeas(pending);
   }}},'AI สุ่มหัวข้อ');
-  const researchPanel=h('section',{class:'research-panel','aria-label':'ค้นหาเทรนด์'},
-    h('h3',{},'ค้นหาเทรนด์'),
-    h('label',{class:'control-label'},'เรื่องที่อยากค้นหา',researchQuery),
-    h('div',{class:'brain-grid'},h('label',{class:'control-label'},'สมองค้นหาเทรนด์',trendModel),h('label',{class:'control-label'},'แพลตฟอร์ม',trendPlatform)),
-    h('div',{class:'catalog-line'},trendNotice,refreshTrendModels),
-    h('details',{},h('summary',{},'ตัวเลือกการค้นหา'),h('div',{class:'brain-grid'},h('label',{class:'control-label'},'กลุ่มผู้ชม',researchAudience),h('label',{class:'control-label'},'จำนวนเทรนด์ที่ต้องการ',researchCount))),
-    h('div',{class:'research-actions'},h('span',{class:'sub'},'ย้อนหลัง 7 วัน · สูงสุด 25 เครดิต Firecrawl ต่องาน คิดค่า OpenAI ตามการใช้งาน'),refreshTrends),
-    researchStatus,researchResults);
+  const researchPanel=trendSearchPanel(st.trend_research||{},item=>{
+    chooseIdea(item.title);
+    if(modeSel.value==='general'){
+      const refs=(item.sources||[]).map(s=>s.url).filter(url=>!sourceText.value.includes(url));
+      if(refs.length){
+        sourceText.value=[sourceText.value.trim(),...refs].filter(Boolean).join('\n').slice(0,sourceLimit);
+        sourceText.dispatchEvent(new Event('input'));
+      }
+    }
+  });
   const suggestPanel=h('div',{'aria-label':'AI แนะนำเรื่อง',style:'display:grid;gap:10px'},researchPanel,
-    h('div',{class:'brain-grid'},h('label',{class:'control-label'},'วิธีแนะนำหัวข้อ',topicMode),h('label',{class:'control-label'},'จำนวนหัวข้อที่สุ่ม',topicCount)),
-    h('div',{class:'research-actions'},ideaStatus,suggestBtn),selectionNote,ideaList,ideaError);
-  setTimeout(()=>{if(suggestPanel.isConnected){
-    const pending=readIdeaStore(trendSlot,null);
-    if(pending)void discoverTrends(pending);
-    else if(researchSettings.enabled)void followRecentResearch().catch(e=>{researchStatus.textContent=e.message;});
-    else researchStatus.textContent='ระบบค้นหาเทรนด์ยังไม่เปิดใช้งาน';
-  }},0);
+    h('details',{},h('summary',{},'สุ่มหัวข้อจากบรีฟ'),
+      h('div',{class:'brain-grid'},h('label',{class:'control-label'},'วิธีแนะนำหัวข้อ',topicMode),h('label',{class:'control-label'},'จำนวนหัวข้อที่สุ่ม',topicCount)),
+      h('div',{class:'research-actions'},ideaStatus,suggestBtn),selectionNote,ideaList,ideaError));
   async function getIdeas(pending){
     if(suggesting)return;suggesting=true;suggestBtn.disabled=true;suggestBtn.textContent='กำลังคิดหัวข้อ…';ideaError.textContent='';ideaStatus.textContent='กำลังใช้ '+pending.model+' แนะนำเรื่อง รอผลคำขอเดิมได้แม้โหลดหน้าใหม่';
     try{
@@ -1697,7 +1604,8 @@ function openDraft(id){
             await refresh();
           }catch(e){resumeError.textContent=e.message;this.disabled=false;}
         }}},'ทำร่างเดิมต่อ'):'';
-        put(body, head, h('h2',{class:'d-title'}, receipt?'ร่างหยุดระหว่างค้นข้อมูล':d.status==='failed'?'เขียนไม่สำเร็จ':draftState(d)[1]),
+        put(body, head, h('h2',{class:'d-title'}, receipt?'ร่างหยุดระหว่างค้นข้อมูล':draftState(d)[1]),
+          d.planning||d.scene_progress?h('p',{class:'sub'},plannerTiming(d)):'',
           receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):(d.error?h('div',{class:'err'},d.error):''),
           resumeButton,resumeError, d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
           logList(d), usage(d),
@@ -1804,7 +1712,6 @@ function openDraft(id){
 const STAGE = {GENERATING_AUDIO:'สร้างเสียง', BUILDING_TIMELINE:'จัดไทม์ไลน์', RENDERING:'เรนเดอร์ภาพ', QUALITY_CHECK:'ตรวจคุณภาพ', UPLOADING_DRIVE:'อัปโหลด', NEW:'รอคิว', FAILED:'ล้มเหลว', CANCELLED:'ยกเลิก'};
 const CEIL = {NEW:.05, GENERATING_AUDIO:.25, BUILDING_TIMELINE:.30, RENDERING:.75, QUALITY_CHECK:.85, UPLOADING_DRIVE:.98};
 const WHO = {NEW:'รอ worker รับงาน', GENERATING_AUDIO:'ElevenLabs กำลังสร้างเสียงพากย์ (เสียงเท่านั้น ไม่ใช่ LLM)', BUILDING_TIMELINE:'โค้ดกำลังจัดจังหวะเสียงกับภาพ (ไม่ใช้ LLM)', RENDERING:'โค้ดกำลังวาดภาพทีละเฟรม ด้วย Pillow + FFmpeg (ไม่ใช้ LLM / ไม่ใช้ AI สร้างภาพ)', QUALITY_CHECK:'โค้ดกำลังตรวจคุณภาพภาพและเสียง (ไม่ใช้ LLM)', UPLOADING_DRIVE:'กำลังอัปโหลดขึ้น Cloudflare R2'};
-const DSTAT = {queued:'รอคิว', researching:'กำลังค้นข้อมูล (OpenAI ก่อน)', writing:'กำลังเขียนสคริปต์และฉาก'};
 const DFLOOR = {queued:.04, researching:.3, writing:.65};
 function whoWrote(m, r){
   if (!m) return 'ไม่ระบุ';
@@ -1866,14 +1773,16 @@ function patchJob(c, j){
 }
 function patchDraft(c, d){
   c.mode='draft'; c.bad=false; c.title.textContent = 'เขียนคลิป: '+d.topic;
-  c.state.className='state wait'; c.state.textContent = DSTAT[d.status]||d.status;
+  c.state.className='state wait'; c.state.textContent = draftState(d)[1];
+  c.planning=d.planning?d:null;
   c.beat = 0; c.target = DFLOOR[d.status] ?? .1; c.ceil = c.target + .3; c.last = +new Date(d.updated_at); c.stalledAfter = 240000;
   if (c.shown < c.target) c.shown = c.target*0.9;
   c.who.replaceChildren(h('div',{}, 'LLM ที่กำลังคิดอยู่: '+whoWrote(d.model, d.reasoning)), h('small',{}, 'ค้นข้อมูลด้วย OpenAI ก่อน ใช้ Firecrawl เฉพาะเมื่อจำเป็นภายในงบรวม แล้วเขียนสคริปต์ ฉาก และคำบรรยาย ก่อนส่งเข้ากฎตรวจ'));
   setFeed(c, (d.log||[]).map((l,i)=>({k:l.at+i, t:tm(l.at), m:l.msg})));
   c.created = +new Date(d.created_at); c.ended = 0; c.stageStart = 0;
   if (!c.clock){ c.clock = h('div',{class:'clock'}); c.sub.before(c.clock); }
-  c.sub.textContent = 'เริ่มเมื่อ '+fmtD(d.created_at); c.act.replaceChildren(); c.bar.classList.remove('bad');
+  c.sub.textContent = c.planning?'':plannerTiming(d)||'เริ่มเมื่อ '+fmtD(d.created_at); c.act.replaceChildren(); c.bar.classList.remove('bad');
+  c.bar.classList.toggle('indet',!!c.planning);
 }
 function working(w){
   LIVE.off = w.now ? Date.parse(w.now)-Date.now() : 0;
@@ -1900,6 +1809,13 @@ function tick(){
   if (S.view!=='working' || !S.liveOn) return;
   const now = srvNow();
   for (const c of LIVE.cards.values()){
+    if(c.mode==='draft' && c.planning){
+      const timing=plannerTiming(c.planning,now);
+      if(c.clock.textContent!==timing)c.clock.textContent=timing;
+      c.bar.classList.remove('stall');c.bar.removeAttribute('aria-valuenow');
+      c.pct.textContent='';
+      continue;
+    }
     const idle = now - (c.last||now), alive = !c.bad && c.beat && (now - c.beat) < 150000, quiet = !c.bad && idle > c.stalledAfter, stall = quiet && !alive;
     c.bar.classList.toggle('stall', stall);
     if (!c.bad && !RM){

@@ -28,10 +28,10 @@ export function priceRequest(path: string, input: Record<string, any>): SafeRequ
     body = {url: key, formats:['markdown'], onlyMainContent:true, parsers:[], proxy:'basic', zeroDataRetention:false, timeout:60000};
     maximum = 3; urls = [key];
   } else if (path === '/v2/search') {
-    if (Object.keys(input).some(k => !['query','recent'].includes(k))) reject('Search scraping, enrichments and unpriced options are disabled.');
+    if (Object.keys(input).some(k => !['query','recent','window'].includes(k) || (k==='window' && input.window!=='week'))) reject('Search scraping, enrichments and unpriced options are disabled.');
     const query = String(input.query || '').trim().slice(0,300);
     if (!query) reject('A search query is required.');
-    body = {query, limit:5, sources:['web'], ...(input.recent ? {tbs:'qdr:y'} : {})};
+    body = {query, limit:5, sources:['web'], ...(input.window==='week' ? {tbs:'qdr:w'} : input.recent ? {tbs:'qdr:y'} : {})};
     // No scrapeOptions: never scrape arbitrary search results (PDF/X included).
     maximum = 2 + 2 * 5; // search + conservative allowance for account threat scans
   } else if (path === '/v2/map') {
@@ -52,8 +52,8 @@ export interface BudgetStore {
 /** No retries: an ambiguous transport failure may already have incurred a charge. */
 export class BudgetedFirecrawl {
   constructor(private store: BudgetStore, private options: {apiKey:string; baseUrl:string; fetch?:typeof fetch}) {}
-  async request(job: string, path: string, input: Record<string, any>, policy: {webAttempted:boolean; reason:string} | {mode:'product_trends'|'caption_examples'}) {
-    if ('mode' in policy ? !(path==='/v2/search' || (policy.mode==='caption_examples' && path==='/v2/scrape')) : !policy.webAttempted || policy.reason.trim().length < 12) throw new ResearchBudgetError('web_first', 'Use OpenAI Web Search first; explain which evidence is missing before Firecrawl fallback.');
+  async request(job: string, path: string, input: Record<string, any>, policy: {webAttempted:boolean; reason:string} | {mode:'product_trends'|'caption_examples'|'trend_top_five'}) {
+    if ('mode' in policy ? !(path==='/v2/search' || ((policy.mode==='caption_examples'||policy.mode==='trend_top_five') && path==='/v2/scrape')) : !policy.webAttempted || policy.reason.trim().length < 12) throw new ResearchBudgetError('web_first', 'Use OpenAI Web Search first; explain which evidence is missing before Firecrawl fallback.');
     const req = priceRequest(path,input);
     return this.store.exclusive(job, async () => {
       const cached = await this.store.cached(req.key);

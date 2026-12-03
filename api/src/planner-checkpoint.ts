@@ -1,8 +1,21 @@
 // Only the planner holding the database lock may advance a checkpoint.
-import { openaiResponse, OpenAIReadUnavailable } from './openai-response.js';
+import { openaiResponse, OpenAICreateRejected, OpenAIReadUnavailable } from './openai-response.js';
 
-type Call = { response_id?: string; result?: any };
+type Call = { response_id?: string; result?: any; requested_at?: number };
 export type PlannerProvider = 'openai' | 'anthropic';
+type ProviderState = 'queued' | 'in_progress';
+type WaitState = ProviderState | 'submitting' | 'retry_read' | 'uncertain' | 'blocked' | 'failed' | 'cancelled';
+type Wait = {
+  key: string;
+  state: WaitState;
+  started_at: number;
+  provider_status?: ProviderState;
+  checked_at?: number;
+  next_poll_at?: number;
+  failures?: number;
+  error?: string;
+};
+
 export type PlannerCheckpoint = {
   version: 1;
   provider: PlannerProvider;
@@ -10,7 +23,44 @@ export type PlannerCheckpoint = {
   state?: any;
   legacy?: true;
   calls: Record<string, Call>;
+  wait?: Wait;
 };
+
+const POLL_MS = 10_000;
+const SLOW_MS = 15 * 60_000;
+const waitLabels: Record<WaitState | 'slow' | 'studio', string> = {
+  studio: 'รอคิวใน Studio',
+  submitting: 'กำลังส่งงานให้ OpenAI',
+  queued: 'รอคิว OpenAI',
+  in_progress: 'กำลังประมวลผล',
+  slow: 'รอนานผิดปกติ · กำลังตรวจงานเดิม',
+  retry_read: 'ตรวจสถานะสะดุด · กำลังตรวจงานเดิม',
+  uncertain: 'ยังยืนยันผลการส่ง OpenAI ไม่ได้',
+  blocked: 'เปิดคำขอ OpenAI เดิมไม่ได้',
+  failed: 'OpenAI แจ้งว่างานล้มเหลว',
+  cancelled: 'OpenAI ยืนยันว่าคำขอถูกยกเลิก',
+};
+
+function slowWait(wait: Wait, now: number) {
+  return ['queued','in_progress','retry_read'].includes(wait.state) && now-wait.started_at>=SLOW_MS;
+}
+
+// The API exposes only status/timestamps. Checkpoints can contain private input
+// and response bodies, and are not returned with draft cards.
+type PlannerStatus = Pick<Wait,'provider_status'|'checked_at'|'next_poll_at'> & {
+  phase: WaitState | 'studio' | 'slow'; label: string; notice?: string; started_at?: number;
+};
+export function plannerStatus(status: string, wait?: Wait, now=Date.now()): PlannerStatus | null {
+  if (status==='queued' && !wait) return {phase:'studio',label:waitLabels.studio};
+  if (!wait || !['queued','researching','writing','failed'].includes(status) || !Object.hasOwn(waitLabels,wait.state)) return null;
+  const slow=slowWait(wait,now);
+  const phase=slow && wait.state!=='retry_read'?'slow':wait.state;
+  const label=wait.state==='retry_read' && wait.provider_status ? waitLabels[wait.provider_status] : waitLabels[wait.state];
+  const retrying=wait.state==='retry_read' && wait.provider_status;
+  const notice=slow?waitLabels.slow:retrying?waitLabels.retry_read:undefined;
+  return {phase,label,...(notice?{notice}:{}),provider_status:wait.provider_status,started_at:wait.started_at,
+    checked_at:wait.checked_at,next_poll_at:wait.next_poll_at};
+}
 
 export class PlannerRecoveryError extends Error {}
 
@@ -35,51 +85,113 @@ export function readPlannerCheckpoint(raw: any, provider: PlannerProvider): Plan
 
 // Each logical operation is unique within its turn. A durable empty receipt means a POST
 // may have been accepted. Only a known provider ID or stored foreground result permits replay.
-export function plannerCalls(calls: Record<string, Call>, save: () => Promise<void>) {
-  const persist = async () => {
-    try { await save(); }
+export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: string) => Promise<void>, log?: {msg:string;at:string}[]) {
+  const {calls}=checkpoint;
+  const persist = async (event?: string) => {
+    try { await save(event); }
     catch (e) { throw new PlannerRecoveryError('บันทึกสถานะคำขอของสมองไม่ได้ จึงหยุดก่อนส่งงานต่อ', {cause:e}); }
-  };
-  const reserve = async (key: string) => {
-    if (Object.hasOwn(calls, key)) {
-      const call = calls[key];
-      if (!call || (!call.response_id && !call.result)) {
-        throw new PlannerRecoveryError('คำขอก่อนหน้าอาจถูกคิดเงินแล้วแต่ไม่มีรหัสตอบกลับ จึงหยุดก่อนส่งซ้ำ ('+key+')');
-      }
-      return call;
-    }
-    calls[key] = {};
-    await persist();
-    return undefined;
   };
   return {
     openai(key: string): typeof openaiResponse {
       return async (body, options) => {
-        const prior = await reserve(key);
-        if (prior && !prior.response_id) throw new PlannerRecoveryError('จุดบันทึกไม่มีรหัสคำขอ OpenAI ที่ตรวจต่อได้');
+        const now=options.now??Date.now;
+        const prior=calls[key];
+        if (prior?.result) return prior.result;
+        let wait=checkpoint.wait?.key===key ? checkpoint.wait : undefined;
+        let started=prior?.requested_at??wait?.started_at??now();
+        if (prior?.response_id && prior.requested_at==null && Array.isArray(log)) {
+          // Older releases timestamped acceptance in the draft log but stored only the ID in calls.
+          const event=log.find(e=>e?.msg==='OpenAI รับงานแล้ว กำลังประมวลผลเบื้องหลัง ['+prior.response_id+']');
+          const acceptedAt=Date.parse(event?.at??'');
+          if (Number.isFinite(acceptedAt) && acceptedAt>0) started=Math.min(started,acceptedAt);
+        }
+        const setWait = async (state: WaitState, values: Partial<Wait>={}, note?: string, receipt?: string) => {
+          const next: Wait={key,state,started_at:started,provider_status:wait?.provider_status,error:note,...values};
+          const becameSlow=slowWait(next,now()) && !(wait && slowWait(wait,wait.checked_at??wait.started_at));
+          checkpoint.wait=next;
+          const changed=wait?.state!==state || wait?.error!==note;
+          const event=[changed?waitLabels[state]:undefined, receipt, becameSlow?waitLabels.slow:undefined, changed?note:undefined].filter(Boolean).join(' · ');
+          wait=next;
+          await persist(event || undefined);
+        };
+        const schedule = (state: ProviderState, receipt?: string) => {
+          const checked_at=now();
+          const elapsed=checked_at-started;
+          const delay=elapsed>=24*3600_000 ? 15*60_000 : elapsed>=3600_000 ? 60_000 : POLL_MS;
+          return setWait(state,{provider_status:state,checked_at,next_poll_at:checked_at+delay},undefined,receipt);
+        };
+        if (wait && ['failed','blocked','cancelled'].includes(wait.state))
+          throw new PlannerRecoveryError(waitLabels[wait.state]+(wait.error?' · '+wait.error:''));
+        if (Object.hasOwn(calls,key) && !prior?.response_id) {
+          const message='คำขอก่อนหน้าอาจถูกคิดเงินแล้วแต่ไม่มีรหัสตอบกลับ กรุณาตรวจคำขอเดิมก่อนเริ่มใหม่';
+          await setWait('uncertain',{},message);
+          throw new PlannerRecoveryError(message);
+        }
+        if (wait?.next_poll_at && wait.next_poll_at>now()) throw new OpenAIReadUnavailable('ยังไม่ถึงเวลาตรวจคำขอเดิม');
+        if (!prior) {
+          calls[key]={requested_at:started};
+          await setWait('submitting');
+        }
+        let response;
         try {
-          return await openaiResponse(body, {...options, responseId: prior?.response_id, keepAccepted: true,
-            onAccepted: async response_id => {
-              calls[key] = {response_id};
-              try { await persist(); }
-              catch (e) { throw new PlannerRecoveryError('บันทึกรหัส OpenAI ไม่สำเร็จ ให้ตรวจคำขอเดิม ['+response_id+'] ก่อนทำต่อ', {cause:e}); }
+          response=await openaiResponse(body, {...options,
+            // No polling loop and no retries under the Postgres session lock.
+            responseId:prior?.response_id,keepAccepted:true,pollOnce:true,retryCreate:false,
+            timeoutMs:prior?.response_id ? 5_000 : 15_000,
+            onAccepted:async (response_id,status)=>{
+              calls[key]={...calls[key],response_id};
+              const receipt='OpenAI รับคำขอแล้ว ['+response_id+']';
+              if (status==='queued' || status==='in_progress') await schedule(status,receipt);
+              else await persist(receipt);
             },
           });
         } catch (e) {
-          if (e instanceof PlannerRecoveryError || e instanceof OpenAIReadUnavailable) throw e;
-          // No ordinary tool-error recovery can create a replacement for this paid request.
-          throw new PlannerRecoveryError(e instanceof Error ? e.message : String(e), {cause:e});
+          if (e instanceof PlannerRecoveryError) throw e;
+          const message=e instanceof Error ? e.message : 'ตรวจคำขอ OpenAI ไม่สำเร็จ';
+          const hasReceipt=!!calls[key]?.response_id;
+          if (e instanceof OpenAIReadUnavailable && hasReceipt) {
+            const failures=(wait?.failures??0)+1, checked_at=now();
+            await setWait('retry_read',{failures,checked_at,next_poll_at:checked_at+Math.min(60_000,POLL_MS*2**(failures-1))},message);
+            throw e;
+          }
+          const rejected=e instanceof OpenAICreateRejected;
+          await setWait(hasReceipt?'blocked':rejected?'failed':'uncertain',{checked_at:now()},message);
+          throw new PlannerRecoveryError(message,{cause:e});
         }
+
+        // A version-1 receipt can predate the scheduling fields. Recover the original
+        // start time from the provider when available.
+        const created=response.created_at*1000;
+        if (prior && prior.requested_at==null && typeof response.created_at==='number' && created>0 && created<=now()) {
+          started=Math.min(started,created);
+          calls[key].requested_at=started;
+        }
+        if (response.status==='queued'||response.status==='in_progress') {
+          // The POST's first receipt already includes its poll schedule in the same database write.
+          if (prior) await schedule(response.status);
+          throw new OpenAIReadUnavailable('OpenAI รับงานแล้ว รอตรวจรหัสเดิมในรอบถัดไป');
+        }
+        if (response.error || !['completed','incomplete'].includes(response.status)) {
+          const code=String(response.error?.code||response.status||'response_failed').replace(/[^a-zA-Z0-9_.-]/g,'').slice(0,80);
+          const state=response.status==='cancelled'?'cancelled':'failed';
+          await setWait(state,{checked_at:now()},code);
+          throw new PlannerRecoveryError(waitLabels[state]+' · '+code);
+        }
+        calls[key]={...calls[key],result:response};
+        if (checkpoint.wait?.key===key) delete checkpoint.wait;
+        await persist(wait?.provider_status?'อ่านคำตอบ OpenAI เดิมสำเร็จ กำลังทำขั้นถัดไป':undefined);
+        return response;
       };
     },
     async foreground(key: string, run: () => Promise<any>) {
-      const prior = await reserve(key);
-      if (prior) {
-        if (!prior.result) throw new PlannerRecoveryError('จุดบันทึกไม่มีผลการเขียนของ Anthropic ที่ใช้ต่อได้');
-        return prior.result;
+      if (Object.hasOwn(calls,key)) {
+        if (!calls[key]?.result) throw new PlannerRecoveryError('จุดบันทึกไม่มีผลการเขียนของ Anthropic ที่ใช้ต่อได้');
+        return calls[key].result;
       }
-      const result = await run();
-      calls[key] = {result};
+      calls[key]={};
+      await persist();
+      const result=await run();
+      calls[key]={result};
       await persist();
       return result;
     },
