@@ -80,7 +80,7 @@ test('two replicas advance new drafts while an existing request waits, then resu
       throw Error('unexpected create');
     }
     assert.equal(init?.method,'GET');
-    const receipt=String(url).split('/').at(-1);
+    const receipt=new URL(String(url)).pathname.split('/').at(-1);
     wire.push('GET '+receipt);
     if(receipt==='resp_failed')return Response.json({id:receipt,status:'failed',error:{code:'content_policy'}});
     if(receipt==='resp_legacy')return completed(receipt);
@@ -248,4 +248,43 @@ test('a scene queued for 31 minutes survives restart with its script, drawings a
   assert.equal(ready.planner_checkpoint,null);
   assert.deepEqual(createStages,['plan','open','ripple',held,'neighbour','bridge','shore','end','review','finish']);
   assert.deepEqual(reads,Array(3).fill('/v1/responses/resp_'+held));
+});
+
+test('a suspended trend source check restores its consulted URLs by reading the same OpenAI receipt',databaseOptions,async t=>{
+  const original=setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>original(ms===8000?()=>{}:fn,ms===8000?0:ms,...args));
+  const id=await seed('fixture-saved-source');
+  const source='https://example.org/news/original';
+  await primary.query('UPDATE drafts SET trend_context=$2 WHERE id=$1',[id,JSON.stringify({sources:[{url:source,title:'Saved source'}]})]);
+  const calls:string[]=[];
+  let clock=Date.now();
+  const mock:typeof fetch=async(url,init)=>{
+    const path=new URL(String(url));
+    if(init?.method==='GET'){
+      calls.push('GET '+path.pathname);
+      assert.equal(path.pathname,'/v1/responses/resp_saved_source');
+      const sources=path.searchParams.getAll('include[]').includes('web_search_call.action.sources') ? [{url:source}] : [];
+      return Response.json({id:'resp_saved_source',status:'completed',output:[
+        {type:'web_search_call',status:'completed',action:{type:'search',query:'saved source',sources}},
+        {type:'message',content:[{type:'output_text',text:'Original source checked.'}]}
+      ]});
+    }
+    const body=JSON.parse(String(init?.body));
+    if(body.instructions?.includes('verify source pages')){
+      calls.push('POST verify');return Response.json({id:'resp_saved_source',status:'queued'});
+    }
+    calls.push('POST main');
+    return Response.json({id:'resp_story_metadata',status:'completed',output:[{type:'function_call',name:'submit_episode',call_id:'submit',
+      arguments:JSON.stringify({title_th:'เพลงของแสงบนผิวน้ำ',sources:[],claims:[],captions:{}})}]});
+  };
+  const first=setup(primary,mock,()=>clock);
+  await first.startup;
+  assert.equal((await row(id)).planner_checkpoint.wait.key,'trend-verify-0');
+  clock+=11_000;
+  const second=setup(replica,mock,()=>clock);
+  await second.startup;
+  const result=(await primary.query('SELECT status,trend_context FROM drafts WHERE id=$1',[id])).rows[0];
+  assert.equal(result.status,'ready');
+  assert.deepEqual(result.trend_context.rechecked_urls,[source]);
+  assert.deepEqual(calls,['POST verify','GET /v1/responses/resp_saved_source','POST main']);
 });

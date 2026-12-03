@@ -1173,7 +1173,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (row.status!=='queued' && checkpoint.wait && !checkpoint.calls[checkpoint.wait.key]?.result) {
       const key=checkpoint.wait.key;
       if (!Object.hasOwn(checkpoint.calls,key)) throw new PlannerRecoveryError('จุดบันทึกคำขอ OpenAI ไม่ตรงกัน');
-      await openai({},undefined,plannerRequest(key));
+      // Retrieval applies include[] to this GET, separately from the original POST.
+      // The result saved here is subsequently replayed by the pending tool.
+      await openai({include:['web_search_call.action.sources']},undefined,plannerRequest(key));
     }
     const seen = new Map<string, Seen>();
     const research: any[] = Array.isArray(row.research) ? [...row.research] : [];
