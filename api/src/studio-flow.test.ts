@@ -9,13 +9,36 @@ process.env.MOTION_OPENAI_WEB_SEARCH = 'true';
 delete process.env.FIRECRAWL_API_KEY;
 const { registerStudio, Draft } = await import('../tests/studio-fixture.js');
 
-for (const repair of [false,true]) test(repair ? 'missing source repair delivers evidence before metadata can become ready' : 'pump saves one actor and shot at a time, then requires a later preview review turn', async () => {
+for (const scenario of ['preview', 'source', 'slow', 'stays-slow']) test({
+  preview: 'pump saves one actor and shot at a time, then requires a later preview review turn',
+  source: 'missing source repair delivers evidence before metadata can become ready',
+  slow: 'slow scenes get repaired even when the token budget would force a submit',
+  'stays-slow': 'changing frame timings cannot keep the planner retrying the same slow scenes',
+}[scenario]!, async () => {
+  const repair = scenario === 'source';
+  const staysSlow = scenario === 'stays-slow';
+  const slow = scenario === 'slow' || staysSlow;
   const script = [
     { id: 'open', beat: 'hook', text: 'คนชื่อ เบล ในประเทศไทย มีกี่คน' },
     ...['market', 'glasses', 'monkey', 'reveal'].map(id => ({ id, beat: 'rehook', text: 'แต่เดี๋ยวก่อน เรื่องของเบลยังไม่จบ เราจะตามไปดูที่ตลาด เมื่อแว่นหายไปแล้วใครกันที่เก็บได้ ลองสังเกตคนรอบตัวให้ดี เพราะคำตอบอาจอยู่ใกล้กว่าที่คิด' })),
     { id: 'end', beat: 'cta', text: 'ถ้าคุณเป็นเบล จะเริ่มตามหาจากตรงไหน ลองเล่าในคอมเมนต์ให้ฟังหน่อย' },
   ];
-  const plan = { script, shots: script.map(s => ({ seg: s.id, visual: 'Market scene with a monkey and the missing glasses', action: 'Bell reaches for glasses', camera: 'Medium tracking shot', characters: ['เบล'] })), character_notes: 'Bell has a long face and distinct hairline.' };
+  const motionBeats = [
+    {start:0, end:0.5, action:'Bell points toward the glasses', purpose:'Show where the object went'},
+    {start:0.5, end:1, action:'Bell picks up the glasses', purpose:'Reveal who found the object'},
+  ];
+  const plan = {
+    script,
+    shots: script.map(s => ({
+      seg: s.id, visual: 'Market scene with a monkey and the missing glasses', action: 'Bell reaches for glasses', camera: 'Medium tracking shot', characters: ['เบล'],
+      ...(slow ? {continuity:{from:'Bell is looking for the glasses', to:'Bell finds a clue and follows it'}, motion_beats:motionBeats} : {}),
+    })),
+    character_notes: 'Bell has a long face and distinct hairline.',
+    ...(slow ? {
+      narrative:{premise:'Bell loses the glasses in a market', central_question:'Where did the glasses go?', throughline:'Bell follows the clues to find the glasses', payoff:'Bell sees who picked up the glasses'},
+      sound_policy:{mode:'quiet', owner_quote:'งด SFX'},
+    } : {}),
+  };
   const submitted = Draft.parse({ title_th: 'แว่นของเบลหายไปไหน', format: 'mystery', script,
     scenes: script.map(s => ({ seg: s.id, type: 'custom', code: 'def draw(c,t,p):\n  c.grad("sky","cream")\n  c.person("เบล",450,700,250)' })),
     art: 'def ground(c):\n  c.rect(0,1200,1080,720,"cream")',
@@ -23,13 +46,15 @@ for (const repair of [false,true]) test(repair ? 'missing source repair delivers
     sources: [{ url: 'https://example.org/research', publisher: 'Example', published: String(new Date().getUTCFullYear()), claim: 'ไม่มีข้อมูลจำนวนคนชื่อเบล', confidence: 'low' }],
     claims: [{ text: 'เบลเป็นชื่อของตัวละครสมมติ', kind: 'assumption', source_ids: [] }],
     captions: { facebook: 'เบล', instagram: 'เบล', tiktok: 'เบล', youtube: 'เบล', twitter: 'เบล' },
+    ...(slow ? {motion_review:'open shows Bell pointing out the glasses, then picking them up. There are no long holds.'} : {}),
   });
   const look = { hairstyle: 'short', hair_color: [20, 25, 30], skin: [200, 150, 120], top: 'shirt', top_color: [5, 70, 160], bottom: 'pants', bottom_color: [10, 10, 10], glasses: 'none', accessories: [], accessory_color: [0, 0, 0] };
   let status = 'queued', calls = 0, previews = 0, finalAtCall = 0, persistedPlan: unknown, finalDraft: any, verificationCalls = 0;
+  let problems: string[] = [], failure = '';
   const checkpoints: any[] = [];
   let resolveDone!: () => void;
   const done = new Promise<void>(resolve => { resolveDone = resolve; });
-  const row = { id: '10000000-0000-0000-0000-000000000001', topic: 'เรื่องเบล', model: 'gpt-6.2-sol', reasoning: 'high', characters: [{ id: '20000000-0000-0000-0000-000000000001', name: 'เบล', look }], style: 'classic', auto_produce: false };
+  const row = { id: '10000000-0000-0000-0000-000000000001', topic: 'เรื่องเบล', model: 'gpt-6.2-sol', reasoning: 'high', characters: [{ id: '20000000-0000-0000-0000-000000000001', name: 'เบล', look }], style: 'classic', auto_produce: false, ...(slow ? {director_version:1, note:'งด SFX'} : {}) };
   const requests: any[] = [];
   let fetchError: unknown;
   const sql: string[] = [];
@@ -49,14 +74,26 @@ for (const repair of [false,true]) test(repair ? 'missing source repair delivers
       assert.equal(payload.opening_frame_cover,true);
       return { rows: [{ id: `check-${previews}` }] };
     }
-    if (query.startsWith('SELECT status, result FROM art_checks')) return { rows: [{ status: 'done', result: { scenes: script.map(s => ({ seg: s.id, errors: [], frames: s.id === script[0].id ? ['ZnJhbWU=', 'ZnJhbWU=', 'ZnJhbWU='] : ['ZnJhbWU=', 'ZnJhbWU='] })) } }] };
+    if (query.startsWith('SELECT status, result FROM art_checks')) {
+      const scenes = script.map(({id}) => {
+        const failed = slow && (previews === 1 || staysSlow) && ['open', 'market'].includes(id);
+        return {
+          seg: id,
+          errors: failed ? [`drawing is slow (${id === 'open' ? 1966 + previews : 3332 + previews} ms per frame); use fewer shapes or smaller loops`] : [],
+          frames: Array(id === script[0].id ? 3 : 2).fill('ZnJhbWU='),
+          ...(slow && !failed ? {motion:{complete:true, samples:2}, motion_strip:'ZnJhbWU='} : {}),
+        };
+      });
+      return {rows:[{status:'done', result:{scenes}}]};
+    }
     if (query.startsWith('UPDATE drafts SET artwork=')) { checkpoints.push(JSON.parse(args[1])); return {rows:[],rowCount:1}; }
     if (query.startsWith('UPDATE drafts SET storyboard=')) { persistedPlan = JSON.parse(args[1]); status = 'writing'; }
     else if (query.startsWith("UPDATE drafts SET status='researching'")) status = 'researching';
     else if (query.startsWith("UPDATE drafts SET status='writing'")) status = 'writing';
     else if (query.startsWith('UPDATE drafts SET draft=')) { status = args[4]; finalDraft = JSON.parse(args[1]); finalAtCall = calls; resolveDone(); }
-    else if (query.startsWith("UPDATE drafts SET status='failed'")) { status = 'failed'; resolveDone(); }
-    else if (!query.startsWith('UPDATE drafts SET planner_checkpoint') && !query.startsWith('UPDATE drafts SET log') && !query.startsWith('UPDATE drafts SET usage') && !query.startsWith('UPDATE drafts SET problems')) throw new Error('Unexpected SQL: ' + query);
+    else if (query.startsWith("UPDATE drafts SET status='failed'")) { status = 'failed'; failure = args[1]; resolveDone(); }
+    else if (query.startsWith('UPDATE drafts SET problems')) problems = JSON.parse(args[1]);
+    else if (!query.startsWith('UPDATE drafts SET planner_checkpoint') && !query.startsWith('UPDATE drafts SET log') && !query.startsWith('UPDATE drafts SET usage')) throw new Error('Unexpected SQL: ' + query);
     return { rows: [], rowCount: 1 };
   } };
   const nativeFetch = globalThis.fetch, nativeTimeout = globalThis.setTimeout;
@@ -91,15 +128,37 @@ for (const repair of [false,true]) test(repair ? 'missing source repair delivers
       output = [tool('submit_episode',metadata,'draw-a'),tool('submit_episode',metadata,'draw-b')];
     } else if (calls === 12) {
       assert.equal(status, 'writing', 'two submits in the same turn must not bypass visual review');
-      const shown = body.input.filter((i: any) => i.role === 'user' && Array.isArray(i.content) && i.content[0]?.text.startsWith('Preview frames'));
-      assert.equal(shown.length, 1);
-      assert.equal(shown[0].content.filter((c: any) => c.type === 'input_image').length, script.length * 2 + 1);
-      const {art,cast,scenes,script:lockedScript,...metadata}=submitted;
-      assert.equal(body.input.filter((i:any)=>i.type==='function_call_output').some((i:any)=>i.output.includes('was not retrieved')),false,'completed open_page is accepted research evidence');
-      if(repair){
-        const revised={...metadata,sources:[{...metadata.sources[0],url:'https://official.example/new-data'}]};
-        output=[tool('submit_episode',revised,'source-a'),tool('submit_episode',revised,'source-b')];
-      }else output = [tool('submit_episode', metadata, 'reviewed')];
+      if (slow) {
+        assert.deepEqual(body.tool_choice, {type:'function', name:'draw_scene'});
+        assert.ok(body.input.some((i: any) => i.output?.includes('1967 ms') && i.output.includes('3333 ms')));
+        assert.equal(body.input.some((i: any) => i.output?.includes('motion review incomplete')), false);
+        output = [tool('draw_scene', {scene:submitted.scenes[0]}, 'unchanged')];
+      } else {
+        const shown = body.input.filter((i: any) => i.role === 'user' && Array.isArray(i.content) && i.content[0]?.text.startsWith('Preview frames'));
+        assert.equal(shown.length, 1);
+        assert.equal(shown[0].content.filter((c: any) => c.type === 'input_image').length, script.length * 2 + 1);
+        const {art,cast,scenes,script:lockedScript,...metadata}=submitted;
+        assert.equal(body.input.filter((i:any)=>i.type==='function_call_output').some((i:any)=>i.output.includes('was not retrieved')),false,'completed open_page is accepted research evidence');
+        if(repair){
+          const revised={...metadata,sources:[{...metadata.sources[0],url:'https://official.example/new-data'}]};
+          output=[tool('submit_episode',revised,'source-a'),tool('submit_episode',revised,'source-b')];
+        }else output = [tool('submit_episode', metadata, 'reviewed')];
+      }
+    } else if (slow && calls >= 13) {
+      const {art,cast,scenes,script:lockedScript,...metadata} = submitted;
+      const repairStep = (calls - 13) % 3;
+      if (calls === 13) assert.ok(body.input.some((i: any) => i.call_id === 'unchanged' && i.output?.includes('Change the drawing code')));
+      if ((staysSlow || calls < 16) && repairStep < 2) {
+        assert.deepEqual(body.tool_choice, {type:'function', name:'draw_scene'});
+        const scene = scenes[repairStep];
+        assert.ok(scene.code);
+        output = [tool('draw_scene', {scene:{...scene, code:scene.code.replace('450,700,250', `${430 + calls},700,250`)}}, 'simplify-' + calls)];
+      } else {
+        assert.deepEqual(body.tool_choice, {type:'function', name:'submit_episode'});
+        if (!staysSlow && calls === 16) assert.ok(body.input.some((i: any) => Array.isArray(i.content) && i.content[0]?.text.startsWith('Preview frames')));
+        if (calls > (staysSlow ? 18 : 16)) throw new Error('Unexpected repair turn ' + calls);
+        output = [tool('submit_episode', metadata, 'recheck-' + calls)];
+      }
     } else if(calls===13 && repair){
       assert.equal(status,'writing','duplicate submit cannot bypass evidence delivery');
       assert.equal(verificationCalls,1);
@@ -108,7 +167,7 @@ for (const repair of [false,true]) test(repair ? 'missing source repair delivers
       const {art,cast,scenes,script:lockedScript,...metadata}=submitted;
       output=[tool('submit_episode',{...metadata,sources:[{...metadata.sources[0],url:'https://official.example/new-data'}],captions:{...metadata.captions,facebook:'ตรวจแล้วไม่มีสถิติทางการของชื่อเบล'}},'source-reviewed')];
     } else throw new Error('Unexpected model turn ' + calls);
-    return new Response(JSON.stringify({ id: `resp_${calls}`, status: 'completed', output, usage: { input_tokens: 100, output_tokens: 100 } }), { status: 200 });
+    return new Response(JSON.stringify({ id: `resp_${calls}`, status: 'completed', output, usage: { input_tokens: slow && calls === 11 ? 960_000 : 100, output_tokens: 100 } }), { status: 200 });
     } catch (e) { fetchError = e; throw e; }
   };
   // Accelerate only app preview polling; suppress startup inbox import in this isolated test.
@@ -121,17 +180,27 @@ for (const repair of [false,true]) test(repair ? 'missing source repair delivers
     });
     await done;
     if (fetchError) throw fetchError;
+    if (staysSlow) {
+      assert.equal(status, 'failed');
+      assert.equal(calls, 18);
+      assert.equal(previews, 3);
+      assert.match(failure, /พบข้อผิดพลาดเดิม 3 รอบ/);
+      assert.deepEqual(problems.map(problem => problem.split(':')[0]), ['custom scene open', 'custom scene market']);
+      return;
+    }
     assert.equal(status, 'ready');
     assert.equal(finalDraft.cover_mode, 'opening_frame');
-    assert.equal(finalAtCall, repair?13:12);
+    assert.equal(finalAtCall, slow ? 16 : repair ? 13 : 12);
     assert.equal(verificationCalls,repair?1:0);
     if(repair)assert.equal(finalDraft.sources[0].url,'https://official.example/new-data');
     assert.ok(checkpoints.length >= 9);
     assert.equal(checkpoints.at(-1).cast[0].portrait_code,submitted.cast[0].portrait_code);
     assert.equal(checkpoints.at(-1).scenes.length,6);
-    assert.equal(previews, 3);
-    assert.deepEqual(persistedPlan, plan);
-    assert.deepEqual(finalDraft.storyboard, plan);
+    assert.equal(previews, slow ? 2 : 1);
+    if (slow) assert.deepEqual(finalDraft.scenes.slice(2), submitted.scenes.slice(2));
+    const expectedPlan = slow ? {...plan, direction_version:1} : plan;
+    assert.deepEqual(persistedPlan, expectedPlan);
+    assert.deepEqual(finalDraft.storyboard, expectedPlan);
     assert.ok(requests[0].input.some((i: any) => Array.isArray(i.content) && i.content.some((c: any) => c.image_url === 'data:image/jpeg;base64,cmVmZXJlbmNl')));
   } finally {
     clearTimeout(timeout); globalThis.fetch = nativeFetch; globalThis.setTimeout = nativeTimeout;
@@ -152,7 +221,7 @@ test('a terminal provider refusal keeps completed scene checkpoints and an expli
     if(query.startsWith('SELECT * FROM drafts WHERE id='))return{rows:[{...row,status,storyboard:savedPlan,artwork}]};
     if(query.startsWith('SELECT id, draft FROM drafts'))return{rows:[]};
     if(query.startsWith('WITH rewrite_source')){
-      copied={plan:JSON.parse(args[24]),artwork:JSON.parse(args[25])};return{rows:[{id:'10000000-0000-0000-0000-000000000003'}]};
+      copied={plan:JSON.parse(args[24]),artwork:JSON.parse(args[25]),problems:JSON.parse(args[29])};return{rows:[{id:'10000000-0000-0000-0000-000000000003'}]};
     }
     if(query.startsWith('UPDATE drafts SET artwork='))artwork=JSON.parse(args[1]);
     if(query.startsWith('UPDATE drafts SET storyboard=')){savedPlan=JSON.parse(args[1]);status='writing';}
@@ -189,10 +258,13 @@ test('a terminal provider refusal keeps completed scene checkpoints and an expli
     assert.match(lastError,/content_policy/);
     assert.equal(artwork.scenes.length,2);
     assert.equal(artwork.cast[0].portrait_code,portrait.portrait_code);
+    const slow = 'custom scene open: drawing is slow (1967 ms per frame); use fewer shapes or smaller loops';
+    row.problems = [slow, 'motion review incomplete for open'];
     const response=await app.request('/app/api/studio/drafts/'+row.id+'/rewrite',{method:'POST',headers:{'content-type':'application/json'},body:'{}'});
     assert.equal(response.status,201);
     assert.deepEqual(copied.plan,plan);
     assert.equal(copied.artwork.scenes.length,2,'retry resumes completed scenes');
+    assert.deepEqual(copied.problems, [slow]);
   }finally{
     clearTimeout(timeout);globalThis.fetch=nativeFetch;globalThis.setTimeout=nativeTimeout;
   }

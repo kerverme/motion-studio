@@ -105,7 +105,7 @@ for(const kind of ['directed','context','presentation','legacy']){const legacy=k
     registerStudio(new Hono(),pool as any,{guard:async(_c,next)=>next(),createJob:async()=>{throw new Error('must not produce')},estimateCredits:()=>100,validate:(pkg:any)=>{if(context)assert.deepEqual(pkg.direction.shots[0].subjects,savedPlan.shots[0].subjects);return[];},researchFreshness:()=>[]});
     await done;if(fetchError)throw fetchError;
     assert.equal(status,'ready');if(presentation){assert.equal(finalDraft.storyboard.presentation_version,1);assert.deepEqual(finalDraft.scenes.map((s:any)=>s.graphic.type),layouts);assert.ok(previewPayloads.every(p=>p.presentation_version===1));}
-    assert.equal(calls,steps.length);assert.equal(previews,legacy?2:3);assert.equal(finalDraft.storyboard.direction_version,legacy?undefined:1);
+    assert.equal(calls,steps.length);assert.equal(previews,legacy?1:2,'a complete preview is reused after review');assert.equal(finalDraft.storyboard.direction_version,legacy?undefined:1);
     assert.equal(finalDraft.sfx.length,legacy?0:6);if(context){assert.equal(finalDraft.presenter_kind,'context');assert.equal(finalDraft.recurring_character,undefined);assert.equal(finalDraft.storyboard.depiction_version,1);assert.ok(finalDraft.scenes.every((scene:any)=>scene.depicted_subjects.length===2));}
     if(!legacy){assert.equal(finalDraft.motion_review,motionReview);assert.deepEqual(finalDraft.storyboard.sound_policy,{mode:'designed'});assert.equal(new Set(finalDraft.sfx.map((cue:any)=>cue.sfx)).size,3);}
     else assert.deepEqual(finalDraft.storyboard,basePlan);

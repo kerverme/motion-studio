@@ -14,6 +14,7 @@ import type { Hono, Context, Next } from 'hono';
 import type pg from 'pg';
 import { z } from 'zod';
 import { communityBlock } from './community.js';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -209,6 +210,21 @@ type ToolUse = { id: string; name: string; input: any };
 type ToolResult = { id: string; content: string; is_error?: boolean };
 type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number };
 type WebFound = WebEvidence & {collected_at:string};
+type ForcedTool = 'submit_episode' | 'draw_scene';
+const slowSceneProblem = /^custom scene ([a-z0-9_]{1,24}): drawing is slow \(\d+ ms per frame\)/;
+function slowSceneRepairs(problems: unknown, artwork: ArtworkState): { seg: string; problem: string }[] {
+  if (!Array.isArray(problems)) return [];
+  const repairs = new Map<string, string>();
+  for (const problem of problems) {
+    const seg = typeof problem === 'string' ? slowSceneProblem.exec(problem)?.[1] : undefined;
+    if (seg && artwork.scenes.some(scene => scene.seg === seg)) repairs.set(seg, problem);
+  }
+  return Array.from(repairs, ([seg, problem]) => ({ seg, problem }));
+}
+
+function sceneRepairPrompt(repairs: { seg: string; problem: string }[]) {
+  return 'Repair these slow scenes with draw_scene, one at a time, before submitting again. Keep the saved storyboard, other scenes, cast and shared helpers. Simplify the scene code: fewer drawing operations, small bounded loops, and no repeated expensive effects. Preserve the subjects and meaningful planned movement.\n- ' + repairs.map(repair => repair.problem).join('\n- ');
+}
 // which research tools are usable right now (changes during a draft when Firecrawl runs out of credits or the web search budget is spent)
 type Active = { fc: boolean; ws: boolean; drawing?: boolean; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
 const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' || PROVIDER !== 'openai').filter(t => ['submit_episode','plan_story','revise_story',...ARTWORK_TOOLS.map(x=>x.name)].includes(t.name) || (t.name === 'read_source_material' ? !!a.source : t.name === 'read_page' ? !!env.OPENAI_API_KEY : t.name === 'openai_search' && !a.drawing && a.ws)).filter(t=>!a.lemo||!ARTWORK_TOOLS.some(x=>x.name===t.name)).map(t => {
@@ -229,7 +245,7 @@ const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' 
   return {...t,input_schema:{...schema,required:schema.required.filter((key:string)=>!omit.has(key)),properties:Object.fromEntries(Object.entries(schema.properties).filter(([key])=>!omit.has(key)))}};
 });
 interface Conversation {
-  turn(force: boolean): Promise<{ uses: ToolUse[]; usage: Usage; web?: WebFound }>;
+  turn(force?: ForcedTool): Promise<{ uses: ToolUse[]; usage: Usage; web?: WebFound }>;
   results(rs: ToolResult[], note?: string): void;
   say(text: string): void;
   replaceSource(block: string, replacement: string): void; // only replaces the original raw source; fetched evidence and tool history stay intact
@@ -246,7 +262,7 @@ function anthropicConversation(system: string, messages: any[], model: string, a
       if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
       last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
       const resp = await request({ model, max_tokens: 16000, system: sys, tools: activeTools(active), messages: msgs,
-        ...(force ? { tool_choice: { type: 'tool', name: 'submit_episode' } } : {}) });
+        ...(force ? { tool_choice: { type: 'tool', name: force } } : {}) });
       messages.push({ role: 'assistant', content: resp.content });
       const u = resp.usage || {};
       return {
@@ -278,7 +294,7 @@ function openaiConversation(system: string, input: any[], model: string, effort:
       const resp = await openai({ model, instructions: system, input, tools, reasoning: { effort }, ...(active.ws && !active.drawing ? { include: ['web_search_call.action.sources'] } : {}),
         max_output_tokens: active.drawing ? 16000 : 24000,
         parallel_tool_calls: false, max_tool_calls: Math.max(1, Math.min(3, MAX_WEB_SEARCH - (active.searches || 0))),
-        tool_choice: force ? { type: 'function', name: 'submit_episode' } : 'auto' }, onProgress, request);
+        tool_choice: force ? { type: 'function', name: force } : 'auto' }, onProgress, request);
       const out: any[] = resp.output || [];
       input.push(...out);
       const uses: ToolUse[] = out.filter((o) => o.type === 'function_call').map((o) => {
@@ -464,6 +480,7 @@ ${captions}
 1. Plan, then research (several queries, Thai + English, newest year first) and confirm the key figures on the actual pages.
 2. Write the complete narration and shot plan FIRST. Call plan_story with script, shots and character_notes. Each shot describes what is seen, action, camera and cast names.
 3. After plan_story succeeds, draw ONE small asset per turn. Call draw_character once per cast member, save_art once for shared helpers, then draw_scene once per shot. Never write the whole episode's artwork in one response. Work is checkpointed after each asset; reuse saved assets and only change the broken one.
+   Keep each frame cheap to draw: favor a small number of shapes and bounded loops. Avoid repetitive background detail or expensive effects on every frame.
 4. Call submit_episode with narration and metadata (sources,claims,captions,music etc), OMIT script/cast/scenes/art because saved narration and artwork are assembled by the server. For corrections to existing narration or shots, call revise_story with ONLY the affected segment IDs and changed fields, then draw only its reported missing scenes. Omitted segments keep their exact saved narration and shot details. Do not rewrite unchanged shots or append notes such as \"keep the saved drawing\" to their action fields. Use plan_story again only for structural changes (adding, removing or reordering segments), copying all unchanged fields exactly. Repair a character's appearance with draw_character; its shared portrait is reused across scenes and must pass preview review again.
 A real retrieved source is required for factual context. If no nickname counts are available, state that honestly; read_page remains available to verify supporting context (e.g. population data or monkeys), and fiction must stay labelled as fiction. Do not erase sources or redesign art merely to repair metadata. Do not continue broad web research after planning. When a source fails provenance, read_page opens the exact URL via the available provider; do not invent a replacement URL.
 5. Inspect the preview frames sent after submission and repair individual assets with draw_character/draw_scene/save_art. Resubmit metadata without reprinting all drawings. The worker renders all scenes; inspect its preview images against the original references and narration. Correct likeness, composition and action before resubmitting. Only inspected, successfully rendered art can become ready.
@@ -1095,10 +1112,14 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   }
 
   // The worker compiles the model's scene art and renders preview frames (engine/artkit.py). Returns null when the worker is not answering.
-  async function artCheck(db: PlannerDb, id: string, d: DraftT, style: string): Promise<{ errors: string[]; frames: { seg: string; images: string[]; motion?:Record<string,unknown>; motion_strip?:string }[] } | null> {
+  function artCheckPayload(d: DraftT) {
     const customs = d.scenes.filter((x: any) => x.type === 'custom');
+    return { presentation_version:d.storyboard?.presentation_version || 0, motion_review: d.storyboard?.direction_version === 1, opening_frame_cover: d.cover_mode === 'opening_frame', strict_art: !!d.storyboard, script: d.script.map(({id, text}) => ({id, text})), cast: d.cast, art: d.art || '', scenes: customs, style: d.style || 'classic' };
+  }
+
+  async function artCheck(db: PlannerDb, id: string, payload: ReturnType<typeof artCheckPayload>): Promise<{ errors: string[]; frames: { seg: string; images: string[]; motion?:Record<string,unknown>; motion_strip?:string }[] } | null> {
+    const customs = payload.scenes;
     if (!customs.length) return { errors: [], frames: [] };
-    const payload = { presentation_version:d.storyboard?.presentation_version || 0, ...(d.storyboard?.direction_version===1?{motion_review:true}:{}), opening_frame_cover: d.cover_mode === 'opening_frame', strict_art: !!d.storyboard, script: d.script.map((x) => ({ id: x.id, text: x.text })), cast: d.cast, art: d.art || '', scenes: customs, style: style || 'classic' };
     const ins = await db.query('INSERT INTO art_checks (draft_id, payload) VALUES ($1,$2) RETURNING id', [id, JSON.stringify(payload)]);
     const cid = ins.rows[0].id;
     for (let i = 0; i < 80; i++) {   // up to ~2 minutes
@@ -1108,10 +1129,15 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         const res = r.result || {};
         if (res.error) return { errors: [`the preview failed: ${String(res.error).slice(0, 300)}`], frames: [] };
         const errors: string[] = [];
-        if(d.storyboard?.presentation_version===1 && (res.presentation_version!==1 || customs.some(scene=>!(res.scenes || []).some((checked:any)=>checked.seg===scene.seg && checked.frames?.length>=2))))errors.push('classic motion presentation preview is incomplete; update the worker or retry before approving');
-        if (d.cover_mode === 'opening_frame' && (res.scenes || []).find((sc: any) => sc.seg === d.script[0].id)?.frames?.length !== 3) errors.push('opening cover requires video-time-zero, early and late previews; update the worker and retry');
+        if(payload.presentation_version===1 && (res.presentation_version!==1 || customs.some(scene=>!(res.scenes || []).some((checked:any)=>checked.seg===scene.seg && checked.frames?.length>=2))))errors.push('classic motion presentation preview is incomplete; update the worker or retry before approving');
+        if (payload.opening_frame_cover && (res.scenes || []).find((sc: any) => sc.seg === payload.script[0].id)?.frames?.length !== 3) errors.push('opening cover requires video-time-zero, early and late previews; update the worker and retry');
         for (const sc of res.scenes || []) for (const e of sc.errors || []) errors.push(`custom scene ${sc.seg}: ${e}`);
-        if(d.storyboard?.direction_version===1)for(const sc of res.scenes || [])if(sc.motion?.complete!==true || !(Number(sc.motion.samples)>=2) || typeof sc.motion_strip!=='string' || !sc.motion_strip)errors.push(`motion review incomplete for ${sc.seg}; update the worker or retry before approving this directed story`);
+        // The worker skips motion sampling for a scene that already failed its frame checks.
+        if (payload.motion_review) for (const scene of customs) {
+          const sc = (res.scenes || []).find((checked: any) => checked.seg === scene.seg);
+          if (sc?.errors?.length) continue;
+          if (sc?.motion?.complete !== true || !(Number(sc.motion.samples) >= 2) || typeof sc.motion_strip !== 'string' || !sc.motion_strip) errors.push(`motion review incomplete for ${scene.seg}; update the worker or retry before approving this directed story`);
+        }
         return { errors, frames: (res.scenes || []).filter((sc: any) => sc.frames?.length).map((sc: any) => ({ seg: sc.seg, images: sc.frames, ...(sc.motion?{motion:sc.motion}:{}),...(sc.motion_strip?{motion_strip:sc.motion_strip}:{}) })) };
       }
     }
@@ -1237,10 +1263,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let storyboard: StoryboardT | null = saved ? saved.storyboard : row.storyboard ? Storyboard.parse(withPresentationPolicy(withDepictionPolicy(withDirectionPolicy(withCharacterPolicy(row.storyboard, recurringCharacter), directionVersion, row.note || ''),presenterKind==='context'),visualVersion)) : null;
     if (storyboard) { const problem = referencePresenterProblem(storyboard, recurringCharacter, reqChars[0]?.name); if (problem) throw new Error(problem); }
     let artwork: ArtworkState = saved?.artwork ?? row.artwork ?? emptyArtwork();
+    let sceneRepairs: ReturnType<typeof slowSceneRepairs> = saved?.sceneRepairs ?? slowSceneRepairs(row.problems, artwork);
     active.drawing = !!storyboard;
     if (storyboard && !saved) compactSource();
     if (storyboard && !saved) conv.say((active.lemo?'Resume the saved Lemo storyboard. Submit metadata only; drawing happens after production approval. Fiction with only assumptions/opinions needs no external citation.':'Resume the saved storyboard and artwork. Only draw missing pieces.')+' Previously retrieved source metadata (open exact pages with read_page if you need the figures): ' + JSON.stringify([...seen.values()]) + '\nSaved plan: ' + JSON.stringify(storyboard) + '\nSaved artwork: ' + JSON.stringify(artwork));
-    const persistArtwork = () => db.query('UPDATE drafts SET artwork=$2, updated_at=now() WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(artwork)]);
+    if (sceneRepairs.length && !saved) conv.say(sceneRepairPrompt(sceneRepairs));
+    const persistArtwork = (problems?: string[]) => db.query('UPDATE drafts SET artwork=$2, problems=COALESCE($3::jsonb,problems), updated_at=now() WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(artwork), problems ? JSON.stringify(problems) : null]);
     const attemptedVerification = new Set<string>();
     let verificationCalls = 0;
     let sourceReviewTurn = -1;
@@ -1251,6 +1279,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let rejectedLemoSubmits = 0;
     const toolFailures = new Map<string, Map<string, { turn: number; count: number }>>();
     let pendingImages: { text: string; images: string[] } | null = null;
+    let lastPreview: { key: string; result: NonNullable<Awaited<ReturnType<typeof artCheck>>> } | undefined;
 
     if (saved) {
       Object.assign(active, saved.active);
@@ -1276,7 +1305,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       const state = {instructions,history,active,usage,research,seen:[...seen.values()],storyboard,artwork,
         creative:row.creative,trendContext:row.trend_context,sourceCompacted,verificationCalls,
         attemptedVerification:[...attemptedVerification],sourceReviewTurn,sourceReviewEvidence,reviewedArt,
-        submits,rejectedLemoSubmits,toolFailures:[...toolFailures].map(([key,values])=>[key,[...values]])};
+        submits,rejectedLemoSubmits,sceneRepairs,toolFailures:[...toolFailures].map(([key,values])=>[key,[...values]])};
       checkpoint={version:1,provider:PROVIDER,turn,state,calls,...(checkpoint.turn===turn && checkpoint.wait?{wait:checkpoint.wait}:{})};
       if (row.status==='queued') {
         verifyWrite(await db.query("UPDATE drafts SET status='researching', model=$2, reasoning=$3, planner_checkpoint=$4, updated_at=now() WHERE id=$1 AND removed_at IS NULL AND status='queued'",[id,useModel,useEffort,JSON.stringify(checkpoint)]));
@@ -1326,10 +1355,15 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       usage.turns = turn + 1;
       const totalIn = usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
       if (totalIn > MAX_INPUT_TOKENS) throw new Error('ครบงบโทเค็นของร่างนี้แล้ว เก็บบทและภาพที่วาดสำเร็จไว้ สามารถลองใหม่เพื่อทำต่อได้');
-      const mustSubmit = !!storyboard && (active.lemo === true || artworkComplete(artwork, storyboard)) && (turn >= MAX_TURNS - 2 || totalIn > MAX_INPUT_TOKENS * 0.8);
-      if (!Object.hasOwn(checkpoint.calls,'main')) await log(id, `รอบที่ ${turn + 1}: ${storyboard ? active.lemo ? 'ตรวจบทและสไตล์ Lemo ก่อนอนุมัติผลิต' : `วาดทีละส่วน (${artwork.cast.length} ตัวละคร · ${artwork.scenes.length}/${storyboard.shots.length} ฉาก · reasoning ${effort})` : 'ค้นข้อมูล/วางบท'} (${model})`);
+      const mustRepair = sceneRepairs.length > 0;
+      const mustSubmit = !mustRepair && !!storyboard && (active.lemo === true || artworkComplete(artwork, storyboard)) && (turn >= MAX_TURNS - 2 || totalIn > MAX_INPUT_TOKENS * 0.8);
+      const forcedTool = mustRepair ? 'draw_scene' : mustSubmit ? 'submit_episode' : undefined;
+      if (!Object.hasOwn(checkpoint.calls,'main')) {
+        const repairNote = mustRepair ? `ซ่อมฉากที่วาดช้า: ${sceneRepairs.map(repair => repair.seg).join(', ')}` : '';
+        await log(id, `รอบที่ ${turn + 1}: ${repairNote || (storyboard ? active.lemo ? 'ตรวจบทและสไตล์ Lemo ก่อนอนุมัติผลิต' : `วาดทีละส่วน (${artwork.cast.length} ตัวละคร · ${artwork.scenes.length}/${storyboard.shots.length} ฉาก · reasoning ${effort})` : 'ค้นข้อมูล/วางบท')} (${model})`);
+      }
       const offeredTools = new Set(activeTools(active).map(tool => tool.name));
-      const { uses, usage: u, web } = await conv.turn(mustSubmit);
+      const { uses, usage: u, web } = await conv.turn(forcedTool);
       if (web) {
         usage.web_searches += web.searches;
         active.searches = usage.web_searches;
@@ -1342,24 +1376,38 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       for (const k of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const) usage[k] += u[k];
       await saveUsage();
       if (!uses.length) {
-        conv.say('Continue: research with the tools if needed, then call submit_episode.');
+        if (mustRepair) {
+          const emptyRepairTurns = (toolFailures.get('empty-scene-repair')?.get('no tool')?.count ?? 0) + 1;
+          if (emptyRepairTurns >= 3) throw new Error('โมเดลยังไม่ส่งโค้ดซ่อมฉากหลังลอง 3 รอบ เก็บบทและภาพเดิมไว้แล้ว');
+          toolFailures.set('empty-scene-repair', new Map([['no tool', {turn, count:emptyRepairTurns}]]));
+        }
+        conv.say(mustRepair ? sceneRepairPrompt(sceneRepairs) : 'Continue: research with the tools if needed, then call submit_episode.');
         continue;
       }
+      toolFailures.delete('empty-scene-repair');
       const results: any[] = [];
       for (const u of uses) {
         if ((await db.query('SELECT removed_at FROM drafts WHERE id=$1',[id])).rows[0]?.removed_at) return;
         try {
+          if (sceneRepairs.length && u.name !== 'draw_scene') throw new Error(sceneRepairPrompt(sceneRepairs));
           if (!offeredTools.has(u.name)) throw new Error(`Tool unavailable for this step. Choose one of: ${[...offeredTools].join(', ')}`);
           if (!u.input || typeof u.input !== 'object' || Array.isArray(u.input) || u.input.__invalid_json !== undefined) {
             throw new Error('Tool arguments must be a valid JSON object. Correct the arguments and call this tool again.');
           }
           if (ARTWORK_TOOLS.some(t => t.name === u.name)) {
             if (!storyboard) throw new Error('Call plan_story before drawing assets');
-            artwork = updateArtwork(artwork, u.name, u.input, storyboard);
+            const repairSeg = mustRepair ? u.input.scene?.seg : undefined;
+            if (mustRepair && !sceneRepairs.some(repair => repair.seg === repairSeg)) throw new Error(sceneRepairPrompt(sceneRepairs));
+            const next = updateArtwork(artwork, u.name, u.input, storyboard);
+            if (repairSeg && artwork.scenes.find(scene => scene.seg === repairSeg)?.code === next.scenes.find(scene => scene.seg === repairSeg)?.code) {
+              throw new Error(`Change the drawing code for ${repairSeg} before requesting another preview.`);
+            }
+            artwork = next;
+            if (repairSeg) sceneRepairs = sceneRepairs.filter(repair => repair.seg !== repairSeg);
             reviewedArt = ''; pendingReview = ''; pendingImages = null;
-            await persistArtwork();
+            await persistArtwork(repairSeg ? sceneRepairs.map(repair => repair.problem) : undefined);
             await log(id, u.name === 'draw_scene' ? `บันทึกภาพฉาก ${u.input.scene?.seg} แล้ว (${artwork.scenes.length}/${storyboard.shots.length})` : u.name === 'draw_character' ? `บันทึกตัวละคร ${u.input.character?.name} แล้ว` : 'บันทึกโค้ดวาดร่วมแล้ว');
-            results.push({type:'tool_result',tool_use_id:u.id,content:'Asset saved. Draw only the next missing asset; when complete submit narration and metadata without artwork.'});
+            results.push({type:'tool_result',tool_use_id:u.id,content:sceneRepairs.length ? sceneRepairPrompt(sceneRepairs) : repairSeg ? 'Revised scene saved. Submit metadata to validate the repaired art.' : 'Asset saved. Draw only the next missing asset; when complete submit narration and metadata without artwork.'});
           } else if (u.name === 'read_source_material') {
             if (!sourceText) throw new Error('No owner-provided source text for this draft');
             const excerpt = readSourceMaterial(sourceText, u.input?.offset, u.input?.length);
@@ -1480,13 +1528,24 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             let est: number | null = null;
             let showImages: { text: string; images: string[] } | null = null;
             if (!problems.length && d.scenes.some((x: any) => x.type === 'custom')) {
-              await log(id, 'ส่งภาพที่โมเดลเขียนโค้ดให้ worker ลองวาด');
-              const ac = await artCheck(db,id, d, (d as any).style || 'classic');
-              if (!ac) { throw new Error('worker ยังไม่ตอบการลองวาด ร่างยังไม่พร้อมผลิต กรุณาลองใหม่เมื่อ worker พร้อม'); }
-              else if (ac.errors.length) { problems.push(...ac.errors); await log(id, `ลองวาดแล้วพบ ${ac.errors.length} จุดต้องแก้`); }
-              else if (ac.frames.length !== d.scenes.length) { problems.push('preview must include every scene before approval'); }
-              else if (reviewedArt !== JSON.stringify({art:d.art,cast:d.cast,scenes:d.scenes,script:d.script,style:d.style})) {
-                pendingReview = JSON.stringify({art:d.art,cast:d.cast,scenes:d.scenes,script:d.script,style:d.style});
+              const payload = artCheckPayload(d);
+              const previewKey = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+              let ac = reviewedArt !== previewKey && lastPreview?.key === previewKey ? lastPreview.result : undefined;
+              if (reviewedArt !== previewKey && !ac) {
+                await log(id, 'ส่งภาพที่โมเดลเขียนโค้ดให้ worker ลองวาด');
+                ac = await artCheck(db, id, payload) ?? undefined;
+                if (!ac) throw new Error('worker ยังไม่ตอบการลองวาด ร่างยังไม่พร้อมผลิต กรุณาลองใหม่เมื่อ worker พร้อม');
+                // Incomplete sampling can be transient, so reuse only a complete preview.
+                if (!ac.errors.length && ac.frames.length === d.scenes.length) lastPreview = { key: previewKey, result: ac };
+              }
+              if (ac?.errors.length) {
+                problems.push(...ac.errors);
+                sceneRepairs = slowSceneRepairs(ac.errors, artwork);
+                await log(id, 'ลองวาดแล้วพบ ' + ac.errors.length + ' จุดต้องแก้');
+              } else if (ac && ac.frames.length !== d.scenes.length) {
+                problems.push('preview must include every scene before approval');
+              } else if (ac) {
+                pendingReview = previewKey;
                 if (recurringCharacter && presenterKind === 'cat' && !reqChars.length) problems.push('CAT PRESENTER REVIEW: inspect every preview for the SAME recognisable orange tabby cat with a cream muzzle, visible cat ears, whiskers, paws and tail, and a blue hoodie. Reject a human with cat ears, a generic mascot substitution, inconsistent clothes or a different identity. Repair the named portrait or affected scene before accepting.');
                 problems.push('VISUAL REVIEW: the scene art compiled and rendered; its preview frames follow in the next message. The opening shot starts with an extra preview at exactly video time 0: verify the subject and headline are fully visible, readable and inside the crop-safe area; reject a blank or delayed entrance. Compare every face and body with the labelled original reference images, and every scene with the storyboard and narration. When recurring_character is enabled, verify the SAME main presenter is clearly visible in EVERY sampled frame including opening time zero, stays inside safe crop with a readable face, and makes meaningful gestures matching the narration; reject hidden/tiny decorative presenters, fade-outs, exits or identity changes. Inspect the final styled image for crushed facial details, merged eyes or mouth, doubled outlines, and Thai text strokes that merge or become unreadable; a successful render alone does not mean the image is acceptable. If something is wrong (the subject is unrecognisable, tiny, overlapping the text, off-topic, cut off, or loses detail after styling) fix the art and submit again; if all are good, submit the same episode again unchanged.');
                 if(visualVersion===1)problems.push('PRESENTATION REVIEW: compare the actual previews with the EP004 classic motion design: large bold outlined Kanit headings, readable cards/counts, distinct layouts and locations, word-timed reveals, no duplicated small headings, no text/illustration overlap. Inspect the concrete examples too; metadata alone is insufficient. Repair only the failing scene.');
@@ -1505,7 +1564,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             if (problems.length && submits < 7) {
               await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(problems)]);
               await log(id, `ตรวจพบ ${problems.length} จุดต้องแก้`);
-              results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: `Fix these and submit again:\n- ${problems.join('\n- ')}` });
+              const otherProblems = problems.filter(problem => !sceneRepairs.some(repair => repair.problem === problem));
+              const next = sceneRepairs.length ? sceneRepairPrompt(sceneRepairs) : 'Fix these and submit again:';
+              results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: [next, ...otherProblems.map(problem => '- ' + problem)].join('\n') });
               continue;
             }
             const researchSeen = [...seen.values()];
@@ -1552,7 +1613,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           use.name === 'read_page' ? use.input?.url : '';
         const key = JSON.stringify([use.name,target]);
         if (!result.is_error) { toolFailures.delete(key); continue; }
-        const reason = result.content;
+        // Measurements vary between previews even when the same scenes keep failing.
+        const reason = result.content.replace(/(drawing is slow \()\d+( ms per frame\))/g, '$1…$2');
         const history = toolFailures.get(key) ?? new Map<string, {turn:number; count:number}>();
         const last = history.get(reason);
         if (last?.turn === turn) continue;
@@ -1561,14 +1623,14 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         toolFailures.set(key,history);
         if (active.lemo && use.name === 'submit_episode') rejectedLemoSubmits++;
         if (count >= 3 || rejectedLemoSubmits >= 7) {
-          const detail = `${use.name} · ${reason.slice(0, 900)}`;
-          await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify([detail])]);
+          const detail = `${use.name} · ${result.content.slice(0, 900)}`;
+          if (!sceneRepairs.length) await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify([detail])]);
           const stop = count >= 3 ? 'พบข้อผิดพลาดเดิม 3 รอบ' : 'ส่งข้อมูลร่างแล้ว 7 ครั้งยังไม่ผ่าน';
           throw new Error(`${stop} จึงหยุดเรียกโมเดล: ${detail}`);
         }
       }
       conv.results(results.map((r: any) => ({ id: r.tool_use_id, content: r.content, is_error: r.is_error })),
-        !mustSubmit && !active.ws && (!active.fc || fcBudget?.remaining === 0) ? 'Research budget reached: write and submit now.' : undefined);
+        !forcedTool && !active.ws && (!active.fc || fcBudget?.remaining === 0) ? 'Research budget reached: write and submit now.' : undefined);
       if (pendingImages) { conv.show(pendingImages.text, pendingImages.images); pendingImages = null; reviewedArt = pendingReview; pendingReview = ''; }
     }
     await db.query("UPDATE drafts SET status='failed', error=$2, usage=$3, research=$4, updated_at=now() WHERE id=$1 AND removed_at IS NULL",
@@ -2015,8 +2077,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     ), child AS (
       INSERT INTO drafts (topic,note,parent_id,auto_produce,model,reasoning,characters,source_type,community_id,style,music_mode,
         story_mode,source_text,research_job_id,request_key,request_hash,narration_style,narration_custom,recurring_character,
-        presenter_kind,director_version,presentation_version,creative,trend_context,storyboard,artwork,research,log)
-      SELECT $1,$2,id,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$29
+        presenter_kind,director_version,presentation_version,creative,trend_context,storyboard,artwork,research,log,problems)
+      SELECT $1,$2,id,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$29,$30
       FROM rewrite_source ON CONFLICT (request_key) DO NOTHING RETURNING id
     ), retired AS (
       UPDATE drafts SET status='discarded',updated_at=now() WHERE id=$3 AND status IN ('ready','failed') AND EXISTS(SELECT 1 FROM child)
@@ -2029,7 +2091,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         reuseCheckpoints ? JSON.stringify(row.storyboard) : null,
         reuseCheckpoints ? JSON.stringify(row.artwork || emptyArtwork()) : null,
         JSON.stringify(reuseCheckpoints ? row.research || [] : []), row.status,
-        JSON.stringify([{at:new Date().toISOString(), msg:row.draft ? 'เขียนใหม่จากร่างเดิม รอคิว' : 'ลองใหม่ รอคิว'}])]);
+        JSON.stringify([{at:new Date().toISOString(), msg:row.draft ? 'เขียนใหม่จากร่างเดิม รอคิว' : 'ลองใหม่ รอคิว'}]),
+        JSON.stringify(reuseCheckpoints ? slowSceneRepairs(row.problems, row.artwork || emptyArtwork()).map(repair => repair.problem) : [])]);
     if (!r.rows.length) {
       const old = request.key && (await pool.query('SELECT id, request_hash FROM drafts WHERE request_key=$1',[request.key])).rows[0];
       if (old) return old.request_hash===request.hash ? c.json({id:old.id},201) : c.json({error:'idempotency-key already used for different input'},409);

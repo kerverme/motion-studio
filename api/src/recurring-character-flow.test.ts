@@ -115,7 +115,7 @@ for(const scenario of [
   try{
     registerStudio(new Hono(),pool as any,{guard:async(_c,next)=>next(),createJob:async()=>{throw new Error('must not auto-produce')},estimateCredits:()=>100,validate:()=>[],researchFreshness:()=>[]});
     await done;if(fetchError)throw fetchError;
-    assert.equal(status,'ready');assert.equal(calls,steps.length);assert.equal(planWrites,1);assert.equal(previews,2);assert.equal(refReads,reference?1:0);
+    assert.equal(status,'ready');assert.equal(calls,steps.length);assert.equal(planWrites,1);assert.equal(previews,1,'approval reuses the completed preview');assert.equal(refReads,reference?1:0);
     assert.equal(finalDraft.presenter_kind,expectedKind,'the model cannot replace the stored presenter kind');
     assert.equal(finalDraft.recurring_character,true);assert.equal(finalDraft.storyboard.recurring_character,true);assert.equal(finalDraft.style,expectedStyle);assert.equal(finalDraft.cast[0].name,name);
     assert.deepEqual(finalDraft.storyboard,{...plan,recurring_character:true});assert.equal(finalDraft.scenes.length,script.length);
