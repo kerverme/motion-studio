@@ -1,0 +1,251 @@
+import {after,before,test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,readdirSync} from 'node:fs';
+import {Hono} from 'hono';
+import pg from 'pg';
+import {CreativeSettings,chooseStyle} from './creative.js';
+import {withStudioPlannerSession} from './studio-queue.js';
+
+process.env.MOTION_LLM_PROVIDER='openai';
+process.env.OPENAI_API_KEY='mock-only';
+process.env.OPENAI_BASE_URL='https://planner-fixture.invalid';
+process.env.MOTION_OPENAI_WEB_SEARCH='true';
+delete process.env.FIRECRAWL_API_KEY;
+const {registerStudio}=await import('./studio.js');
+
+const primary=new pg.Pool({connectionString:process.env.STUDIO_PLANNER_TEST_DATABASE_URL});
+const replica=new pg.Pool({connectionString:process.env.STUDIO_PLANNER_TEST_DATABASE_URL});
+after(async()=>{await primary.end();await replica.end();});
+const databaseOptions={skip:!process.env.STUDIO_PLANNER_TEST_DATABASE_URL,timeout:30000};
+before(async()=>{
+  if(databaseOptions.skip)return;
+  assert.equal((await primary.query('SELECT current_database() AS name')).rows[0].name,'studio_planner_test');
+  const dir=new URL('../migrations/',import.meta.url);
+  await primary.query('CREATE TABLE schema_migrations (name text PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now())');
+  for(const f of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort()){
+    await primary.query(readFileSync(new URL(f,dir),'utf8'));
+    await primary.query('INSERT INTO schema_migrations(name) VALUES($1)',[f]);
+  }
+});
+
+const story=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/dream.json',import.meta.url),'utf8'));
+const storyboard={story_mode:'general',script:story.script,creative:story.creative,character_notes:'An atmospheric scene with no characters.',
+  shots:story.script.map((s:any)=>({seg:s.id,visual:'Light over water',camera:'Wide shot',action:'The reflection moves',characters:[]}))};
+const settings=CreativeSettings.parse({engine:'lemo'});
+const creative={engine:'lemo',settings,selection:chooseStyle(story.creative,settings,story.script)};
+const seed=async(topic:string,status='queued',checkpoint:unknown=null)=>(await primary.query(`INSERT INTO drafts(topic,status,model,reasoning,story_mode,storyboard,creative,planner_checkpoint)
+  VALUES($1,$2,'gpt-6.2-sol','high','general',$3,$4,$5) RETURNING id`,[topic,status,JSON.stringify(storyboard),JSON.stringify(creative),checkpoint?JSON.stringify(checkpoint):null])).rows[0].id as string;
+
+const setup=(pool:pg.Pool,fetch:typeof globalThis.fetch,now:()=>number)=>{
+  const app=new Hono();
+  let startup!:Promise<void>;
+  const service=registerStudio(app,pool,{guard:async(_c,next)=>next(),plannerFetch:fetch,plannerNow:now,
+    plannerSession:work=>{
+      const sweep=withStudioPlannerSession(pool,work);
+      startup??=sweep;
+      return sweep;
+    },
+    createJob:async()=>{assert.fail('script review must precede production');},
+    validate:()=>[],researchFreshness:()=>[],estimateCredits:()=>0});
+  return {app,pump:service.pump,startup};
+};
+const row=async(id:string)=>(await primary.query('SELECT status,error,planner_checkpoint,log,job_id,draft,storyboard,artwork,problems FROM drafts WHERE id=$1',[id])).rows[0];
+const read=async(service:ReturnType<typeof setup>,id:string)=>{
+  const r=await service.app.request('/app/api/studio/drafts/'+id);assert.equal(r.status,200);return r.json();
+};
+
+test('two replicas advance new drafts while an existing request waits, then resume by receipt',databaseOptions,async t=>{
+  const a=await seed('fixture-A'),b=await seed('fixture-B'),ambiguous=await seed('fixture-unknown'),failed=await seed('fixture-failed');
+  const wire:string[]=[];
+  const posts=new Map<string,number>();
+  let aStatus='queued', failedRead=false;
+  const completed=(id:string)=>Response.json({id,status:'completed',usage:{input_tokens:20,output_tokens:8},output:[
+    {type:'function_call',name:'submit_episode',call_id:'metadata_'+id,
+      arguments:JSON.stringify({title_th:'เพลงของแสงบนผิวน้ำ',sources:[],claims:[],captions:{}})},
+  ]});
+  const mock:typeof fetch=async(url,init)=>{
+    assert.equal(new URL(String(url)).hostname,'planner-fixture.invalid');
+    if(init?.method==='POST'){
+      const body=JSON.parse(String(init.body));
+      const topic=body.input[0].content.match(/Topic from the owner: ([\w-]+)/)?.[1];
+      assert.ok(topic);
+      wire.push('POST '+topic);
+      posts.set(topic,(posts.get(topic)||0)+1);
+      assert.equal(posts.get(topic),1);
+      assert.equal(body.background,true);
+      if(topic==='fixture-unknown')throw TypeError('provider disconnected before response');
+      if(topic==='fixture-A')return Response.json({id:'resp_pending',status:'queued'});
+      if(topic==='fixture-failed')return Response.json({id:'resp_failed',status:'in_progress'});
+      if(topic==='fixture-B')return completed('resp_new_draft');
+      throw Error('unexpected create');
+    }
+    assert.equal(init?.method,'GET');
+    const receipt=String(url).split('/').at(-1);
+    wire.push('GET '+receipt);
+    if(receipt==='resp_failed')return Response.json({id:receipt,status:'failed',error:{code:'content_policy'}});
+    if(receipt==='resp_legacy')return completed(receipt);
+    assert.equal(receipt,'resp_pending');
+    if(failedRead)return new Response('<gateway>',{status:503});
+    return aStatus==='completed'?completed(receipt):Response.json({id:receipt,status:aStatus});
+  };
+  const original=setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>ms===8000?undefined:original(fn,ms,...args));
+  let clock=Date.now()+60_000;
+  const now=()=>clock;
+  const first=setup(primary,mock,now);
+  const other=setup(replica,mock,now);
+  await Promise.all([first.startup,other.startup]);
+  assert.equal((await row(b)).status,'ready');
+  assert.equal((await row(a)).planner_checkpoint.calls.main.response_id,'resp_pending');
+  assert.ok((await row(a)).planner_checkpoint.wait.next_poll_at>Date.now());
+  assert.equal((await read(first,a)).planning.label,'รอคิว OpenAI');
+  assert.equal((await read(first,ambiguous)).planning.phase,'uncertain');
+  assert.equal((await read(first,ambiguous)).uncertain_planner_charge,true);
+  assert.deepEqual(wire,['POST fixture-A','POST fixture-B','POST fixture-unknown','POST fixture-failed']);
+  const old=(await row(a)).planner_checkpoint;
+  const requestedAt=old.calls.main.requested_at;
+  old.calls={main:{response_id:'resp_legacy'}};
+  delete old.wait;
+  const legacy=await seed('fixture-legacy','writing',old);
+
+  // Fresh registration rebuilds the planner from persisted state, rather than an in-memory continuation.
+  const restarted=setup(replica,mock,now);
+  await restarted.startup;
+  assert.equal((await row(legacy)).status,'ready');
+  assert.ok(wire.includes('GET resp_legacy'));
+  failedRead=true;
+  clock+=31*60_000;
+  await restarted.pump();
+  assert.equal((await row(a)).status,'researching');
+  assert.equal((await read(restarted,a)).planning.phase,'retry_read');
+  assert.equal((await read(restarted,a)).planning.started_at,requestedAt);
+  assert.equal((await row(failed)).status,'failed');
+  assert.match((await row(failed)).error,/content_policy/);
+  assert.equal((await read(restarted,failed)).planning.phase,'failed');
+
+  failedRead=false;aStatus='in_progress';
+  clock+=10_000;await restarted.pump();
+  assert.equal((await read(restarted,a)).planning.label,'กำลังประมวลผล');
+  aStatus='completed';
+  clock+=10_000;await Promise.all([first.pump(),restarted.pump()]);
+  assert.equal((await row(a)).status,'ready');
+  assert.equal((await row(a)).planner_checkpoint,null);
+  assert.equal((await row(a)).job_id,null);
+  assert.deepEqual([...posts.values()],[1,1,1,1]);
+  assert.equal(wire.filter(m=>m==='GET resp_pending').length,3);
+});
+
+test('a scene queued for 31 minutes survives restart with its script, drawings and original receipt while another draft finishes',databaseOptions,async t=>{
+  const original=setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>ms===8000?undefined:original(fn,ms,...args));
+  const sleep=(ms:number)=>new Promise(resolve=>original(resolve,ms));
+  const script=[
+    {id:'open',beat:'hook',text:'เงาในน้ำหายไปไหน'},
+    ...['ripple','leaf','bridge','shore'].map(id=>({id,beat:'rehook',text:'ลองมองตามใบไม้ที่ลอยผ่านผิวน้ำ เมื่อลมพัดมา เงาของต้นไม้ก็ขยับไปพร้อมกับระลอกคลื่น ลองตามหาเงาที่กลับมาอีกครั้ง'})),
+    {id:'end',beat:'cta',text:'เคยเห็นเงาแบบนี้ที่ไหนบ้าง ลองเล่าให้ฟังหน่อย'},
+  ];
+  const board={story_mode:'general',script,character_notes:'Light over a pond without a presenter.',
+    shots:script.map(s=>({seg:s.id,characters:[],visual:'Tree reflections on a pond',camera:'Wide shot',action:'Ripples cross the water'}))};
+  const scenes=script.map((s,i)=>({seg:s.id,type:'custom',code:'def draw(c,t,p):\n  c.circle('+String(200+i*40)+',450,80,"cream")'}));
+  const source='https://example.org/pond';
+  const metadata={title_th:'เงาที่หายไปในน้ำ',format:'mystery',sources:[{url:source,publisher:'Fixture',published:String(new Date().getUTCFullYear()),claim:'นิทานสมมติ'}],
+    claims:[{text:'เรื่องนี้เป็นเรื่องสมมติ',kind:'assumption',source_ids:[]}],
+    captions:Object.fromEntries(['facebook','instagram','tiktok','youtube','twitter'].map(k=>[k,'เงาที่หายไปในน้ำ']))};
+  const tool=(name:string,input:unknown,id:string)=>({type:'function_call',name,arguments:JSON.stringify(input),call_id:'call_'+id});
+  const complete=(id:string,output:unknown[])=>Response.json({id:'resp_'+id,status:'completed',output,usage:{input_tokens:12,output_tokens:5}});
+  const createStages:string[]=[], reads:string[]=[];
+  const held='leaf';
+  let status='queued',clock=Date.now()+60_000;
+  const now=()=>clock;
+  const provider:typeof fetch=async(url,init)=>{
+    const path=new URL(String(url));
+    assert.equal(path.hostname,'planner-fixture.invalid');
+    if(init?.method==='GET'){
+      assert.equal(path.pathname,'/v1/responses/resp_'+held);
+      reads.push(path.pathname);
+      return status==='completed'?complete(held,[tool('draw_scene',{scene:scenes[2]},held)]):Response.json({id:'resp_'+held,status});
+    }
+    assert.equal(init?.method,'POST');assert.equal(path.pathname,'/v1/responses');
+    const body=JSON.parse(String(init.body));
+    assert.equal(body.background,true);
+    if(body.input[0].content.includes('fixture-neighbour')){
+      createStages.push('neighbour');
+      return complete('neighbour',[tool('submit_episode',{title_th:'เรื่องของผิวน้ำ',sources:[],claims:[],captions:{}},'metadata')]);
+    }
+    const steps=body.input.filter((i:any)=>i.type==='function_call_output');
+    const stage=steps.length===0?'plan':steps.length<=scenes.length?scenes[steps.length-1].seg:steps.length===scenes.length+1?'review':'finish';
+    if(createStages.includes(stage))throw Error('unexpected duplicate POST for '+stage);
+    createStages.push(stage);
+    if(stage==='plan')return complete(stage,[{type:'web_search_call',status:'completed',action:{type:'open_page',url:source}},tool('plan_story',board,stage)]);
+    if(stage===held)return Response.json({id:'resp_'+held,status});
+    if(steps.length<=scenes.length)return complete(stage,[tool('draw_scene',{scene:scenes[steps.length-1]},stage)]);
+    return complete(stage,[tool('submit_episode',metadata,stage)]);
+  };
+  const id=(await primary.query("INSERT INTO drafts(topic,status,model,story_mode) VALUES('fixture-drawing','queued','gpt-6.2-sol','general') RETURNING id")).rows[0].id;
+  const first=setup(primary,provider,now);
+  async function until(check:()=>Promise<boolean>){
+    for(let i=0;i<500;i++){if(await check())return;await sleep(15);}
+    const r=await row(id);
+    assert.fail(JSON.stringify({status:r.status,error:r.error,problems:r.problems,log:r.log?.slice(-3),createStages,reads}));
+  }
+  await first.startup;
+  const initial=await row(id);
+  assert.deepEqual(initial.storyboard.script,script);
+  assert.deepEqual(initial.artwork.scenes,scenes.slice(0,2));
+  const start=initial.planner_checkpoint.wait.started_at;
+  assert.equal(start,clock);
+  assert.equal(initial.planner_checkpoint.calls.main.response_id,'resp_'+held);
+  assert.deepEqual(initial.planner_checkpoint.state.artwork.scenes,scenes.slice(0,2));
+
+  clock+=31*60_000;
+  await first.pump();
+  const b=await seed('fixture-neighbour');
+  const restarted=setup(replica,provider,now);
+  await restarted.startup;
+  assert.equal((await row(b)).status,'ready');
+  const parked=await read(restarted,id);
+  assert.equal(parked.planning.label,'รอคิว OpenAI');
+  assert.equal(parked.planning.notice,'รอนานผิดปกติ · กำลังตรวจงานเดิม');
+  assert.equal(clock-parked.planning.started_at,31*60_000);
+  assert.equal(parked.planning.next_poll_at,clock+10_000);
+  assert.deepEqual(parked.scene_progress,{done:2,total:6});
+  const list=await (await restarted.app.request('/app/api/studio/drafts')).json();
+  assert.deepEqual(list.drafts.find((d:any)=>d.id===id).scene_progress,parked.scene_progress);
+  assert.deepEqual((await row(id)).artwork,initial.artwork);
+  assert.equal(reads.length,1);
+
+  clock+=9_999;
+  await Promise.all([first.pump(),restarted.pump()]);
+  assert.equal(reads.length,1,'restarting did not bypass the saved due time');
+  status='in_progress';clock+=1;
+  await Promise.all([first.pump(),restarted.pump()]);
+  const running=await read(restarted,id);
+  assert.equal(running.planning.label,'กำลังประมวลผล');
+  assert.equal(running.planning.started_at,start);
+  assert.equal(running.planning.checked_at,clock);
+  assert.equal(running.planning.notice,parked.planning.notice);
+  assert.deepEqual(running.scene_progress,parked.scene_progress);
+  assert.equal(reads.length,2);
+
+  status='completed';clock+=10_000;
+  const resumed=restarted.pump();
+  // Emulate the preview worker on its real DB queue; no model or renderer is called.
+  const previews={scenes:scenes.map((s,i)=>({seg:s.seg,errors:[],frames:Array(i===0?3:2).fill('ZnJhbWU=')}))};
+  await until(async()=>{
+    await primary.query("UPDATE art_checks SET status='done',result=$2 WHERE draft_id=$1 AND status='pending'",[id,JSON.stringify(previews)]);
+    const draft=await row(id);
+    assert.notEqual(draft.status,'failed',JSON.stringify({error:draft.error,problems:draft.problems}));
+    return draft.status==='ready';
+  });
+  await resumed;
+  const ready=await row(id);
+  assert.equal(ready.job_id,null);
+  assert.deepEqual(ready.storyboard,initial.storyboard);
+  assert.deepEqual(ready.draft.script,script);
+  assert.deepEqual(ready.draft.scenes,scenes);
+  assert.deepEqual(ready.artwork.scenes,scenes);
+  assert.deepEqual((await read(restarted,id)).scene_progress,{done:6,total:6});
+  assert.equal(ready.planner_checkpoint,null);
+  assert.deepEqual(createStages,['plan','open','ripple',held,'neighbour','bridge','shore','end','review','finish']);
+  assert.deepEqual(reads,Array(3).fill('/v1/responses/resp_'+held));
+});
