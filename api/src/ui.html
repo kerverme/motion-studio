@@ -1549,6 +1549,71 @@ async function creativeDraftView(body,d,refresh){
   }
 }
 
+// Reopen the existing local preview. A POST is needed only to prepare frames or approve a reviewed revision.
+function classicReviewPanel(draft, onReady) {
+  const path = '/app/api/studio/drafts/' + encodeURIComponent(draft.id) + '/classic-review';
+  const panel = h('section', {class:'classic-review', 'aria-label':'ตรวจภาพที่บันทึกไว้'});
+  const controls = h('div',{}), message = h('p',{class:'sub',role:'status'});
+  panel.append(h('h4',{},'ตรวจภาพที่บันทึกไว้'),message,controls);
+  const button = (label, action, primary=false) => h('button',{type:'button',class:'btn '+(primary?'primary':'quiet'),on:{click:action}},label);
+  let busy=false;
+  function waitForWorker() {
+    setTimeout(()=>{if(panel.isConnected) void read();},2400);
+  }
+  function render(state) {
+    put(controls);
+    if(!state) {
+      message.textContent='ใช้บทและภาพฉากเดิม สร้างตัวอย่างเพื่อตรวจโดยไม่ใช้เครดิต AI เพิ่ม';
+      controls.append(button('เปิดภาพเดิมเพื่อตรวจ',()=>prepare(false),true));
+      return;
+    }
+    if(['pending','running','processing'].includes(state.status)) {
+      message.textContent='กำลังเรนเดอร์ภาพตัวอย่างจากฉากที่บันทึกไว้'; waitForWorker(); return;
+    }
+    if(state.status!=='done'||state.problems?.length||!state.scenes?.length) {
+      message.textContent=(state.problems||[]).join(' · ')||'ตัวอย่างยังไม่ครบ';
+      controls.append(button('ตรวจภาพเดิมอีกครั้ง',()=>prepare(true))); return;
+    }
+    message.textContent='ตรวจภาพเทียบกับบทพูดทุกฉากก่อนส่งร่างไปหน้าตรวจบท';
+    const image=(data,alt,strip=false)=>h('img',{src:data.startsWith('data:image/')?data:'data:image/jpeg;base64,'+data,alt,
+      style:strip?'display:block;width:100%;height:auto;margin-top:6px':'max-width:30%;height:auto;vertical-align:top;margin:2px'});
+    for(const [i,s] of state.scenes.entries()) {
+      controls.append(h('div',{class:'segc'}, h('b',{},'ฉาก '+(i+1)+' · '+s.seg),h('p',{},s.narration),
+        s.images.map((frame,k)=>image(frame,'ฉาก '+s.seg+' ภาพที่ '+(k+1))),
+        s.motion_strip?image(s.motion_strip,'ลำดับการเคลื่อนไหว '+s.seg,true):null));
+    }
+    const note=h('textarea',{rows:2,maxlength:1500,class:'field','aria-label':'ผลตรวจการเคลื่อนไหว',placeholder:'ฉากใดเคลื่อนไหวอย่างไร และตรงกับบทพูดหรือไม่'});
+    const err=h('p',{class:'err',role:'alert'});
+    const approve=button('ตรวจครบแล้ว · ส่งไปหน้าตรวจบท', async()=>{
+      if(busy)return;
+      busy=true; approve.disabled=true;err.textContent='';
+      try{await api(path+'/approve',{method:'POST',body:JSON.stringify({review_id:state.review_id,reviewed:true,motion_review:note.value.trim()})});await onReady();}
+      catch(e){err.textContent=e.message;}finally{busy=false;enable();}
+    },true);
+    function enable(){approve.disabled=busy||(state.needs_motion_review&&note.value.trim().length<20);}
+    if(state.needs_motion_review){controls.append(h('label',{},'ผลตรวจการเคลื่อนไหว',note));note.addEventListener('input',enable);}
+    controls.append(approve,err);enable();
+  }
+  function failed(e) {
+    message.textContent=e.message||'อ่านสถานะภาพตัวอย่างไม่สำเร็จ';
+    put(controls,button('ตรวจสถานะเดิม',read));
+  }
+  async function read(){
+    if(busy)return;busy=true;
+    try{const state=await api(path);if(panel.isConnected){busy=false;render(state);}}
+    catch(e){if(panel.isConnected){if(e.status===404)render(null);else failed(e);}}
+    finally{busy=false;}
+  }
+  async function prepare(retry){
+    if(busy)return;busy=true;put(controls);message.textContent='กำลังเตรียมภาพเดิม…';
+    try{const state=await api(path,{method:'POST',body:JSON.stringify({retry})});if(panel.isConnected){busy=false;render(state);}}
+    catch(e){if(panel.isConnected)failed(e);}finally{busy=false;}
+  }
+  setTimeout(()=>{if(panel.isConnected)void read();},0);
+  return panel;
+}
+
+
 function openDraft(id){
   drawer(({body, titleEl, close})=>{
     let timer=null, dirty=false, previousStatus;
@@ -1595,6 +1660,7 @@ function openDraft(id){
       const head = [h('p',{class:'sub',style:'margin:0'},'หัวข้อ: '+d.topic+(d.note?' · แนวทาง: '+d.note:'')),h('p',{class:'sub',style:'margin:0'},'สไตล์การเล่า: '+narrationLabel(d.narration_style||'standard')+(d.narration_style==='custom'&&d.narration_custom?' · '+d.narration_custom:'')),d.story_mode==='general'?h('p',{class:'sub',style:'margin:0'},d.recurring_character?'ตัวละครหลักเดียวกันทุกฉาก: เปิด · '+presenterLabel:'ตัวละคร: '+(d.has_character_reference?'ใช้รูปที่เลือกเป็นอ้างอิงตามบท':'ตามเนื้อเรื่อง · วาดตัวอย่างตาม storyboard')):'',d.source_text?h('details',{},h('summary',{},'เนื้อหาต้นทางที่เก็บไว้ ('+d.source_text.length.toLocaleString('th-TH')+' ตัวอักษร)'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font:inherit;font-size:13px'},d.source_text)):'' ];
       if (!dr || ['failed','queued','researching','writing'].includes(d.status)){
         const receipt=d.status==='failed' && d.legacy_resume;
+        const savedArt=d.status==='failed' && !d.uncertain_planner_charge && (!d.creative?.engine || d.creative.engine==='classic') && d.storyboard && d.scene_progress?.total>0 && d.scene_progress.done===d.scene_progress.total;
         const resumeError=h('div',{class:'err',role:'alert'});
         const resumeButton=receipt?h('button',{class:'btn primary',on:{click:async function(){
           if(this.disabled)return;
@@ -1607,13 +1673,13 @@ function openDraft(id){
         put(body, head, h('h2',{class:'d-title'}, receipt?'ร่างหยุดระหว่างค้นข้อมูล':draftState(d)[1]),
           d.planning||d.scene_progress?h('p',{class:'sub'},plannerTiming(d)):'',
           receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):(d.error?h('div',{class:'err'},d.error):''),
-          resumeButton,resumeError, d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
+          resumeButton,resumeError, savedArt?classicReviewPanel(d,refresh):'', d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
           logList(d), usage(d),
           d.status==='failed'||d.status==='queued' ? h('div',{class:'actions'},
             d.status==='failed'&&!receipt?(d.uncertain_planner_charge
               ? h('div',{},h('p',{class:'sub'},'ยอดค่าใช้จ่ายของคำขอก่อนหน้ายังไม่ยืนยัน หากเริ่มร่างใหม่ อาจเสียเครดิตซ้ำ'),
                   h('button',{class:'btn',on:{click:()=>rewrite(d,d.note||'',{confirm_new_planning:true})}},'อนุมัติใช้เครดิตเริ่มร่างใหม่'))
-              : h('button',{class:'btn primary',on:{click:()=>rewrite(d,d.note||'')}},'ลองใหม่')):'',
+              : h('button',{class:savedArt?'btn quiet':'btn primary',on:{click:()=>rewrite(d,d.note||'')}},savedArt?'เริ่มเขียนใหม่ด้วย AI':'ลองใหม่')):'',
             h('button',{class:'btn quiet',on:{click:()=>discard(d)}},'ทิ้ง')) : '');
         return;
       }

@@ -238,6 +238,64 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.equal(await drawer.getByRole('button',{name:'ลองใหม่'}).count(),0);
   assert.deepEqual(await p.evaluate(()=>resumeWrites),[expected,expected]);
  });
+ const reviewBase='/app/api/studio/drafts/'+fixture.id;
+ async function savedClassicDraft(page,{exists=true,needsNote=true}={}){
+  const requests=[];
+  let ready=false,prepared=exists;
+  const still='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a78cAAAAASUVORK5CYII=';
+  await page.exposeFunction('classicReviewMock',async(path,opts={})=>{
+   const method=opts.method||'GET',body=opts.body?JSON.parse(opts.body):undefined;
+   requests.push({method,path,body});
+   if(method==='GET'&&path===reviewBase)return ready?fixture:{...fixture,status:'failed',draft:null,error:'saved scene review required',scene_progress:{done:1,total:1}};
+   if(path===reviewBase+'/classic-review'){
+    if(method==='POST'){prepared=true;return {status:'pending'};}
+    if(!prepared)return null;
+    return {status:'done',review_id:'saved-review-1',needs_motion_review:needsNote,problems:[],scenes:[{seg:'one',narration:fixture.storyboard.script[0].text,images:[still],motion_strip:still}]};
+   }
+   if(method==='POST'&&path===reviewBase+'/classic-review/approve'){ready=true;return {id:fixture.id,status:'ready'};}
+   if(method==='GET'&&path.endsWith('/estimate'))return quote;
+   throw Error('Unexpected request '+method+' '+path);
+  });
+  const open=()=>page.evaluate(id=>{
+   api=(path,opts)=>window.classicReviewMock(path,opts);
+   (window.openStudioDraft||openDraft)(id);
+  },fixture.id);
+  await open();
+  return {requests,open};
+ }
+ await test('Reopening a saved Classic review after page reload uses GET and approves only the reviewed revision',async p=>{
+  const {requests,open}=await savedClassicDraft(p);
+  const review=p.getByRole('region',{name:'ตรวจภาพที่บันทึกไว้'});
+  await review.getByAltText('ฉาก one ภาพที่ 1').waitFor();
+  await p.reload();
+  await p.addScriptTag({content:code});
+  await open();
+  await review.getByAltText('ลำดับการเคลื่อนไหว one').waitFor();
+  await review.getByText(fixture.storyboard.script[0].text,{exact:true}).waitFor();
+  assert.deepEqual(requests.map(r=>[r.method,r.path]),Array(2).fill([['GET',reviewBase],['GET',reviewBase+'/classic-review']]).flat());
+  const send=review.getByRole('button',{name:'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท'}),note=review.getByRole('textbox',{name:'ผลตรวจการเคลื่อนไหว'});
+  assert.equal(await send.isDisabled(),true);
+  await note.fill('สั้น');
+  assert.equal(await send.isDisabled(),true);
+  const observation='ตรวจภาพแล้ว มือยกขึ้นในช็อตเปิดตรงกับบทพูดถึงโต๊ะอาหาร';
+  await note.fill(observation);
+  await send.evaluate(b=>{b.click();b.click();});
+  await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).waitFor();
+  assert.deepEqual(requests.filter(r=>r.method!=='GET'),[{method:'POST',path:reviewBase+'/classic-review/approve',body:{review_id:'saved-review-1',reviewed:true,motion_review:observation}}]);
+  assert.deepEqual(requests.slice(-2).map(r=>[r.method,r.path]),[['GET',reviewBase],['GET','/app/api/creative/'+fixture.id+'/estimate']]);
+ });
+ await test('Preparing saved Classic artwork starts one local preview and enables clean scenes for review',async p=>{
+  const {requests}=await savedClassicDraft(p,{exists:false,needsNote:false});
+  const review=p.getByRole('region',{name:'ตรวจภาพที่บันทึกไว้'});
+  await review.getByRole('button',{name:'เปิดภาพเดิมเพื่อตรวจ'}).evaluate(b=>{b.click();b.click();});
+  await review.getByText('กำลังเรนเดอร์ภาพตัวอย่างจากฉากที่บันทึกไว้').waitFor();
+  const approve=review.getByRole('button',{name:'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท'});
+  await approve.waitFor();
+  assert.ok(await approve.isEnabled());
+  assert.equal(await review.getByRole('textbox').count(),0);
+  assert.deepEqual(requests.map(r=>[r.method,r.path]),[['GET',reviewBase],['GET',reviewBase+'/classic-review'],['POST',reviewBase+'/classic-review'],['GET',reviewBase+'/classic-review']]);
+  assert.deepEqual(requests[2].body,{retry:false});
+ });
  await test('A scrolled Lemo research log returns to the production confirmation when the draft is ready',async p=>{
   await p.setViewportSize({width:390,height:600});
   await p.clock.install();
