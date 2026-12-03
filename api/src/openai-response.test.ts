@@ -36,6 +36,19 @@ test('polls one response beyond five minutes; keeps tool output and usage', asyn
   assert.ok(h.progress.some(x => x.includes('3 นาที')));
 });
 
+test('retrieves the requested web search sources on every background GET, including after restart',async()=>{
+  const body={include:['web_search_call.action.sources']};
+  const h=harness([queued,done]);
+  await openaiResponse(body,h.options);
+  const restarted=harness([done]);
+  await openaiResponse(body,{...restarted.options,responseId:'resp_test',pollOnce:true});
+  assert.deepEqual([...h.calls,...restarted.calls].map(c=>c.init?.method),['POST','GET','GET']);
+  for(const call of [h.calls[1],restarted.calls[0]]){
+    const url=new URL(call.url);assert.equal(url.pathname,'/v1/responses/resp_test');
+    assert.deepEqual(url.searchParams.getAll('include[]'),body.include);
+  }
+});
+
 test('retries failed reads of the same response without creating another', async () => {
   const h = harness([queued, disconnected, () => json({ error: {} }, 503), done]);
   await openaiResponse({}, h.options);

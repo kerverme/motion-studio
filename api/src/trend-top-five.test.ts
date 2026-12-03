@@ -11,6 +11,7 @@ import { serve } from '@hono/node-server';
 import pg from 'pg';
 import { registerTrendRoutes } from './trends/routes.js';
 import { processResearchQueue } from './trends/run-job.js';
+import { rankedWebResults } from './trends/top-five-results.js';
 
 const pgUrl = process.env.TOP_FIVE_TEST_DATABASE_URL,
   sql = pgUrl ? new pg.Pool({ connectionString: pgUrl }) : null;
@@ -54,6 +55,19 @@ let state = 'queued',
 const calls: string[] = [],
   bodies: any[] = [];
 const links = [1, 2, 3, 4, 5].map((i) => 'https://example.org/article-' + i);
+const webLinks = links.map((_, i) => 'https://web.example.com/story-' + i);
+let searchStatus = 200,
+  scrapeStatus = 200,
+  searchLinks = links,
+  webSources = links.slice(0, 1),
+  ideaUrls = links;
+const receiptReads: URL[] = [];
+function resetProviders() {
+  searchStatus = scrapeStatus = 200;
+  searchLinks = ideaUrls = links;
+  webSources = links.slice(0, 1);
+  state = 'completed';
+}
 before(async () => {
   if (sql)
     assert.equal((await sql.query('select current_database() as name')).rows[0].name, 'trend_search_test');
@@ -84,13 +98,14 @@ before(async () => {
     if (u.hostname === 'firecrawl.test') {
       const input = JSON.parse(String(init?.body));
       if (u.pathname === '/v2/search') {
-        assert.equal(input.tbs, 'qdr:w');
+        assert.equal(input.tbs, input.query.includes('3 อาทิตย์ย้อนหลัง') ? undefined : 'qdr:w');
+        if (searchStatus !== 200) return new Response('Forbidden', { status: searchStatus });
         assert.equal(input.limit, 5);
         return Response.json({
           success: true,
           creditsUsed: 2,
           data: {
-            web: links.map((url, i) => ({
+            web: searchLinks.map((url, i) => ({
               url,
               title: 'รายงาน ' + i,
               description: 'หลักฐานล่าสุดเกี่ยวกับคำค้น ' + input.query,
@@ -99,6 +114,7 @@ before(async () => {
         });
       }
       assert.equal(u.pathname, '/v2/scrape');
+      if (scrapeStatus !== 200) return Response.json({ success: false }, { status: scrapeStatus });
       assert.deepEqual(input.formats, ['markdown']);
       return Response.json({
         success: true,
@@ -113,8 +129,11 @@ before(async () => {
       if (failCreate) throw Error('connection lost after provider received POST');
     }
     const id = method === 'GET' ? u.pathname.split('/').pop() : 'resp_fixture_' + bodies.length;
+    if (method === 'GET') receiptReads.push(u);
+    const requestedSources =
+      method === 'GET' ? u.searchParams.getAll('include[]') : JSON.parse(String(init?.body)).include || [];
     if (method === 'GET' && state === 'transient') return new Response('{}', { status: 503 });
-    const topics = links.map((url, i) => ({
+    const topics = ideaUrls.map((url, i) => ({
       title: 'ไอเดียที่ ' + (i + 1),
       reason: 'ประเด็นจากแหล่งข้อมูลที่พบ',
       urls: [badCitations && i >= 2 ? 'https://unknown.test/unseen' : url],
@@ -133,7 +152,9 @@ before(async () => {
                 action: {
                   type: 'search',
                   query: 'คลิปที่กำลังเป็นกระแส',
-                  sources: [{ url: links[0], title: 'รายงาน' }],
+                  ...(requestedSources.includes('web_search_call.action.sources')
+                    ? { sources: webSources.map((url, i) => ({ url, title: 'รายงานเว็บ ' + i })) }
+                    : {}),
                 },
               },
               {
@@ -252,6 +273,206 @@ test('unknown OpenAI POST and interrupted Firecrawl submission do not spend twic
   const history = await current();
   assert.equal((history.last_result ?? history.current).results.length, 2);
 });
+test('403 switches to native web search only; a restart retrieves source metadata on the same accepted response', async () => {
+  const before = calls.length,
+    n = bodies.length,
+    nReads = receiptReads.length;
+  searchStatus = 403;
+  webSources = ideaUrls = webLinks;
+  state = 'queued';
+  try {
+    const request = input('ประเด็นในไทย 3 อาทิตย์ย้อนหลัง');
+    const j = (await (await post(request)).json()) as any;
+    await tick();
+    const id = j.id;
+    assert.equal(bodies.length, n + 1);
+    assert.equal(bodies[n].tools[0].type, 'web_search');
+    assert.equal(bodies[n].tools[0].search_context_size, 'medium');
+    assert.equal(JSON.parse(bodies[n].input).firecrawl, 'limited');
+    await due(id);
+    state = 'completed';
+    await tick();
+    const finished = await job(id);
+    assert.equal(finished.status, 'done');
+    assert.equal(finished.results.length, 5);
+    assert.deepEqual(
+      finished.results.map((i: any) => i.sources[0].url),
+      webLinks
+    );
+    assert.ok(finished.results.every((i: any) => i.sources[0].provider === 'OpenAI Web Search'));
+    assert.deepEqual(finished.source_report, {
+      firecrawl_sources: 0,
+      openai_sources: 5,
+      openai_searches: 1,
+      proposed: 5,
+    });
+    assert.deepEqual(finished.warnings, ['Firecrawl ค้นข้อมูลไม่ได้ (HTTP 403)']);
+    assert.equal(((await (await post(request)).json()) as any).id, id);
+    assert.equal((await current()).current.id, id);
+    await tick();
+    assert.deepEqual(
+      calls.slice(before).map((x) => x.split('/resp_fixture_')[0]),
+      ['POST firecrawl.test/v2/search', 'POST openai.test/v1/responses', 'GET openai.test/v1/responses']
+    );
+    assert.deepEqual(
+      receiptReads.slice(nReads).map((u) => u.searchParams.getAll('include[]')),
+      [['web_search_call.action.sources']]
+    );
+    assert.equal(finished.budget.committed, 12);
+  } finally {
+    resetProviders();
+  }
+});
+test('denied page reads stop further Firecrawl submissions and keep both independent providers', async () => {
+  const before = calls.length;
+  searchLinks = links.map((url) => url + '-denied');
+  webSources = webLinks;
+  ideaUrls = ['F1', ...webLinks.slice(1)];
+  scrapeStatus = 403;
+  try {
+    const j = (await (await post(input('บางหน้างดเข้าถึง'))).json()) as any;
+    await tick();
+    const finished = await job(j.id);
+    assert.equal(finished.results.length, 5);
+    assert.equal(finished.source_report.firecrawl_sources, 5);
+    assert.equal(finished.source_report.openai_sources, 5);
+    assert.equal(finished.results[0].sources[0].url, searchLinks[0]);
+    assert.equal(finished.results[1].sources[0].provider, 'OpenAI Web Search');
+    assert.deepEqual(finished.warnings, ['Firecrawl อ่านบางหน้าไม่ได้ (HTTP 403)']);
+    assert.equal(calls.slice(before).filter((x) => x === 'POST firecrawl.test/v2/scrape').length, 1);
+    assert.equal(finished.budget.committed, 15);
+  } finally {
+    resetProviders();
+  }
+});
+test('no corroborating sources gives an honest empty result and keeps the last successful list', async () => {
+  searchStatus = 403;
+  webSources = [];
+  ideaUrls = webLinks;
+  try {
+    const j = (await (await post(input('คำค้นที่ไม่มีหลักฐาน'))).json()) as any;
+    await tick();
+    const finished = await job(j.id);
+    assert.equal(finished.status, 'partial');
+    assert.deepEqual(finished.results, []);
+    assert.deepEqual(finished.source_leads, []);
+    assert.equal(finished.source_report.openai_searches, 1);
+    assert.equal(finished.source_report.openai_sources, 0);
+    assert.equal((await current()).last_result.results.length, 5);
+  } finally {
+    resetProviders();
+  }
+});
+test('pre-fix empty job is repaired by GET on its archived receipt with the original timestamp and budget', async () => {
+  const j = (await (await post(input('ผลเก่าที่หลักฐานขาดตอนอ่านกลับ'))).json()) as any;
+  const receipt = 'resp_old_evidence',
+    finished = new Date(Date.now() - 86400_000).toISOString(),
+    epoch = Date.parse(finished) / 1000;
+  const saved = {
+    id: receipt,
+    status: 'completed',
+    created_at: epoch,
+    output: [
+      { type: 'web_search_call', status: 'completed', action: { type: 'search', query: 'คำค้นเดิม' } },
+      {
+        type: 'message',
+        content: [
+          {
+            type: 'output_text',
+            text: JSON.stringify({
+              ideas: webLinks.map((url, i) => ({ title: 'เรื่อง ' + i, reason: 'หลักฐานเดิม', urls: [url] })),
+            }),
+          },
+        ],
+      },
+    ],
+  };
+  const oldSteps = {
+    search: {
+      state: 'done',
+      sources: [],
+      warning: 'Firecrawl HTTP 403; no automatic retry, reserved maximum retained.',
+    },
+  };
+  await query(
+    "UPDATE trend_research_runs SET status='partial',eligible_count=0,finished_at=$2,details=$3 WHERE id=$1",
+    [j.id, finished, JSON.stringify({ engine: 'web_top5', ranked: [], budget: { committed: 12 } })]
+  );
+  await query("UPDATE trend_alexandria_jobs SET state='partial',checkpoint=$2 WHERE run_id=$1", [
+    j.id,
+    JSON.stringify({ web_steps: oldSteps }),
+  ]);
+  await query(
+    "INSERT INTO trend_provider_calls(research_run_id,call_key,model,status,response_id,api_usage) VALUES($1,$2,$3,'done',$4,$5)",
+    [j.id, j.id + ':top_five', model, receipt, JSON.stringify({ response: saved })]
+  );
+  const before = calls.length;
+  webSources = webLinks;
+  state = 'transient';
+  try {
+    await tick();
+    await tick();
+    assert.equal(calls.length, before + 1);
+    await query("UPDATE trend_research_runs SET details=details-'web_recheck_after' WHERE id=$1", [j.id]);
+    state = 'completed';
+    await tick();
+    await tick();
+    const fixed = await job(j.id);
+    assert.equal(fixed.status, 'done');
+    assert.equal(fixed.results.length, 5);
+    assert.equal(fixed.finished_at, finished);
+    assert.deepEqual(
+      fixed.results.map((i: any) => i.sources[0].checked_at),
+      webLinks.map(() => finished)
+    );
+    assert.deepEqual(fixed.warnings, ['Firecrawl ค้นข้อมูลไม่ได้ (HTTP 403)']);
+    assert.deepEqual(calls.slice(before), Array(2).fill('GET openai.test/v1/responses/' + receipt));
+  } finally {
+    resetProviders();
+  }
+});
+test('annotation metadata can support only the idea it marks; other model-supplied links require an observed match', () => {
+  const proposal = [
+    { title: 'ใจความแรก', reason: 'ข้อความจากแหล่งที่เปิดจริง', urls: ['https://unseen.example/bad'] },
+    { title: 'ใจความถัดไป', reason: 'ข้อความที่ยังไม่ยืนยัน', urls: [] },
+  ];
+  const text = JSON.stringify({ ideas: proposal });
+  const start = text.indexOf(proposal[0].reason);
+  const response = {
+    status: 'completed',
+    created_at: 1700000000,
+    output: [
+      {
+        type: 'web_search_call',
+        status: 'completed',
+        action: { type: 'search', sources: [{ url: webLinks[1] }] },
+      },
+      {
+        type: 'message',
+        content: [
+          {
+            type: 'output_text',
+            text,
+            annotations: [
+              {
+                type: 'url_citation',
+                url: webLinks[0],
+                start_index: start,
+                end_index: start + proposal[0].reason.length,
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  const v = rankedWebResults({}, response, model);
+  assert.equal(v.eligible_count, 1);
+  assert.deepEqual(
+    v.details.ranked[0].sources.map((s) => s.url),
+    [webLinks[0]]
+  );
+});
 test(
   'desktop and mobile restore the run and ranked list through the published Studio panel',
   { skip: !process.env.TOP_FIVE_TEST_BROWSER },
@@ -310,8 +531,17 @@ test(
       state = c.req.param('status');
       const j = (await current()).current;
       if (j) {
-        await due(j.id);
-        await tick();
+        // Exercise a real blocked-provider response in the mobile page run.
+        if (j.query.endsWith('390')) {
+          searchStatus = 403;
+          webSources = ideaUrls = webLinks;
+        }
+        try {
+          await due(j.id);
+          await tick();
+        } finally {
+          resetProviders();
+        }
       }
       return c.json({ ok: true });
     });

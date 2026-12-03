@@ -157,7 +157,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   const region=p.getByRole('form',{name:'ค้นหาเทรนด์',exact:true});
   await region.getByRole('button',{name:'ตรวจคำขอเดิม'}).evaluate(b=>{b.click();b.click();});
   await region.getByText(/กลับมาดูงานเดิมได้/).waitFor();await p.evaluate(()=>finishResearch());
-  await region.getByText(/หลักฐานเพียงพอสำหรับ 0 จาก 5 เรื่อง/).waitFor();
+  await region.getByText('ยังไม่มีหัวข้อที่ยืนยันได้ตามคำค้น',{exact:true}).waitFor();
   assert.deepEqual(await p.evaluate(()=>resumePosts),[{path:'/app/api/studio/trends/runs/stored/retry',body:{replace_cancelled:false}}]);
   assert.equal(await region.getByText('OpenAI เกินเวลารอ').count(),0);
  });
@@ -176,7 +176,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   });
   const region=p.getByRole('form',{name:'ค้นหาเทรนด์',exact:true});
   await region.getByText(/OpenAI รอคิว/).waitFor();
-  await region.getByText(/หลักฐานเพียงพอสำหรับ 0 จาก 5 เรื่อง/).waitFor();
+  await region.getByText('ยังไม่มีหัวข้อที่ยืนยันได้ตามคำค้น',{exact:true}).waitFor();
   assert.deepEqual(await p.evaluate(()=>({reads:trendReads,writes})),{reads:2,writes:[]});
  });
  await test('Classic confirmation fits a narrow mobile drawer without horizontal overflow',async p=>{
