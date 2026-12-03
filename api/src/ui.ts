@@ -80,6 +80,7 @@ function titleOf(row: any) {
 
 export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; retryJob: (id: string) => Promise<{ ok: boolean; status?: string; error?: string }>; revideoStore?:()=>RevideoStore; models?:ModelSource }) {
   const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8');
+  app.get('/app/trend-search.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'trend-search-ui.js'),'utf8'));});
   app.get('/app/social-captions.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'social-caption-ui.js'),'utf8'));});
   app.get('/app/text-video.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'text-video-ui.js'),'utf8'));});
   app.get('/app/ugc.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'ugc-ui.js'),'utf8'));});

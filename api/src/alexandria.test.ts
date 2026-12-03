@@ -253,5 +253,7 @@ test('one platform can verify a growing trend while another fails and Notion is 
 });
 test('production UI script parses and keeps unrelated creation surfaces with new research controls',()=>{
  const ui=readFileSync(new URL('./ui.html',import.meta.url),'utf8');for(const [,code] of ui.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g))new Script(code);
- for(const marker of ['สมองค้นหาเทรนด์','ย้อนหลัง 7 วัน','ผลค้นหาเทรนด์','Text to Video','Lemo','ms.trend_research_pending'])assert.ok(ui.includes(marker),marker);
+ const panel=readFileSync(new URL('./trend-search-ui.js',import.meta.url),'utf8');new Script(panel);
+ for(const marker of ['trend-search.js','Text to Video','Lemo'])assert.ok(ui.includes(marker),marker);
+ for(const marker of ['สมองค้นหาเทรนด์','ผลค้นหาเทรนด์','/current','web_top5'])assert.ok(panel.includes(marker),marker);
 });

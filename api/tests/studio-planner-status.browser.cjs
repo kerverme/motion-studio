@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const {readFileSync} = require('node:fs');
 const {join} = require('node:path');
-const {chromium} = require('playwright');
+const {chromium} = process.env.CHROMIUM_PATH ? require('playwright-core') : require('playwright');
 
 async function check(browser, viewport) {
   const context=await browser.newContext({viewport,locale:'th-TH',timezoneId:'Asia/Bangkok'});
@@ -20,14 +20,14 @@ async function check(browser, viewport) {
       const url=new URL(route.request().url()),path=url.pathname;
       if(url.origin!=='http://studio.test')return route.abort();
       assert.equal(route.request().method(),'GET');
-      const files={'/app':'ui.html','/app/text-video.js':'text-video-ui.js','/app/ugc.js':'ugc-ui.js'};
+      const files={'/app':'ui.html','/app/text-video.js':'text-video-ui.js','/app/ugc.js':'ugc-ui.js','/app/trend-search.js':'trend-search-ui.js','/app/social-captions.js':'social-caption-ui.js'};
       if(files[path])return route.fulfill({body:readFileSync(join(__dirname,'../src',files[path])),contentType:path==='/app'?'text/html; charset=utf-8':'text/javascript; charset=utf-8'});
       const responses={
         '/app/api/me':{ui_enabled:true,authed:true},
         '/app/api/episodes':{episodes:[],counts:{}},
         '/app/api/working':{jobs:[],drafts:[draft],now:new Date().toISOString()},
         '/app/api/studio/status':{llm:true,web_search:true,models:[],reasoning_levels:[],formats:{},daily_limit:20,drafts_today:0},
-        '/app/api/studio/characters':{characters:[]},'/app/api/studio/drafts':{drafts:[draft]},
+        '/app/api/studio/trends/current':{current:null,last_result:null},'/app/api/studio/characters':{characters:[]},'/app/api/studio/drafts':{drafts:[draft]},
         ['/app/api/studio/drafts/'+draft.id]:draft,
       };
       if(Object.hasOwn(responses,path))return route.fulfill({json:responses[path]});

@@ -61,6 +61,8 @@ test('a pre-schedule receipt recovers the original clock even after a transient 
   let checkpoint=cp({main:{response_id:'resp_old'}});
   let now=2_000_000;
   const log=['resp_other','resp_old'].map((id,i)=>({msg:'OpenAI รับงานแล้ว กำลังประมวลผลเบื้องหลัง ['+id+']',at:new Date(100_500+i*500).toISOString()}));
+  // The previous worker wrote the same acceptance message again after each 30-minute wait.
+  log.push({...log[1],at:new Date(now-1_000).toISOString()});
   const read=(reply:Response)=>plannerCalls(checkpoint,async()=>{},log).openai('main')({}, {...opts,now:()=>now,fetch:async(url,init)=>{
     assert.equal(init?.method,'GET');assert.match(String(url),/\/resp_old$/);return reply;
   }});
@@ -77,6 +79,12 @@ test('a pre-schedule receipt recovers the original clock even after a transient 
   now+=10_000;
   await assert.rejects(read(receipt('resp_old','in_progress')),OpenAIReadUnavailable);
   assert.equal(checkpoint.wait?.started_at,100_000);
+  now+=2*24*60*60_000;
+  await assert.rejects(read(receipt('resp_old','queued')),OpenAIReadUnavailable);
+  assert.equal(checkpoint.wait?.started_at,100_000);
+  assert.equal(checkpoint.wait?.next_poll_at,now+15*60_000);
+  checkpoint=structuredClone(checkpoint);now+=60_000;
+  await assert.rejects(plannerCalls(checkpoint,async()=>{},log).openai('main')({}, {...opts,now:()=>now,fetch:async()=>assert.fail('long-running receipt is not due yet')}),OpenAIReadUnavailable);
 });
 
 test('ambiguous POST or failed intent write cannot reissue a paid operation',async()=>{

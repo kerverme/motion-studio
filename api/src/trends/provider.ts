@@ -1,4 +1,4 @@
-import {OpenAIReadUnavailable,openaiResponse} from '../openai-response.js';
+import {OpenAICreateRejected,OpenAIReadUnavailable,openaiResponse} from '../openai-response.js';
 import type {Queryable} from './store.js';
 export function estimateTerra(usage:any) {
   if(!usage||![usage.input_tokens,usage.output_tokens].every(x=>Number.isSafeInteger(x)&&x>=0))return null;
@@ -13,7 +13,7 @@ export function outputJSON(response:any) {
   return JSON.parse((response.output||[]).filter((x:any)=>x.type==='message').flatMap((x:any)=>x.content||[]).filter((x:any)=>x.type==='output_text').map((x:any)=>x.text).join(''));
 }
 export class ResearchResponsePending extends Error {
-  constructor(readonly stage:string){super('Waiting for the saved OpenAI response');}
+  constructor(readonly stage:string,readonly providerStatus?:string,readonly nextPollAt?:number){super('Waiting for the saved OpenAI response');}
 }
 type ResearchRetry={at?:string;response_id?:string;replace_cancelled?:boolean};
 const pollingWindow=30*60_000;
@@ -30,8 +30,9 @@ export async function researchResponse(db:Queryable,runId:string,stage:string,bo
       if(cached.status==='completed' && existing.status!=='done')await db.query("UPDATE trend_provider_calls SET status='done',error=NULL WHERE call_key=$1",[callKey]);
       return cached;
     }
-    if(existing && !existing.response_id)throw new Error('Ambiguous provider create: refusing duplicate paid request');
+    if(existing && !existing.response_id)throw new Error('ยังยืนยันผลการส่งคำขอครั้งเดิมไม่ได้ จึงหยุดเพื่อป้องกันการคิดเงินซ้ำ (Ambiguous provider create: refusing duplicate paid request)');
     let createdAt=existing?.created_at;
+    let acceptedId=existing?.response_id;
     if(!existing){
       if(!body)throw new Error('ไม่พบคำขอ OpenAI ที่บันทึกไว้สำหรับตรวจสถานะ');
       const reserved=.12,limit=Math.max(.12,Math.min(10,Number(process.env.TREND_DAILY_BUDGET_USD)||2));
@@ -42,7 +43,11 @@ export async function researchResponse(db:Queryable,runId:string,stage:string,bo
       if(!inserted.rows.length)throw new ResearchResponsePending(stage);
       createdAt=inserted.rows[0].created_at;
     }
-    function waitForNextRead():never {
+    function waitForNextRead(status?:string):never {
+      if(stage==='top_five'){
+        const age=Date.now()-new Date(createdAt).getTime();
+        throw new ResearchResponsePending(stage,status,Date.now()+(age>=30*60_000?60_000:10_000));
+      }
       const since=Math.max(new Date(createdAt).getTime(),Date.parse(retry.at??'')||0);
       if(Date.now()-since>=pollingWindow)throw new Error('รอผล OpenAI ครบ 30 นาทีแล้ว กดตรวจคำขอเดิมเพื่อติดตามต่อ');
       throw new ResearchResponsePending(stage);
@@ -51,12 +56,13 @@ export async function researchResponse(db:Queryable,runId:string,stage:string,bo
       let response;
       try{
         response=await openaiResponse(body?{...body,model,reasoning:{effort:'low'},max_output_tokens:Math.min(body.max_output_tokens||2000,6000)}:{},{
-          apiKey:process.env.OPENAI_API_KEY!,baseUrl:process.env.OPENAI_BASE_URL||'https://api.openai.com',pollOnce:true,timeoutMs:30000,responseId:existing?.response_id,
+          apiKey:process.env.OPENAI_API_KEY!,baseUrl:process.env.OPENAI_BASE_URL||'https://api.openai.com',pollOnce:true,retryCreate:false,keepAccepted:true,timeoutMs:30000,responseId:existing?.response_id,
+          onAccepted:async id=>{await db.query('UPDATE trend_provider_calls SET response_id=$2 WHERE call_key=$1',[callKey,id]);acceptedId=id;},
         });
-      }catch(error){if(error instanceof OpenAIReadUnavailable && existing?.response_id)waitForNextRead();throw error;}
+      }catch(error){if(error instanceof OpenAIReadUnavailable && acceptedId)waitForNextRead('retry_read');throw error;}
       if(['queued','in_progress'].includes(response.status)){
         if(!existing?.response_id || existing.status!=='started')await db.query("UPDATE trend_provider_calls SET response_id=$2,status='started',error=NULL,finished_at=NULL WHERE call_key=$1",[callKey,response.id]);
-        waitForNextRead();
+        waitForNextRead(response.status);
       }
       const searches=(response.output||[]).filter((x:any)=>x.type==='web_search_call').length;
       const tokens=model==='gpt-6.1-terra'?estimateTerra(response.usage):null;
@@ -67,7 +73,10 @@ export async function researchResponse(db:Queryable,runId:string,stage:string,bo
           JSON.stringify({response,provider_status:response.status,reconciled_at:new Date().toISOString(),web_search_calls:searches})]);
       return response;
     }catch(error){
-      if(!(error instanceof ResearchResponsePending))await db.query("UPDATE trend_provider_calls SET status='failed',error=$2,finished_at=now() WHERE call_key=$1",[callKey,error instanceof Error?error.message.slice(0,500):'provider failure']);
+      if(!(error instanceof ResearchResponsePending)){
+        const uncertain=stage==='top_five' && !acceptedId && !(error instanceof OpenAICreateRejected);
+        await db.query("UPDATE trend_provider_calls SET status='failed',error=$2,finished_at=now(),api_usage=api_usage || $3::jsonb WHERE call_key=$1",[callKey,error instanceof Error?error.message.slice(0,500):'provider failure',JSON.stringify(uncertain?{create_uncertain:true}:{})]);
+      }
       throw error;
     }
   }

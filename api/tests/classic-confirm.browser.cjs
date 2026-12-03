@@ -1,15 +1,15 @@
-// Run with Playwright installed and PLAYWRIGHT_BROWSERS_PATH pointing to Firefox.
+// Run with Playwright's Firefox, or set CHROME_BIN to a local Chromium executable.
 // Every API is mocked: these tests never generate provider media or submit a real job.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
-const {firefox}=require('playwright');
+const driver=process.env.CHROME_BIN?require('playwright-core').chromium:require('playwright').firefox;
 const html=fs.readFileSync(path.join(__dirname,'../src/ui.html'),'utf8');
 const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];new vm.Script(script);
 const code=script.slice(0,script.lastIndexOf('\nstart();'));
 const fixture={id:'classic-test',status:'ready',model:'gpt-6.1-sol',reasoning:'high',draft:{title_th:'คนชื่อกร ใครจ่ายบิล?'},storyboard:{script:[{id:'one',text:'คนชื่อกร กินข้าวด้วยกัน'}]},creative:{engine:'classic',settings:{mode:'auto',locked:false,max_usd:3},selection:{selected:{id:'rubber-hose',score:.9,reasons:['เหมาะกับเรื่อง'],confidence:.9},alternatives:[],low_confidence:false,plan:{identity:{palette:['#123456','#abcdef'],direction:'การ์ตูนเรื่องเดียวกัน'},scenes:[{seg:'one',objective:'เปิดเรื่อง',composition:'สามคนนั่งโต๊ะ',camera:'ภาพกว้าง',location:'ร้านอาหาร',characters:['กร'],events:[{action:'ยกมือ'}],sound:{decision:'effects',reason:'เสียงบิล',cues:[{id:'tap',word:'กร',duration:.5,prompt:'short tap'}]}}]}}}};
 const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknown:['narration','sfx','compute'],planning_usage:{input_tokens:20,output_tokens:10},items:[{category:'planning',quantity:0,estimated_usd:0},{category:'narration',quantity:670,estimated_usd:null},{category:'sfx',quantity:4.5,estimated_usd:null},{category:'compute',quantity:1,estimated_usd:null}],classic_approval:{available:true,max_usd:3,allocations:{narration:1,sfx:1,compute:1},unknown_ack_required:true,style_ack_required:false}};
 (async()=>{
- const browser=await firefox.launch({headless:true,env:{...process.env,MOZ_DISABLE_CONTENT_SANDBOX:'1'}}),results=[];
- async function test(name,fn){const context=await browser.newContext({viewport:{width:1200,height:900}});await context.route('**/*',r=>r.request().isNavigationRequest()?r.fulfill({contentType:'text/html',body:'<!doctype html><html><body></body></html>'}):r.abort());const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));try{await page.goto('https://studio.test/');await page.setContent('<!doctype html><html><head><style>'+html.match(/<style>([\s\S]*?)<\/style>/)[1]+'</style></head><body><div id="root"></div><div id="test-target"></div></body></html>');await page.addScriptTag({content:code});await page.evaluate(({fixture,quote})=>{window.fixture=fixture;window.quote=quote;window.calls=[];window.opened=[];window.estimateCount=0;window.approvalCount=0;api=async(path,opts={})=>{calls.push({path,method:opts.method||'GET',body:opts.body?JSON.parse(opts.body):undefined});if(path.endsWith('/estimate')){estimateCount++;return structuredClone(quote);}if(path.endsWith('/approve')){approvalCount++;return {id:'one-job'};}if(path.endsWith('/capabilities'))return {styles:[]};return {};};window.openStudioDraft=openDraft;openDraft=id=>opened.push(id);load=async()=>{};}, {fixture,quote});await fn(page);assert.deepEqual(errors,[]);results.push(name);console.log('PASS '+name);}finally{await context.close();}}
+ const browser=await driver.launch({executablePath:process.env.CHROME_BIN,headless:true,env:{...process.env,MOZ_DISABLE_CONTENT_SANDBOX:'1'}}),results=[];
+ async function test(name,fn){const context=await browser.newContext({viewport:{width:1200,height:900}});await context.route('**/*',r=>r.request().isNavigationRequest()?r.fulfill({contentType:'text/html',body:'<!doctype html><html><body></body></html>'}):r.abort());const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));try{await page.goto('https://studio.test/');await page.setContent('<!doctype html><html><head><style>'+html.match(/<style>([\s\S]*?)<\/style>/)[1]+'</style></head><body><div id="root"></div><div id="test-target"></div></body></html>');await page.addScriptTag({content:fs.readFileSync(path.join(__dirname,'../src/trend-search-ui.js'),'utf8')});await page.addScriptTag({content:code});await page.evaluate(({fixture,quote})=>{window.fixture=fixture;window.quote=quote;window.calls=[];window.opened=[];window.estimateCount=0;window.approvalCount=0;api=async(path,opts={})=>{calls.push({path,method:opts.method||'GET',body:opts.body?JSON.parse(opts.body):undefined});if(path.endsWith('/estimate')){estimateCount++;return structuredClone(quote);}if(path.endsWith('/approve')){approvalCount++;return {id:'one-job'};}if(path.endsWith('/capabilities'))return {styles:[]};return {};};window.openStudioDraft=openDraft;openDraft=id=>opened.push(id);load=async()=>{};}, {fixture,quote});await fn(page);assert.deepEqual(errors,[]);results.push(name);console.log('PASS '+name);}finally{await context.close();}}
  try{
  await test('Classic opens directly with a summary, no visible fields, and one duplicate-safe confirmation',async p=>{
   await p.evaluate(()=>creativeDraftView(document.getElementById('test-target'),fixture,async()=>{}));const target=p.locator('#test-target');
@@ -111,26 +111,26 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
    const previous=api;window.searchPosts=[];window.modelRefreshes=0;
    api=async(path,opts={})=>{
     if(path==='/app/api/studio/openai-models?refresh=1'){modelRefreshes++;return {models:[...models,{id:'gpt-7-sol',label:'GPT-7 Sol'}],model_catalog:catalog};}
-    if(path.includes('/trends?'))return {runs:[],trends:[{title:'คนละคำค้น',score:93}]};
+    if(path.endsWith('/trends/current'))return {current:null,last_result:null};
     if(path.endsWith('/trends/refresh')){const req=JSON.parse(opts.body);searchPosts.push(req);return {id:'saved-job',status:'queued',model:req.model};}
-    if(path.endsWith('/runs/saved-job'))return {id:'saved-job',status:'done',request:searchPosts[0],eligible_count:0};
+    if(searchPosts[0] && path.endsWith('/runs/'+searchPosts[0].request_id))return {...searchPosts[0],id:'saved-job',status:'done',results:[]};
     if(path.includes('/trends/runs/'))throw Object.assign(Error('missing'),{status:404});
     return previous(path,opts);
    };
    reopenTrendScreen();
   });
-  const writing=p.getByLabel('โมเดล',{exact:true}),research=p.getByRole('region',{name:'ค้นหาเทรนด์',exact:true});
-  const model=research.getByLabel('สมองค้นหาเทรนด์',{exact:true}),query=research.getByLabel('หัวข้อค้นหาเทรนด์',{exact:true});
+  const writing=p.locator('select[aria-label="โมเดล"]'),research=p.getByRole('form',{name:'ค้นหาเทรนด์',exact:true});
+  const model=research.getByLabel('สมองค้นหาเทรนด์',{exact:true}),query=research.getByLabel('เรื่องที่อยากค้นหา',{exact:true});
   assert.equal(await writing.inputValue(),'gpt-6.2-sol');assert.equal(await model.inputValue(),'gpt-6.1-terra');
   await writing.selectOption('gpt-6.2-astra');await query.fill('แมวไทย');await model.selectOption('gpt-6.2-sol');
-  await research.getByRole('button',{name:'อัปเดตรายชื่อโมเดล'}).click();
+  await p.evaluate(()=>refreshVisibleBrains(true));
   await p.waitForFunction(()=>document.querySelector('[aria-label="สมองค้นหาเทรนด์"] option[value="gpt-7-sol"]'));
   assert.equal(await writing.locator('option[value="gpt-7-sol"]').count(),1);
   assert.equal(await writing.inputValue(),'gpt-6.2-astra');assert.equal(await model.inputValue(),'gpt-6.2-sol');assert.equal(await query.inputValue(),'แมวไทย');
   const button=research.getByRole('button',{name:'ค้นหาเทรนด์',exact:true});
   await button.evaluate(b=>{b.click();b.click();});
   await p.waitForFunction(()=>searchPosts.length===1);
-  await research.getByText(/ผลการค้นหาด้วย GPT-6.2 Sol/).waitFor();
+  await research.getByText('ค้นหาเสร็จแล้ว',{exact:true}).waitFor();
   assert.equal(await research.getByText(/คนละคำค้น/).count(),0);
   const posts=await p.evaluate(()=>searchPosts);assert.equal(posts.length,1);assert.equal(posts[0].model,'gpt-6.2-sol');assert.equal(posts[0].query,'แมวไทย');
   assert.equal(await p.evaluate(()=>modelRefreshes),1);
@@ -147,18 +147,18 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
    window.resumePosts=[];
    api=async(path,opts={})=>{
     if(opts.method==='POST'){resumePosts.push({path,body:JSON.parse(opts.body)});saved.status='queued';saved.error=null;saved.can_resume_openai=false;saved.details={openai_stage:'score'};return {id:saved.id};}
-    if(path.includes('/trends?'))return {runs:[structuredClone(saved)],trends:[]};
+    if(path.endsWith('/trends/current'))return {current:structuredClone(saved),last_result:null};
     if(path.endsWith('/runs/stored'))return structuredClone(saved);
     return {};
    };
    window.finishResearch=()=>{saved.status='partial';saved.details={model:models[0].id};};
    studio({provider:'openai',llm:true,web_search:true,model:models[0].id,models,reasoning:'high',reasoning_levels:['high'],formats:{},daily_limit:20,drafts_today:0,max_credits:4500,trend_research:{enabled:true,research_model:models[0].id,models}},[]);
   });
-  const region=p.getByRole('region',{name:'ค้นหาเทรนด์',exact:true});
-  await region.getByRole('button',{name:'ทำงานต่อจากข้อมูลเดิม'}).evaluate(b=>{b.click();b.click();});
-  await region.getByText(/OpenAI กำลังวิเคราะห์ข้อมูลโซเชียล/).waitFor();await p.evaluate(()=>finishResearch());
-  await region.getByText(/หลักฐานยังไม่ครบ/).waitFor();
-  assert.deepEqual(await p.evaluate(()=>resumePosts),[{path:'/app/api/studio/trends/runs/stored/retry',body:{replace_cancelled:true}}]);
+  const region=p.getByRole('form',{name:'ค้นหาเทรนด์',exact:true});
+  await region.getByRole('button',{name:'ตรวจคำขอเดิม'}).evaluate(b=>{b.click();b.click();});
+  await region.getByText(/กลับมาดูงานเดิมได้/).waitFor();await p.evaluate(()=>finishResearch());
+  await region.getByText(/หลักฐานเพียงพอสำหรับ 0 จาก 5 เรื่อง/).waitFor();
+  assert.deepEqual(await p.evaluate(()=>resumePosts),[{path:'/app/api/studio/trends/runs/stored/retry',body:{replace_cancelled:false}}]);
   assert.equal(await region.getByText('OpenAI เกินเวลารอ').count(),0);
  });
  await test('a fresh tab follows an existing background search to a terminal result using only reads',async p=>{
@@ -167,16 +167,16 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
    const m={id:'gpt-6.2-sol',label:'GPT-6.2 Sol'};
    api=async(path,opts={})=>{
     if(opts.method==='POST')writes.push(path);
-    if(path.includes('/trends?')){
+    if(path.endsWith('/trends/current')){
      const done=++trendReads>1;
-     return {runs:[{id:'existing',created_at:new Date().toISOString(),finished_at:done?new Date().toISOString():null,status:done?'partial':'queued',request:{model:m.id},firecrawl:{actual:4},eligible_count:0,evidence_count:55,details:done?{received_count:55,web_sources:[]}:{openai_stage:'score'}}],trends:[]};
+     return {current:{id:'existing',created_at:new Date().toISOString(),status:done?'partial':'queued',query:'เรื่องเดิม',model:m.id,stage:'top_five',provider_status:'queued',results:[]},last_result:null};
     }return {};
    };
    studio({llm:true,provider:'openai',model:m.id,models:[m],reasoning:'high',reasoning_levels:['high'],formats:{},trend_research:{enabled:true,research_model:m.id,models:[m]}},[]);
   });
-  const region=p.getByRole('region',{name:'ค้นหาเทรนด์',exact:true});
-  await region.getByText(/OpenAI กำลังวิเคราะห์ข้อมูลโซเชียล/).waitFor();
-  await region.getByText(/ตรวจโพสต์ย้อนหลัง 7 วัน 55 โพสต์/).waitFor();
+  const region=p.getByRole('form',{name:'ค้นหาเทรนด์',exact:true});
+  await region.getByText(/OpenAI รอคิว/).waitFor();
+  await region.getByText(/หลักฐานเพียงพอสำหรับ 0 จาก 5 เรื่อง/).waitFor();
   assert.deepEqual(await p.evaluate(()=>({reads:trendReads,writes})),{reads:2,writes:[]});
  });
  await test('Classic confirmation fits a narrow mobile drawer without horizontal overflow',async p=>{

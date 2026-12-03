@@ -116,7 +116,9 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
         };
         const schedule = (state: ProviderState, receipt?: string) => {
           const checked_at=now();
-          return setWait(state,{provider_status:state,checked_at,next_poll_at:checked_at+POLL_MS},undefined,receipt);
+          const elapsed=checked_at-started;
+          const delay=elapsed>=24*3600_000 ? 15*60_000 : elapsed>=3600_000 ? 60_000 : POLL_MS;
+          return setWait(state,{provider_status:state,checked_at,next_poll_at:checked_at+delay},undefined,receipt);
         };
         if (wait && ['failed','blocked','cancelled'].includes(wait.state))
           throw new PlannerRecoveryError(waitLabels[wait.state]+(wait.error?' · '+wait.error:''));
