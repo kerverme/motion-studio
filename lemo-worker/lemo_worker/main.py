@@ -1,10 +1,11 @@
-import json, os, signal, threading, time
+import json, os, signal, socket, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from motion_worker import config, pipeline
 from motion_worker.db import DB, Heartbeat
 from motion_worker.storage import get_storage
 from .catalog import enabled, GATES
 from .render import ExecutorTemporarilyUnavailable, stage_render, stage_recompose, stage_retype, preflight
+from .scene_providers import KEYS
 from .subtitles import VERSION as CAPTION_VERSION
 from .typography import REPAIR_VERSIONS
 
@@ -14,11 +15,27 @@ STOP=threading.Event()
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers()
-        self.wfile.write(json.dumps({'service':'lemo-worker','enabled':enabled(),'blocked_gates':[k for k in GATES if os.environ.get(k)!='true']}).encode())
+        self.wfile.write(json.dumps({'service':'lemo-worker','scene_provider_keys':{provider:bool(os.environ.get(key)) for provider,key in KEYS.items()},'enabled':enabled(),'blocked_gates':[k for k in GATES if os.environ.get(k)!='true']}).encode())
     def log_message(self,*args):pass
 
 
 def run(ctx):
+    recovery=getattr(ctx,'r',{}).get('LEMO_RECOVERY',{})
+    if recovery.get('state')=='inspect':
+        from .recovery import record_inspection
+        return record_inspection(ctx)
+    authorized=getattr(ctx,'r',{}).get('LEMO_REPAIR')
+    if authorized:
+        from motion_worker.creative_ledger import digest
+        quote=authorized['quote']
+        signature=ctx.db.one('SELECT quote FROM lemo_repair_approvals WHERE job_id=%s AND id=%s',(ctx.job['id'],authorized['approval_id']))
+        if not signature or signature['quote']!=quote:raise RuntimeError('ใบอนุมัติซ่อมไม่ตรงกับงานในคิว')
+        if (digest(ctx.pkg)!=quote['package_hash'] or os.getenv('LEMO_SANDBOX_IMAGE')!=quote['renderer_image']
+                or ctx.r.get('GENERATING_AUDIO',{}).get('narration_key')!=quote['narration_key']
+                or ctx.r.get('BUILDING_TIMELINE',{}).get('timeline_key')!=quote['timeline_key']):
+            raise RuntimeError('งานหรือ checkpoint เปลี่ยนหลังยืนยันราคา กรุณาตรวจใบราคาใหม่')
+        from .recovery import confirm_replacement
+        if not confirm_replacement(ctx,authorized):return
     text_repair=getattr(ctx,'r',{}).get('TYPOGRAPHY_REPAIR')
     repair=text_repair or getattr(ctx,'r',{}).get('CAPTION_REPAIR')
     if text_repair:
@@ -36,7 +53,7 @@ def run(ctx):
         os.makedirs(ctx.dir,exist_ok=True)
         stages=[('RENDERING',stage_recompose)]
     else:
-        preflight(ctx)
+        if not authorized or authorized['quote']['render']:preflight(ctx)
         stages=[('GENERATING_AUDIO',pipeline.stage_audio),('BUILDING_TIMELINE',pipeline.stage_timeline),('RENDERING',stage_render)]
     stages += [('QUALITY_CHECK',pipeline.stage_qa),('UPLOADING_DRIVE',pipeline.stage_upload)]
     for name,fn in stages:
@@ -68,13 +85,27 @@ def run_claimed_job(db, store, job):
         db.fail(job,str(error),True)
 
 
+def serve_health():
+    port=int(os.environ.get('PORT','8080'))
+    if socket.has_dualstack_ipv6():
+        class DualStack(HTTPServer):
+            address_family=socket.AF_INET6
+            def server_bind(self):
+                self.socket.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)
+                super().server_bind()
+        server=DualStack(('::',port),Health)
+    else:
+        server=HTTPServer(('0.0.0.0',port),Health)
+    server.serve_forever()
+
+
 def main():
     signal.signal(signal.SIGTERM,lambda *_:STOP.set());signal.signal(signal.SIGINT,lambda *_:STOP.set())
-    threading.Thread(target=HTTPServer(('0.0.0.0',int(os.environ.get('PORT','8080'))),Health).serve_forever,daemon=True).start()
+    threading.Thread(target=serve_health,daemon=True).start()
     db=None;store=None;queue_ready=False
     while not STOP.is_set():
         if not enabled():STOP.wait(5);continue
-        if db is None:db=DB();store=get_storage()
+        if db is None:db=DB();store=get_storage(signed_writes=True)
         job=claim_job(db,'lemo:'+config.WORKER_ID)
         if not queue_ready:
             print('Lemo queue poll succeeded',flush=True)

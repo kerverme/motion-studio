@@ -1,0 +1,75 @@
+import type pg from 'pg';
+import {hash} from './creative.js';
+import {sceneCatalog,type SceneBrainT} from './lemo-scene-models.js';
+
+export function repairPricing(quote:any){
+  let rates:Record<string,any>={};
+  try{rates=JSON.parse(process.env.MOTION_CREATIVE_RATES_JSON||'{}')||{};}catch{}
+  const unit=(rate:any,model:string,kind:string,provider:string)=>{
+    if(!rate||rate.model!==model||rate.provider&&rate.provider!==provider||rate.unit&&rate.unit!==kind
+      ||!rate.source||!Number.isFinite(Date.parse(rate.checked_at))||rate.valid_until&&!(Date.parse(rate.valid_until)>Date.now())
+      ||!Number.isFinite(rate.usd_per_unit)||rate.usd_per_unit<0)return null;
+    return {unit_usd:rate.usd_per_unit,source:rate.source,checked_at:rate.checked_at,valid_until:rate.valid_until||null};
+  };
+  const coding=unit(rates.coding,quote.brain.model,'attempt',quote.brain.provider);
+  // The studio's existing canvas2d rate is per job. It cannot price one remaining scene.
+  const render=rates.scene_render?.unit==='scene'?unit(rates.scene_render,'canvas2d','scene','executor'):null;
+  const compose=unit(rates.composition,'ffmpeg','job','infrastructure');
+  const items=[...quote.write.map((seg:string)=>({action:'coding',seg,rate:coding})),
+    ...quote.render.map((seg:string)=>({action:'render',seg,rate:render})),{action:'compose',seg:null,rate:compose}];
+  const prices={currency:'USD',brain:quote.brain,items,known_usd:items.reduce((sum,i)=>sum+(i.rate?.unit_usd||0),0),
+    unknown:items.some(i=>!i.rate),within_cap:items.every(i=>!i.rate||i.rate.unit_usd<=({coding:quote.coding_cap_per_scene,render:quote.render_cap_per_scene,compose:quote.composition_cap} as Record<string,number>)[i.action]+1e-9)};
+  return {...prices,price_hash:hash(prices)};
+}
+
+export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,rewrite:string[],brain:SceneBrainT){
+  await sceneCatalog.verify(brain);
+  const cl=await pool.connect();
+  try{
+    await cl.query('BEGIN');
+    const job=(await cl.query("SELECT status,stage_results,package FROM jobs WHERE id=$1 AND kind='lemo' FOR UPDATE",[id])).rows[0];
+    const report=job?.stage_results?.LEMO_RECOVERY;
+    if(job?.status!=='FAILED'||report?.state!=='awaiting_approval'||report.revision!==revision)throw Error('ใบราคาซ่อมเปลี่ยน กรุณาเปิดใบล่าสุด');
+    const base=report.original_quote||report.quote,quote=structuredClone(base);
+    if(rewrite.some(seg=>!base.replaces[seg]||!base.sources[seg]))throw Error('ต้องยืนยันว่า renderer หยุดก่อนเขียนฉากใหม่');
+    quote.rewrite_sources={};
+    for(const seg of new Set(rewrite)){quote.rewrite_sources[seg]=quote.sources[seg];delete quote.sources[seg];quote.write.push(seg);}
+    if(!quote.write.length&&hash(brain)!==hash(base.brain))throw Error('เลือกโมเดลได้เมื่อมีฉากที่ต้องเขียน');
+    quote.brain=brain;
+    quote.allocations.coding=quote.coding_cap_per_scene*quote.write.length;
+    quote.max_usd=quote.allocations.coding+quote.allocations.compute;
+    if(quote.max_usd>Number(job.package.creative.max_usd))throw Error('วงเงินซ่อมเกินวงเงินร่าง');
+    const revised={...report,original_quote:base,revision:hash(quote),quote};
+    await cl.query("UPDATE jobs SET stage_results=jsonb_set(stage_results,'{LEMO_RECOVERY}',$2::jsonb),updated_at=now() WHERE id=$1",[id,JSON.stringify(revised)]);
+    await cl.query('COMMIT');return revised;
+  }catch(e){await cl.query('ROLLBACK');throw e;}finally{cl.release();}
+}
+
+export async function approveLemoRepair(pool:pg.Pool,id:string,revision:string,priceHash:string){
+  const cl=await pool.connect();
+  try{
+    await cl.query('BEGIN');
+    const job=(await cl.query("SELECT status,stage_results,package,locked_until>now() AS locked FROM jobs WHERE id=$1 AND kind='lemo' FOR UPDATE",[id])).rows[0];
+    const existing=(await cl.query('SELECT id,quote FROM lemo_repair_approvals WHERE job_id=$1 AND revision=$2',[id,revision])).rows[0];
+    if(existing){if(existing.quote.pricing?.price_hash!==priceHash)throw Error('ใบราคาต่างจากที่อนุมัติไว้');await cl.query('COMMIT');return {id,duplicate:true};}
+    const report=job?.stage_results?.LEMO_RECOVERY;
+    if(job?.status!=='FAILED'||job.locked||report?.state!=='awaiting_approval'||report.revision!==revision)
+      throw Error('สถานะหรือใบราคาซ่อมเปลี่ยน กรุณาตรวจงานเดิมอีกครั้ง');
+    const pricing=repairPricing(report.quote);
+    if(pricing.price_hash!==priceHash||!pricing.within_cap)throw Error('ราคาหรือวงเงินซ่อมเปลี่ยน กรุณาตรวจใบราคาใหม่');
+    const quote={...report.quote,pricing};
+    if(!quote||!Number.isFinite(quote.max_usd)||quote.max_usd<=0||quote.max_usd>Number(job.package.creative.max_usd))throw Error('วงเงินซ่อมไม่ถูกต้อง');
+    if(quote.write.length&&(job.package.creative.scene_brain||job.package.creative.settings?.scene_brain||quote.rewrite_sources))
+      await sceneCatalog.verify(quote.brain);
+    const {rows:[approval]}=await cl.query('INSERT INTO lemo_repair_approvals(job_id,revision,quote) VALUES($1,$2,$3) RETURNING id',[id,revision,JSON.stringify(quote)]);
+    for(const call of Object.values(quote.replaces).sort()){
+      const result=await cl.query(`INSERT INTO lemo_replaced_calls(call_id,approval_id)
+        SELECT id,$2 FROM creative_calls WHERE id=$1 AND provider='executor' AND model='canvas2d' AND category='compute'
+        AND status IN ('started','uncertain') ON CONFLICT DO NOTHING RETURNING call_id`,[call,approval.id]);
+      if(!result.rowCount)throw Error('คำขอเดิมมีผลลัพธ์ใหม่หรือมีงานซ่อมที่อนุมัติแล้ว กรุณาตรวจสถานะอีกครั้ง');
+    }
+    const next={LEMO_RECOVERY:{state:'approved',revision},LEMO_REPAIR:{approval_id:approval.id,quote}};
+    await cl.query("UPDATE jobs SET stage_results=stage_results||$2::jsonb,status='NEW',attempts=0,locked_by=NULL,locked_until=NULL,finished_at=NULL,error=NULL,updated_at=now() WHERE id=$1",[id,JSON.stringify(next)]);
+    await cl.query('COMMIT');return {id,status:'NEW'};
+  }catch(e){await cl.query('ROLLBACK');throw e;}finally{cl.release();}
+}

@@ -41,7 +41,7 @@ class LedgerTests(unittest.TestCase):
         self.db.q('UPDATE jobs SET package=%s::jsonb WHERE id=%s', (json.dumps(self.job['package']), self.job['id']))
         self.db.q('UPDATE creative_approvals SET allocations=%s::jsonb WHERE job_id=%s', (json.dumps(allocation), self.job['id']))
         self.db.save_stage(self.job, 'BUILDING_TIMELINE', {'timeline_key': 'timeline.json'})
-        source = "<!doctype html><html lang='th'><meta charset='utf-8'><canvas></canvas><script>const {MotionText}=window;</script>"
+        source = "<!doctype html><html lang='th'><meta charset='utf-8'><canvas></canvas><script>const {MotionText}=window;window.render=t=>{};window.READY=true;</script>"
 
         def executor(spec, location):
             self.assertIn('new FontFace', spec['html'])
@@ -70,6 +70,167 @@ class LedgerTests(unittest.TestCase):
                 provider.assert_not_called()
                 count = self.db.one("SELECT count(*) AS n FROM creative_calls WHERE job_id=%s AND category='coding'", (job['id'],))
                 self.assertEqual(count['n'], 1)
+
+    def test_explicit_brains_are_in_the_cache_and_ledger_and_lost_posts_never_switch_provider(self):
+        from motion_worker import pipeline
+        from motion_worker.storage import LocalStorage
+        from lemo_worker import coding
+        import requests
+
+        scene={'seg':'meet'}
+        creative={'model':'planner-fixture','engine':'lemo','allocations':{'coding':.3},
+                  'selection':{'selected':{'id':'dataviz'},'plan':{'identity':{},'scenes':[scene]}},
+                  'scene_nonces':{'meet':str(self.job['id'])}}
+        self.job['package']={'creative':creative,'script':[{'id':'meet','text':'ชลบุรี'}]}
+        with tempfile.TemporaryDirectory() as root,patch.object(config,'WORKDIR',root+'/work'),patch.object(coding,'style_spec',return_value='fixture'):
+            ctx=pipeline.Ctx(self.db,LocalStorage(root+'/store'),self.job)
+            code={'html':'<canvas></canvas><script>window.render=t=>{};window.READY=true;</script>','description':'แผนที่'}
+            for provider,model in [('openai','gpt-6.2-sol'),('gemini','gemini-2.5-pro'),('anthropic','claude-sonnet-4-6')]:
+                creative['scene_brain']={'provider':provider,'model':model}
+                self.db.q('UPDATE jobs SET package=%s WHERE id=%s',(json.dumps(ctx.pkg),self.job['id']))
+                self.db.q('UPDATE creative_approvals SET quote=%s WHERE job_id=%s',(json.dumps({'scene_brain':creative['scene_brain']}),self.job['id']))
+                with patch.object(coding,'response',return_value=(code,{},'saved-id')) as api:
+                    first=coding.generate_scene(ctx,scene,1);again=coding.generate_scene(ctx,scene,1)
+                    self.assertEqual(first['source_key'],again['source_key']);api.assert_called_once()
+                    self.assertEqual(first['provenance']['provider'],provider)
+            rows=self.db.q('SELECT provider,model FROM creative_calls WHERE job_id=%s',(self.job['id'],))
+            self.assertEqual({(r['provider'],r['model']) for r in rows},{('openai','gpt-6.2-sol'),('gemini','gemini-2.5-pro'),('anthropic','claude-sonnet-4-6')})
+            creative['scene_nonces']['meet']=str(uuid.uuid4())
+            with patch.object(coding,'response',side_effect=requests.Timeout()) as api:
+                with self.assertRaises(requests.Timeout):coding.generate_scene(ctx,scene,1)
+                with self.assertRaises(AmbiguousCall):coding.generate_scene(ctx,scene,1)
+                api.assert_called_once()
+            self.assertEqual(self.db.one("SELECT count(*) n FROM creative_calls WHERE job_id=%s AND status='uncertain' AND provider='anthropic'",(self.job['id'],))['n'],1)
+            self.assertEqual(creative['model'],'planner-fixture')
+            creative['scene_brain']={'provider':'gemini','model':'gemini-2.5-pro'}
+            with patch.object(coding,'response') as api,self.assertRaisesRegex(RuntimeError,'ใบอนุมัติ'):
+                coding.generate_scene(ctx,scene,1)
+            api.assert_not_called()
+
+    def test_meet_timeout_zero_call_child_recovers_without_rewriting_audio_hook_or_source(self):
+        from motion_worker import pipeline
+        from motion_worker.storage import LocalStorage
+        from lemo_worker import coding, recovery, render, main
+        from psycopg.types.json import Jsonb
+        from unittest.mock import Mock
+        import requests
+
+        scenes=[{'seg':'hook'},{'seg':'meet'}]
+        creative={'engine':'lemo','model':'gpt-6.2-sol','max_usd':1,'allocations':{'coding':.5,'compute':.5},
+                  'selection':{'selected':{'id':'dataviz'},'plan':{'identity':{},'scenes':scenes}},
+                  'scene_nonces':{'hook':str(self.job['id'])}}
+        pkg={'creative':creative,'script':[{'id':'hook','text':'ที'},{'id':'meet','text':'ชลบุรี'}]}
+        self.job['package']=pkg
+        self.db.q('UPDATE jobs SET package=%s WHERE id=%s',(Jsonb(pkg),self.job['id']))
+        self.db.q('UPDATE creative_approvals SET allocations=%s WHERE job_id=%s',(Jsonb(creative['allocations']),self.job['id']))
+        with tempfile.TemporaryDirectory() as root, patch.object(config,'WORKDIR',root+'/work'),patch.dict(os.environ,{'LEMO_SANDBOX_IMAGE':'sha256:fixture','LEMO_EXECUTOR_URL':'https://executor.invalid','LEMO_EXECUTOR_TOKEN':'mock'}),patch.object(coding,'style_spec',return_value='fixture'):
+            store=LocalStorage(root+'/store')
+            store.put_bytes('audio.mp3',b'original voice');store.put_bytes('timeline.json',b'{"timeline":[{"s":0},{"s":0.1}],"end":0.2}')
+            saved={'GENERATING_AUDIO':{'narration_key':'audio.mp3'},'BUILDING_TIMELINE':{'timeline_key':'timeline.json'}}
+            for k,v in saved.items():self.db.save_stage(self.job,k,v)
+            parent=pipeline.Ctx(self.db,store,self.job)
+            source='<canvas></canvas><script>window.READY=true;window.render=t=>{};</script>'
+            normal=Mock(return_value=({'html':source,'description':'ต้นฉบับ'}, {}, 'fixture'))
+            # Tiny real MP4 with matching dimensions/frame count, generated entirely on this machine.
+            media=Path(root)/'fixture.mp4'
+            subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','color=s=1080x1920:r=30','-frames:v','3','-threads','2','-c:v','libx264','-pix_fmt','yuv420p',str(media)],check=True)
+            from PIL import Image
+            def output(spec, path):
+                folder=Path(path);folder.mkdir(exist_ok=True)
+                (folder/'video.mp4').write_bytes(media.read_bytes())
+                for i in range(3):Image.new('RGB',(108,192)).save(folder/f'preview-{i}.png')
+                (folder/'metadata.json').write_text(json.dumps({'width':1080,'height':1920,'fps':30,'frames':3}))
+            renderer=Mock(side_effect=[lambda:None])
+            def first(spec,path):
+                if not parent.r.get('LEMO_RENDER'):return output(spec,path)
+                raise requests.Timeout('300 seconds')
+            with patch.object(coding,'response',normal),self.assertRaisesRegex(RuntimeError,'meet'):
+                render.stage_render(parent,render=first)
+            self.assertEqual(normal.call_count,2)
+            child_pkg={**pkg,'creative':{**creative,'reference_job':str(self.job['id'])}}
+            cj=self.db.one("INSERT INTO jobs(kind,status,package,stage_results) VALUES('lemo','FAILED',%s,%s) RETURNING *",(Jsonb(child_pkg),Jsonb(saved)))
+            draft=self.db.one("INSERT INTO drafts(topic) VALUES('repair fixture') RETURNING id")
+            self.db.q("INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,job_id) VALUES(%s,'1','{}',%s,1,%s)",(draft['id'],Jsonb(creative['allocations']),cj['id']))
+            child=pipeline.Ctx(self.db,store,cj)
+            with patch.object(coding,'response') as model, self.assertRaisesRegex(RuntimeError,'AmbiguousCall'):
+                render.stage_render(child,render=renderer)
+            renderer.assert_not_called();model.assert_not_called()
+            self.assertEqual(self.db.one('SELECT count(*) n FROM creative_calls WHERE job_id=%s',(cj['id'],))['n'],0)
+            call=self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor' AND status='uncertain'",(self.job['id'],))
+            # Simulate pre-migration calls: there was no persisted render_request or remote operation ID.
+            self.db.q('UPDATE creative_calls SET render_request=NULL WHERE id=%s',(call['id'],))
+            def reply(state):
+                return SimpleNamespace(status_code=200,json=lambda:{'state':state,'hash':call['request_hash'],'id':str(call['id'])})
+            with patch('requests.post') as paid,patch('requests.get',return_value=reply('running')) as lookup:
+                self.assertEqual(recovery.inspect_job(child)['state'],'running')
+                self.assertTrue(lookup.call_args.args[0].endswith(str(call['id'])))
+                lookup.return_value=reply('unknown');self.assertEqual(recovery.inspect_job(child)['state'],'unknown')
+                lookup.side_effect=requests.Timeout()
+                self.assertEqual(recovery.inspect_job(child)['state'],'unknown');paid.assert_not_called()
+            payload=call['render_request'];ident=payload['identity']
+            from lemo_worker.attest_executor import attest
+            record={'job_id':str(self.job['id']),'call_id':str(call['id']),'render_request':payload,
+                    'termination':{'state':'timeout','call_id':str(call['id']),'reference':'https://audit.example/vm','sandbox_id':'vm-original'},
+                    'output_audit':{'state':'no_output','call_id':str(call['id']),'reference':'https://audit.example/files','sandbox_id':'vm-original'}}
+            with self.assertRaisesRegex(ValueError,'correlated'):attest(self.db,store,record)
+            record['termination']['state']='destroyed'
+            with self.assertRaisesRegex(ValueError,'match exactly'):
+                attest(self.db,store,{**record,'render_request':{**payload,'renderer_image':'wrong'}})
+            attest(self.db,store,record)
+            self.assertEqual(recovery.inspect_job(child)['quote']['replaces'],{'meet':str(call['id'])})
+            # Late result from the original owner is adopted after media verification without any render.
+            folder=Path(root)/'output';output({},folder)
+            target=f"jobs/{self.job['id']}/lemo/{ident}/"
+            store.put_bytes(target+'video.mp4',b'incomplete')
+            with self.assertRaisesRegex(ValueError,'ไฟล์ฉากไม่ครบ'):recovery.inspect_job(child)
+            for name in recovery.FILES:store.put_file(target+name,str(folder/name))
+            with patch('requests.post') as paid,patch('requests.get') as poll:
+                found=recovery.inspect_job(child)
+                self.assertEqual(found['quote']['reused'],['hook','meet']);self.assertEqual(found['quote']['render'],[])
+                poll.assert_not_called();paid.assert_not_called()
+            self.assertEqual(child.r['LEMO_RENDER']['scenes'][1]['video_key'],target+'video.mp4')
+            # Independent interrupted attempt for the verified-stopped branch.
+            second_pkg={**pkg,'creative':{**creative,'scene_nonces':{**creative['scene_nonces'],'meet':str(uuid.uuid4())}}}
+            other=self.db.one("INSERT INTO jobs(kind,status,package,stage_results) VALUES('lemo','FAILED',%s,%s) RETURNING *",(Jsonb(second_pkg),Jsonb({**saved,'LEMO_RENDER':{'scenes':parent.r['LEMO_RENDER']['scenes'][:1]}})))
+            d2=self.db.one("INSERT INTO drafts(topic) VALUES('stop fixture') RETURNING id")
+            self.db.q("INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,job_id) VALUES(%s,'1','{}',%s,1,%s)",(d2['id'],Jsonb(creative['allocations']),other['id']))
+            other_ctx=pipeline.Ctx(self.db,store,other)
+            with patch.object(coding,'response',normal), self.assertRaisesRegex(RuntimeError,'meet'):
+                render.stage_render(other_ctx,render=Mock(side_effect=requests.Timeout()))
+            stopped=self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor'",(other['id'],))
+            marker={'id':str(stopped['id']),'hash':stopped['request_hash'],'state':'stopped_without_output','sandbox_id':'vm-fixture'}
+            store.put_bytes(f"lemo-receipts/{stopped['id']}/stopped.json",json.dumps(marker).encode())
+            report=recovery.inspect_job(other_ctx)
+            q=report['quote'];self.assertEqual(q['reused'],['hook']);self.assertEqual(q['render'],['meet']);self.assertEqual(q['write'],[])
+            self.assertEqual(q['sources']['meet']['source_key'],stopped['render_request']['source_key'])
+            approval=self.db.one('INSERT INTO lemo_repair_approvals(job_id,revision,quote) VALUES(%s,%s,%s) RETURNING id',(other['id'],report['revision'],Jsonb(q)))
+            self.db.q('INSERT INTO lemo_replaced_calls VALUES(%s,%s)',(stopped['id'],approval['id']))
+            self.db.save_stage(other,'LEMO_REPAIR',{'approval_id':str(approval['id']),'quote':q})
+            def approved_render(ctx):
+                return render.stage_render(ctx,render=renderer)
+            renderer.reset_mock();renderer.side_effect=output
+            with patch.object(main,'preflight'),patch.object(main.pipeline,'stage_audio') as audio,patch.object(main.pipeline,'stage_timeline') as timeline,patch.object(coding,'response') as model,patch.object(main,'stage_render',approved_render),patch.object(render,'compose_video',return_value={'final_key':'final.mp4'}),patch.object(main.pipeline,'stage_qa',return_value={'ok':True}),patch.object(main.pipeline,'stage_upload',return_value={'video_url':'fixture'}):
+                main.run(other_ctx)
+                renderer.assert_called_once();model.assert_not_called();audio.assert_not_called();timeline.assert_not_called()
+            self.assertEqual(other_ctx.r['LEMO_RENDER']['scenes'][0],parent.r['LEMO_RENDER']['scenes'][0])
+            self.assertEqual(other_ctx.r['LEMO_RENDER']['scenes'][1]['source_key'],q['sources']['meet']['source_key'])
+            self.assertEqual(self.db.one('SELECT status FROM creative_calls WHERE id=%s',(stopped['id'],))['status'],'uncertain')
+            self.assertIn('/repairs/',other_ctx.r['LEMO_RENDER']['scenes'][1]['video_key'])
+            original_path=f"jobs/{other['id']}/lemo/{stopped['render_request']['identity']}/video.mp4"
+            self.assertIsNone(store.inspect_size(original_path),'replacement cannot be mistaken for original output')
+
+            # A correlated archive restored after approval wins even over a stopped marker.
+            import tarfile
+            archive=Path(root)/'late.tar'
+            with tarfile.open(archive,'w') as tar:
+                for name in recovery.FILES:tar.add(folder/name,arcname=name)
+            store.put_file(f"lemo-receipts/{stopped['id']}/archive.tar",str(archive))
+            other_ctx.r['LEMO_RENDER']={'scenes':parent.r['LEMO_RENDER']['scenes'][:1]}
+            with patch('requests.post') as paid:
+                self.assertFalse(recovery.confirm_replacement(other_ctx,other_ctx.r['LEMO_REPAIR']))
+                self.assertEqual(other_ctx.r['LEMO_RENDER']['scenes'][1]['video_key'],original_path)
+                self.assertEqual(other_ctx.r['LEMO_RECOVERY']['quote']['render'],[])
+                paid.assert_not_called()
 
     def test_busy_then_ready_reuses_audio_and_finishes_same_job(self):
         from lemo_worker import main

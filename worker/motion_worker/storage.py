@@ -12,7 +12,7 @@ def sha256_file(path):
 
 
 class S3Storage:
-    def __init__(self, client=None, bucket=None):
+    def __init__(self, client=None, bucket=None, *, signed_writes=False):
         if client is not None:
             self.s3, self.bucket = client, bucket
             return
@@ -22,7 +22,7 @@ class S3Storage:
         self.s3 = boto3.client(
             's3', endpoint_url=config.BUCKET_ENDPOINT or None, region_name=config.BUCKET_REGION,
             aws_access_key_id=config.BUCKET_KEY, aws_secret_access_key=config.BUCKET_SECRET,
-            config=Config(s3={'addressing_style': 'path' if config.BUCKET_URL_STYLE == 'path' else 'virtual'},
+            config=Config(signature_version='s3v4' if signed_writes else None, s3={'addressing_style': 'path' if config.BUCKET_URL_STYLE == 'path' else 'virtual'},
                           retries={'max_attempts': 5, 'mode': 'standard'}))
 
     def put_file(self, key, path, content_type=None):
@@ -48,6 +48,18 @@ class S3Storage:
             return True
         except Exception:
             return False
+
+    def inspect_size(self, key):
+        from botocore.exceptions import ClientError
+        try:
+            return self.s3.head_object(Bucket=self.bucket, Key=key)['ContentLength']
+        except ClientError as error:
+            if error.response.get('Error', {}).get('Code') in ('404', 'NoSuchKey', 'NotFound'):
+                return None
+            raise
+
+    def signed_put(self, key, expires=1200):
+        return self.s3.generate_presigned_url('put_object', Params={'Bucket': self.bucket, 'Key': key}, ExpiresIn=expires)
 
     def signed_url(self, key, expires=86400):
         return self.s3.generate_presigned_url('get_object', Params={'Bucket': self.bucket, 'Key': key}, ExpiresIn=expires)
@@ -76,13 +88,17 @@ class LocalStorage:
         shutil.copyfile(os.path.join(self.root, key), path)
         return path
 
+    def inspect_size(self, key):
+        try:return os.stat(os.path.join(self.root, key)).st_size
+        except FileNotFoundError:return None
+
     def exists(self, key):
         return os.path.exists(os.path.join(self.root, key))
 
 
-def get_storage():
+def get_storage(*, signed_writes=False):
     if config.BUCKET:
-        return S3Storage()
+        return S3Storage(signed_writes=signed_writes)
     if config.LOCAL_STORAGE_DIR:
         return LocalStorage(config.LOCAL_STORAGE_DIR)
     raise RuntimeError('No storage configured: set BUCKET* variables (Railway bucket references)')
