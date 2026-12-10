@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {createSceneCatalog,plannerProvider} from './lemo-scene-models.js';
+import {estimateCreative,hash} from './creative.js';
+
+test('authenticated discovery paginates, filters capabilities, refreshes and never submits content',async()=>{
+  const paths:string[]=[],env={OPENAI_API_KEY:'mock',GEMINI_API_KEY:'mock',ANTHROPIC_API_KEY:'mock'};
+  let unavailable=false,latest='claude-verified-first';
+  const catalog=createSceneCatalog(env,async(input,opts)=>{
+    const url=new URL(String(input));paths.push(url.pathname);assert.equal(opts?.method,undefined);
+    if(unavailable)return new Response(null,{status:503});
+    if(url.hostname==='api.openai.com')return Response.json({data:[{id:'gpt-6.2-sol'},{id:'gpt-image'}]});
+    if(url.hostname==='api.anthropic.com')return Response.json(url.searchParams.has('after_id')
+      ?{data:[{id:latest,capabilities:{structured_outputs:{supported:true},image_input:{supported:true}}}],has_more:false}
+      :{data:[{id:'claude-text',capabilities:{structured_outputs:{supported:true},image_input:{supported:false}}}],has_more:true,last_id:'next'});
+    return Response.json({models:[{name:'models/gemini-2.5-pro',supportedGenerationMethods:['generateContent']},
+      {name:'models/gemini-2.5-flash-tts',supportedGenerationMethods:['generateContent']}]});
+  });
+  assert.deepEqual((await catalog.read('openai')).models,['gpt-6.2-sol']);
+  assert.deepEqual((await catalog.read('gemini')).models,['gemini-2.5-pro']);
+  assert.deepEqual((await catalog.read('anthropic')).models,[latest]);
+  latest='claude-newly-accessible';await Promise.all([catalog.read('anthropic',true),catalog.read('anthropic',true)]);
+  assert.equal(paths.length,6);await catalog.verify({provider:'anthropic',model:latest});
+  unavailable=true;const stale=await catalog.read('anthropic',true);assert.deepEqual(stale.models,[latest]);assert.equal(stale.status,'unavailable');
+  await assert.rejects(catalog.verify({provider:'anthropic',model:latest}));
+  const blank=createSceneCatalog({},()=>{throw Error('unexpected request')});
+  for(const provider of ['openai','gemini','anthropic'] as const)assert.equal((await blank.read(provider)).status,'unset');
+  const workerUnset=createSceneCatalog(env,()=>{throw Error('unexpected provider request')},async()=>({anthropic:false}));
+  assert.equal((await workerUnset.read('anthropic')).status,'unset');assert.equal((await workerUnset.read('openai')).status,'unavailable');
+  assert.equal(plannerProvider(env),'openai');assert.equal(plannerProvider({...env,MOTION_LLM_PROVIDER:'anthropic'}),'anthropic');
+});
+
+test('scene brain has its own binding and rate even when the story planner stays fixed',()=>{
+  const row={model:'gpt-6.2-sol',creative:{engine:'lemo',settings:{max_usd:10,scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}}}};
+  const pkg={script:[{text:'test'}],sfx:[]};
+  const rate={model:'claude-sonnet-4-6',source:'fixture',checked_at:'2026-12-01',usd_per_unit:.25};
+  const q=estimateCreative(row,pkg,{coding:rate});
+  assert.equal(q.items.find(i=>i.category==='coding')?.estimated_usd,.5);
+  const explicit=estimateCreative(row,pkg,{coding:{...rate,unit:'attempt',provider:'anthropic'}});
+  assert.equal(explicit.items.find(i=>i.category==='coding')?.estimated_usd,.5);
+  for(const change of [{unit:'million_tokens'},{provider:'gemini'}]){
+    const mismatched=estimateCreative(row,pkg,{coding:{...rate,...change}});
+    assert.equal(mismatched.items.find(i=>i.category==='coding')?.estimated_usd,null);
+    assert.ok(mismatched.unknown.includes('coding'));
+  }
+  const next=estimateCreative({...row,creative:{...row.creative,settings:{...row.creative.settings,scene_brain:{provider:'gemini',model:'gemini-2.5-pro'}}}},pkg);
+  assert.notEqual(q.revision,next.revision);assert.notEqual(hash(q),hash(next));assert.equal(row.model,'gpt-6.2-sol');
+});
+
+test('a newly listed Gemini family requires its own official image and structured-output capability card',async()=>{
+  const available='gemini-4-hydrogen',textOnly='gemini-4-fixture';
+  const catalog=createSceneCatalog({GEMINI_API_KEY:'mock'},async(input,opts)=>{
+    const u=new URL(String(input));
+    if(u.hostname==='generativelanguage.googleapis.com')return Response.json({models:[available,textOnly].map(id=>({name:'models/'+id,supportedGenerationMethods:['generateContent']}))});
+    assert.equal(u.hostname,'aistudio.google.com');
+    assert.equal(new Headers(opts?.headers).has('x-goog-api-key'),false);
+    const id=u.pathname.split('/').pop();
+    return new Response('Model code\n* `'+id+'`\n**Inputs** '+(id===available?'Audio, images, video, text, and PDF':'Text')+'\n**Output** Text\n[**Structured outputs**](/docs/structured-output)\n{% badge type="supported" /%}');
+  });
+  assert.deepEqual((await catalog.read('gemini')).models,[available]);
+});
+
+test('one inaccessible Gemini model card does not block verified models or authorize unchecked ones',async()=>{
+  const known='gemini-2.5-pro',unchecked='gemini-next';
+  let ids=[known,unchecked];
+  const catalog=createSceneCatalog({GEMINI_API_KEY:'mock'},async input=>{
+    const url=new URL(String(input));
+    if(url.hostname==='aistudio.google.com')return new Response(null,{status:503});
+    return Response.json({models:ids.map(id=>({name:'models/'+id,supportedGenerationMethods:['generateContent']}))});
+  });
+  const partial=await catalog.read('gemini');
+  assert.equal(partial.status,'ready');assert.equal(partial.partial,true);assert.deepEqual(partial.models,[known]);
+  await catalog.verify({provider:'gemini',model:known});
+  await assert.rejects(catalog.verify({provider:'gemini',model:unchecked}));
+  ids=[unchecked];
+  const unavailable=await catalog.read('gemini',true);
+  assert.equal(unavailable.status,'unavailable');assert.equal(unavailable.checked_at,partial.checked_at);assert.deepEqual(unavailable.models,[known]);
+  await assert.rejects(catalog.verify({provider:'gemini',model:known}));
+});

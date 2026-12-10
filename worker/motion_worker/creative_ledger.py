@@ -34,6 +34,14 @@ class Ledger:
             approval = c.execute('SELECT * FROM creative_approvals WHERE job_id=%s', (self.job['id'],)).fetchone()
             if not approval:
                 raise RuntimeError('No persisted owner approval')
+            repair_id = (getattr(self.ctx, 'r', {}).get('LEMO_REPAIR') or {}).get('approval_id')
+            if category == 'coding' and not repair_id:
+                approved_brain = approval['quote'].get('scene_brain')
+                creative = (job['package'] or {}).get('creative', {})
+                if approved_brain is None and creative.get('scene_brain'):
+                    raise RuntimeError('ไม่พบสมองเขียนฉากในใบอนุมัติ')
+                if approved_brain and approved_brain != {'provider':provider,'model':model}:
+                    raise RuntimeError('สมองเขียนฉากต่างจากใบอนุมัติ ต้องขอราคาใหม่')
             old = c.execute('SELECT * FROM creative_calls WHERE job_id=%s AND call_key=%s', (self.job['id'], key)).fetchone()
             if old:
                 if old['request_hash'] != digest(payload):
@@ -51,12 +59,22 @@ class Ledger:
                 if old['provider']=='fal' and old.get('provider_id') and old['status'] in ('started','uncertain'):
                     return old  # reverse adapter polls the persisted accepted request; no new POST
                 raise AmbiguousCall('Previous request needs reconciliation; will not submit twice')
-            rows = c.execute('SELECT category,sum(coalesce(actual_usd,reserved_usd)) AS cost FROM creative_calls WHERE job_id=%s GROUP BY category', (self.job['id'],)).fetchall()
+            if repair_id:
+                record = c.execute('SELECT quote FROM lemo_repair_approvals WHERE id=%s AND job_id=%s', (repair_id, self.job['id'])).fetchone()
+                if not record:
+                    raise RuntimeError('ไม่พบใบอนุมัติซ่อมของงานนี้')
+                approval = record['quote']
+                coding = category == 'coding' and payload.get('scene', {}).get('seg') in approval['write'] and {'model':model,'provider':provider} == approval['brain']
+                rendering = provider == 'executor' and payload.get('identity') in approval['render_identities']
+                composing = provider == 'infrastructure' and model == 'ffmpeg' and key.startswith('lemo-composition-')
+                if not (coding or rendering or composing):
+                    raise RuntimeError('คำขออยู่นอกใบอนุมัติซ่อม')
+            rows = c.execute('SELECT category,sum(coalesce(actual_usd,reserved_usd)) AS cost FROM creative_calls WHERE job_id=%s AND repair_id IS NOT DISTINCT FROM %s GROUP BY category', (self.job['id'],repair_id)).fetchall()
             used = {r['category']: float(r['cost']) for r in rows}
             if sum(used.values()) + cap > float(approval['max_usd']) + 1e-8 or used.get(category, 0) + cap > float(approval['allocations'].get(category, 0)) + 1e-8:
                 raise RuntimeError('Approved job/category budget exhausted')
-            return c.execute("INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status) VALUES(%s,%s,%s,%s,%s,%s,%s,'started') RETURNING *",
-                             (self.job['id'], key, provider, model, category, digest(payload), cap)).fetchone()
+            return c.execute("INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status,repair_id,render_request) VALUES(%s,%s,%s,%s,%s,%s,%s,'started',%s,%s) RETURNING *",
+                             (self.job['id'], key, provider, model, category, digest(payload), cap, repair_id, Jsonb(payload) if provider=='executor' else None)).fetchone()
 
     def execute(self, key, provider, model, category, payload, cap, call):
         row = self.reserve(key, provider, model, category, payload, cap)
@@ -85,8 +103,29 @@ class Ledger:
             raise
 
 
+def cache_key(category, model, payload):
+    return digest({'contract': 1, 'category': category, 'model': model, 'payload': payload})
+
+
+def inspect_cache(ctx, category, model, payload):
+    key = cache_key(category, model, payload)
+    hit = ctx.db.one('SELECT result FROM creative_cache WHERE cache_key=%s AND category=%s', (key, category))
+    if not hit:
+        return None, None
+    saved = hit['result']
+    if saved.get('complete'):
+        return saved['value'], None
+    call = ctx.db.one('SELECT * FROM creative_calls WHERE job_id=%s AND call_key=%s AND category=%s AND request_hash=%s',
+                      (saved.get('owner'), key, category, digest(payload)))
+    if call and call['status'] in ('complete','reconciled') and call['result']:
+        return call['result'], call
+    if not call:
+        raise AmbiguousCall('พบการจองเดิม แต่ยังไม่มีหลักฐานผลคำขอ ' + key)
+    return None, call
+
+
 def cached_call(ctx, category, model, payload, cap, generate):
-    key = digest({'contract': 1, 'category': category, 'model': model, 'payload': payload})
+    key = cache_key(category, model, payload)
     # Global claim prevents concurrent jobs charging for identical assets.
     with ctx.db.lock, ctx.db.conn.transaction():
         c = ctx.db.conn
@@ -103,6 +142,7 @@ def cached_call(ctx, category, model, payload, cap, generate):
                                  (key, category, Jsonb({'owner': str(ctx.job['id'])}))).fetchone()
             if not inserted:
                 raise AmbiguousCall('Matching asset claim won by another job; retry after it finishes')
-    result = Ledger(ctx).execute(key, {'coding':'openai','compute':'executor'}.get(category,'elevenlabs'), model, category, payload, cap, generate)
+    provider = payload.get('scene_brain', {}).get('provider', 'openai') if category == 'coding' else ('executor' if category == 'compute' else 'elevenlabs')
+    result = Ledger(ctx).execute(key, provider, model, category, payload, cap, generate)
     ctx.db.q('UPDATE creative_cache SET result=%s WHERE cache_key=%s', (Jsonb({'complete': True, 'value': result}), key))
     return {**result, 'cache_hit': False, 'cache_key': key}

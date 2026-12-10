@@ -81,7 +81,7 @@ test('approval is revision-bound, gated, budgeted and duplicate-safe under concu
   const quote=await(await req(id+'/estimate')).json() as any;
   const approve={revision:quote.revision,quote_hash:quote.quote_hash,max_usd:10,allocations:{coding:4,narration:2,sfx:1,compute:1},unknown_ack:true,style_ack:true};
   assert.equal((await req(id+'/approve',approve)).status,409,'license/security gates must block');
-  const env={...process.env};for(const gate of releaseGates().blockers)process.env[gate]='true';process.env.LEMO_ENABLED='true';
+  const env=process.env;process.env={...env};for(const gate of releaseGates().blockers)process.env[gate]='true';process.env.LEMO_ENABLED='true';
   try{
     assert.equal((await req(id+'/approve',{...approve,unknown_ack:false})).status,409);
     assert.equal((await req(id+'/approve',{...approve,allocations:{coding:20}})).status,409);
@@ -141,4 +141,36 @@ test('caption repair preserves the episode, paid assets and old delivery, and co
   assert.deepEqual(textJob.stage_results.GENERATING_AUDIO,stages.GENERATING_AUDIO);
   assert.equal((await query('SELECT count(*)::int AS n FROM jobs WHERE episode_id=$1',[episode])).rows[0].n,1);
   assert.equal((await query('SELECT count(*)::int AS n FROM creative_calls WHERE job_id=$1',[job])).rows[0].n,0);
+});
+
+test('reviewing the scene model invalidates the old production quote and leaves the saved story model intact',async()=>{
+  const oldFetch=globalThis.fetch,env={...process.env};
+  try{
+    for(const gate of releaseGates().blockers)process.env[gate]='true';
+    Object.assign(process.env,{LEMO_ENABLED:'true',GEMINI_API_KEY:'mock',ANTHROPIC_API_KEY:'mock'});
+    globalThis.fetch=async u=>{
+      const url=new URL(String(u));
+      if(url.pathname==='/health')return Response.json({service:'lemo-worker',scene_provider_keys:{gemini:true,anthropic:true}});
+      if(url.hostname==='api.anthropic.com')return Response.json({data:[{id:'claude-sonnet-4-6'}],has_more:false});
+      assert.equal(url.hostname,'generativelanguage.googleapis.com');
+      return Response.json({models:[{name:'models/gemini-2.5-pro',supportedGenerationMethods:['generateContent']}]});
+    };
+    const story=fixtures[0],brain={provider:'anthropic',model:'claude-sonnet-4-6'};
+    const settings=CreativeSettings.parse({engine:'lemo',scene_brain:brain}),selection=chooseStyle(story.creative,settings,story.script);
+    const id=(await query("INSERT INTO drafts(topic,model,status,draft,storyboard,creative) VALUES($1,'gpt-6.2-sol','ready',$2,$3,$4) RETURNING id",[story.topic,JSON.stringify({title_th:story.topic}),JSON.stringify({script:story.script,creative:story.creative}),JSON.stringify({engine:'lemo',settings,selection})])).rows[0].id;
+    const app=new Hono();registerCreative(app,pool as any,{guard:async(_c,n)=>n(),prepare:r=>({title_th:r.topic,script:story.script,storyboard:[],sfx:[],sources:[]})});
+    const url='/app/api/creative/'+id;
+    const estimate=async()=>await (await app.request(url+'/estimate')).json() as any;
+    const approve=(q:any)=>app.request(url+'/approve',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:q.revision,quote_hash:q.quote_hash,confirm:true})});
+    const original=await estimate();assert.deepEqual(original.scene_brain,brain);
+    const replacement={provider:'gemini',model:'gemini-2.5-pro'};
+    const edited=await app.request(url,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({settings:{scene_brain:replacement}})});
+    assert.equal(edited.status,200,await edited.text());
+    assert.equal((await approve(original)).status,409);
+    const updated=await estimate(),production=await approve(updated);assert.equal(production.status,201);
+    const job=(await production.json() as any).id;
+    const row=(await query('SELECT d.model,d.creative,j.package,a.quote FROM jobs j JOIN drafts d ON d.job_id=j.id JOIN creative_approvals a ON a.job_id=j.id WHERE j.id=$1',[job])).rows[0];
+    assert.equal(row.model,'gpt-6.2-sol');assert.equal(row.package.creative.model,'gpt-6.2-sol');
+    for(const stored of [row.creative.settings.scene_brain,row.package.creative.scene_brain,row.quote.scene_brain])assert.deepEqual(stored,replacement);
+  }finally{globalThis.fetch=oldFetch;for(const key of Object.keys(process.env))if(!(key in env))delete process.env[key];Object.assign(process.env,env);}
 });

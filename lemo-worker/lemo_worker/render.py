@@ -3,7 +3,9 @@ from pathlib import Path
 import requests
 from motion_worker import pipeline, rendering, timeline
 from motion_worker.creative_ledger import digest, cached_call, Ledger
+from motion_worker.storage import sha256_file
 from .coding import generate_scene
+from .scene_providers import KEYS, scene_brain
 from .catalog import style_spec
 from . import subtitles, typography
 
@@ -21,6 +23,14 @@ def executor_tls():
 
 class ExecutorTemporarilyUnavailable(RuntimeError):
     """Only an executor readiness check, before this attempt sends provider work."""
+
+class RepairInspectionUpdated(Exception):
+    """The original output or status changed and the worker already recorded it."""
+
+def recheck_replacement(ctx, seg):
+    from .recovery import confirm_replacement
+    if not confirm_replacement(ctx,ctx.r['LEMO_REPAIR'],only_seg=seg):
+        raise RepairInspectionUpdated()
 
 
 _READINESS_REASONS = {
@@ -48,8 +58,16 @@ _RETRYABLE_READINESS = {
 def preflight(ctx):
     """Configuration/security checks happen before any paid narration or coding."""
     style_spec(ctx.pkg['creative']['selection']['selected']['id'])
-    if not os.environ.get('OPENAI_API_KEY') or not os.environ.get('ELEVENLABS_API_KEY'):
-        raise RuntimeError('Configure the coding and voice providers before production')
+    approved=getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote')
+    creative=ctx.pkg['creative']
+    if creative.get('scene_brain'):
+        signed=ctx.db.one('SELECT revision,quote FROM creative_approvals WHERE job_id=%s',(ctx.job['id'],))
+        if not signed or signed['revision']!=creative.get('revision') or signed['quote'].get('scene_brain')!=creative['scene_brain']:
+            raise RuntimeError('สมองเขียนฉากของงานไม่ตรงกับใบอนุมัติ ต้องขอราคาใหม่')
+    provider=(approved.get('brain') if approved else scene_brain(creative))['provider']
+    if (not approved or approved['write']) and not os.environ.get(KEYS[provider]):raise RuntimeError(f'{provider} ยังไม่ได้ตั้งค่าบน lemo-worker')
+    if 'GENERATING_AUDIO' not in getattr(ctx,'r',{}) and not os.environ.get('ELEVENLABS_API_KEY'):
+        raise RuntimeError('ตั้งค่า ElevenLabs ก่อนสร้างเสียง')
     url=os.environ.get('LEMO_EXECUTOR_URL','').rstrip('/')
     image=os.environ.get('LEMO_SANDBOX_IMAGE')
     token=os.environ.get('LEMO_EXECUTOR_TOKEN')
@@ -69,7 +87,12 @@ def preflight(ctx):
     ready=body if isinstance(body,dict) else {}
     status=response.status_code
     if status==200:
-        if ready.get('ready') is True and ready.get('image')==image:return
+        if ready.get('ready') is True and ready.get('image')==image:
+            ctx.render_receipts=ready.get('render_receipts')==1
+            needs_receipt=ctx.pkg['creative'].get('render_receipt_version')==1 or approved and approved.get('render')
+            if needs_receipt and (not ctx.render_receipts or not hasattr(getattr(ctx,'store',None),'signed_put')):
+                raise RuntimeError('executor ยังไม่พร้อมบันทึกผลการเรนเดอร์ ตรวจเวอร์ชัน Function และ LEMO_RECEIPT_BUCKET_ORIGIN')
+            return
         code='renderer_image_mismatch' if ready.get('ready') is True else 'runtime_probe_failed'
     else:
         code=ready.get('code')
@@ -90,9 +113,9 @@ def preflight(ctx):
 def extract(data, folder):
     allowed={'video.mp4','preview-0.png','preview-1.png','preview-2.png','metadata.json'}
     if len(data)>96*1024*1024:raise ValueError('Renderer output too large')
-    with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+    with tarfile.open(fileobj=io.BytesIO(data),mode='r:') as archive:
         members=archive.getmembers()
-        if {m.name for m in members}!=allowed or len(members)!=len(allowed) or any(not m.isfile() or m.size>96*1024*1024 for m in members):raise ValueError('Unsafe renderer archive')
+        if {m.name for m in members}!=allowed or len(members)!=len(allowed) or sum(m.size for m in members)>96*1024*1024 or any(not m.isfile() for m in members):raise ValueError('Unsafe renderer archive')
         Path(folder).mkdir(parents=True,exist_ok=True)
         for member in members:(Path(folder)/member.name).write_bytes(archive.extractfile(member).read())
 
@@ -100,7 +123,7 @@ def extract(data, folder):
 def remote_render(spec, folder):
     url=os.environ['LEMO_EXECUTOR_URL'].rstrip('/')
     if not url.startswith('https://') and os.environ.get('LEMO_DEVELOPMENT')!='true':raise RuntimeError('Executor requires authenticated TLS')
-    with requests.post(url+'/render',json=spec,headers={'Authorization':'Bearer '+os.environ['LEMO_EXECUTOR_TOKEN']},timeout=(15,390),verify=executor_tls(),stream=True) as r:
+    with requests.post(url+'/render',json=spec,headers={'Authorization':'Bearer '+os.environ['LEMO_EXECUTOR_TOKEN']},timeout=(15,390),verify=executor_tls(),stream=True,allow_redirects=False) as r:
         if not r.ok:raise RuntimeError('Renderer: '+r.text[:1800])
         data=bytearray()
         for chunk in r.iter_content(65536):
@@ -109,40 +132,84 @@ def remote_render(spec, folder):
     extract(bytes(data),folder)
 
 
-def stage_render(ctx, render=remote_render, code=generate_scene):
-    T=pipeline.load_timeline(ctx);creative=ctx.pkg['creative']
+def scene_specs(ctx,T):
+    creative=ctx.pkg['creative']
     text_version=creative.get('typography_version',typography.LEGACY_VERSION)
-    partial=ctx.r.get('LEMO_RENDER',{'scenes':[]});done={s['seg']:s for s in partial['scenes']};parts=[]
     for i,scene in enumerate(creative['selection']['plan']['scenes']):
         seg=T['timeline'][i];start=0 if i==0 else seg['s'];end=T['timeline'][i+1]['s'] if i+1<len(T['timeline']) else T['end'];duration=end-start
         identity_data={'scene':scene,'identity':creative['selection']['plan']['identity'],'script':ctx.pkg['script'][i],'duration':duration,'nonce':creative.get('scene_nonces',{}).get(scene['seg']),'typography':text_version}
         if text_version != typography.LEGACY_VERSION:identity_data['style']=creative['selection']['selected']['id']
-        identity=digest(identity_data)
+        yield i,scene,duration,digest(identity_data)
+
+
+def render_request(identity,source_key,previous=None):
+    payload={'identity':identity,'attempt':0,'source_key':source_key,'renderer_image':os.environ.get('LEMO_SANDBOX_IMAGE')}
+    if previous:payload['repair_of']=previous
+    return payload
+
+
+def artifact_prefix(job_id,identity,call_id,payload):
+    prefix=f'jobs/{job_id}/lemo/{identity}'
+    return prefix+'/repairs/'+str(call_id) if (payload or {}).get('repair_of') else prefix
+
+
+def stage_render(ctx, render=remote_render, code=generate_scene):
+    T=pipeline.load_timeline(ctx);creative=ctx.pkg['creative']
+    text_version=creative.get('typography_version',typography.LEGACY_VERSION)
+    partial=ctx.r.get('LEMO_RENDER',{'scenes':[]});done={s['seg']:s for s in partial['scenes']};parts=[]
+    repair=ctx.r.get('LEMO_REPAIR',{}).get('quote',{})
+    for i,scene,duration,identity in scene_specs(ctx,T):
         previous=done.get(scene['seg'])
         if previous and previous['identity']==identity:
-            parts.append(ctx.fetch(previous['video_key'],ctx.path('renders',identity,'video.mp4')));continue
-        folder=ctx.path('renders',identity);error=None
-        for attempt in range(2):
-            source=code(ctx,scene,duration,attempt,error)
-            html=Path(ctx.fetch(source['source_key'],ctx.path('source',identity+f'-{attempt}.html'))).read_text()
-            html=typography.prepare_source(html,text_version)
-            rendered_source=ctx.path('source',identity+'-render.html');Path(rendered_source).write_text(html)
-            rendered_source_key=ctx.save('lemo_render_source',rendered_source,meta={'seg':scene['seg'],'typography_version':text_version})
-            try:
-                cap=creative['allocations']['compute']/(len(T['timeline'])*2)
-                def run(_reservation):
-                    render({'html':html,'duration':duration,'width':1080,'height':1920,'fps':30},folder)
-                    artifacts={}
-                    for name,kind in [('video.mp4','scene_video'),('preview-0.png','preview'),('preview-1.png','preview'),('preview-2.png','preview'),('metadata.json','render_metadata')]:
-                        artifacts[name]=ctx.save(kind,str(Path(folder)/name),f'{ctx.prefix}/lemo/{identity}/{name}',meta={'seg':scene['seg']})
-                    return {'artifacts':artifacts,'asset_keys':list(artifacts.values()),'usage':json.loads((Path(folder)/'metadata.json').read_text())}
-                rendered=cached_call(ctx,'compute','canvas2d',{'identity':identity,'attempt':attempt,'source_key':source['source_key'],'renderer_image':os.environ.get('LEMO_SANDBOX_IMAGE')},cap,run)
-                for name,key in rendered['artifacts'].items():ctx.fetch(key,str(Path(folder)/name))
-                break
-            except Exception as exc:
-                # Never silently spend a second code attempt after a render failure.
-                # Preserve source/paid assets; owner can inspect and explicitly regenerate.
-                raise RuntimeError(f"Scene {scene['seg']} failed ({type(exc).__name__}): {str(exc)[:1800]}; source retained for targeted repair") from exc
+            parts.append(ctx.fetch(previous['video_key'],ctx.path('renders',identity,digest(previous['video_key']),'video.mp4')));continue
+        seg_id=scene['seg']
+        if repair and identity not in repair['render_identities']:
+            raise RuntimeError('ฉากเปลี่ยนหลังยืนยันราคา กรุณาตรวจใหม่')
+        replacement=repair.get('replaces',{}).get(seg_id)
+        source=repair.get('sources',{}).get(seg_id)
+        if source is None:
+            if repair and seg_id not in repair['write']:raise RuntimeError('การเขียนฉากอยู่นอกใบอนุมัติ')
+            if replacement:recheck_replacement(ctx,seg_id)
+            source=code(ctx,scene,duration,0,None)
+        source_id=digest(source['source_key'])
+        folder=ctx.path('renders',identity,source_id)
+        local=ctx.path('source',source_id+'.html')
+        if source.get('sha256'):
+            ctx.store.get_file(source['source_key'],local)
+            if sha256_file(local)!=source['sha256']:raise ValueError('source เปลี่ยนหลังยืนยันใบราคาซ่อม · '+seg_id)
+        html=Path(ctx.fetch(source['source_key'],local)).read_text()
+        html=typography.prepare_source(html,text_version)
+        render_name=identity+('-'+source_id if repair else '')+'-render.html'
+        rendered_source=ctx.path('source',render_name);Path(rendered_source).write_text(html)
+        rendered_source_key=ctx.save('lemo_render_source',rendered_source,meta={'seg':scene['seg'],'typography_version':text_version})
+        # Readiness, earlier scenes and an approved rewrite can take minutes.
+        # Reconcile again before creating this scene's executor reservation.
+        if replacement:recheck_replacement(ctx,seg_id)
+        try:
+            cap=creative['allocations']['compute']/(len(T['timeline'])*2)
+            payload=render_request(identity,source['source_key'],replacement)
+            rendered_here=False
+            def run(reservation):
+                nonlocal rendered_here
+                spec={'html':html,'duration':duration,'width':1080,'height':1920,'fps':30}
+                if getattr(ctx,'render_receipts',False):
+                    prefix=f'lemo-receipts/{reservation}/'
+                    spec['receipt']={'id':str(reservation),'hash':digest(payload),
+                                     'archive':ctx.store.signed_put(prefix+'archive.tar'),'stopped':ctx.store.signed_put(prefix+'stopped.json')}
+                render(spec,folder)
+                artifacts={}
+                prefix=artifact_prefix(ctx.job['id'],identity,reservation,payload)
+                for name,kind in [('video.mp4','scene_video'),('preview-0.png','preview'),('preview-1.png','preview'),('preview-2.png','preview'),('metadata.json','render_metadata')]:
+                    artifacts[name]=ctx.save(kind,str(Path(folder)/name),f'{prefix}/{name}',meta={'seg':scene['seg']})
+                rendered_here=True
+                return {'artifacts':artifacts,'asset_keys':list(artifacts.values()),'usage':json.loads((Path(folder)/'metadata.json').read_text())}
+            rendered=cached_call(ctx,'compute','canvas2d',payload,cap,run)
+            if not rendered_here:
+                for name,key in rendered['artifacts'].items():ctx.store.get_file(key,str(Path(folder)/name))
+        except Exception as exc:
+            # Never silently spend a second code attempt after a render failure.
+            # Preserve source/paid assets; owner can inspect and explicitly regenerate.
+            raise RuntimeError(f"Scene {scene['seg']} failed ({type(exc).__name__}): {str(exc)[:1800]}; source retained for targeted repair") from exc
         item={'seg':scene['seg'],'identity':identity,'source_key':source['source_key'],'render_source_key':rendered_source_key,'typography_version':text_version,'video_key':rendered['artifacts']['video.mp4'],'previews':[rendered['artifacts'][f'preview-{j}.png'] for j in range(3)],'metadata':rendered['usage'],'provenance':source.get('provenance',{})}
         done[scene['seg']]=item;partial={'scenes':list(done.values())};ctx.db.save_stage(ctx.job,'LEMO_RENDER',partial)
         ctx.db.status(ctx.job,'RENDERING','RENDERING',.25+.5*(i+1)/len(T['timeline']),f"Lemo rendered {i+1}/{len(T['timeline'])}")

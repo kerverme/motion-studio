@@ -32,11 +32,13 @@ import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, refer
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
 import {LAYOUTS,presentationVersion,withPresentationPolicy,presentationPrompt} from './presentation.js';
 
+import {plannerProvider,brainFor,sceneCatalog} from './lemo-scene-models.js';
+
 const env = process.env;
 const ANTHROPIC_URL = (env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '');
 const FIRECRAWL_URL = (env.FIRECRAWL_API_URL || 'https://api.firecrawl.dev').replace(/\/$/, '');
-// AI provider: Anthropic (default) or OpenAI. With only OPENAI_API_KEY set, OpenAI is used automatically.
-const PROVIDER = (env.MOTION_LLM_PROVIDER || (env.ANTHROPIC_API_KEY ? 'anthropic' : env.OPENAI_API_KEY ? 'openai' : 'anthropic')).toLowerCase() === 'openai' ? 'openai' : 'anthropic';
+// An explicit planner provider wins. Adding a scene provider key preserves an existing OpenAI planner.
+const PROVIDER = plannerProvider(env);
 const OPENAI_URL = (env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/$/, '');
 const MODEL = PROVIDER === 'openai' ? DEFAULT_OPENAI_MODEL : env.MOTION_LLM_MODEL || 'claude-opus-5-5';
 const ANTHROPIC_MODELS = [
@@ -2036,7 +2038,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if (old) return old.request_hash === request.hash ? c.json({id:old.id},201) : c.json({error:'idempotency-key already used for different input'},409);
     }
     let creative:any=null;
-    if(b.creative){try{const settings=CreativeSettings.parse(b.creative);if(settings.engine==='lemo'&&!releaseGates().enabled&&!releaseGates().development)return c.json({error:'Lemo is disabled pending release approval'},409);creative={engine:settings.engine,settings};}catch(e){return c.json({error:String(e)},422);}}
+    if(b.creative){
+      try{
+        const settings=CreativeSettings.parse(b.creative);
+        if(settings.engine==='lemo'){
+          const gates=releaseGates();
+          if(!gates.enabled&&!gates.development)return c.json({error:'Lemo is disabled pending release approval'},409);
+          settings.scene_brain=brainFor({settings});
+          await sceneCatalog.verify(settings.scene_brain);
+        }
+        creative={engine:settings.engine,settings};
+      }catch(e){return c.json({error:String(e)},422);}
+    }
     const storyMode = b.story_mode === 'general' ? 'general' : 'name_story';
     let sourceText: string, narration: ReturnType<typeof parseNarration>, recurringCharacter: boolean, presenterKind: PresenterKind;
     try { sourceText = storyMode === 'general' ? parseSourceText(b.source_text) : ''; narration = parseNarration(b); recurringCharacter = parseRecurringCharacter(b.recurring_character); presenterKind = parsePresenterKind(b.presenter_kind); }
@@ -2138,6 +2151,14 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (needsFreshPlannerConsent(row) && b.confirm_new_planning !== true) {
       return c.json({error:'ยังยืนยันยอดของคำขอก่อนไม่ได้ การเริ่มร่างใหม่อาจใช้เครดิตซ้ำ กรุณายืนยันก่อนเริ่ม'},409);
     }
+    let rewriteCreative=row.creative;
+    if(row.creative&&b.creative){
+      try{
+        const settings=CreativeSettings.parse({...row.creative.settings,...b.creative});
+        if(row.creative.engine==='lemo'&&settings.scene_brain)await sceneCatalog.verify(settings.scene_brain);
+        rewriteCreative={engine:row.creative.engine,settings};
+      }catch(e){return c.json({error:String(e)},422);}
+    }
     // a rewrite keeps the owner's style and music choice (the review may have changed them on the draft itself)
     const keepStyle = row.draft?.style && STYLES[row.draft.style] && row.style !== 'auto' ? row.draft.style : row.style || 'auto';
     const keepMusic = row.draft?.music_mode || row.music_mode || 'default';
@@ -2173,7 +2194,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     ) SELECT id FROM child`,
       [row.topic, String(b.note ?? row.note ?? '').trim().slice(0, 1000) || null, row.id, row.source_type === 'community'||row.creative ? false : !!b.auto_produce,
         model, REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : row.reasoning,
-        JSON.stringify(row.characters ?? []), row.source_type || 'studio', row.community_id ?? null, keepStyle, keepMusic, row.story_mode || 'name_story', row.source_text || null, row.research_job_id || row.id, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, directionVersion, visualVersion, row.creative?JSON.stringify(b.creative?{engine:row.creative.engine,settings:CreativeSettings.parse({...row.creative.settings,...b.creative})}:row.creative):null,row.trend_context?JSON.stringify(row.trend_context):null,
+        JSON.stringify(row.characters ?? []), row.source_type || 'studio', row.community_id ?? null, keepStyle, keepMusic, row.story_mode || 'name_story', row.source_text || null, row.research_job_id || row.id, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, directionVersion, visualVersion, rewriteCreative?JSON.stringify(rewriteCreative):null,row.trend_context?JSON.stringify(row.trend_context):null,
         reuseCheckpoints ? JSON.stringify(row.storyboard) : null,
         reuseCheckpoints ? JSON.stringify(row.artwork || emptyArtwork()) : null,
         JSON.stringify(reuseCheckpoints ? row.research || [] : []), row.status,

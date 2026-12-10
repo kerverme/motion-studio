@@ -3,6 +3,8 @@ import type pg from 'pg';
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
 import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,hash} from './creative.js';
+import {brainFor,sceneCatalog,SceneBrain} from './lemo-scene-models.js';
+import {approveLemoRepair,reviseRepairQuote,repairPricing} from './lemo-repair-approval.js';
 import {retryCreativeJob} from './creative-retry.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 
@@ -11,6 +13,10 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
   const rowFor=async(id:string)=>(await pool.query(STUDIO_DRAFT_BY_ID,[id])).rows[0];
   const rates=()=>{try{return JSON.parse(process.env.MOTION_CREATIVE_RATES_JSON||'{}');}catch{return {};}};
   const quote=(r:any)=>estimateCreative(r,deps.prepare(r),rates());
+  app.get('/app/api/creative/scene-models',g,async c=>{
+    const refresh=c.req.query('refresh')==='1';
+    return c.json(Object.fromEntries(await Promise.all((['openai','gemini','anthropic'] as const).map(async p=>[p,await sceneCatalog.read(p,refresh)]))));
+  });
   app.get('/app/api/creative/capabilities',g,c=>c.json({...releaseGates(),styles:publicStyles(),defaults:{mode:process.env.LEMO_DEFAULT_STYLE_MODE||'auto',tts_model:process.env.MOTION_DEFAULT_TTS_MODEL||'eleven_v4',sfx_model:process.env.MOTION_DEFAULT_SFX_MODEL||'eleven_text_to_sound_v3'}}));
   app.get('/app/api/creative/:id/estimate',g,async c=>{
     const r=await rowFor(c.req.param('id'));if(!r?.creative||r.status!=='ready')return c.json({error:'Draft must be ready for review'},409);
@@ -22,6 +28,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       await cl.query('BEGIN');const r=(await cl.query(STUDIO_DRAFT_BY_ID + ' FOR UPDATE',[c.req.param('id')])).rows[0];
       if(!r?.creative||r.status!=='ready')throw Error('Only ready drafts can be edited');
       const settings=CreativeSettings.parse({...r.creative.settings,...b.settings});
+      if(settings.engine==='lemo'&&settings.scene_brain)await sceneCatalog.verify(settings.scene_brain);
       if(settings.mode==='auto')delete settings.manual_style;
       if(settings.locked){settings.mode='manual';settings.manual_style=b.settings?.manual_style||r.creative.selection.selected.id;}
       if(r.creative.settings.locked&&b.settings?.manual_style&&b.settings.manual_style!==r.creative.settings.manual_style)throw Error('Unlock the style first');
@@ -53,8 +60,14 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       if(old?.job_id){if(hash(old.quote)!==input.quote_hash)throw Error('Approval does not match the saved quote');await cl.query('COMMIT');return c.json({id:old.job_id,duplicate:true});}
       if(r.status!=='ready')throw Error('Draft is not ready');
       if(r.creative.engine==='lemo'&&!releaseGates().enabled)throw Error('Lemo release gates are not cleared; development previews use mocks');
+      if(r.creative.reference_job){
+        const pending=await cl.query(`SELECT 1 FROM creative_calls c WHERE c.job_id IN ($1,(SELECT nullif(package->'creative'->>'reference_job','')::uuid FROM jobs WHERE id=$1))
+          AND c.status IN ('reserved','started','uncertain') LIMIT 1`,[r.creative.reference_job]);
+        if(pending.rowCount)throw Error('กรุณาตรวจผลคำขอของงานต้นทางด้วยปุ่มซ่อมก่อนเริ่มเวอร์ชันใหม่');
+      }
       const pkg=deps.prepare(r),q=estimateCreative(r,pkg,rates());
       if(q.revision!==input.revision||hash(q)!==input.quote_hash)throw Error('Story, rates or settings changed; review a new quote');
+      if(r.creative.engine==='lemo'&&r.creative.settings.scene_brain)await sceneCatalog.verify(r.creative.settings.scene_brain);
       let b:z.infer<typeof advanced>;
       if('confirm' in input){
         const recommendation='lemo_approval' in q?q.lemo_approval:q.classic_approval;
@@ -72,7 +85,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       const episode=(await cl.query("INSERT INTO episodes(topic,title_th,status) VALUES($1,$2,'NEW') RETURNING id",[r.topic,pkg.title_th])).rows[0];
       const approval=(await cl.query('INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,unknown_ack) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[r.id,q.revision,JSON.stringify(q),JSON.stringify(b.allocations),b.max_usd,b.unknown_ack])).rows[0];
       pkg.creative={...r.creative,approval_id:approval.id,revision:q.revision,allocations:b.allocations,max_usd:b.max_usd,rates:rates(),planning_usage:r.usage,model:r.model,reasoning:r.reasoning};
-      if(r.creative.engine==='lemo')pkg.creative.typography_version=LEMO_TYPOGRAPHY_VERSION;
+      if(r.creative.engine==='lemo'){pkg.creative.typography_version=LEMO_TYPOGRAPHY_VERSION;pkg.creative.scene_brain=brainFor(r.creative,r.model);pkg.creative.render_receipt_version=1;}
       const job=(await cl.query("INSERT INTO jobs(episode_id,kind,status,package,package_sha256,idempotency_key) VALUES($1,$2,'NEW',$3,$4,$5) RETURNING id",[episode.id,r.creative.engine==='lemo'?'lemo':'episode',JSON.stringify(pkg),hash(pkg),'creative:'+r.id+':'+q.revision])).rows[0];
       if(r.creative.reference_job){
         await cl.query('INSERT INTO creative_job_references(job_id,reference_id,name,look,reference_image,image_hash) SELECT $1,reference_id,name,look,reference_image,image_hash FROM creative_job_references WHERE job_id=$2',[job.id,r.creative.reference_job]);
@@ -91,6 +104,10 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
   app.post('/app/api/creative/:id/regenerate-scene',g,async c=>{
     const r=await rowFor(c.req.param('id')),b=await c.req.json();
     if(r?.creative?.engine!=='lemo'||!r.creative.selection?.plan.scenes.some((s:any)=>s.seg===b.seg))return c.json({error:'Unknown Lemo scene'},422);
+    if(r.job_id){
+      const unresolved=await pool.query(`SELECT 1 FROM creative_calls WHERE job_id=ANY($1::uuid[]) AND status IN ('reserved','started','uncertain') LIMIT 1`,[[r.job_id,r.creative.reference_job].filter(Boolean)]);
+      if(unresolved.rowCount)return c.json({error:'กรุณาซ่อมต่อจากจุดที่บันทึกไว้ เพื่อตรวจผลคำขอเดิมก่อนสร้างฉากใหม่'},409);
+    }
     // Immutable old job/package; a new reviewable draft reuses audio and other scene caches.
     const failed=r.job_id?(await pool.query('SELECT error FROM jobs WHERE id=$1',[r.job_id])).rows[0]:null;
     const source=r.job_id?(await pool.query("SELECT storage_key FROM assets WHERE job_id=$1 AND kind='lemo_source' AND meta->>'seg'=$2 ORDER BY id DESC LIMIT 1",[r.job_id,b.seg])).rows[0]:null;
@@ -102,6 +119,8 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
   app.get('/app/api/creative/jobs/:id',g,async c=>{
     const r=(await pool.query("SELECT id,status,stage,progress,error,result,stage_results,qa_report,package->'creative' AS creative FROM jobs WHERE id=$1 AND package ? 'creative'",[c.req.param('id')])).rows[0];
     if(!r)return c.json({error:'Not found'},404);
+    const recovery=r.stage_results?.LEMO_RECOVERY;
+    if(recovery?.state==='awaiting_approval')recovery.pricing=repairPricing(recovery.quote);
     const calls=(await pool.query('SELECT call_key,provider,model,category,reserved_usd,actual_usd,status,usage,provider_id FROM creative_calls WHERE job_id=$1 ORDER BY created_at',[r.id])).rows;
     const assets=(await pool.query('SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1',[r.id])).rows;
     return c.json({...r,calls,assets:await Promise.all(assets.map(async a=>({...a,url:deps.signAsset?await deps.signAsset(a.storage_key):null})))});
@@ -113,6 +132,22 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
   app.post('/app/api/creative/jobs/:id/retry',g,async c=>{
     const result=await retryCreativeJob(pool,c.req.param('id'));
     return c.json(result,result.ok?200:409);
+  });
+  app.post('/app/api/creative/jobs/:id/inspect',g,async c=>{
+    const result=await retryCreativeJob(pool,c.req.param('id'),true);
+    return c.json(result,result.ok?200:409);
+  });
+  app.post('/app/api/creative/jobs/:id/repair-quote',g,async c=>{
+    const input=z.object({revision:z.string().regex(/^[a-f0-9]{64}$/),rewrite:z.array(z.string()).max(14),scene_brain:SceneBrain}).strict().safeParse(await c.req.json().catch(()=>null));
+    if(!input.success)return c.json({error:'ข้อมูลใบราคาซ่อมไม่ครบ'},422);
+    try{return c.json(await reviseRepairQuote(pool,c.req.param('id'),input.data.revision,input.data.rewrite,input.data.scene_brain));}
+    catch(e){return c.json({error:e instanceof Error?e.message:String(e)},409);}
+  });
+  app.post('/app/api/creative/jobs/:id/approve-repair',g,async c=>{
+    const input=z.object({revision:z.string().regex(/^[a-f0-9]{64}$/),price_hash:z.string().regex(/^[a-f0-9]{64}$/),confirm:z.literal(true)}).strict().safeParse(await c.req.json().catch(()=>null));
+    if(!input.success)return c.json({error:'กรุณายืนยันใบราคาซ่อม'},422);
+    try{return c.json(await approveLemoRepair(pool,c.req.param('id'),input.data.revision,input.data.price_hash));}
+    catch(e){return c.json({error:e instanceof Error?e.message:String(e)},409);}
   });
   for(const [route,repairStage,version,versionField] of [
     ['repair-captions','CAPTION_REPAIR','kanit-portrait-v2','caption_version'],

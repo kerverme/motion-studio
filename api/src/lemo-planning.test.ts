@@ -16,6 +16,8 @@ test('Lemo reuses the research planner, persists direction and stops before draw
   const metadata={title_th:story.topic,angle:'เรื่องสมมติเมื่อแมวพูดได้',sources:[],claims:[{text:'เรื่องนี้เป็นเหตุการณ์สมมติ',kind:'assumption',source_ids:[]}],captions:{facebook:story.topic,instagram:story.topic,tiktok:story.topic,youtube:story.topic,twitter:story.topic}};
   let calls=0,reads=0;const nativeFetch=globalThis.fetch,nativeTimeout=globalThis.setTimeout;
   globalThis.fetch=(async(url:any,opts:any)=>{
+    if(String(url).endsWith('/health'))return Response.json({service:'lemo-worker',scene_provider_keys:{openai:true}});
+    if(String(url).endsWith('/v1/models'))return Response.json({data:FALLBACK_MODELS.map(id=>({id}))});
     if(!opts.body){reads++;assert.match(String(url),/\/v1\/responses\/resp_mock_2$/);return new Response(JSON.stringify({status:'completed',output:[{type:'function_call',name:'submit_episode',arguments:JSON.stringify(metadata)}]}),{headers:{'content-type':'application/json'}});}
     calls++;const body=JSON.parse(opts.body);assert.equal(body.model,'gpt-6.1-sol');assert.ok(!body.tools.some((t:any)=>t.name==='draw_scene'),'Lemo planning must not draw Classic artwork');assert.ok(body.tools.find((t:any)=>t.name==='plan_story').parameters.required.includes('creative'));const schema=body.tools.find((t:any)=>t.name==='submit_episode').parameters;
     assert.doesNotMatch(body.instructions,/Call draw_character|call draw_scene|submit motion_review/i);

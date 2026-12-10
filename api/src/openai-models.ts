@@ -25,7 +25,7 @@ export function openAIModelLabel(id: string): string {
   return id.replace(/^gpt-/, 'GPT-').replace(/-([a-z])([a-z]*)$/, (_, first, rest) => ' ' + first.toUpperCase() + rest);
 }
 
-function isStoryModel(id: string): boolean {
+export function isStoryModel(id: string): boolean {
   const parts = GENERAL_GPT.exec(id);
   return !!parts && id.length <= 61 && Number(parts[1]) >= 5 && !SPECIALIZED.has(parts[2]);
 }

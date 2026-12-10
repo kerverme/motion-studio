@@ -66,7 +66,7 @@ class CodingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             canonical=Path(folder)/'first.html';canonical.write_text('<script>function drawMintRobot(){}</script>')
             ctx=SimpleNamespace(pkg={'creative':creative,'script':[{'id':'first','text':'water'},{'id':'second','text':'umbrella'}]},job={'id':'mock-job'},r={'LEMO_RENDER':{'scenes':[{'seg':'first','source_key':'saved-first-source'}]}},db=SimpleNamespace(q=lambda *args:[]),fetch=lambda *args:str(canonical),path=lambda *parts:str(Path(folder)/parts[-1]),save=lambda *args,**kwargs:'saved-second-source')
-            with patch('lemo_worker.coding.style_spec',return_value='STYLE EXAMPLE: 1000x750 monochrome'),patch('lemo_worker.coding.style_library',return_value='mock'),patch('lemo_worker.coding.cached_call',side_effect=cache),patch('lemo_worker.coding.response',return_value=({'html':'<canvas></canvas>','description':'mock'}, {}, 'resp_mock')) as code:
+            with patch('lemo_worker.coding.style_spec',return_value='STYLE EXAMPLE: 1000x750 monochrome'),patch('lemo_worker.coding.style_library',return_value='mock'),patch('lemo_worker.coding.cached_call',side_effect=cache),patch('lemo_worker.coding.response',return_value=({'html':'<canvas></canvas><script>window.render=t=>{};window.READY=true;</script>','description':'mock'}, {}, 'resp_mock')) as code:
                 generate_scene(ctx,scene,2)
                 prompt=code.call_args.args[2]
                 self.assertGreater(prompt.index('FINAL DELIVERY REQUIREMENTS'),prompt.index('1000x750 monochrome'))
