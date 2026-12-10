@@ -13,12 +13,16 @@ const controller=stripTypeScriptTypes(source,{mode:'transform'});
 const image='sha256:fixture';
 const ok={exitCode:0,timedOut:false,truncated:false,stdout:JSON.stringify({image,ready:true}),stderr:''};
 
-function fixture(results,{networkIsolation='ISOLATED',domains=[],daemon=[ok],absent=ok,destroyed=true,withReceipt=false}={}){
+function fixture(results,{networkIsolation='ISOLATED',domains=[],daemon=[ok],emptyOutput=ok,probe=[],uploads=[],destroyed=true,withReceipt=false}={}){
   let handle;
   const calls={create:0,destroy:0,inspections:0,renders:0,pings:0,delays:0,logs:[]};
-  const writes=[],inputs=[];
+  const writes=[],inputs=[],probes=[],timers=[];
+  let clock=Date.now();
+  class Clock extends Date{static now(){return clock;}}
+  function advance(ms){clock+=ms;for(const timer of timers)if(timer.due<=clock)timer.fn();}
+  const bytes=Buffer.from('mock tar');
   const box={networkIsolation,domains,id:'vm-fixture',
-    files:{async write(path,spec){inputs.push(JSON.parse(spec));},async stat(){return {size:10};},async read(){return Buffer.from('mock tar');}},
+    files:{async write(path,spec){inputs.push(JSON.parse(spec));},async stat(){return {size:bytes.length};},async read(){return bytes;}},
     async exec(command,options){
       if(command==='docker info --format "{{.ServerVersion}}"'){
         calls.pings++;
@@ -26,9 +30,15 @@ function fixture(results,{networkIsolation='ISOLATED',domains=[],daemon=[ok],abs
       }
       if(command==='python3 /opt/lemo/sandbox/railway_job.py render'){
         calls.renders++;
-        return results.shift();
+        const result=results.shift();if(result instanceof Error)throw result;
+        return result;
       }
-      if(command==='test ! -e /tmp/lemo-output.tar')return absent;
+      if(command==='test ! -e /tmp/lemo-output.tar')return emptyOutput;
+      if(command.startsWith('cd /opt/lemo/sandbox && python3 -c ')){
+        probes.push(command);
+        const state=probe.shift()??'absent';
+        return typeof state==='string'?{...ok,stdout:JSON.stringify({image,state})}:state;
+      }
       assert.equal(command,'python3 /opt/lemo/sandbox/railway_job.py ready');
       assert.ok(options.timeoutSec>=55);
       calls.inspections++;
@@ -44,7 +54,13 @@ function fixture(results,{networkIsolation='ISOLATED',domains=[],daemon=[ok],abs
   runInNewContext(controller,{
     Sandbox:{async create(_checkpoint,opts){calls.create++;assert.equal(opts.networkIsolation,'ISOLATED');return box;}},
     Bun:{env,serve(opts){if(opts.tls)handle=opts.fetch;},async sleep(){calls.delays++;}},
-    Buffer,Response,URL,AbortSignal,timingSafeEqual,fetch:async(url,opts)=>{writes.push({url,body:opts.body});return new Response(null,{status:200});},console:{log(){},error(value){calls.logs.push(JSON.parse(value));}}
+    Buffer,Response,URL,AbortSignal,timingSafeEqual,Date:Clock,
+    setTimeout(fn,ms){timers.push({fn,due:clock+ms});return {unref(){}};},
+    fetch:async(url,opts)=>{
+      writes.push({url,body:opts.body});
+      const status=await (uploads.shift()??200);if(status instanceof Error)throw status;
+      return new Response(null,{status});
+    },console:{log(){},error(value){calls.logs.push(JSON.parse(value));}}
   });
   const ready=(token='fixture')=>handle(new Request('https://executor.invalid/ready',
     {headers:{authorization:'Bearer '+token}}),{timeout(){}});
@@ -52,7 +68,7 @@ function fixture(results,{networkIsolation='ISOLATED',domains=[],daemon=[ok],abs
     headers:{authorization:'Bearer fixture'},body:JSON.stringify({html:'fixture',width:1080,height:1920,fps:30,duration:1,receipt})}),
     {timeout(){}});
   const status=id=>handle(new Request('https://executor.invalid/operations/'+id,{headers:{authorization:'Bearer fixture'}}),{timeout(){}});
-  return {calls,ready,render,status,writes,inputs};
+  return {calls,ready,render,status,writes,inputs,probes,advance};
 }
 
 test('a restored daemon may warm up once in the same isolated sandbox',async()=>{
@@ -110,7 +126,7 @@ test('record a correlated stop only after entrypoint exit, empty output check an
   const id='12345678-1234-1234-1234-123456789abc',base='https://store.invalid/lemo-receipts/'+id+'/';
   const proof={id,hash:'a'.repeat(64),archive:base+'archive.tar?X-Amz-Signature=fixture',stopped:base+'stopped.json?X-Amz-Signature=fixture'};
   for(const [result,opts,stopped] of [[{...ok,exitCode:1},{},true],[{...ok,timedOut:true},{},false],
-    [{...ok,exitCode:1},{destroyed:false},false],[{...ok,exitCode:1},{absent:{...ok,exitCode:1}},false]]){
+    [{...ok,exitCode:1},{destroyed:false},false],[{...ok,exitCode:1},{probe:['running']},false]]){
     const f=fixture([result],{...opts,withReceipt:true});
     assert.equal((await f.render(proof)).status,422);
     assert.equal(f.inputs[0].receipt,undefined);assert.equal(f.writes.length,stopped?1:0);
@@ -132,4 +148,68 @@ test('authenticated operation lookup observes the original in-flight render with
   assert.deepEqual(await (await f.status(id)).json(),{state:'running',id,hash,sandbox_id:'vm-fixture'});
   assert.deepEqual(await (await f.status('another')).json(),{state:'unknown'});
   assert.equal(f.calls.create,1);resolve(ok);assert.equal((await request).status,200);
+});
+
+const callId='45710c1a-7303-4a24-989f-f8bd2f3a8865';
+const origin='https://store.invalid/lemo-receipts/'+callId+'/';
+const receipt={id:callId,hash:'c'.repeat(64),archive:origin+'archive.tar?X-Amz-Signature=fixture',stopped:origin+'stopped.json?X-Amz-Signature=fixture'};
+const settled=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('a timed out or disconnected exec can still deliver a verified archive from the original VM',async()=>{
+  for(const result of [{...ok,timedOut:true},new Error('exec transport disconnected')]){
+    const f=fixture([result],{withReceipt:true,probe:['complete'],uploads:[503,200]});
+    const response=await f.render(receipt);
+    assert.equal(response.status,200);assert.equal(await response.text(),'mock tar');
+    assert.equal(f.probes.length,1);
+    assert.deepEqual(f.writes.map(w=>w.url),[receipt.archive,receipt.archive]);
+    assert.equal(f.writes[0].body,f.writes[1].body);
+    assert.equal(f.calls.create,1);assert.equal(f.calls.renders,1);assert.equal(f.calls.destroy,1);
+  }
+});
+
+test('output inherited from a checkpoint cannot be attributed to a new reservation',async()=>{
+  const f=fixture([],{withReceipt:true,emptyOutput:{...ok,exitCode:1}});
+  assert.equal((await f.render(receipt)).status,422);assert.equal(f.calls.renders,0);
+  assert.equal(f.probes.length,0);assert.equal(f.writes.length,0);assert.equal(f.calls.destroy,1);
+});
+
+test('after an archive PUT outage, concurrent inspections recover those bytes once without rendering',async()=>{
+  let accept;const accepted=new Promise(resolve=>{accept=resolve;});
+  const f=fixture([ok],{withReceipt:true,uploads:[503,new Error('lost acknowledgement'),503,accepted]});
+  await f.render(receipt); // The remote worker may have disconnected before reading this body.
+  assert.equal(f.calls.destroy,0);
+  assert.equal(f.calls.logs[0].sandbox_id,'vm-fixture');
+  assert.equal((await f.render(receipt)).status,409);
+  const reports=await Promise.all([f.status(callId),f.status(callId)]);
+  for(const r of reports)assert.equal((await r.json()).reason,'receipt_pending');
+  assert.equal(f.writes.length,4);assert.ok(f.writes.every(w=>w.url===receipt.archive&&w.body===f.writes[0].body));
+  accept(200);await settled();
+  assert.equal(f.calls.destroy,1);assert.equal(f.calls.renders,1);assert.equal(f.calls.create,1);
+  assert.deepEqual(await (await f.status(callId)).json(),{state:'unknown'});
+});
+
+test('timeout without terminal evidence keeps the original VM through a bounded recovery window',async()=>{
+  const f=fixture([{...ok,timedOut:true}],{withReceipt:true,probe:['absent','running','complete']});
+  assert.equal((await f.render(receipt)).status,422);
+  assert.equal(f.calls.destroy,0);assert.equal(f.writes.length,0);
+  await f.status(callId);await settled();
+  assert.equal(f.calls.destroy,0);assert.equal(f.writes.length,0);
+  f.advance(10001);await f.status(callId);await settled();
+  assert.deepEqual(f.writes.map(w=>w.url),[receipt.archive]);assert.equal(f.calls.destroy,1);
+  assert.equal(f.calls.create,1);assert.equal(f.calls.renders,1);
+
+  const expired=fixture([{...ok,timedOut:true}],{withReceipt:true,probe:['absent']});
+  await expired.render(receipt);expired.advance(5*60000+1);
+  assert.deepEqual(await (await expired.status(callId)).json(),{state:'unknown'});
+  assert.equal(expired.probes.length,1);assert.equal(expired.writes.length,0);
+  assert.equal(expired.calls.destroy,0); // Railway's idle timeout handles the VM.
+});
+
+test('a confirmed terminal marker can be persisted after a storage outage without another VM',async()=>{
+  const f=fixture([{...ok,exitCode:1}],{withReceipt:true,uploads:[503,503,503,200]});
+  assert.equal((await f.render(receipt)).status,422);
+  assert.equal(f.calls.destroy,1);
+  await f.status(callId);await settled();
+  assert.equal(f.writes.length,4);assert.ok(f.writes.every(w=>w.url===receipt.stopped&&w.body===f.writes[0].body));
+  assert.equal(f.calls.create,1);assert.equal(f.calls.renders,1);assert.equal(f.calls.destroy,1);
 });

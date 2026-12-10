@@ -24,6 +24,14 @@ def executor_tls():
 class ExecutorTemporarilyUnavailable(RuntimeError):
     """Only an executor readiness check, before this attempt sends provider work."""
 
+class RepairInspectionUpdated(Exception):
+    """The original output or status changed and the worker already recorded it."""
+
+def recheck_replacement(ctx, seg):
+    from .recovery import confirm_replacement
+    if not confirm_replacement(ctx,ctx.r['LEMO_REPAIR'],only_seg=seg):
+        raise RepairInspectionUpdated()
+
 
 _READINESS_REASONS = {
     'executor_auth': 'executor ปฏิเสธข้อมูลยืนยันตัวตนของ worker',
@@ -157,9 +165,11 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
         seg_id=scene['seg']
         if repair and identity not in repair['render_identities']:
             raise RuntimeError('ฉากเปลี่ยนหลังยืนยันราคา กรุณาตรวจใหม่')
+        replacement=repair.get('replaces',{}).get(seg_id)
         source=repair.get('sources',{}).get(seg_id)
         if source is None:
             if repair and seg_id not in repair['write']:raise RuntimeError('การเขียนฉากอยู่นอกใบอนุมัติ')
+            if replacement:recheck_replacement(ctx,seg_id)
             source=code(ctx,scene,duration,0,None)
         source_id=digest(source['source_key'])
         folder=ctx.path('renders',identity,source_id)
@@ -172,9 +182,12 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
         render_name=identity+('-'+source_id if repair else '')+'-render.html'
         rendered_source=ctx.path('source',render_name);Path(rendered_source).write_text(html)
         rendered_source_key=ctx.save('lemo_render_source',rendered_source,meta={'seg':scene['seg'],'typography_version':text_version})
+        # Readiness, earlier scenes and an approved rewrite can take minutes.
+        # Reconcile again before creating this scene's executor reservation.
+        if replacement:recheck_replacement(ctx,seg_id)
         try:
             cap=creative['allocations']['compute']/(len(T['timeline'])*2)
-            payload=render_request(identity,source['source_key'],repair.get('replaces',{}).get(seg_id))
+            payload=render_request(identity,source['source_key'],replacement)
             rendered_here=False
             def run(reservation):
                 nonlocal rendered_here

@@ -130,9 +130,16 @@ export function productionApproval(row:any,quote:{items:{category:string;quantit
 export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
   const chars=pkg.script.reduce((n:number,s:any)=>n+Array.from(s.text).length,0),sec=pkg.sfx.reduce((n:number,s:any)=>n+s.duration,0);
   const quantities:Record<string,number>={planning:0,style:0,coding:row.creative.engine==='lemo'?pkg.script.length*2:0,narration:chars,sfx:sec,music:pkg.music?.source==='generate'?1:0,compute:1,other:0};
-  const models:Record<string,string|undefined>={coding:brainFor(row.creative,row.model).model,narration:pkg.voice?.model_id,sfx:pkg.sfx[0]?.model_id,music:pkg.music?.model_id,compute:row.creative.engine==='lemo'?'canvas2d':'classic'};
-  const items=CATEGORIES.map(category=>{const rate=rates[category],quantity=quantities[category];const valid=rate&&rate.model===models[category]&&(category!=='coding'||!rate.provider||rate.provider===brainFor(row.creative,row.model).provider)&&(!rate.valid_until||Date.parse(rate.valid_until)>Date.now())&&typeof rate.usd_per_unit==='number'&&Number.isFinite(rate.usd_per_unit)&&rate.usd_per_unit>=0&&typeof rate.source==='string'&&rate.source.trim()&&typeof rate.checked_at==='string'&&!Number.isNaN(Date.parse(rate.checked_at));return {category,quantity,unit:{planning:'already incurred',style:'included in planning',coding:'bounded code attempts',narration:'characters',sfx:'seconds',music:'track',compute:'job',other:'none'}[category],estimated_usd:quantity===0?0:valid?quantity*rate.usd_per_unit:null,rate:valid?rate:null,note:category==='planning'?'Planning already incurred; actual provider token usage shown separately':category==='style'?'Included in story planning; explicit regeneration needs a new approval':''};});
-  const scene_brain=row.creative.engine==='lemo'?brainFor(row.creative,row.model):undefined;
+  const codingBrain=brainFor(row.creative,row.model);
+  const scene_brain=row.creative.engine==='lemo'?codingBrain:undefined;
+  const models:Record<string,string|undefined>={coding:codingBrain.model,narration:pkg.voice?.model_id,sfx:pkg.sfx[0]?.model_id,music:pkg.music?.model_id,compute:row.creative.engine==='lemo'?'canvas2d':'classic'};
+  const items=CATEGORIES.map(category=>{
+    const rate=rates[category],quantity=quantities[category];
+    // Existing coding rates without a unit represent one bounded attempt.
+    const codingMatch=category!=='coding'||((rate?.provider===undefined||rate.provider===codingBrain.provider)&&(!scene_brain||rate?.unit===undefined||rate.unit==='attempt'));
+    const valid=rate&&rate.model===models[category]&&codingMatch&&(!rate.valid_until||Date.parse(rate.valid_until)>Date.now())&&typeof rate.usd_per_unit==='number'&&Number.isFinite(rate.usd_per_unit)&&rate.usd_per_unit>=0&&typeof rate.source==='string'&&rate.source.trim()&&typeof rate.checked_at==='string'&&!Number.isNaN(Date.parse(rate.checked_at));
+    return {category,quantity,unit:{planning:'already incurred',style:'included in planning',coding:'bounded code attempts',narration:'characters',sfx:'seconds',music:'track',compute:'job',other:'none'}[category],estimated_usd:quantity===0?0:valid?quantity*rate.usd_per_unit:null,rate:valid?rate:null,note:category==='planning'?'Planning already incurred; actual provider token usage shown separately':category==='style'?'Included in story planning; explicit regeneration needs a new approval':''};
+  });
   const quote={...(scene_brain?{scene_brain}:{}),revision:hash({...(scene_brain?{scene_brain}:{}),draft:row.draft,storyboard:row.storyboard,creative:row.creative,source_text:row.source_text}),items,known_total_usd:items.reduce((n,i)=>n+(i.estimated_usd||0),0),unknown:items.filter(i=>i.estimated_usd===null).map(i=>i.category),planning_usage:row.usage||{},currency:'USD'};
   const approval=productionApproval(row,quote);
   return {...quote,...(row.creative.engine==='lemo'?{lemo_approval:approval}:{classic_approval:approval})};

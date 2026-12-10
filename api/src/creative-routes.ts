@@ -133,6 +133,10 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     const result=await retryCreativeJob(pool,c.req.param('id'));
     return c.json(result,result.ok?200:409);
   });
+  app.post('/app/api/creative/jobs/:id/inspect',g,async c=>{
+    const result=await retryCreativeJob(pool,c.req.param('id'),true);
+    return c.json(result,result.ok?200:409);
+  });
   app.post('/app/api/creative/jobs/:id/repair-quote',g,async c=>{
     const input=z.object({revision:z.string().regex(/^[a-f0-9]{64}$/),rewrite:z.array(z.string()).max(14),scene_brain:SceneBrain}).strict().safeParse(await c.req.json().catch(()=>null));
     if(!input.success)return c.json({error:'ข้อมูลใบราคาซ่อมไม่ครบ'},422);

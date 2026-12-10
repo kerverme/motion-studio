@@ -21,6 +21,11 @@ test('two operators inspecting an empty child ledger and approving competing rep
     const parent=randomUUID(),child=randomUUID(),call=randomUUID(),seg='meet';
     for(const id of [parent,child])await pool.query("INSERT INTO jobs(id,kind,status,package) VALUES($1,'lemo','FAILED',$2)",[id,JSON.stringify({creative:{engine:'lemo',max_usd:1,...(id===child?{reference_job:parent}:{})}})]);
     await pool.query("INSERT INTO creative_calls(id,job_id,call_key,provider,model,category,request_hash,reserved_usd,status) VALUES($1,$2,$3,'executor','canvas2d','compute','fixture',.1,'uncertain')",[call,parent,randomUUID()]);
+    // Explicit inspection must not fall through to normal production, even with no reservation.
+    const isolated=randomUUID();
+    await pool.query("INSERT INTO jobs(id,kind,status,package) VALUES($1,'lemo','FAILED',$2)",[isolated,JSON.stringify({creative:{engine:'lemo'}})]);
+    assert.equal((await post(isolated,'inspect')).data.status,'inspecting');
+    assert.equal((await pool.query('SELECT stage_results FROM jobs WHERE id=$1',[isolated])).rows[0].stage_results.LEMO_RECOVERY.state,'inspect');
     const inspect=await Promise.all([post(child,'retry'),post(child,'retry')]);
     assert.deepEqual(inspect.map(x=>x.status),[200,200]);
     assert.equal((await pool.query('SELECT stage_results FROM jobs WHERE id=$1',[child])).rows[0].stage_results.LEMO_RECOVERY.state,'inspect');

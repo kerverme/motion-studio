@@ -3,7 +3,7 @@ import {DEFAULT_OPENAI_MODEL, createOpenAIModelCatalog,isStoryModel} from './ope
 
 export const SceneBrain=z.object({provider:z.enum(['openai','gemini','anthropic']),model:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/)}).strict();
 export type SceneBrainT=z.infer<typeof SceneBrain>;
-type Entry={models:string[];status:'ready'|'unset'|'unavailable';checked_at:string|null};
+type Entry={models:string[];status:'ready'|'unset'|'unavailable';checked_at:string|null;partial?:boolean};
 type Provider=SceneBrainT['provider'];
 const keys={openai:'OPENAI_API_KEY',gemini:'GEMINI_API_KEY',anthropic:'ANTHROPIC_API_KEY'};
 export const brainFor=(creative:any,planner?:string):SceneBrainT=>creative?.settings?.scene_brain ?? {provider:'openai',model:planner?.startsWith('gpt-')?planner:DEFAULT_OPENAI_MODEL};
@@ -23,19 +23,20 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
     if(r.status===404)return;
     if(!r.ok)throw Error('Google model card unavailable');
     const card=await r.text(),code=card.match(/Model code[\s\S]{0,180}?`([a-z0-9.-]+)`/i)?.[1];
-    if(code===id&&/\*\*Inputs\*\*[^\n]*\bimage\b/i.test(card)&&/\*\*Outputs?\*\*[^\n]*\btext\b/i.test(card)
+    if(code===id&&/\*\*Inputs?\*\*[^\n]*\bimages?\b/i.test(card)&&/\*\*Outputs?\*\*[^\n]*\btext\b/i.test(card)
        &&/\[\*\*Structured outputs?\*\*\]\([^)]*\)\s*\{%\s*badge type="supported"/i.test(card))return id;
   }
-  async function list(provider:Provider):Promise<string[]>{
+  async function list(provider:Provider):Promise<Pick<Entry,'models'|'partial'>>{
     if(provider==='openai'){
       const result=await openai(true);
       if(result.source!=='openai')throw Error('OpenAI model index unavailable');
-      return result.ids.filter(isStoryModel);
+      return {models:result.ids.filter(isStoryModel)};
     }
     const claude=provider==='anthropic',key=env[keys[provider]]!;
     const url=new URL(claude?'https://api.anthropic.com/v1/models':'https://generativelanguage.googleapis.com/v1beta/models');
     url.searchParams.set(claude?'limit':'pageSize','100');
     const seen=new Set<string>(),ids=new Set<string>();
+    let partial=false;
     while(true){
       const headers:Record<string,string>=claude?{'x-api-key':key,'anthropic-version':'2023-06-01'}:{'x-goog-api-key':key};
       const r=await request(url,{headers,redirect:'error',signal:AbortSignal.timeout(8000)});
@@ -53,8 +54,11 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
       }
       if(!claude){
         for(let i=0;i<rows.length;i+=4){
-          const batch=await Promise.all(rows.slice(i,i+4).map(supportsGemini));
-          for(const id of batch)if(id)ids.add(id);
+          const batch=await Promise.allSettled(rows.slice(i,i+4).map(supportsGemini));
+          for(const card of batch){
+            if(card.status==='rejected')partial=true;
+            else if(card.value)ids.add(card.value);
+          }
         }
       }
       const token=claude?(data.has_more?data.last_id:null):data.nextPageToken;
@@ -62,7 +66,8 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
       if(seen.has(token)||seen.size>=100)throw Error('Invalid model pagination');
       seen.add(token);url.searchParams.set(claude?'after_id':'pageToken',token);
     }
-    return [...ids];
+    if(partial&&!ids.size)throw Error('Google model cards unavailable');
+    return {models:[...ids],...(partial?{partial:true}:{})};
   }
   async function read(provider:Provider,refresh=false):Promise<Entry>{
     if(!env[keys[provider]])return {models:[],status:'unset',checked_at:null};
@@ -74,7 +79,7 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
     if(!refresh&&Date.now()<(next.get(provider)??0))return last.get(provider)!;
     if(!pending.has(provider))pending.set(provider,(async()=>{
       let entry:Entry;
-      try{entry={models:await list(provider),status:'ready',checked_at:new Date().toISOString()};}
+      try{entry={...await list(provider),status:'ready',checked_at:new Date().toISOString()};}
       catch{entry={models:last.get(provider)?.models??[],checked_at:last.get(provider)?.checked_at??null,status:'unavailable'};}
       last.set(provider,entry);next.set(provider,Date.now()+(entry.status==='ready'?300000:15000));return entry;
     })().finally(()=>pending.delete(provider)));

@@ -46,9 +46,9 @@ else if(path==='/app/api/creative/'+d.id+'/approve'){
 }
 else if(path==='/app/api/creative/jobs/'+jobId){
   data={id:jobId,status:jobStatus,stage_results:repairReview?{LEMO_RECOVERY:{state:'awaiting_approval',revision:'mock-repair',pricing:{within_cap:true,price_hash:'mock-rate',items:[]},message:'ตรวจงานเดิมแล้ว',quote:{
-    allocations:{compute:.3,coding:0},max_usd:.3,brain:{provider:'openai',model:'gpt-6.1-sol'},reused:['hook'],render:['meet'],write:[],replaces:{meet:'old'},sources:{meet:{source_key:'saved'}}}}}:{},stage:'RENDERING',progress:.25,assets:[],calls:[],error:jobStatus==='FAILED'?'Fixture interrupted before rendering':null};
+    allocations:{compute:.3,coding:0},max_usd:.3,brain:{provider:'openai',model:'gpt-6.1-sol'},reused:['hook'],render:['meet'],write:[],replaces:{meet:'old'},sources:{meet:{source_key:'saved'}}}}}:{},stage:'RENDERING',progress:.25,assets:[],calls:[],error:jobStatus==='FAILED'?'AmbiguousCall at meet':null};
 }
-else if(path==='/app/api/creative/jobs/'+jobId+'/retry'){repairReview=true;data={ok:true,id:jobId};}
+else if(path==='/app/api/creative/jobs/'+jobId+'/inspect'){repairReview=true;data={ok:true,id:jobId};}
 else if(path==='/app/api/creative/jobs/'+jobId+'/approve-repair'){jobStatus=d.job_status='NEW';data={id:jobId};}
 else if(path==='/app/api/creative/capabilities')data={styles:styles.map(style=>({...style,preview:previews[style.id]}))};
 else if(path.startsWith('/app/api/creative/'))data={ok:true};
@@ -124,11 +124,11 @@ assert.deepEqual(calls.filter(c=>c.path===approvePath),[{
   method:'POST',path:approvePath,body:{confirm:true,revision:'mock-revision-2',quote_hash:'mock-quote-2'}
 }]);
 await Promise.all([
-  page.waitForResponse(r=>r.url().endsWith('/jobs/'+jobId+'/retry')&&r.status()===200),
+  page.waitForResponse(r=>r.url().endsWith('/jobs/'+jobId+'/inspect')&&r.status()===200),
   retry.click(),
 ]);
 assert.equal(calls.filter(c=>c.path===approvePath).length,1);
-assert.equal(calls.filter(c=>c.path.endsWith('/retry')).length,1);
+assert.equal(calls.filter(c=>c.path.endsWith('/inspect')).length,1);
 const confirmRepair=page.getByRole('button',{name:'ยืนยันวงเงินและซ่อมงานที่เหลือ'});
 await confirmRepair.waitFor();assert.equal(calls.filter(c=>c.path.endsWith('/approve-repair')).length,0);
 await Promise.all([page.waitForResponse(r=>r.url().endsWith('/approve-repair')),confirmRepair.evaluate(btn=>{btn.click();btn.click();})]);

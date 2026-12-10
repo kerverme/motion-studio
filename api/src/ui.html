@@ -1447,6 +1447,7 @@ function lemoSceneBrain(initial,editable=true){
     }else model.value=saved.model||ids[0]||'';
     model.disabled=!editable||loading||entry?.status!=='ready';
     msg.textContent=entry?.status==='unset'?'ยังไม่ได้ตั้งค่า':entry?.status==='unavailable'?(ids.length?'อัปเดตไม่สำเร็จ · แสดงรายการล่าสุดที่ยืนยันได้':'ยังยืนยันรายชื่อกับ worker หรือผู้ให้บริการไม่ได้'):entry?.checked_at?'ตรวจรายชื่อล่าสุด '+new Date(entry.checked_at).toLocaleString('th-TH'):'';
+    if(entry?.status==='ready'&&entry.partial)msg.textContent+=' · บางรุ่นยังตรวจสอบไม่ได้ เลือกได้เฉพาะรุ่นที่ยืนยันแล้ว';
   }
   provider.addEventListener('change',()=>{saved.provider=provider.value;delete saved.model;show();});
   model.addEventListener('change',()=>saved.model=model.value);
@@ -1529,6 +1530,7 @@ async function creativeDraftView(body,d,refresh){
     try{const job=await api('/app/api/creative/jobs/'+d.job_id);
       const report=job.stage_results?.LEMO_RECOVERY;
       const interrupted=!report&&job.status==='FAILED'&&/AmbiguousCall|execution time exceeded|timeout/i.test(job.error||'');
+      const inspectScene=creative.engine==='lemo'&&!job.stage_results?.CAPTION_REPAIR&&!job.stage_results?.TYPOGRAPHY_REPAIR&&(interrupted||['unknown','running','awaiting_approval','assigned'].includes(report?.state));
       const failure=interrupted?h('div',{},h('p',{},'ต้องตรวจว่าคำขอเดิมยังทำงานอยู่หรือมีไฟล์แล้ว กดซ่อมต่อจากจุดที่บันทึกไว้เพื่อตรวจสถานะ'),h('details',{},h('summary',{},'ข้อผิดพลาดเดิม'),h('p',{},job.error))):h('p',{},job.error||job.stage);
       const recovery=h('section',{class:'chars',hidden:!report});
       if(report){
@@ -1536,6 +1538,7 @@ async function creativeDraftView(body,d,refresh){
         if(report.draft_id&&report.draft_id!==d.id)recovery.append(h('button',{class:'btn',on:{click:()=>openDraft(report.draft_id)}},'เปิดงานซ่อมที่อนุมัติไว้'));
         if(report.call_id)recovery.append(h('p',{class:'sub'},'งานต้นทาง '+report.owner+' · คำขอ '+report.call_id));
         if(report.render_request)recovery.append(h('details',{},h('summary',{},'ข้อมูลสำหรับตรวจ executor'),h('code',{},JSON.stringify({job_id:report.owner,call_id:report.call_id,request_hash:report.request_hash,render_request:report.render_request}))));
+        if(report.verified?.reused?.length)recovery.append(h('p',{class:'sub'},'ตรวจไฟล์ฉากเดิมแล้ว · '+report.verified.reused.join(', ')));
         if(report.state==='awaiting_approval'&&job.status==='FAILED'){
           const q=report.quote,fmt=n=>Number(n).toLocaleString('en-US',{maximumFractionDigits:6})+' USD';
           const confirmRepair=h('button',{class:'btn primary',disabled:!report.pricing?.within_cap,on:{click:async()=>{
@@ -1563,7 +1566,7 @@ async function creativeDraftView(body,d,refresh){
           }
         }
       }
-      put(production,recovery,h('h3',{},({awaiting_approval:'รอยืนยันวงเงินซ่อม',running:'กำลังรอ renderer',unknown:'รอตรวจผลคำขอเดิม',inspect:'กำลังตรวจงานเดิม',assigned:'ติดตามงานซ่อมเดิม'}[report?.state]||job.status)),h('progress',{value:job.progress,max:1}),failure,job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('div',{class:'row'},job.assets.filter(a=>a.kind==='preview'&&a.url).map(a=>h('a',{href:a.url,target:'_blank',rel:'noopener'},h('img',{src:a.url,alt:'เฟรมฉาก '+(a.meta?.seg||''),style:'width:120px;border-radius:10px'})))),h('p',{class:'sub'},'คำขอที่บันทึก '+job.calls.length+' · ราคาที่ยังรอยืนยัน '+job.calls.filter(x=>x.actual_usd===null).length+' รายการ'),h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),!['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?h('button',{class:'btn',on:{click:async()=>{await api('/app/api/creative/jobs/'+d.job_id+'/cancel',{method:'POST'});refresh();}}},'ยกเลิกงาน'):job.status==='FAILED'?h('button',{class:'btn',on:{click:async()=>{try{await api('/app/api/creative/jobs/'+d.job_id+'/retry',{method:'POST'});await refresh();}catch(e){err.textContent=e.message;}}}},'ซ่อมต่อจากจุดที่บันทึกไว้'):'');}catch(e){err.textContent=e.message;}
+      put(production,recovery,h('h3',{},({awaiting_approval:'รอยืนยันวงเงินซ่อม',running:'กำลังรอ renderer',unknown:'รอตรวจผลคำขอเดิม',inspect:'กำลังตรวจงานเดิม',assigned:'ติดตามงานซ่อมเดิม'}[report?.state]||job.status)),h('progress',{value:job.progress,max:1}),failure,job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('div',{class:'row'},job.assets.filter(a=>a.kind==='preview'&&a.url).map(a=>h('a',{href:a.url,target:'_blank',rel:'noopener'},h('img',{src:a.url,alt:'เฟรมฉาก '+(a.meta?.seg||''),style:'width:120px;border-radius:10px'})))),h('p',{class:'sub'},'คำขอที่บันทึก '+job.calls.length+' · ราคาที่ยังรอยืนยัน '+job.calls.filter(x=>x.actual_usd===null).length+' รายการ'),h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),!['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?h('button',{class:'btn',on:{click:async()=>{await api('/app/api/creative/jobs/'+d.job_id+'/cancel',{method:'POST'});refresh();}}},'ยกเลิกงาน'):job.status==='FAILED'?h('button',{class:'btn',on:{click:async()=>{try{await api('/app/api/creative/jobs/'+d.job_id+(inspectScene?'/inspect':'/retry'),{method:'POST'});await refresh();}catch(e){err.textContent=e.message;}}}},'ซ่อมต่อจากจุดที่บันทึกไว้'):'');}catch(e){err.textContent=e.message;}
   }
   const saveButton=h('button',{class:'btn',on:{click:async()=>{
     if(busy)return;

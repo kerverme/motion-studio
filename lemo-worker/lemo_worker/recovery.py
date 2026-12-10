@@ -4,6 +4,7 @@ import math
 import os
 import subprocess
 from pathlib import Path
+from fractions import Fraction
 
 import requests
 from PIL import Image
@@ -21,17 +22,29 @@ FILES = {'video.mp4': 'scene_video', **{f'preview-{i}.png': 'preview' for i in r
 LIMIT = 96 * 1024 * 1024
 
 
+def verify_video(path, duration):
+    frames = math.ceil(duration * 30)
+    try:
+        probe = subprocess.run([
+            'ffprobe', '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov', '-enable_drefs', '0',
+            '-select_streams', 'v:0', '-count_frames', '-show_entries',
+            'stream=width,height,nb_read_frames,codec_name,avg_frame_rate,duration', '-of', 'json', str(path),
+        ], check=True, capture_output=True, timeout=90)
+        stream = json.loads(probe.stdout)['streams'][0]
+        actual = (stream['width'], stream['height'], int(stream['nb_read_frames']), stream['codec_name'])
+        if (actual != (1080, 1920, frames, 'h264') or Fraction(stream['avg_frame_rate']) != 30
+                or abs(float(stream['duration']) - frames / 30) > 1 / 60):
+            raise ValueError
+    except (subprocess.SubprocessError, KeyError, IndexError, ValueError, ZeroDivisionError) as exc:
+        raise ValueError('ตรวจ MP4 ไม่ผ่าน กรุณาตรวจขนาด ความยาว และจำนวนเฟรมของฉากเดิม') from exc
+
+
 def verified_files(folder, duration):
     meta = json.loads((folder / 'metadata.json').read_text())
     frames = math.ceil(duration * 30)
     if (meta.get('width'), meta.get('height'), meta.get('fps'), meta.get('frames')) != (1080, 1920, 30, frames):
         raise ValueError('ข้อมูลกำกับไฟล์ไม่ตรงกับฉาก')
-    probe = subprocess.run(['ffprobe','-v','error','-protocol_whitelist','file','-f','mov','-enable_drefs','0','-select_streams', 'v:0', '-count_frames',
-                            '-show_entries', 'stream=width,height,nb_read_frames,codec_name', '-of', 'json',
-                            str(folder / 'video.mp4')], check=True, capture_output=True, timeout=90)
-    stream = json.loads(probe.stdout)['streams'][0]
-    if (stream['width'], stream['height'], int(stream['nb_read_frames']), stream['codec_name']) != (1080, 1920, frames, 'h264'):
-        raise ValueError('ขนาดหรือจำนวนเฟรม MP4 ไม่ตรงกับฉาก')
+    verify_video(folder / 'video.mp4', duration)
     for i in range(3):
         with Image.open(folder / f'preview-{i}.png') as preview:
             if preview.format != 'PNG':raise ValueError('ภาพตัวอย่างไม่ใช่ PNG')
@@ -151,7 +164,21 @@ def inspect_job(ctx):
     timeline = ctx.r.get('BUILDING_TIMELINE', {})
     if not all(key and ctx.store.inspect_size(key) for key in (audio.get('narration_key'), timeline.get('timeline_key'))):
         raise ValueError('ตรวจไฟล์เสียงหรือ timeline เดิมไม่ได้ กรุณากู้ไฟล์ก่อน')
-    T = pipeline.load_timeline(ctx)
+    # Inspect the actual stored inputs even when a previous attempt left a local copy behind.
+    voice_path = ctx.path('inspection', 'narration')
+    timeline_path = ctx.path('timeline.json')
+    for key, path in ((audio['narration_key'], voice_path), (timeline['timeline_key'], timeline_path)):
+        ctx.store.get_file(key, path)
+        manifest = ctx.db.one('SELECT sha256 FROM assets WHERE storage_key=%s AND sha256 IS NOT NULL LIMIT 1', (key,))
+        if manifest and sha256_file(path) != manifest['sha256']:
+            raise ValueError('ไฟล์เสียงหรือ timeline ไม่ตรงกับ checkpoint')
+    voice = subprocess.run([
+        'ffprobe', '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist', 'mp3,wav,mov,ogg,flac,aac',
+        '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0', voice_path,
+    ], capture_output=True, timeout=30)
+    if voice.returncode or not voice.stdout.strip():
+        raise ValueError('อ่านเสียงบรรยายจาก checkpoint เดิมไม่ได้')
+    T = json.loads(Path(timeline_path).read_text())
     done = {s['seg']: s for s in ctx.r.get('LEMO_RENDER', {}).get('scenes', [])}
     prior = ctx.r.get('LEMO_REPAIR', {}).get('quote', {})
     quote = {'brain': prior.get('brain') or scene_brain(creative), 'sources': {}, 'replaces': {}, 'render': [], 'render_identities': [],
@@ -164,12 +191,15 @@ def inspect_job(ctx):
         seg = scene['seg']
         saved = done.get(seg)
         if saved and saved['identity'] == identity:
-            if not ctx.store.inspect_size(saved['video_key']):raise ValueError('หาไฟล์ฉากที่ผ่านแล้วไม่พบ · ' + seg)
-            manifest=ctx.db.one('SELECT sha256 FROM assets WHERE storage_key=%s AND sha256 IS NOT NULL LIMIT 1',(saved['video_key'],))
-            if manifest:
-                local=ctx.path('inspection',identity,'checkpoint.mp4')
-                ctx.store.get_file(saved['video_key'],local)
-                if sha256_file(local)!=manifest['sha256']:raise ValueError('ไฟล์ฉากที่ผ่านแล้วไม่ตรงกับ checkpoint · '+seg)
+            size = ctx.store.inspect_size(saved['video_key'])
+            if not size or size > LIMIT:
+                raise ValueError('หาไฟล์ฉากที่ผ่านแล้วไม่พบหรือขนาดผิดปกติ · ' + seg)
+            manifest = ctx.db.one('SELECT sha256 FROM assets WHERE storage_key=%s AND sha256 IS NOT NULL LIMIT 1', (saved['video_key'],))
+            local = ctx.path('inspection', identity, 'checkpoint.mp4')
+            ctx.store.get_file(saved['video_key'], local)
+            if manifest and sha256_file(local) != manifest['sha256']:
+                raise ValueError('ไฟล์ฉากที่ผ่านแล้วไม่ตรงกับ checkpoint · ' + seg)
+            verify_video(local, duration)
             quote['reused'].append(seg)
             continue
         previous=prior.get('replaces',{}).get(seg)
@@ -191,6 +221,7 @@ def inspect_job(ctx):
                 if state in ('unknown', 'running'):
                     return {'state': state, 'seg': seg, 'call_id': str(call['id']), 'owner': str(call['job_id']),
                             'request_hash':call['request_hash'],'render_request':payload,
+                            'verified':{'reused':list(quote['reused']),'source_sha256':signature,'narration':True,'timeline':True},
                             'message': ('executor ยืนยันว่าฉากยังทำงานอยู่' if state == 'running' else
                                         'ยังยืนยันผลไม่ได้ กรุณาตรวจสถานะ sandbox และไฟล์ผลลัพธ์ของคำขอเดิม') + ' · ' + seg}
                 if result:
@@ -232,14 +263,15 @@ def inspect_job(ctx):
             'message': 'ตรวจไฟล์เดิมแล้ว กรุณาตรวจวงเงินเฉพาะงานที่เหลือก่อนเริ่มซ่อม'}
 
 
-def confirm_replacement(ctx, authorization):
-    """An archive can be restored after the quote. Recheck before even starting a sandbox."""
+def confirm_replacement(ctx, authorization, *, only_seg=None):
+    """Inspect all replacements before readiness, or the next scene before paid work."""
     quote=authorization['quote']
     if not quote.get('replaces'):return True
     done={s['seg']:s for s in ctx.r.get('LEMO_RENDER',{}).get('scenes',[])}
     restored=False
     for _,scene,duration,identity in scene_specs(ctx,pipeline.load_timeline(ctx)):
         seg=scene['seg']
+        if only_seg is not None and seg!=only_seg:continue
         if seg not in quote['replaces'] or done.get(seg,{}).get('identity')==identity:continue
         call=ctx.db.one("""SELECT c.* FROM creative_calls c JOIN lemo_replaced_calls r ON r.call_id=c.id
                            WHERE c.id=%s AND r.approval_id=%s""",(quote['replaces'][seg],authorization['approval_id']))

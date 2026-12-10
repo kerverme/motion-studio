@@ -4,7 +4,7 @@ from motion_worker import config, pipeline
 from motion_worker.db import DB, Heartbeat
 from motion_worker.storage import get_storage
 from .catalog import enabled, GATES
-from .render import ExecutorTemporarilyUnavailable, stage_render, stage_recompose, stage_retype, preflight
+from .render import ExecutorTemporarilyUnavailable, RepairInspectionUpdated, stage_render, stage_recompose, stage_retype, preflight
 from .scene_providers import KEYS
 from .subtitles import VERSION as CAPTION_VERSION
 from .typography import REPAIR_VERSIONS
@@ -59,7 +59,9 @@ def run(ctx):
     for name,fn in stages:
         if name in ctx.r:continue
         ctx.db.status(ctx.job,name,name,.25 if name=='RENDERING' else pipeline.PROGRESS[name],name)
-        result=fn(ctx);ctx.db.save_stage(ctx.job,name,result)
+        try:result=fn(ctx)
+        except RepairInspectionUpdated:return
+        ctx.db.save_stage(ctx.job,name,result)
     result=ctx.r['UPLOADING_DRIVE']
     ctx.db.q('UPDATE jobs SET result=%s WHERE id=%s',(json.dumps(result),ctx.job['id']))
     if repair:

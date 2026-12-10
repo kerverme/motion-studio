@@ -125,7 +125,9 @@ class LedgerTests(unittest.TestCase):
         self.db.q('UPDATE creative_approvals SET allocations=%s WHERE job_id=%s',(Jsonb(creative['allocations']),self.job['id']))
         with tempfile.TemporaryDirectory() as root, patch.object(config,'WORKDIR',root+'/work'),patch.dict(os.environ,{'LEMO_SANDBOX_IMAGE':'sha256:fixture','LEMO_EXECUTOR_URL':'https://executor.invalid','LEMO_EXECUTOR_TOKEN':'mock'}),patch.object(coding,'style_spec',return_value='fixture'):
             store=LocalStorage(root+'/store')
-            store.put_bytes('audio.mp3',b'original voice');store.put_bytes('timeline.json',b'{"timeline":[{"s":0},{"s":0.1}],"end":0.2}')
+            voice=Path(root)/'fixture.mp3'
+            subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc','-t','0.2',str(voice)],check=True)
+            store.put_file('audio.mp3',str(voice));store.put_bytes('timeline.json',b'{"timeline":[{"s":0},{"s":0.1}],"end":0.2}')
             saved={'GENERATING_AUDIO':{'narration_key':'audio.mp3'},'BUILDING_TIMELINE':{'timeline_key':'timeline.json'}}
             for k,v in saved.items():self.db.save_stage(self.job,k,v)
             parent=pipeline.Ctx(self.db,store,self.job)
@@ -162,11 +164,19 @@ class LedgerTests(unittest.TestCase):
             def reply(state):
                 return SimpleNamespace(status_code=200,json=lambda:{'state':state,'hash':call['request_hash'],'id':str(call['id'])})
             with patch('requests.post') as paid,patch('requests.get',return_value=reply('running')) as lookup:
-                self.assertEqual(recovery.inspect_job(child)['state'],'running')
+                running=recovery.inspect_job(child)
+                self.assertEqual(running['state'],'running')
+                self.assertEqual(running['verified']['reused'],['hook'])
                 self.assertTrue(lookup.call_args.args[0].endswith(str(call['id'])))
                 lookup.return_value=reply('unknown');self.assertEqual(recovery.inspect_job(child)['state'],'unknown')
                 lookup.side_effect=requests.Timeout()
                 self.assertEqual(recovery.inspect_job(child)['state'],'unknown');paid.assert_not_called()
+            # Old assets may lack a digest. Size alone cannot identify a usable movie.
+            hook_key=parent.r['LEMO_RENDER']['scenes'][0]['video_key']
+            self.db.q('UPDATE assets SET sha256=NULL WHERE storage_key=%s',(hook_key,))
+            store.put_bytes(hook_key,b'truncated movie')
+            with self.assertRaisesRegex(ValueError,'MP4'):recovery.inspect_job(child)
+            store.put_file(hook_key,str(media))
             payload=call['render_request'];ident=payload['identity']
             from lemo_worker.attest_executor import attest
             record={'job_id':str(self.job['id']),'call_id':str(call['id']),'render_request':payload,
@@ -189,23 +199,31 @@ class LedgerTests(unittest.TestCase):
                 self.assertEqual(found['quote']['reused'],['hook','meet']);self.assertEqual(found['quote']['render'],[])
                 poll.assert_not_called();paid.assert_not_called()
             self.assertEqual(child.r['LEMO_RENDER']['scenes'][1]['video_key'],target+'video.mp4')
-            # Independent interrupted attempt for the verified-stopped branch.
-            second_pkg={**pkg,'creative':{**creative,'scene_nonces':{**creative['scene_nonces'],'meet':str(uuid.uuid4())}}}
-            other=self.db.one("INSERT INTO jobs(kind,status,package,stage_results) VALUES('lemo','FAILED',%s,%s) RETURNING *",(Jsonb(second_pkg),Jsonb({**saved,'LEMO_RENDER':{'scenes':parent.r['LEMO_RENDER']['scenes'][:1]}})))
-            d2=self.db.one("INSERT INTO drafts(topic) VALUES('stop fixture') RETURNING id")
-            self.db.q("INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,job_id) VALUES(%s,'1','{}',%s,1,%s)",(d2['id'],Jsonb(creative['allocations']),other['id']))
-            other_ctx=pipeline.Ctx(self.db,store,other)
-            with patch.object(coding,'response',normal), self.assertRaisesRegex(RuntimeError,'meet'):
-                render.stage_render(other_ctx,render=Mock(side_effect=requests.Timeout()))
-            stopped=self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor'",(other['id'],))
-            marker={'id':str(stopped['id']),'hash':stopped['request_hash'],'state':'stopped_without_output','sandbox_id':'vm-fixture'}
-            store.put_bytes(f"lemo-receipts/{stopped['id']}/stopped.json",json.dumps(marker).encode())
-            report=recovery.inspect_job(other_ctx)
-            q=report['quote'];self.assertEqual(q['reused'],['hook']);self.assertEqual(q['render'],['meet']);self.assertEqual(q['write'],[])
-            self.assertEqual(q['sources']['meet']['source_key'],stopped['render_request']['source_key'])
-            approval=self.db.one('INSERT INTO lemo_repair_approvals(job_id,revision,quote) VALUES(%s,%s,%s) RETURNING id',(other['id'],report['revision'],Jsonb(q)))
-            self.db.q('INSERT INTO lemo_replaced_calls VALUES(%s,%s)',(stopped['id'],approval['id']))
-            self.db.save_stage(other,'LEMO_REPAIR',{'approval_id':str(approval['id']),'quote':q})
+            def approved_stopped_repair(rewrite=False):
+                second_pkg={**pkg,'creative':{**creative,'scene_nonces':{**creative['scene_nonces'],'meet':str(uuid.uuid4())}}}
+                other=self.db.one("INSERT INTO jobs(kind,status,package,stage_results) VALUES('lemo','FAILED',%s,%s) RETURNING *",(Jsonb(second_pkg),Jsonb({**saved,'LEMO_RENDER':{'scenes':parent.r['LEMO_RENDER']['scenes'][:1]}})))
+                d2=self.db.one("INSERT INTO drafts(topic) VALUES('stop fixture') RETURNING id")
+                self.db.q("INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,job_id) VALUES(%s,'1','{}',%s,1,%s)",(d2['id'],Jsonb(creative['allocations']),other['id']))
+                other_ctx=pipeline.Ctx(self.db,store,other)
+                with patch.object(coding,'response',normal), self.assertRaisesRegex(RuntimeError,'meet'):
+                    render.stage_render(other_ctx,render=Mock(side_effect=requests.Timeout()))
+                stopped=self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor'",(other['id'],))
+                marker={'id':str(stopped['id']),'hash':stopped['request_hash'],'state':'stopped_without_output','sandbox_id':'vm-fixture'}
+                store.put_bytes(f"lemo-receipts/{stopped['id']}/stopped.json",json.dumps(marker).encode())
+                report=recovery.inspect_job(other_ctx)
+                q=report['quote'];self.assertEqual(q['reused'],['hook']);self.assertEqual(q['render'],['meet']);self.assertEqual(q['write'],[])
+                self.assertEqual(q['sources']['meet']['source_key'],stopped['render_request']['source_key'])
+                if rewrite:
+                    q['rewrite_sources']={'meet':q['sources'].pop('meet')}
+                    q['write']=['meet'];q['allocations']['coding']=q['coding_cap_per_scene']
+                    q['max_usd']=sum(q['allocations'].values())
+                approval=self.db.one('INSERT INTO lemo_repair_approvals(job_id,revision,quote) VALUES(%s,%s,%s) RETURNING id',(other['id'],report['revision'],Jsonb(q)))
+                self.db.q('INSERT INTO lemo_replaced_calls VALUES(%s,%s)',(stopped['id'],approval['id']))
+                self.db.save_stage(other,'LEMO_REPAIR',{'approval_id':str(approval['id']),'quote':q})
+                return other_ctx,stopped,q
+
+            other_ctx,stopped,q=approved_stopped_repair()
+            other=other_ctx.job
             def approved_render(ctx):
                 return render.stage_render(ctx,render=renderer)
             renderer.reset_mock();renderer.side_effect=output
@@ -219,18 +237,38 @@ class LedgerTests(unittest.TestCase):
             original_path=f"jobs/{other['id']}/lemo/{stopped['render_request']['identity']}/video.mp4"
             self.assertIsNone(store.inspect_size(original_path),'replacement cannot be mistaken for original output')
 
-            # A correlated archive restored after approval wins even over a stopped marker.
+            # Put the original archive back while readiness or the authorised code
+            # writer runs, after the run-level receipt check already saw a stopped VM.
             import tarfile
             archive=Path(root)/'late.tar'
             with tarfile.open(archive,'w') as tar:
                 for name in recovery.FILES:tar.add(folder/name,arcname=name)
-            store.put_file(f"lemo-receipts/{stopped['id']}/archive.tar",str(archive))
-            other_ctx.r['LEMO_RENDER']={'scenes':parent.r['LEMO_RENDER']['scenes'][:1]}
-            with patch('requests.post') as paid:
-                self.assertFalse(recovery.confirm_replacement(other_ctx,other_ctx.r['LEMO_REPAIR']))
-                self.assertEqual(other_ctx.r['LEMO_RENDER']['scenes'][1]['video_key'],original_path)
-                self.assertEqual(other_ctx.r['LEMO_RECOVERY']['quote']['render'],[])
-                paid.assert_not_called()
+            for phase,rewrite in [('readiness',False),('readiness',True),('writing',True)]:
+                with self.subTest(phase=phase,rewrite=rewrite):
+                    current,original,quote=approved_stopped_repair(rewrite)
+                    def restore():
+                        store.put_file(f"lemo-receipts/{original['id']}/archive.tar",str(archive))
+                    def finish_writing(*_):
+                        self.assertEqual(phase,'writing')
+                        restore()
+                        return quote['rewrite_sources']['meet']
+                    writer=Mock(side_effect=finish_writing)
+                    def produce(ctx):
+                        return render.stage_render(ctx,render=renderer,code=writer)
+                    renderer.reset_mock()
+                    with patch.object(main,'preflight',side_effect=lambda _:restore() if phase=='readiness' else None), \
+                         patch.object(main,'stage_render',produce),patch('requests.post') as paid, \
+                         patch.object(render,'cached_call',side_effect=AssertionError('replacement submitted')) as dispatch:
+                        main.run(current)
+                    self.assertEqual(writer.call_count,int(phase=='writing'))
+                    dispatch.assert_not_called();renderer.assert_not_called();paid.assert_not_called()
+                    self.assertNotIn('RENDERING',current.r)
+                    self.assertEqual(current.r['LEMO_RENDER']['scenes'][1]['source_key'],original['render_request']['source_key'])
+                    original_key=f"jobs/{current.job['id']}/lemo/{original['render_request']['identity']}/video.mp4"
+                    self.assertEqual(current.r['LEMO_RENDER']['scenes'][1]['video_key'],original_key)
+                    self.assertEqual(current.r['LEMO_RECOVERY']['quote']['render'],[])
+                    self.assertEqual(self.db.one('SELECT count(*) AS n FROM creative_calls WHERE repair_id=%s',
+                        (current.r['LEMO_REPAIR']['approval_id'],))['n'],0)
 
     def test_busy_then_ready_reuses_audio_and_finishes_same_job(self):
         from lemo_worker import main
