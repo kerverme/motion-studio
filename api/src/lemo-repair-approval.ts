@@ -31,9 +31,14 @@ export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,r
     const report=job?.stage_results?.LEMO_RECOVERY;
     if(job?.status!=='FAILED'||report?.state!=='awaiting_approval'||report.revision!==revision)throw Error('ใบราคาซ่อมเปลี่ยน กรุณาเปิดใบล่าสุด');
     const base=report.original_quote||report.quote,quote=structuredClone(base);
-    if(rewrite.some(seg=>!base.replaces[seg]||!base.sources[seg]))throw Error('ต้องยืนยันว่า renderer หยุดก่อนเขียนฉากใหม่');
-    quote.rewrite_sources={};
-    for(const seg of new Set(rewrite)){quote.rewrite_sources[seg]=quote.sources[seg];delete quote.sources[seg];quote.write.push(seg);}
+    // Inspection can require rewriting an unchanged input which already failed in the renderer.
+    // Repricing optional edits must keep that source bound to its stopped call and to the new approval.
+    quote.rewrite_sources={...base.rewrite_sources};
+    for(const seg of new Set(rewrite)){
+      if(Object.hasOwn(quote.rewrite_sources,seg))continue;
+      if(!Object.hasOwn(base.replaces,seg)||!Object.hasOwn(base.sources,seg))throw Error('ต้องยืนยันว่า renderer หยุดก่อนเขียนฉากใหม่');
+      quote.rewrite_sources[seg]=quote.sources[seg];delete quote.sources[seg];quote.write.push(seg);
+    }
     if(!quote.write.length&&hash(brain)!==hash(base.brain))throw Error('เลือกโมเดลได้เมื่อมีฉากที่ต้องเขียน');
     quote.brain=brain;
     quote.allocations.coding=quote.coding_cap_per_scene*quote.write.length;
@@ -69,7 +74,7 @@ export async function approveLemoRepair(pool:pg.Pool,id:string,revision:string,p
       if(!result.rowCount)throw Error('คำขอเดิมมีผลลัพธ์ใหม่หรือมีงานซ่อมที่อนุมัติแล้ว กรุณาตรวจสถานะอีกครั้ง');
     }
     const next={LEMO_RECOVERY:{state:'approved',revision},LEMO_REPAIR:{approval_id:approval.id,quote}};
-    await cl.query("UPDATE jobs SET stage_results=stage_results||$2::jsonb,status='NEW',attempts=0,locked_by=NULL,locked_until=NULL,finished_at=NULL,error=NULL,updated_at=now() WHERE id=$1",[id,JSON.stringify(next)]);
+    await cl.query("UPDATE jobs SET stage_results=(stage_results-'LEMO_ACTIVITY')||$2::jsonb,status='NEW',attempts=0,locked_by=NULL,locked_until=NULL,finished_at=NULL,error=NULL,updated_at=now() WHERE id=$1",[id,JSON.stringify(next)]);
     await cl.query('COMMIT');return {id,status:'NEW'};
   }catch(e){await cl.query('ROLLBACK');throw e;}finally{cl.release();}
 }

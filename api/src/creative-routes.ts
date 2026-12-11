@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,hash} from './creative.js';
 import {brainFor,sceneCatalog,SceneBrain} from './lemo-scene-models.js';
 import {approveLemoRepair,reviseRepairQuote,repairPricing} from './lemo-repair-approval.js';
+import {lemoTracking} from './lemo-tracking.js';
 import {retryCreativeJob} from './creative-retry.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 
@@ -117,13 +118,24 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     return c.json({id:copy.id,requires_approval:true},201);
   });
   app.get('/app/api/creative/jobs/:id',g,async c=>{
-    const r=(await pool.query("SELECT id,status,stage,progress,error,result,stage_results,qa_report,package->'creative' AS creative FROM jobs WHERE id=$1 AND package ? 'creative'",[c.req.param('id')])).rows[0];
+    const r=(await pool.query(`SELECT id,kind,status,stage,progress,error,result,stage_results,qa_report,attempts,updated_at,
+      (locked_by IS NOT NULL AND locked_until>now()) IS TRUE AS claimed,package->'creative' AS creative
+      FROM jobs WHERE id=$1 AND package ? 'creative'`,[c.req.param('id')])).rows[0];
     if(!r)return c.json({error:'Not found'},404);
     const recovery=r.stage_results?.LEMO_RECOVERY;
     if(recovery?.state==='awaiting_approval')recovery.pricing=repairPricing(recovery.quote);
-    const calls=(await pool.query('SELECT call_key,provider,model,category,reserved_usd,actual_usd,status,usage,provider_id FROM creative_calls WHERE job_id=$1 ORDER BY created_at',[r.id])).rows;
-    const assets=(await pool.query('SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1',[r.id])).rows;
-    return c.json({...r,calls,assets:await Promise.all(assets.map(async a=>({...a,url:deps.signAsset?await deps.signAsset(a.storage_key):null})))});
+    c.header('Cache-Control','no-store');
+    const summary=r.kind==='lemo' && c.req.query('view')==='tracking';
+    const calls=(await pool.query(summary?'SELECT actual_usd,status FROM creative_calls WHERE job_id=$1':
+      'SELECT call_key,provider,model,category,reserved_usd,actual_usd,status,usage,provider_id FROM creative_calls WHERE job_id=$1 ORDER BY created_at',[r.id])).rows;
+    const tracking=r.kind==='lemo'?lemoTracking({...r,planned_scenes:r.creative.selection?.plan?.scenes,
+      pending_costs:calls.filter(call=>call.actual_usd==null && ['started','uncertain','complete'].includes(call.status)).length}):undefined;
+    const records=(await pool.query(summary?"SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1 AND kind='preview' ORDER BY id":
+      'SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1',[r.id])).rows;
+    const assets=await Promise.all(records.map(async a=>({...a,url:deps.signAsset?await deps.signAsset(a.storage_key):null})));
+    if(summary)return c.json({id:r.id,status:r.status,tracking,stage_results:{LEMO_RECOVERY:recovery},
+      result:r.status==='READY_TO_POST'?r.result:null,assets});
+    return c.json({...r,tracking,calls,assets});
   });
   app.post('/app/api/creative/jobs/:id/cancel',g,async c=>{
     const r=await pool.query("UPDATE jobs SET status='CANCELLED',updated_at=now() WHERE id=$1 AND package ? 'creative' AND status NOT IN ('READY_TO_POST','CANCELLED') RETURNING id",[c.req.param('id')]);

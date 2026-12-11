@@ -36,6 +36,14 @@ test('two operators inspecting an empty child ledger and approving competing rep
     process.env.ANTHROPIC_API_KEY='fixture';
     globalThis.fetch=async(url,opts)=>{if(String(url).endsWith('/health'))return Response.json({service:'lemo-worker',scene_provider_keys:{anthropic:true}});assert.match(String(url),/^https:\/\/api\.anthropic\.com\/v1\/models/);assert.equal(opts?.method,undefined);
       return Response.json({data:[{id:'claude-sonnet-4-6'}],has_more:false});};
+    // Repricing must retain a mandatory rewrite of the identical failed input and its saved source.
+    const forcedId=randomUUID(),savedCover={source_key:'cover.html',sha256:'verified-cover-digest'};
+    const forced={...quote,write:['cover'],rewrite_sources:{cover:savedCover},replaces:{...quote.replaces,cover:randomUUID()}};
+    await pool.query("INSERT INTO jobs(id,kind,status,package,stage_results) VALUES($1,'lemo','FAILED',$2,$3)",[forcedId,
+      JSON.stringify({creative:{engine:'lemo',max_usd:1}}),JSON.stringify({LEMO_RECOVERY:{state:'awaiting_approval',revision,quote:forced}})]);
+    const forcedRevision=await post(forcedId,'repair-quote',{revision,rewrite:['meet'],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
+    assert.equal(forcedRevision.status,200);assert.deepEqual(forcedRevision.data.quote.write,['cover','meet']);
+    assert.deepEqual(forcedRevision.data.quote.rewrite_sources,{cover:savedCover,meet:quote.sources.meet});
     const revised=await post(child,'repair-quote',{revision,rewrite:[seg],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
     assert.equal(revised.status,200);assert.equal(revised.data.quote.max_usd,.5);
     assert.deepEqual(revised.data.quote.write,['meet']);assert.equal(revised.data.quote.rewrite_sources.meet.source_key,'fixture.html');
@@ -53,4 +61,55 @@ test('two operators inspecting an empty child ledger and approving competing rep
     assert.equal(ledger.rowCount,1);assert.equal(ledger.rows[0].quote.brain.provider,'anthropic');
     assert.equal((await pool.query('SELECT count(*) n FROM creative_calls WHERE job_id=$1',[child])).rows[0].n,'0');
   }finally{globalThis.fetch=native;if(prev===undefined)delete process.env.ANTHROPIC_API_KEY;else process.env.ANTHROPIC_API_KEY=prev;await pool.end();}
+});
+
+test('the real working list and owner detail agree through a repair, including failure and repeated inspection',
+  {skip:!process.env.LEMO_TEST_DATABASE_URL},async()=>{
+  process.env.MOTION_UI_PASSWORD='fixture-only';
+  const {registerUi}=await import('./ui.js');
+  const pool=new pg.Pool({connectionString:process.env.LEMO_TEST_DATABASE_URL});
+  const app=new Hono(),job=randomUUID(),approvalId=randomUUID();
+  const {requireUi}=registerUi(app,pool,{API_TOKEN:'fixture',retryJob:async()=>({ok:false})});
+  registerCreative(app,pool,{guard:requireUi,prepare:r=>r});
+  const headers={authorization:'Bearer fixture'};
+  async function read(){
+    const detail=await app.request('/app/api/creative/jobs/'+job+'?view=tracking',{headers});
+    assert.equal(detail.status,200);assert.equal(detail.headers.get('cache-control'),'no-store');
+    const summary=await detail.json() as any;assert.equal(summary.calls,undefined);assert.equal(summary.creative,undefined);
+    const tracked=summary.tracking;
+    const list=await app.request('/app/api/working',{headers});assert.equal(list.status,200);
+    assert.equal(list.headers.get('cache-control'),'no-store');
+    const appeared=(await list.json() as any).jobs.find((x:any)=>x.id===job);
+    if(tracked.phase==='complete')assert.equal(appeared,undefined);else assert.deepEqual(appeared.tracking,tracked);
+    return tracked;
+  }
+  try{
+    assert.equal((await pool.query('SELECT current_database() AS n')).rows[0].n,'lemo_test');
+    const scenes=['cover','shop','cta'].map(seg=>({seg}));
+    const pkg={creative:{engine:'lemo',selection:{plan:{scenes}}}};
+    await pool.query(`INSERT INTO jobs(id,kind,status,stage,package,stage_results) VALUES($1,'lemo','NEW','RENDERING',$2,$3)`,
+      [job,JSON.stringify(pkg),JSON.stringify({LEMO_REPAIR:{approval_id:approvalId},LEMO_RECOVERY:{state:'approved'}})]);
+    for(const [status,price] of [['reserved',null],['started',null],['uncertain',null],['complete',null],['complete',0]]){
+      await pool.query("INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status,actual_usd) VALUES($1,$2,'executor','canvas2d','compute','fixture',.1,$3,$4)",[job,randomUUID(),status,price]);
+    }
+    assert.equal((await read()).phase,'queued');assert.equal((await read()).pending_costs,3);
+    await pool.query("UPDATE jobs SET locked_by='fixture',locked_until=now()+interval '5 minutes',attempts=1 WHERE id=$1",[job]);
+    assert.equal((await read()).phase,'repairing');
+    await pool.query("UPDATE jobs SET status='RENDERING',stage_results=stage_results||$2::jsonb WHERE id=$1",[job,JSON.stringify({
+      LEMO_ACTIVITY:{attempt:1,approval_id:approvalId,phase:'rendering',seg:'shop'},
+      LEMO_RENDER:{scenes:[{seg:'cover',identity:'verified',video_key:'cover.mp4'}]},
+    })]);
+    const active=await read();assert.equal(active.progress,1/3);assert.equal(active.scene,'shop');
+    await pool.query("UPDATE jobs SET status='FAILED',locked_by=NULL,locked_until=NULL,error='Scene shop failed: page.waitForFunction: Timeout' WHERE id=$1",[job]);
+    const failed=await read();assert.equal(failed.action,'inspect');assert.equal(failed.scene,'shop');
+    const responses=await Promise.all([1,2].map(()=>app.request('/app/api/creative/jobs/'+job+'/inspect',{method:'POST',headers})));
+    assert.deepEqual(responses.map(r=>r.status),[200,200]);
+    assert.equal((await read()).phase,'queued');
+    const db=(await pool.query('SELECT stage_results FROM jobs WHERE id=$1',[job])).rows[0].stage_results;
+    assert.equal(db.LEMO_RECOVERY_INCIDENT.seg,'shop');assert.equal(db.LEMO_ACTIVITY,undefined);
+    assert.deepEqual(db.LEMO_RENDER.scenes.map((s:any)=>s.seg),['cover']);
+    assert.equal((await pool.query('SELECT count(*) n FROM creative_calls WHERE job_id=$1',[job])).rows[0].n,'5');
+    await pool.query("UPDATE jobs SET status='READY_TO_POST' WHERE id=$1",[job]);
+    assert.equal((await read()).phase,'complete');
+  }finally{await pool.end();}
 });

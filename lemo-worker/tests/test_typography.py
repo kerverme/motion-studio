@@ -83,7 +83,8 @@ window.render = () => MotionText.draw(ctx, 'หัวเรื่อง', 540, 4
         with tempfile.TemporaryDirectory() as d:
             folder=Path(d);source=folder/'original.html';source.write_text(LEGACY.replace('<head></head>', ''))
             original={'seg':'one','identity':'original','source_key':str(source),'video_key':'old-video','provenance':{'model':'selected-model'}}
-            stages={'TYPOGRAPHY_REPAIR':{'version':typography.VERSION,'previous':{'LEMO_RENDER':{'scenes':[original]}}},'GENERATING_AUDIO':{'narration_key':'saved'},'BUILDING_TIMELINE':{'timeline_key':'saved'}}
+            stages={'TYPOGRAPHY_REPAIR':{'version':typography.VERSION,'previous':{'LEMO_RENDER':{'scenes':[original]}}},'GENERATING_AUDIO':{'narration_key':'saved'},'BUILDING_TIMELINE':{'timeline_key':'saved'},
+                    'LEMO_ACTIVITY':{'phase':'preparing','claimed_at':'fixture','attempt':1}}
             job={'id':'job','stage_results':stages};saved={}
             def path(*parts):
                 p=folder.joinpath(*parts);p.parent.mkdir(parents=True,exist_ok=True);return str(p)
@@ -91,6 +92,7 @@ window.render = () => MotionText.draw(ctx, 'หัวเรื่อง', 540, 4
                 key=key or 'saved/'+Path(local).name;saved[key]=str(local);return key
             ctx=SimpleNamespace(r=stages,job=job,dir=d,prefix='jobs/job/revisions/test',pkg={'creative':{'selection':{'plan':{'scenes':[{'seg':'one'}]}}}},path=path,fetch=lambda key,_:saved.get(key,key),save=save,store=SimpleNamespace(exists=lambda key:True),db=SimpleNamespace(save_stage=lambda j,k,v:stages.update({k:v}),status=lambda *a:None))
             def fake_render(spec,location):
+                self.assertEqual((stages['LEMO_ACTIVITY']['phase'],stages['LEMO_ACTIVITY']['seg']),('rendering','one'))
                 self.assertIn('Motion Kanit',spec['html']);self.assertIn('MotionText.draw',spec['html'])
                 self.assertEqual(spec['duration'],1)
                 p=Path(location);p.mkdir(parents=True,exist_ok=True)
@@ -99,6 +101,7 @@ window.render = () => MotionText.draw(ctx, 'หัวเรื่อง', 540, 4
             with patch.object(render.pipeline,'load_timeline',return_value={'timeline':[{'id':'one','s':0}],'end':1}),patch.object(render,'compose_video',return_value={'fixture':True}),patch.object(render,'generate_scene') as code,patch.object(render.pipeline,'stage_audio') as audio,patch.object(render,'remote_render',side_effect=fake_render) as executor:
                 render.stage_retype(ctx,render=executor)
                 render.stage_retype(ctx,render=executor)
+                self.assertEqual(stages['LEMO_ACTIVITY']['phase'],'composing')
                 self.assertEqual(executor.call_count,1)
                 code.assert_not_called();audio.assert_not_called()
                 item=stages['LEMO_RENDER']['scenes'][0]

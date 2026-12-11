@@ -15,8 +15,17 @@
   });
   const ready = Promise.all(faces).then(() => { fontsReady = true; });
   ready.catch(error => { setTimeout(() => { throw error; }, 0); });
-  Object.defineProperty(window, 'READY', {get: () => fontsReady && sceneReady && !!renderScene, set: value => { sceneReady = value === true; }});
-  Object.defineProperty(window, 'render', {get: () => t => { if (fontsReady && renderScene) return renderScene(t); }, set: value => { renderScene = value; }});
+  const guardedRender = t => { if (fontsReady && typeof renderScene === 'function') return renderScene(t); };
+  // A classic script can declare `function render(t)` before assigning window.render.
+  // Global declaration instantiation must be able to replace this accessor.
+  Object.defineProperty(window, 'render', {configurable: true, get: () => guardedRender, set: value => { renderScene = value; }});
+  Object.defineProperty(window, 'READY', {
+    get() {
+      const callback = window.render;
+      return fontsReady && sceneReady && typeof (callback === guardedRender ? renderScene : callback) === 'function';
+    },
+    set: value => { sceneReady = value === true; }
+  });
 
   const proto = CanvasRenderingContext2D.prototype;
   const measure = proto.measureText, fill = proto.fillText, stroke = proto.strokeText;

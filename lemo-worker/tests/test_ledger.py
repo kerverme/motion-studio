@@ -44,6 +44,12 @@ class LedgerTests(unittest.TestCase):
         source = "<!doctype html><html lang='th'><meta charset='utf-8'><canvas></canvas><script>const {MotionText}=window;window.render=t=>{};window.READY=true;</script>"
 
         def executor(spec, location):
+            activity = self.db.one("SELECT stage_results->'LEMO_ACTIVITY' AS a FROM jobs WHERE id=%s",
+                                   (self.job['id'],))['a']
+            reservation = self.db.one("SELECT id FROM creative_calls WHERE job_id=%s AND provider='executor' AND status='started'",
+                                      (self.job['id'],))
+            self.assertEqual((activity['phase'], activity['seg'], activity['call_id']),
+                             ('rendering','open',str(reservation['id'])))
             self.assertIn('new FontFace', spec['html'])
             self.assertLess(spec['html'].index(typography.MARKER), spec['html'].index('<canvas>'))
             path = Path(location)
@@ -62,10 +68,14 @@ class LedgerTests(unittest.TestCase):
             # A new worker has only durable artifacts and the original provider receipt.
             with patch.object(config, 'WORKDIR', folder + '/after'), patch.object(coding, 'response') as provider, \
                  patch.object(render, 'compose_video', return_value={'final_key': 'fixture.mp4'}):
-                job = self.db.one('SELECT * FROM jobs WHERE id=%s', (self.job['id'],))
+                job = self.db.one("""UPDATE jobs SET locked_by='resumed-worker',locked_until=now()+interval '10 minutes',
+                    stage_results=jsonb_set(stage_results,'{LEMO_ACTIVITY}',jsonb_build_object(
+                    'phase','preparing','attempt',1,'claimed_at',clock_timestamp())) WHERE id=%s RETURNING *""",(self.job['id'],))
                 resumed = pipeline.Ctx(self.db, store, job)
                 result = render.stage_render(resumed, render=executor)
                 self.assertEqual(result['final_key'], 'fixture.mp4')
+                self.assertEqual(resumed.r['LEMO_ACTIVITY']['phase'], 'composing')
+                self.assertNotIn('seg', resumed.r['LEMO_ACTIVITY'])
                 self.assertEqual(resumed.r['LEMO_RENDER']['scenes'][0]['source_key'], saved['source_key'])
                 provider.assert_not_called()
                 count = self.db.one("SELECT count(*) AS n FROM creative_calls WHERE job_id=%s AND category='coding'", (job['id'],))
@@ -270,6 +280,70 @@ class LedgerTests(unittest.TestCase):
                     self.assertEqual(self.db.one('SELECT count(*) AS n FROM creative_calls WHERE repair_id=%s',
                         (current.r['LEMO_REPAIR']['approval_id'],))['n'],0)
 
+    def test_scene_startup_failure_reuses_changed_preparation_or_quotes_only_the_failed_source(self):
+        from lemo_worker import coding, recovery, render
+        from motion_worker import pipeline
+        from motion_worker.storage import LocalStorage
+        from psycopg.types.json import Jsonb
+        from unittest.mock import Mock
+        scene={'seg':'cover'}
+        creative={'model':'fixture','allocations':{'coding':.5,'compute':.5},'max_usd':1,
+                  'selection':{'selected':{'id':'dataviz'},'plan':{'identity':{},'scenes':[scene]}},
+                  'scene_nonces':{'cover':str(self.job['id'])}}
+        self.job['package']={'creative':creative,'script':[{'id':'cover','text':'หน้าปก'}]}
+        self.db.q('UPDATE jobs SET package=%s WHERE id=%s',(Jsonb(self.job['package']),self.job['id']))
+        self.db.q('UPDATE creative_approvals SET allocations=%s WHERE job_id=%s',(Jsonb(creative['allocations']),self.job['id']))
+        env={'LEMO_SANDBOX_IMAGE':'sha256:fixture','LEMO_EXECUTOR_URL':'https://executor.invalid','LEMO_EXECUTOR_TOKEN':'fixture'}
+        with tempfile.TemporaryDirectory() as root, patch.object(config,'WORKDIR',root+'/work'),patch.dict(os.environ,env), \
+             patch.object(coding,'style_spec',return_value='fixture'),patch('requests.post') as paid,patch('requests.get') as lookup:
+            store=LocalStorage(root+'/store')
+            ctx=pipeline.Ctx(self.db,store,self.job)
+            narration=Path(root)/'voice.mp3'
+            subprocess.run(['ffmpeg','-loglevel','error','-f','lavfi','-i','anullsrc','-t','0.2',str(narration)],check=True)
+            store.put_file('voice.mp3',str(narration))
+            store.put_bytes('timeline.json',b'{"timeline":[{"s":0}],"end":0.2}')
+            for stage,value in [('GENERATING_AUDIO',{'narration_key':'voice.mp3'}),('BUILDING_TIMELINE',{'timeline_key':'timeline.json'})]:
+                self.db.save_stage(self.job,stage,value)
+            raw=Path(root)/'scene.html'
+            raw.write_text('<canvas></canvas><script>function render(t){};window.READY=true;</script>')
+            source={'source_key':ctx.save('lemo_source',str(raw),meta={'seg':'cover'})}
+            writer=Mock(return_value=source)
+            message="Sandbox render failed: mock container exited 1\npage.waitForFunction: Timeout 15000ms exceeded.\n at /renderer/render.mjs:30:12"
+            paid.return_value.__enter__.return_value=SimpleNamespace(ok=False,status_code=422,text='fixture',json=lambda:{'error':message})
+            with self.assertRaisesRegex(RuntimeError,'Scene cover.*SceneStartupTimeout'):
+                render.stage_render(ctx,code=writer)
+            failed=ctx.r['LEMO_SCENE_FAILURE']
+            original=self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor'",(ctx.job['id'],))
+            self.assertEqual((failed['call_id'],failed['request_hash']),(str(original['id']),original['request_hash']))
+            with self.assertRaisesRegex(RuntimeError,'AmbiguousCall'):
+                render.stage_render(ctx,code=writer)
+            lookup.return_value=SimpleNamespace(status_code=200,json=lambda:{'state':'unknown'})
+            self.assertEqual(recovery.inspect_job(ctx)['state'],'unknown')
+            marker={'id':str(original['id']),'hash':original['request_hash'],'state':'stopped_without_output','sandbox_id':'fixture'}
+            store.put_bytes(f"lemo-receipts/{original['id']}/stopped.json",json.dumps(marker).encode())
+            quote=recovery.inspect_job(ctx)['quote']
+            self.assertEqual((quote['write'],quote['render']),(['cover'],['cover']))
+            self.assertNotIn('cover',quote['sources'])
+            self.assertEqual(quote['rewrite_sources']['cover']['failed_prepared_sha256'],failed['prepared_sha256'])
+            # A verified preparation fix makes the original raw scene eligible without another model call.
+            with patch.object(recovery,'prepare_source',return_value='corrected trusted runtime'):
+                changed=recovery.inspect_job(ctx)['quote']
+            self.assertEqual(changed['write'],[])
+            self.assertEqual(changed['sources']['cover']['source_key'],source['source_key'])
+            self.assertNotEqual(changed['sources']['cover']['prepared_sha256'],failed['prepared_sha256'])
+            approval=self.db.one("INSERT INTO lemo_repair_approvals(job_id,revision,quote) VALUES(%s,'fixture',%s) RETURNING id",
+                                 (ctx.job['id'],Jsonb(quote)))
+            self.db.q('INSERT INTO lemo_replaced_calls VALUES(%s,%s)',(original['id'],approval['id']))
+            self.db.save_stage(ctx.job,'LEMO_REPAIR',{'approval_id':str(approval['id']),'quote':quote})
+            # Even an approved writer that returns identical bytes may not trigger another paid render.
+            with self.assertRaisesRegex(RuntimeError,'ยังเหมือนฉาก'):
+                render.stage_render(ctx,code=writer)
+            with patch.object(recovery,'saved_source',return_value=source):
+                repeated=recovery.inspect_job(ctx)
+            self.assertEqual((repeated['state'],repeated['seg']),('unknown','cover'))
+            self.assertNotIn('quote',repeated)
+            paid.assert_called_once()
+
     def test_busy_then_ready_reuses_audio_and_finishes_same_job(self):
         from lemo_worker import main
         self.db.q('CREATE TEMP TABLE jobs (LIKE public.jobs INCLUDING DEFAULTS)')
@@ -320,7 +394,9 @@ class LedgerTests(unittest.TestCase):
             self.db.q("UPDATE jobs SET locked_until=now()-interval '1 second'")
             again=main.claim_job(self.db,'second-worker')
             self.assertEqual(again['id'],job['id'])
-            self.assertEqual(again['stage_results'],checkpoint)
+            self.assertEqual(again['stage_results']['GENERATING_AUDIO'],checkpoint['GENERATING_AUDIO'])
+            self.assertEqual(again['stage_results']['LEMO_ACTIVITY']['attempt'],2)
+            self.assertNotEqual(job['stage_results']['LEMO_ACTIVITY']['claimed_at'],again['stage_results']['LEMO_ACTIVITY']['claimed_at'])
             self.assertEqual(again['attempts'],2)
             main.run_claimed_job(self.db,None,again)
             self.assertEqual(self.db.one('SELECT status FROM jobs WHERE id=%s',(job['id'],))['status'],'FAILED')
@@ -343,7 +419,8 @@ class LedgerTests(unittest.TestCase):
         self.db.q("INSERT INTO jobs(id,kind,status,stage_results) VALUES(%s,'lemo','QUALITY_CHECK',%s::jsonb)",
                   (self.job['id'],json.dumps(saved)))
         job = main.claim_job(self.db,'test-worker')
-        self.assertEqual(job['stage_results'],saved)
+        self.assertEqual({key:job['stage_results'][key] for key in saved},saved)
+        self.assertEqual(job['stage_results']['LEMO_ACTIVITY']['phase'],'preparing')
         self.assertEqual(job['attempts'],1)
         self.assertIsNone(main.claim_job(self.db,'other-worker'))
         with patch.object(main,'preflight'), patch.object(main.pipeline,'stage_audio') as audio, patch.object(main,'stage_render') as render:
@@ -352,6 +429,44 @@ class LedgerTests(unittest.TestCase):
                     main.run(SimpleNamespace(r=job['stage_results'],db=self.db,job=job))
             audio.assert_not_called()
             render.assert_not_called()
+
+    def test_repair_activity_belongs_to_current_claim_and_tracks_executor_reservation(self):
+        from lemo_worker.main import claim_job
+        from lemo_worker.activity import ClaimLost, record_activity
+        self.db.q('CREATE TEMP TABLE jobs (LIKE public.jobs INCLUDING DEFAULTS)')
+        saved = {'LEMO_RENDER':{'scenes':[{'seg':'hook','video_key':'saved/hook.mp4'}]},
+                 'LEMO_REPAIR':{'approval_id':'approved-once'}, 'LEMO_RECOVERY':{'state':'approved'}}
+        self.db.q("INSERT INTO jobs(id,kind,status,stage,stage_results) VALUES(%s,'lemo','NEW','RENDERING',%s::jsonb)",
+                  (self.job['id'],json.dumps(saved)))
+        job = claim_job(self.db,'worker-1')
+        ctx = SimpleNamespace(job=job,r=job['stage_results'],db=self.db)
+        record_activity(ctx,'preparing','meet')
+        record_activity(ctx,'rendering','meet','original-call')
+        self.assertIsNone(claim_job(self.db,'worker-2'))
+        def stored():
+            return self.db.one('SELECT stage_results FROM jobs WHERE id=%s',(job['id'],))['stage_results']
+        self.assertEqual(stored()['LEMO_ACTIVITY'],{**job['stage_results']['LEMO_ACTIVITY'],
+            'phase':'rendering','seg':'meet','call_id':'original-call','attempt':1,'approval_id':'approved-once'})
+        self.db.q("UPDATE jobs SET locked_until=now()-interval '1 second'")
+        resumed = claim_job(self.db,'worker-2')
+        self.assertNotIn('seg',resumed['stage_results']['LEMO_ACTIVITY'])
+        self.assertNotIn('call_id',resumed['stage_results']['LEMO_ACTIVITY'])
+        with self.assertRaises(ClaimLost):
+            record_activity(ctx,'composing')
+        with self.assertRaises(ClaimLost):
+            self.db.save_stage(job,'LEMO_SCENE_FAILURE',{'seg':'older-attempt'})
+        with self.assertRaises(ClaimLost):
+            self.db.status(job,'RENDERING','RENDERING')
+        self.db.fail(job,'old renderer reply',True)
+        self.db.fail(job,'old readiness backoff',False)
+        self.db.release(job)
+        self.assertNotIn('LEMO_SCENE_FAILURE',stored())
+        self.assertEqual(self.db.one('SELECT status,locked_by,error FROM jobs WHERE id=%s',(job['id'],)),
+                         {'status':'NEW','locked_by':'worker-2','error':None})
+        record_activity(SimpleNamespace(job=resumed,r=resumed['stage_results'],db=self.db),'composing')
+        self.assertEqual(stored()['LEMO_ACTIVITY']['attempt'],2)
+        self.assertEqual(stored()['LEMO_ACTIVITY']['phase'],'composing')
+        self.assertEqual(stored()['LEMO_RENDER'],saved['LEMO_RENDER'])
 
     def test_concurrent_duplicate_has_exactly_one_provider_call(self):
         count=0;lock=threading.Lock()

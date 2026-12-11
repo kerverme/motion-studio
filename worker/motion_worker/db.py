@@ -7,6 +7,17 @@ from . import config
 TERMINAL = ('READY_TO_POST', 'FAILED', 'CANCELLED')
 
 
+class ClaimLost(RuntimeError):
+    """The Lemo worker no longer owns the attempt that produced this update."""
+
+
+def lemo_claim_guard(job):
+    claim = (job.get('stage_results') or {}).get('LEMO_ACTIVITY') or {}
+    if job.get('kind') == 'lemo' and claim.get('claimed_at'):
+        return " AND status<>'CANCELLED' AND locked_by IS NOT NULL AND locked_until>now() AND stage_results#>>'{LEMO_ACTIVITY,claimed_at}'=%s", (claim['claimed_at'],)
+    return '', ()
+
+
 def connect():
     return psycopg.connect(config.DATABASE_URL, row_factory=dict_row, autocommit=True)
 
@@ -46,11 +57,13 @@ class DB:
         self.q("UPDATE jobs SET locked_until=now() + interval '10 minutes' WHERE id=%s AND locked_by=%s", (job_id, worker))
 
     def status(self, job, status, stage=None, progress=None, message=None, data=None, level='info'):
+        guard, owner = lemo_claim_guard(job)
         updated = self.q("""UPDATE jobs SET status=%s, stage=COALESCE(%s, stage), progress=COALESCE(%s, progress), updated_at=now(),
                   finished_at=CASE WHEN %s IN ('READY_TO_POST','FAILED') THEN now() ELSE finished_at END WHERE id=%s
-                  AND status<>'CANCELLED' RETURNING id""",
-               (status, stage, progress, status, job['id']))
+                  AND status<>'CANCELLED'""" + guard + ' RETURNING id', (status, stage, progress, status, job['id']) + owner)
         if not updated:
+            if guard:
+                raise ClaimLost()
             from .text_video import JobCancelled
             raise JobCancelled('Production job was cancelled')
         if job.get('episode_id'):
@@ -64,9 +77,12 @@ class DB:
                (job_id, status, level, message, Jsonb(data) if data is not None else None))
 
     def save_stage(self, job, stage, result):
+        guard, owner = lemo_claim_guard(job)
+        updated = self.q("UPDATE jobs SET stage_results = stage_results || %s::jsonb, updated_at=now() WHERE id=%s"
+                         + guard + ' RETURNING id', (json.dumps({stage: result}), job['id']) + owner)
+        if guard and not updated:
+            raise ClaimLost()
         job['stage_results'][stage] = result
-        self.q("UPDATE jobs SET stage_results = stage_results || %s::jsonb, updated_at=now() WHERE id=%s",
-               (json.dumps({stage: result}), job['id']))
 
     def add_credits(self, job, credits):
         if credits:
@@ -88,10 +104,10 @@ class DB:
                ('succeeded' if ok else 'failed', error, attempt_id))
 
     def fail(self, job, error, final):
+        guard, owner = lemo_claim_guard(job)
         if final:
             updated = self.q("""UPDATE jobs SET status='FAILED', error=%s, locked_by=NULL, locked_until=NULL, updated_at=now(), finished_at=now() WHERE id=%s
-                               AND status<>'CANCELLED' RETURNING id""",
-                   (error[:4000], job['id']))
+                               AND status<>'CANCELLED'""" + guard + ' RETURNING id', (error[:4000], job['id']) + owner)
             if not updated:
                 return
             if job.get('episode_id'):
@@ -99,12 +115,15 @@ class DB:
             self.event(job['id'], 'job failed: ' + error[:500], None, 'error', 'FAILED')
         else:
             backoff = 60 * job['attempts']
-            self.q("UPDATE jobs SET error=%s, locked_by=NULL, locked_until=now() + (%s || ' seconds')::interval, updated_at=now() WHERE id=%s",
-                   (error[:4000], str(backoff), job['id']))
+            updated = self.q("UPDATE jobs SET error=%s, locked_by=NULL, locked_until=now() + (%s || ' seconds')::interval, updated_at=now() WHERE id=%s"
+                             + guard + ' RETURNING id', (error[:4000], str(backoff), job['id']) + owner)
+            if guard and not updated:
+                return
             self.event(job['id'], f'stage failed, retrying in {backoff}s: ' + error[:500], None, 'warn', job['status'])
 
     def release(self, job):
-        self.q('UPDATE jobs SET locked_by=NULL, locked_until=NULL, error=NULL WHERE id=%s', (job['id'],))
+        guard, owner = lemo_claim_guard(job)
+        self.q('UPDATE jobs SET locked_by=NULL, locked_until=NULL, error=NULL WHERE id=%s' + guard, (job['id'],) + owner)
 
     # ---------------------------------------------------------------- cache / episodes
     def cache_get(self, key):

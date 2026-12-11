@@ -1,9 +1,10 @@
 import json, os, signal, socket, threading, time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from motion_worker import config, pipeline
-from motion_worker.db import DB, Heartbeat
+from motion_worker.db import DB, Heartbeat, lemo_claim_guard
 from motion_worker.storage import get_storage
 from .catalog import enabled, GATES
+from .activity import ClaimLost
 from .render import ExecutorTemporarilyUnavailable, RepairInspectionUpdated, stage_render, stage_recompose, stage_retype, preflight
 from .scene_providers import KEYS
 from .subtitles import VERSION as CAPTION_VERSION
@@ -63,7 +64,9 @@ def run(ctx):
         except RepairInspectionUpdated:return
         ctx.db.save_stage(ctx.job,name,result)
     result=ctx.r['UPLOADING_DRIVE']
-    ctx.db.q('UPDATE jobs SET result=%s WHERE id=%s',(json.dumps(result),ctx.job['id']))
+    guard,owner=lemo_claim_guard(ctx.job)
+    saved=ctx.db.q('UPDATE jobs SET result=%s WHERE id=%s'+guard+' RETURNING id',(json.dumps(result),ctx.job['id'])+owner)
+    if guard and not saved:raise ClaimLost()
     if repair:
         ctx.db.q('UPDATE episodes SET notion_synced_at=NULL,updated_at=now() WHERE id=%s',(ctx.job['episode_id'],))
     ctx.db.status(ctx.job,'READY_TO_POST','READY_TO_POST',1,'Lemo ready for owner review')
@@ -72,7 +75,11 @@ def run(ctx):
 
 def claim_job(db, worker_id):
     # The prepared result descriptor stays stable when migrations add job columns.
-    return db.one("""UPDATE jobs SET locked_by=%s,locked_until=now()+interval '10 minutes',attempts=attempts+1,error=NULL
+    return db.one("""UPDATE jobs SET locked_by=%s,locked_until=now()+interval '10 minutes',
+          attempts=attempts+1,error=NULL,updated_at=now(),
+          stage_results=jsonb_set(stage_results,'{LEMO_ACTIVITY}',jsonb_strip_nulls(jsonb_build_object(
+            'phase',CASE WHEN stage_results#>>'{LEMO_RECOVERY,state}'='inspect' THEN 'checking' ELSE 'preparing' END,
+            'attempt',attempts+1,'claimed_at',clock_timestamp(),'approval_id',stage_results#>>'{LEMO_REPAIR,approval_id}')))
           WHERE id=(SELECT id FROM jobs WHERE kind='lemo' AND status NOT IN ('READY_TO_POST','FAILED','CANCELLED')
           AND (locked_until IS NULL OR locked_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id, episode_id, kind, status, stage, package, stage_results, budget_credits, used_credits, attempts, max_attempts""",(worker_id,))
 
@@ -80,6 +87,8 @@ def claim_job(db, worker_id):
 def run_claimed_job(db, store, job):
     try:
         run(pipeline.Ctx(db,store,job))
+    except ClaimLost:
+        return
     except ExecutorTemporarilyUnavailable as error:
         # Defer this same approval. Only the readiness GET is eligible for backoff.
         db.fail(job,str(error),job['attempts'] >= job['max_attempts'])
