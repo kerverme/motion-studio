@@ -22,6 +22,12 @@ export function repairPricing(quote:any){
   return {...prices,price_hash:hash(prices)};
 }
 
+function hasRepairQuote(job:any,revision:string){
+  const report=job?.stage_results?.LEMO_RECOVERY;
+  const reviewable=job?.status==='FAILED'||(job?.status==='CANCELLED'&&report?.cancellation_id&&report.quote?.cancellation_id===report.cancellation_id);
+  return reviewable&&report?.state==='awaiting_approval'&&report.revision===revision;
+}
+
 export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,rewrite:string[],brain:SceneBrainT){
   await sceneCatalog.verify(brain);
   const cl=await pool.connect();
@@ -29,7 +35,7 @@ export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,r
     await cl.query('BEGIN');
     const job=(await cl.query("SELECT status,stage_results,package FROM jobs WHERE id=$1 AND kind='lemo' FOR UPDATE",[id])).rows[0];
     const report=job?.stage_results?.LEMO_RECOVERY;
-    if(job?.status!=='FAILED'||report?.state!=='awaiting_approval'||report.revision!==revision)throw Error('ใบราคาซ่อมเปลี่ยน กรุณาเปิดใบล่าสุด');
+    if(!hasRepairQuote(job,revision))throw Error('ใบราคาซ่อมเปลี่ยน กรุณาเปิดใบล่าสุด');
     const base=report.original_quote||report.quote,quote=structuredClone(base);
     // Inspection can require rewriting an unchanged input which already failed in the renderer.
     // Repricing optional edits must keep that source bound to its stopped call and to the new approval.
@@ -56,9 +62,13 @@ export async function approveLemoRepair(pool:pg.Pool,id:string,revision:string,p
     await cl.query('BEGIN');
     const job=(await cl.query("SELECT status,stage_results,package,locked_until>now() AS locked FROM jobs WHERE id=$1 AND kind='lemo' FOR UPDATE",[id])).rows[0];
     const existing=(await cl.query('SELECT id,quote FROM lemo_repair_approvals WHERE job_id=$1 AND revision=$2',[id,revision])).rows[0];
-    if(existing){if(existing.quote.pricing?.price_hash!==priceHash)throw Error('ใบราคาต่างจากที่อนุมัติไว้');await cl.query('COMMIT');return {id,duplicate:true};}
+    if(existing){
+      if(job?.status==='CANCELLED')throw Error('งานยกเลิกแล้ว กรุณาตรวจไฟล์และยืนยันใบราคาใหม่');
+      if(existing.quote.pricing?.price_hash!==priceHash)throw Error('ใบราคาต่างจากที่อนุมัติไว้');
+      await cl.query('COMMIT');return {id,duplicate:true};
+    }
     const report=job?.stage_results?.LEMO_RECOVERY;
-    if(job?.status!=='FAILED'||job.locked||report?.state!=='awaiting_approval'||report.revision!==revision)
+    if(!hasRepairQuote(job,revision)||job.locked)
       throw Error('สถานะหรือใบราคาซ่อมเปลี่ยน กรุณาตรวจงานเดิมอีกครั้ง');
     const pricing=repairPricing(report.quote);
     if(pricing.price_hash!==priceHash||!pricing.within_cap)throw Error('ราคาหรือวงเงินซ่อมเปลี่ยน กรุณาตรวจใบราคาใหม่');

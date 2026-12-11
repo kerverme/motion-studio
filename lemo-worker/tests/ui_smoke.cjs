@@ -11,7 +11,11 @@ const calls=[], errors=[];
 const output=process.env.LEMO_UI_OUTPUT||'/tmp/lemo-ui';
 const jobId='10000000-0000-0000-0000-000000000889';
 let revision=1, jobStatus='FAILED',repairReview=false,phase='failed',jobReads=0,failNextRead=false;
+let cancelledChecks=0;
 const phases={
+  cancelled:{title:'ยกเลิกแล้ว',detail:'ตรวจไฟล์จากคำขอเดิม',terminal:true,action:'inspect',progress:0},
+  checking:{title:'กำลังตรวจไฟล์ของงานที่ยกเลิก',detail:'กำลังเทียบไฟล์กับคำขอ executor เดิม',terminal:false,action:'wait',progress:null},
+  recovered:{title:'ยกเลิกแล้ว · รอยืนยันใบราคาซ่อม',detail:'กู้ไฟล์ได้ 1 ฉาก (cover) · ตรวจใบราคางานที่เหลือเพื่อซ่อมต่อ',terminal:true,action:'approve',progress:1/8},
   failed:{title:'พบข้อผิดพลาด',detail:'ฉาก cover หยุดตอนเริ่มเรนเดอร์ หน้าแสดงฉากยังไม่พร้อมสร้างเฟรม ตรวจผลคำขอเดิมก่อนซ่อม',scene:'cover',terminal:true,action:'inspect',progress:0},
   awaiting_approval:{title:'รอยืนยันใบราคาซ่อม',detail:'ต้องเขียนฉาก cover ใหม่และเรนเดอร์เฉพาะงานที่เหลือ',scene:'cover',terminal:true,action:'approve',progress:0},
   queued:{title:'รอคิว',detail:'ยืนยันใบราคาแล้ว รอ worker รับงาน',terminal:false,action:'wait',progress:null},
@@ -20,7 +24,7 @@ const phases={
   composing:{title:'กำลังประกอบคลิป',detail:'กำลังรวมภาพกับเสียงเดิม',terminal:false,action:'wait',progress:null},
   complete:{title:'เสร็จแล้ว',detail:'มีไฟล์คลิปพร้อมใช้งาน',terminal:true,action:'none',progress:1}
 };
-const projection=()=>({phase,...phases[phase],total_scenes:8,completed_scenes:['complete','composing'].includes(phase)?8:phase==='rendering'?3:0,pending_costs:21});
+const projection=()=>({phase,...phases[phase],total_scenes:8,completed_scenes:['complete','composing'].includes(phase)?8:phase==='rendering'?3:phase==='recovered'?1:0,pending_costs:21});
 
 const quote=()=>({
   revision:'mock-revision-'+revision,quote_hash:'mock-quote-'+revision,
@@ -67,6 +71,15 @@ else if(path==='/app/api/creative/jobs/'+jobId){
   if(failNextRead){failNextRead=false;return route.fulfill({status:503,json:{error:'บริการสถานะยังไม่พร้อม'}});}
   data={id:jobId,tracking:projection(),status:jobStatus,stage_results:repairReview?{LEMO_RECOVERY:{state:'awaiting_approval',revision:'mock-repair',pricing:{within_cap:true,price_hash:'mock-rate',items:[]},message:'ตรวจงานเดิมแล้ว',quote:{
     allocations:{compute:.3,coding:0},max_usd:.3,brain:{provider:'openai',model:'gpt-6.1-sol'},reused:[],render:['cover'],write:['cover'],replaces:{cover:'old'},sources:{},rewrite_sources:{cover:{source_key:'saved'}}}}}:{},stage:'RENDERING',progress:.25,assets:[],calls:[],error:jobStatus==='FAILED'?'AmbiguousCall at cover':null};
+  if(phase==='checking')data.stage_results={LEMO_RECOVERY:{state:'inspect',cancellation_id:'cancelled-fixture'}};
+  if(phase==='recovered'){
+    const report=data.stage_results.LEMO_RECOVERY;
+    Object.assign(report,{checked_at:'2026-12-11T10:00:00Z',cancellation_id:'cancelled-fixture',recovered_scenes:['cover']});
+    Object.assign(report.quote,{reused:['cover'],write:['cta'],render:['cta'],replaces:{},rewrite_sources:{}});
+  }
+}
+else if(path==='/app/api/creative/jobs/'+jobId+'/inspect'&&jobStatus==='CANCELLED'){
+  cancelledChecks++;phase='checking';repairReview=false;data={ok:true,id:jobId};
 }
 else if(path==='/app/api/creative/jobs/'+jobId+'/inspect'){repairReview=true;phase='awaiting_approval';data={ok:true,id:jobId};}
 else if(path==='/app/api/creative/jobs/'+jobId+'/approve-repair'){
@@ -213,6 +226,32 @@ await tracker.getByRole('heading',{name:phases.rendering.title}).waitFor();
 assert.equal(calls.filter(c=>c.path.endsWith('/approve-repair')).length,1);
 assert.equal(calls.filter(c=>c.path.endsWith('/inspect')).length,1);
 assert.equal(calls.filter(c=>c.path.endsWith('/retry')).length,0);
+
+jobStatus=d.job_status='CANCELLED';phase='cancelled';repairReview=false;
+await page.reload();
+await heading.filter({hasText:'ยกเลิกแล้ว'}).waitFor();
+for(let attempt=1;attempt<=2;attempt++){
+  await tracker.getByRole('button',{name:'ตรวจสถานะอีกครั้ง'}).evaluate(btn=>{btn.click();btn.click();});
+  await tracker.getByRole('button',{name:'กำลังตรวจ…'}).waitFor();
+  await heading.filter({hasText:phases.checking.title}).waitFor();
+  assert.equal(cancelledChecks,attempt);
+  if(attempt===1){
+    await page.reload();
+    await heading.filter({hasText:phases.checking.title}).waitFor();
+    assert.equal(cancelledChecks,1,'opening the draft submitted a second inspection');
+  }
+  repairReview=true;phase='recovered';
+  await heading.filter({hasText:phases.recovered.title}).waitFor({timeout:10000});
+  await tracker.getByRole('status').filter({hasText:/ตรวจไฟล์ล่าสุด.*กู้ไฟล์ได้ 1 ฉาก/}).waitFor();
+  assert.equal(await meter.getAttribute('aria-valuenow'),'13');
+  assert.ok(await tracker.getByText('เรนเดอร์แล้ว 1/8 ฉาก',{exact:true}).isVisible());
+}
+await page.reload();
+await heading.filter({hasText:phases.recovered.title}).waitFor();
+await tracker.getByRole('status').filter({hasText:/กู้ไฟล์ได้ 1 ฉาก/}).waitFor();
+assert.equal(cancelledChecks,2);
+assert.equal(calls.filter(c=>c.path.endsWith('/approve-repair')).length,1);
+await page.screenshot({path:output+'/cancelled-recovered.png'});
 assert.equal(errors.length,0,errors.join('\n'));
 console.log(JSON.stringify({passed:true,requests:calls.length,productionApprovals:1,repairApprovals:1,jobRetries:1,paid_provider_calls:0,screenshots:output}));
 }finally{await browser.close();server.close();}})().catch(e=>{console.error(e);process.exitCode=1;server.close();});

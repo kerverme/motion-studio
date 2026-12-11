@@ -4,15 +4,19 @@ import json
 import math
 import os
 import subprocess
+import tempfile
+from contextlib import nullcontext
 from pathlib import Path
 from fractions import Fraction
+from datetime import datetime, timezone
 
 import requests
 from PIL import Image
 from psycopg.types.json import Jsonb
 
 from motion_worker import pipeline
-from motion_worker.creative_ledger import digest, inspect_cache
+from motion_worker.creative_ledger import AmbiguousCall, cache_key, digest, inspect_cache
+from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
 from .coding import generate_scene
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
@@ -33,7 +37,7 @@ def verify_video(path, duration):
         ], check=True, capture_output=True, timeout=90)
         stream = json.loads(probe.stdout)['streams'][0]
         actual = (stream['width'], stream['height'], int(stream['nb_read_frames']), stream['codec_name'])
-        if (actual != (1080, 1920, frames, 'h264') or Fraction(stream['avg_frame_rate']) != 30
+        if (probe.stderr.strip() or actual != (1080, 1920, frames, 'h264') or Fraction(stream['avg_frame_rate']) != 30
                 or abs(float(stream['duration']) - frames / 30) > 1 / 60):
             raise ValueError
     except (subprocess.SubprocessError, KeyError, IndexError, ValueError, ZeroDivisionError) as exc:
@@ -53,9 +57,10 @@ def verified_files(folder, duration):
     return meta
 
 
-def check_files(ctx, folder, keys, duration):
+def check_files(ctx, folder, keys, duration, sizes=None):
     if set(keys) != set(FILES):raise ValueError('รายการไฟล์ของฉากไม่ครบ')
-    sizes = {name: ctx.store.inspect_size(key) for name, key in keys.items()}
+    if sizes is None:
+        sizes = {name: ctx.store.inspect_size(key) for name, key in keys.items()}
     if all(size is None for size in sizes.values()):return None
     if any(not size for size in sizes.values()) or sum(sizes.values()) > LIMIT:
         raise ValueError('พบไฟล์ฉากไม่ครบหรือขนาดผิดปกติ ตรวจไฟล์ก่อนซ่อม')
@@ -80,20 +85,43 @@ def completed_result(ctx, call, artifacts, usage):
     return value
 
 
-def executor_state(ctx, call, value, identity, duration, seg):
+def inspect_render(ctx, payload):
+    value, call = inspect_cache(ctx, 'compute', 'canvas2d', payload)
+    # A complete cache entry no longer contains its owner. Rejoin the original
+    # ledger before trusting an artifact path, including when the cache write was lost.
+    if not call:
+        key = cache_key('compute', 'canvas2d', payload)
+        video_key = (value or {}).get('artifacts', {}).get('video.mp4')
+        call = ctx.db.one("""SELECT * FROM creative_calls WHERE call_key=%s AND request_hash=%s
+            AND provider='executor' AND category='compute' AND model='canvas2d'
+            ORDER BY (result#>>'{artifacts,video.mp4}'=%s) DESC NULLS LAST, created_at LIMIT 1""", (key, digest(payload), video_key))
+    if value and not call:
+        raise AmbiguousCall('ไม่พบคำขอ executor ที่ยืนยันเจ้าของไฟล์ฉากนี้')
+    return value or (call or {}).get('result'), call
+
+
+def executor_state(ctx, call, value, identity, duration, seg, payload=None):
     """A missing receipt, lost response, stale lease or client timeout is never terminal proof."""
-    if call and (call['provider'],call['category'],call['model'])!=('executor','compute','canvas2d'):
+    if not call or (call['provider'],call['category'],call['model'])!=('executor','compute','canvas2d'):
         raise ValueError('การจองเดิมไม่ตรงกับ Canvas2D executor')
     folder = Path(ctx.path('inspection', identity, 'video.mp4')).parent
-    if value:
-        keys=value['artifacts']
-    else:
-        path=artifact_prefix(call['job_id'],identity,call['id'],call.get('render_request'))
-        keys={name:f'{path}/{name}' for name in FILES}
+    request = call.get('render_request') or payload
+    if request and (request.get('identity') != identity or digest(request) != call['request_hash']):
+        raise ValueError('ลายเซ็นคำขอ executor ไม่ตรงกับฉาก')
+    path = artifact_prefix(call['job_id'], identity, call['id'], request)
+    keys = {name: f'{path}/{name}' for name in FILES}
+    if value and value.get('artifacts') != keys:
+        raise ValueError('ไฟล์ผลลัพธ์ไม่ตรงกับตำแหน่งของฉากและคำขอ executor เดิม')
+    # The executor may already have published every object before cancellation.
+    # Validate those exact bytes in place; use the archive for missing output.
+    sizes = {name:ctx.store.inspect_size(key) for name,key in keys.items()} if value else None
+    if sizes and all(sizes.values()):
+        meta = check_files(ctx, folder, keys, duration, sizes)
+        return 'completed', completed_result(ctx, call, keys, meta)
     # The durable archive can restore even a crash halfway through publishing individual files.
-    rid = str(call['id']) if call else None
+    rid = str(call['id'])
     prefix = f'lemo-receipts/{rid}/'
-    archive_size = ctx.store.inspect_size(prefix + 'archive.tar') if call else None
+    archive_size = ctx.store.inspect_size(prefix + 'archive.tar')
     if archive_size is not None:
         if not 0 < archive_size <= LIMIT:raise ValueError('ขนาดไฟล์จาก executor ผิดปกติ')
         path = folder / 'archive.tar'
@@ -110,7 +138,7 @@ def executor_state(ctx, call, value, identity, duration, seg):
             ctx.store.put_file(keys[name],str(path))
             ctx.db.asset(owner,kind,keys[name],path.stat().st_size,signature,{'seg':seg})
     else:
-        meta = check_files(ctx, folder, keys, duration)
+        meta = check_files(ctx, folder, keys, duration, sizes)
     if meta is not None:
         return 'completed', completed_result(ctx, call, keys, meta)
     if value:raise ValueError('หาไฟล์ในรายการผลลัพธ์ที่เคยบันทึกไม่พบ')
@@ -153,7 +181,7 @@ def saved_source(ctx, scene, duration, identity, previous, lineage):
                         AND kind='lemo_source' AND meta->>'seg'=%s ORDER BY id DESC""",(lineage,scene['seg']))
     for asset in assets:
         payload=render_request(identity,asset['storage_key'],previous)
-        result,call=inspect_cache(ctx,'compute','canvas2d',payload)
+        result,call=inspect_render(ctx,payload)
         if result or call:
             return {'source_key':asset['storage_key'],'provenance':asset['meta'] or {}}
     return None
@@ -215,10 +243,18 @@ def inspect_job(ctx):
             quote['sources'][seg] = {**source,'sha256':signature}
             if previous:calls_seen.add(previous)
             payload = render_request(identity, source['source_key'], previous)
-            value, call = inspect_cache(ctx, 'compute', 'canvas2d', payload)
+            value, call = inspect_render(ctx, payload)
             if value or call:
                 if call:calls_seen.add(str(call['id']))
-                state, result = executor_state(ctx, call, value, identity, duration, seg)
+                try:
+                    state, result = executor_state(ctx, call, value, identity, duration, seg, payload)
+                except (ValueError, OSError, KeyError) as exc:
+                    if ctx.job.get('status') != 'CANCELLED':
+                        raise
+                    # Preserve the request identity for the owner's next check.
+                    reason = str(exc) if isinstance(exc, ValueError) and 'https:' not in str(exc) else type(exc).__name__
+                    return {'state':'unknown','seg':seg,'call_id':str(call['id']),'owner':str(call['job_id']),
+                            'request_hash':call['request_hash'],'message':'ตรวจไฟล์ฉาก '+seg+' ไม่ผ่าน · '+reason[:240]}
                 if state in ('unknown', 'running'):
                     return {'state': state, 'seg': seg, 'call_id': str(call['id']), 'owner': str(call['job_id']),
                             'request_hash':call['request_hash'],'render_request':payload,
@@ -226,8 +262,13 @@ def inspect_job(ctx):
                             'message': ('executor ยืนยันว่าฉากยังทำงานอยู่' if state == 'running' else
                                         'ยังยืนยันผลไม่ได้ กรุณาตรวจสถานะ sandbox และไฟล์ผลลัพธ์ของคำขอเดิม') + ' · ' + seg}
                 if result:
+                    del quote['sources'][seg]  # A verified movie needs neither source generation nor rendering.
                     done[seg]=scene_result(ctx,seg,identity,source,result)
-                    ctx.db.save_stage(ctx.job, 'LEMO_RENDER', {'scenes': list(done.values())})
+                    if ctx.job.get('status') == 'CANCELLED':
+                        done[seg].update(executor_call_id=str(call['id']), request_hash=call['request_hash'])
+                        ctx.r['LEMO_RENDER'] = {'scenes': list(done.values())}
+                    else:
+                        ctx.db.save_stage(ctx.job, 'LEMO_RENDER', {'scenes': list(done.values())})
                     quote['reused'].append(seg)
                     continue
                 assigned=ctx.db.one("""SELECT a.job_id,d.id AS draft_id FROM lemo_replaced_calls r
@@ -268,6 +309,18 @@ def inspect_job(ctx):
         if str(call['id']) not in calls_seen:
             return {'state': 'unknown', 'call_id': str(call['id']), 'owner': str(call['job_id']),
                     'message': 'มีคำขอเดิมที่ยังผูกกับผลลัพธ์ไม่ได้ ตรวจ ledger และไฟล์ของ ' + call['provider']}
+    if ctx.job.get('status') == 'CANCELLED':
+        # A changed source/image or a lost cache row must not turn a completed
+        # payment for this lineage into a new render offer.
+        verified = {done[seg]['identity'] for seg in quote['reused']}
+        settled = ctx.db.q("""SELECT id,job_id,render_request FROM creative_calls c
+            WHERE job_id=ANY(%s::uuid[]) AND provider='executor' AND model='canvas2d'
+            AND category='compute' AND status IN ('complete','reconciled')
+            AND NOT EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)""", (lineage,))
+        for call in settled:
+            if str(call['id']) not in calls_seen and (call['render_request'] or {}).get('identity') not in verified:
+                return {'state':'unknown','call_id':str(call['id']),'owner':str(call['job_id']),
+                        'message':'พบคำขอ executor ที่จบแล้ว แต่ยังยืนยันไฟล์กับฉากเดิมไม่ได้'}
     alloc = creative['allocations']
     n = len(T['timeline'])
     # Reuse the per-call ceilings from the original signed job. These are caps, not rates or actuals.
@@ -278,6 +331,9 @@ def inspect_job(ctx):
                             'compute': (1 + len(quote['render'])/n) * alloc['compute']/2}
     quote['max_usd'] = sum(quote['allocations'].values())
     quote['compose'] = True
+    if ctx.job.get('status') == 'CANCELLED':
+        # Even an identical remaining scope needs a new approval after cancellation.
+        quote['cancellation_id'] = ctx.r['LEMO_RECOVERY']['cancellation_id']
     return {'state': 'awaiting_approval', 'revision': digest(quote), 'quote': quote,
             'message': 'ตรวจไฟล์เดิมแล้ว กรุณาตรวจวงเงินเฉพาะงานที่เหลือก่อนเริ่มซ่อม'}
 
@@ -313,12 +369,43 @@ def confirm_replacement(ctx, authorization, *, only_seg=None):
 
 
 def record_inspection(ctx):
-    try:
-        report = inspect_job(ctx)
-    except Exception as exc:
-        # Do not expose transport details (including signed URLs) in event logs.
-        from motion_worker.creative_ledger import AmbiguousCall
-        reason = str(exc) if isinstance(exc,(AmbiguousCall,ValueError)) and 'https:' not in str(exc) else type(exc).__name__
-        report = {'state': 'unknown', 'message': 'ยังยืนยันผลไม่ได้ ตรวจไฟล์และหลักฐาน executor · ' + reason[:400]}
-    ctx.db.save_stage(ctx.job, 'LEMO_RECOVERY', report)
-    ctx.db.fail(ctx.job, report['message'], True)
+    cancelled = ctx.job.get('status') == 'CANCELLED'
+    previous_dir = ctx.dir
+    with (tempfile.TemporaryDirectory(prefix='inspection-', dir=previous_dir) if cancelled else nullcontext(previous_dir)) as directory:
+        ctx.dir = directory
+        try:
+            report = inspect_job(ctx)
+        except ClaimLost:
+            raise
+        except Exception as exc:
+            # Do not expose transport details (including signed URLs) in event logs.
+            reason = str(exc) if isinstance(exc,(AmbiguousCall,ValueError)) and 'https:' not in str(exc) else type(exc).__name__
+            report = {'state': 'unknown', 'message': 'ยังยืนยันผลไม่ได้ ตรวจไฟล์และหลักฐาน executor · ' + reason[:400]}
+        finally:
+            ctx.dir = previous_dir
+    report['checked_at'] = datetime.now(timezone.utc).isoformat()
+    if not cancelled:
+        ctx.db.save_stage(ctx.job, 'LEMO_RECOVERY', report)
+        ctx.db.fail(ctx.job, report['message'], True)
+        return
+    cancellation = ctx.r['LEMO_RECOVERY']['cancellation_id']
+    token = ctx.r['LEMO_ACTIVITY']['claimed_at']
+    report['cancellation_id'] = cancellation
+    scenes = ctx.r.get('LEMO_RENDER', {}).get('scenes', [])
+    restored = [s['seg'] for s in scenes if s.get('executor_call_id')]
+    report['recovered_scenes'] = restored
+    # Publish the checkpoint and quote together without opening the production queue.
+    with ctx.db.lock, ctx.db.conn.transaction():
+        saved = ctx.db.conn.execute("""UPDATE jobs SET stage_results=stage_results||%s,
+            locked_by=NULL,locked_until=NULL,updated_at=now()
+            WHERE id=%s AND status='CANCELLED' AND locked_until>now()
+            AND stage_results#>>'{LEMO_RECOVERY,state}'='inspect'
+            AND stage_results#>>'{LEMO_RECOVERY,cancellation_id}'=%s
+            AND stage_results#>>'{LEMO_ACTIVITY,claimed_at}'=%s RETURNING id""",
+            (Jsonb({'LEMO_RENDER': {'scenes':scenes}, 'LEMO_RECOVERY':report}), ctx.job['id'], cancellation, token))
+        if not saved.fetchone():
+            raise ClaimLost()
+        ctx.db.conn.execute("""INSERT INTO job_events(job_id,status,level,message,data)
+            VALUES(%s,'CANCELLED','info',%s,%s)""", (ctx.job['id'], 'ตรวจไฟล์ของงานที่ยกเลิกแล้ว',
+                Jsonb({'state':report['state'],'recovered_scenes':restored,'provider_requests':0,'provider_credits':0})))
+    ctx.r['LEMO_RECOVERY'] = report

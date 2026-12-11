@@ -28,9 +28,15 @@ class Ledger:
             raise ValueError('A positive bounded reservation is required')
         with self.db.lock, self.db.conn.transaction():
             c = self.db.conn
-            job = c.execute('SELECT status,kind,package FROM jobs WHERE id=%s FOR UPDATE', (self.job['id'],)).fetchone()
+            job = c.execute("""SELECT status,kind,package,stage_results#>>'{LEMO_ACTIVITY,claimed_at}' AS claim,
+                locked_by IS NOT NULL AND locked_until>now() AS leased FROM jobs WHERE id=%s FOR UPDATE""",
+                (self.job['id'],)).fetchone()
             if not job or job['status'] == 'CANCELLED':
                 raise RuntimeError('Job cancelled')
+            claim = (getattr(self.ctx, 'r', {}).get('LEMO_ACTIVITY') or {}).get('claimed_at')
+            if job['kind']=='lemo' and claim and (job['claim']!=claim or not job['leased']):
+                from .db import ClaimLost
+                raise ClaimLost()
             approval = c.execute('SELECT * FROM creative_approvals WHERE job_id=%s', (self.job['id'],)).fetchone()
             if not approval:
                 raise RuntimeError('No persisted owner approval')

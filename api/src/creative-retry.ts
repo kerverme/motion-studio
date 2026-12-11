@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import type pg from 'pg';
 
 // This exact reservation represents our own Classic renderer, not a provider POST.
@@ -8,6 +9,20 @@ export async function retryCreativeJob(pool:pg.Pool,id:string,inspectionOnly=fal
   try{
     await cl.query('BEGIN');
     const job=(await cl.query("SELECT *,locked_until>now() AS lease_active FROM jobs WHERE id=$1 AND package ? 'creative' FOR UPDATE",[id])).rows[0];
+    // A cancelled production job stays cancelled. Only a worker's explicit
+    // inspection claim may adopt a verified scene and publish a fresh quote.
+    if(job?.status==='CANCELLED'&&inspectionOnly){
+      const stages=job.stage_results, prior=stages.LEMO_RECOVERY;
+      if(job.kind!=='lemo'||stages.TYPOGRAPHY_REPAIR||stages.CAPTION_REPAIR||
+          !stages.GENERATING_AUDIO?.narration_key||!stages.BUILDING_TIMELINE?.timeline_key)
+        throw Error('งานที่ยกเลิกยังไม่มีเสียงและไทม์ไลน์สำหรับตรวจฉาก');
+      if(!(prior?.state==='inspect'&&prior.cancellation_id)){
+        const inspection={state:'inspect',cancellation_id:prior?.cancellation_id||randomUUID(),message:'กำลังตรวจไฟล์ของงานที่ยกเลิก'};
+        await cl.query(`UPDATE jobs SET stage_results=jsonb_set(stage_results-'LEMO_ACTIVITY','{LEMO_RECOVERY}',$2::jsonb),
+          locked_by=NULL,locked_until=NULL,updated_at=now() WHERE id=$1`,[id,JSON.stringify(inspection)]);
+      }
+      await cl.query('COMMIT');return {ok:true,id,status:'inspecting'};
+    }
     if(job?.kind==='lemo'&&job.stage_results?.LEMO_RECOVERY?.state==='inspect'&&!['FAILED','CANCELLED','READY_TO_POST'].includes(job.status)){
       await cl.query('COMMIT');return {ok:true,id,status:job.status};
     }

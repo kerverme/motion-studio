@@ -22,6 +22,8 @@ class Health(BaseHTTPRequestHandler):
 
 def run(ctx):
     recovery=getattr(ctx,'r',{}).get('LEMO_RECOVERY',{})
+    if getattr(ctx,'job',{}).get('status')=='CANCELLED' and not (recovery.get('state')=='inspect' and recovery.get('cancellation_id')):
+        return
     if recovery.get('state')=='inspect':
         from .recovery import record_inspection
         return record_inspection(ctx)
@@ -76,11 +78,14 @@ def run(ctx):
 def claim_job(db, worker_id):
     # The prepared result descriptor stays stable when migrations add job columns.
     return db.one("""UPDATE jobs SET locked_by=%s,locked_until=now()+interval '10 minutes',
-          attempts=attempts+1,error=NULL,updated_at=now(),
+          attempts=CASE WHEN status='CANCELLED' THEN attempts ELSE attempts+1 END,
+          error=CASE WHEN status='CANCELLED' THEN error END,updated_at=now(),
           stage_results=jsonb_set(stage_results,'{LEMO_ACTIVITY}',jsonb_strip_nulls(jsonb_build_object(
             'phase',CASE WHEN stage_results#>>'{LEMO_RECOVERY,state}'='inspect' THEN 'checking' ELSE 'preparing' END,
-            'attempt',attempts+1,'claimed_at',clock_timestamp(),'approval_id',stage_results#>>'{LEMO_REPAIR,approval_id}')))
-          WHERE id=(SELECT id FROM jobs WHERE kind='lemo' AND status NOT IN ('READY_TO_POST','FAILED','CANCELLED')
+            'attempt',CASE WHEN status='CANCELLED' THEN attempts ELSE attempts+1 END,'claimed_at',clock_timestamp(),'approval_id',stage_results#>>'{LEMO_REPAIR,approval_id}')))
+          WHERE id=(SELECT id FROM jobs WHERE kind='lemo' AND (status NOT IN ('READY_TO_POST','FAILED','CANCELLED')
+          OR (status='CANCELLED' AND stage_results#>>'{LEMO_RECOVERY,state}'='inspect'
+              AND stage_results#>>'{LEMO_RECOVERY,cancellation_id}' IS NOT NULL))
           AND (locked_until IS NULL OR locked_until<now()) ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1) RETURNING id, episode_id, kind, status, stage, package, stage_results, budget_credits, used_credits, attempts, max_attempts""",(worker_id,))
 
 
