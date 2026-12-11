@@ -2,10 +2,11 @@
 // can retain the previous attempt's RENDERING stage until a worker claims it.
 type Scene = {seg?: string; identity?: string; video_key?: string};
 type Activity = {phase?: string; seg?: string; attempt?: number; approval_id?: string};
-type Recovery = {state?: string; seg?: string; message?: string};
+type Recovery = {state?: string; seg?: string; message?: string; call_id?: string; cancellation_id?: string; recovered_scenes?: string[]};
 type Checkpoints = {
   LEMO_ACTIVITY?: Activity; LEMO_RECOVERY?: Recovery; LEMO_REPAIR?: {approval_id?: string};
   LEMO_RENDER?: {scenes?: Scene[]}; LEMO_RECOVERY_INCIDENT?: {error?: string; stage?: string; seg?: string};
+  GENERATING_AUDIO?: {narration_key?: string}; BUILDING_TIMELINE?: {timeline_key?: string};
   CAPTION_REPAIR?: unknown; TYPOGRAPHY_REPAIR?: unknown;
 };
 type Input = {
@@ -41,7 +42,21 @@ export function lemoTracking(job: Input) {
     phase,title,detail,action,scene,progress,terminal,completed_scenes:count,total_scenes:total,pending_costs:job.pending_costs,
   });
   if(job.status==='READY_TO_POST')return status('complete','เสร็จแล้ว','คลิปพร้อมเปิดดู','none',null,1,true);
-  if(job.status==='CANCELLED')return status('cancelled','ยกเลิกแล้ว','เก็บฉากที่เสร็จแล้วไว้ในงานเดิม','none',null,fraction,true);
+  if(job.status==='CANCELLED'){
+    const canInspect=!!(cp.GENERATING_AUDIO?.narration_key && cp.BUILDING_TIMELINE?.timeline_key && !cp.CAPTION_REPAIR && !cp.TYPOGRAPHY_REPAIR);
+    const restored=report.recovered_scenes||[];
+    const summary='กู้ไฟล์ได้ '+restored.length+' ฉาก'+(restored.length?' ('+restored.join(', ')+')':'');
+    if(canInspect && report.cancellation_id){
+      if(report.state==='inspect')return status('inspecting','กำลังตรวจไฟล์ของงานที่ยกเลิก',
+        job.claimed?'กำลังเทียบไฟล์กับคำขอ executor เดิม':'รอ worker ตรวจไฟล์เดิม','wait');
+      if(report.state==='awaiting_approval')return status('awaiting_approval','ยกเลิกแล้ว · รอยืนยันใบราคาซ่อม',
+        summary+' · ตรวจใบราคางานที่เหลือเพื่อซ่อมต่อ','approve',null,fraction,true);
+      const detail=[summary,report.message,report.call_id?'คำขอ '+report.call_id:''].filter(Boolean).join(' · ');
+      return status('cancelled','ยกเลิกแล้ว',detail,report.state==='assigned'?'none':'inspect',report.seg||null,fraction,true);
+    }
+    return status('cancelled','ยกเลิกแล้ว',canInspect?'ตรวจไฟล์จากคำขอเดิมเพื่อกู้ฉากที่เสร็จหลังยกเลิก':'เก็บฉากที่เสร็จแล้วไว้ในงานเดิม',
+      canInspect?'inspect':'none',null,fraction,true);
+  }
   if(job.status==='FAILED'){
     const incident=cp.LEMO_RECOVERY_INCIDENT;
     const failure=job.error||incident?.error||'';

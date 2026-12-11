@@ -245,6 +245,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
         (j.locked_by IS NOT NULL AND j.locked_until>now()) IS TRUE AS claimed,
         CASE WHEN j.kind='lemo' THEN j.package#>'{creative,selection,plan,scenes}' END AS planned_scenes,
         CASE WHEN j.kind='lemo' THEN jsonb_build_object(
+          'GENERATING_AUDIO',jsonb_build_object('narration_key',j.stage_results#>'{GENERATING_AUDIO,narration_key}'),
+          'BUILDING_TIMELINE',jsonb_build_object('timeline_key',j.stage_results#>'{BUILDING_TIMELINE,timeline_key}'),
           'LEMO_RENDER',j.stage_results->'LEMO_RENDER','LEMO_ACTIVITY',j.stage_results->'LEMO_ACTIVITY',
           'LEMO_RECOVERY',(j.stage_results->'LEMO_RECOVERY')-'quote'-'original_quote',
           'LEMO_REPAIR',jsonb_strip_nulls(jsonb_build_object('approval_id',j.stage_results#>'{LEMO_REPAIR,approval_id}')),

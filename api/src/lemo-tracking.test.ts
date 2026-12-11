@@ -45,3 +45,20 @@ test('legacy checkpoints and missing scene totals never become invented percenta
   assert.equal(lemoTracking({...row,claimed:true,status:'RENDERING',planned_scenes:[]}).progress,null);
   assert.equal(lemoTracking({...row,status:'FAILED',stage_results:{CAPTION_REPAIR:{}}}).action,'retry');
 });
+
+test('cancellation keeps production stopped while an owner checks a late executor output',()=>{
+  const job={...row,status:'CANCELLED'};
+  const media={GENERATING_AUDIO:{narration_key:'voice.mp3'},BUILDING_TIMELINE:{timeline_key:'timeline.json'}};
+  const tracking=(report:Record<string,unknown>)=>lemoTracking({...job,stage_results:{
+    ...media,LEMO_RECOVERY:report,LEMO_RENDER:{scenes:[done]},
+  }});
+  assert.equal(tracking({state:'awaiting_approval'}).action,'inspect','old approval cannot reopen a cancelled job');
+  const scope={cancellation_id:'this-cancellation'};
+  assert.equal(tracking({...scope,state:'inspect'}).terminal,false);
+  const pending=tracking({...scope,state:'unknown',call_id:'original-request',seg:'cover'});
+  assert.equal(pending.action,'inspect');assert.match(pending.detail,/original-request/);
+  const restored=tracking({...scope,state:'awaiting_approval',recovered_scenes:['cover']});
+  assert.equal(restored.action,'approve');assert.equal(restored.progress,1/8);
+  assert.match(restored.detail,/1 ฉาก \(cover\)/);
+  assert.equal(lemoTracking({...job,stage_results:{...media,TYPOGRAPHY_REPAIR:{}}}).action,'none');
+});

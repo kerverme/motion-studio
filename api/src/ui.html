@@ -1506,10 +1506,29 @@ function lemoJobTracker(production,d,close){
   const status=h('div',{class:'lemo-status','aria-live':'polite'},heading,bar,count,detail,scene);
   const readError=h('p',{class:'err',role:'alert',hidden:true}),actionError=h('p',{class:'err',role:'alert',hidden:true});
   const controls=h('fieldset',{class:'lemo-actions'}),media=h('div',{class:'lemo-media'});
-  const check=h('button',{class:'btn',on:{click:read}},'ตรวจสถานะอีกครั้ง');
-  put(production,status,readError,actionError,controls,media,cost,check);
+  const feedback=h('p',{class:'sub',role:'status',hidden:true});
+  const check=h('button',{class:'btn',on:{click:checkStatus}},'ตรวจสถานะอีกครั้ง');
+  put(production,status,readError,actionError,check,feedback,controls,media,cost);
   let timer,reading,posting=false,lastTracking,controlsKey,mediaKey;
-  let needsRead=true,uncertainPost=false,stopPolling=false;
+  let needsRead=true,uncertainPost=false,stopPolling=false,manual=false,cancelled=false,checkingFiles=false;
+  function checkLabel(){
+    check.textContent=manual||checkingFiles?'กำลังตรวจ…':'ตรวจสถานะอีกครั้ง';
+    check.disabled=manual||posting||checkingFiles||!!reading;
+    check.setAttribute('aria-busy',String(manual||checkingFiles));
+  }
+  async function checkStatus(){
+    if(manual||posting||checkingFiles)return;
+    manual=true;checkLabel();feedback.hidden=true;
+    try{
+      if(cancelled&&!needsRead&&['inspect','approve'].includes(lastTracking?.action)){
+        await mutate('inspect');
+      }else await read();
+      if(lastTracking&&!needsRead&&!checkingFiles&&!uncertainPost&&actionError.hidden){
+        feedback.textContent='ตรวจแล้ว '+new Date().toLocaleTimeString('th-TH')+' · '+lastTracking.detail;
+        feedback.hidden=false;
+      }
+    }finally{manual=false;checkLabel();}
+  }
   function schedule(){
     clearTimeout(timer);
     if(production.isConnected&&!document.hidden&&!stopPolling&&(needsRead||!lastTracking?.terminal||lastTracking.action==='approve'))timer=setTimeout(read,4000);
@@ -1538,7 +1557,7 @@ function lemoJobTracker(production,d,close){
         readError.textContent='อ่านสถานะล่าสุดไม่สำเร็จ · '+e.message+(stopPolling?'':' · ระบบจะตรวจงานเดิมอีกครั้ง');
         readError.hidden=false;
       }finally{
-        reading=null;check.disabled=posting;controls.disabled=posting||needsRead;schedule();
+        reading=null;checkLabel();controls.disabled=posting||needsRead;schedule();
       }
     })();
     return reading;
@@ -1561,13 +1580,20 @@ function lemoJobTracker(production,d,close){
   }
   function paint(job){
     const t=job.tracking,report=job.stage_results?.LEMO_RECOVERY;
+    cancelled=job.status==='CANCELLED';
+    checkingFiles=cancelled&&report?.state==='inspect'&&t.action==='wait';
+    if(checkingFiles){feedback.textContent=t.detail;feedback.hidden=false;}
+    else if(report?.checked_at){
+      feedback.textContent='ตรวจไฟล์ล่าสุด '+new Date(report.checked_at).toLocaleString('th-TH')+' · '+t.detail;
+      feedback.hidden=false;
+    }
     if(heading.textContent!==t.title)heading.textContent=t.title;
     showLemoMeter(bar,t);
     const note=lemoSceneCount(t);
     if(count.textContent!==note)count.textContent=note;
     count.hidden=!note;
     if(detail.textContent!==t.detail)detail.textContent=t.detail||'';
-    detail.hidden=!t.detail;
+    detail.hidden=!t.detail||checkingFiles||(cancelled&&!!report?.checked_at);
     const sceneText=t.scene&&!t.detail?.includes(t.scene)?'ฉาก '+t.scene:'';
     if(scene.textContent!==sceneText)scene.textContent=sceneText;
     scene.hidden=!sceneText;
@@ -1582,7 +1608,7 @@ function lemoJobTracker(production,d,close){
       if(report?.render_request)recovery.append(h('details',{},h('summary',{},'ข้อมูลสำหรับตรวจ executor'),h('code',{},JSON.stringify({job_id:report.owner,call_id:report.call_id,request_hash:report.request_hash,render_request:report.render_request}))));
       if(report?.verified?.reused?.length)recovery.append(h('p',{class:'sub'},'ตรวจไฟล์ฉากเดิมแล้ว · '+report.verified.reused.join(', ')));
       if(t.action==='approve'&&report?.quote)appendQuote(recovery,report);
-      if(t.action==='inspect'||t.action==='retry'){
+      if(!cancelled&&(t.action==='inspect'||t.action==='retry')){
         const label=t.phase==='inspecting'?'ตรวจคำขอเดิมและไฟล์อีกครั้ง':'ซ่อมต่อจากจุดที่บันทึกไว้';
         recovery.append(h('button',{class:'btn primary',on:{click:()=>mutate(t.action)}},label));
       }
