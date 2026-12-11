@@ -201,6 +201,21 @@ input[type=datetime-local],input[type=password]{width:100%;padding:10px 12px;bor
 .state{font-size:13px;font-weight:500}
 .state.bad{color:var(--bad)} .state.wait{color:var(--warn)}
 
+
+.lemo-status{display:grid;gap:8px;min-width:0;overflow-wrap:anywhere}
+.lemo-status h3,.lemo-status p,.lemo-recovery p{margin:0}
+.lemo-meter{display:block;grid-column:1/-1;width:100%;height:16px;overflow:hidden;border-radius:999px;background:var(--line);position:relative}
+.lemo-meter i{display:block;width:0;height:100%;border-radius:inherit;background:var(--accent)}
+.lemo-meter.failed i{background:var(--bad)}
+.lemo-meter.pending i{width:36%;animation:lemo-travel 1.6s ease-in-out infinite alternate}
+@keyframes lemo-travel{from{transform:translateX(0)}to{transform:translateX(177%)}}
+@media(prefers-reduced-motion:reduce){.lemo-meter.pending i{animation:none}}
+.lemo-actions{border:0;padding:0;margin:0;min-width:0}
+.lemo-recovery{display:grid;justify-items:start;gap:9px;overflow-wrap:anywhere}
+.lemo-recovery details,.lemo-recovery select{max-width:100%;min-width:0}
+.lemo-count{font-variant-numeric:tabular-nums}
+.lemo-media{display:flex;flex-wrap:wrap;gap:8px}
+
 /* analytics */
 .lede{font-family:var(--serif);font-size:21px;line-height:1.6;margin:0 0 6px;max-width:62ch}
 .lede strong{font-weight:700}
@@ -691,7 +706,7 @@ function clips(){
 }
 
 /* ---------- drawer ---------- */
-function drawer(build, wide){
+function drawer(build, wide, onClose){
   const scrim = h('div',{class:'scrim',on:{click:()=>close()}});
   const body = h('div',{class:'d-body'});
   const closeBtn = h('button',{class:'btn quiet',on:{click:()=>close()}},'ปิด');
@@ -706,7 +721,7 @@ function drawer(build, wide){
     if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}
     if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}
   };
-  function close(reload){ scrim.remove(); panel.remove(); document.removeEventListener('keydown',onKey); if(previousFocus?.isConnected)previousFocus.focus(); if(reload) load(); }
+  function close(reload){ scrim.remove(); panel.remove(); onClose?.(); document.removeEventListener('keydown',onKey); if(previousFocus?.isConnected)previousFocus.focus(); if(reload) load(); }
   document.addEventListener('keydown',onKey);
   document.body.append(scrim, panel);
   build({body, titleEl, close});
@@ -1467,13 +1482,160 @@ function lemoSceneBrain(initial,editable=true){
   return {node:h('div',{class:'row'},h('label',{},'สมองเขียนฉาก',provider),h('label',{},'โมเดลเขียนฉาก',model),editable?update:'',msg),load,value};
 }
 
-async function creativeDraftView(body,d,refresh){
+function lemoSceneCount(tracking){
+  return tracking.total_scenes>0?'เรนเดอร์แล้ว '+tracking.completed_scenes+'/'+tracking.total_scenes+' ฉาก':'';
+}
+
+function showLemoMeter(bar,tracking){
+  const known=Number.isFinite(tracking.progress);
+  const moving=!known&&!tracking.terminal&&['queued','repairing','rendering','composing','inspecting'].includes(tracking.phase);
+  const count=lemoSceneCount(tracking);
+  bar.className='lemo-meter'+(moving?' pending':'')+(tracking.phase==='failed'?' failed':'');
+  bar.setAttribute('aria-label','ความคืบหน้า');
+  bar.setAttribute('aria-valuetext',[tracking.title,count].filter(Boolean).join(' · '));
+  bar.firstElementChild.style.width=known?tracking.progress*100+'%':'';
+  if(known)bar.setAttribute('aria-valuenow',String(Math.round(tracking.progress*100)));
+  else bar.removeAttribute('aria-valuenow');
+}
+
+function lemoJobTracker(production,d,close){
+  const path='/app/api/creative/jobs/'+encodeURIComponent(d.job_id);
+  const heading=h('h3',{},'กำลังอ่านสถานะงาน…');
+  const bar=h('div',{class:'lemo-meter pending',role:'progressbar','aria-label':'ความคืบหน้า','aria-valuemin':0,'aria-valuemax':100},h('i',{}));
+  const count=h('strong',{class:'lemo-count'}),detail=h('p',{}),scene=h('p',{class:'sub'}),cost=h('p',{class:'sub'});
+  const status=h('div',{class:'lemo-status','aria-live':'polite'},heading,bar,count,detail,scene);
+  const readError=h('p',{class:'err',role:'alert',hidden:true}),actionError=h('p',{class:'err',role:'alert',hidden:true});
+  const controls=h('fieldset',{class:'lemo-actions'}),media=h('div',{class:'lemo-media'});
+  const check=h('button',{class:'btn',on:{click:read}},'ตรวจสถานะอีกครั้ง');
+  put(production,status,readError,actionError,controls,media,cost,check);
+  let timer,reading,posting=false,lastTracking,controlsKey,mediaKey;
+  let needsRead=true,uncertainPost=false,stopPolling=false;
+  function schedule(){
+    clearTimeout(timer);
+    if(production.isConnected&&!document.hidden&&!stopPolling&&(needsRead||!lastTracking?.terminal||lastTracking.action==='approve'))timer=setTimeout(read,4000);
+  }
+  function onVisible(){if(document.hidden)clearTimeout(timer);else if(production.isConnected)read();}
+  const observer=new MutationObserver(()=>{
+    if(production.isConnected)return;
+    clearTimeout(timer);observer.disconnect();document.removeEventListener('visibilitychange',onVisible);
+  });
+  observer.observe(document.body,{childList:true});
+  observer.observe(production.parentElement,{childList:true});
+  document.addEventListener('visibilitychange',onVisible);
+  function read(){
+    if(reading)return reading;
+    if(posting||!production.isConnected)return;
+    clearTimeout(timer);check.disabled=true;
+    reading=(async()=>{
+      try{
+        const job=await api(path+'?view=tracking',{cache:'no-store'});
+        if(!production.isConnected)return;
+        if(!job.tracking)throw Error('เซิร์ฟเวอร์ยังไม่ส่งสถานะความคืบหน้าของงานนี้');
+        lastTracking=job.tracking;paint(job);needsRead=false;stopPolling=false;readError.hidden=true;
+        if(uncertainPost){uncertainPost=false;actionError.hidden=true;}
+      }catch(e){
+        needsRead=true;stopPolling=[401,403,404].includes(e.status);
+        readError.textContent='อ่านสถานะล่าสุดไม่สำเร็จ · '+e.message+(stopPolling?'':' · ระบบจะตรวจงานเดิมอีกครั้ง');
+        readError.hidden=false;
+      }finally{
+        reading=null;check.disabled=posting;controls.disabled=posting||needsRead;schedule();
+      }
+    })();
+    return reading;
+  }
+  async function mutate(route,body){
+    if(posting||needsRead)return;
+    posting=true;clearTimeout(timer);controls.disabled=true;check.disabled=true;actionError.hidden=true;
+    try{
+      // Finish any earlier GET before mutating so that its result cannot replace the new state.
+      await reading;
+      if(needsRead||!production.isConnected)return;
+      await api(path+'/'+route,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});
+    }catch(e){
+      uncertainPost=!e.status||e.status>=500;
+      actionError.textContent=uncertainPost?'ยังไม่ทราบผลคำขอ กำลังตรวจสถานะงานเดิม':e.message;
+      actionError.hidden=false;
+    }finally{
+      clearTimeout(timer);posting=false;needsRead=true;await read();
+    }
+  }
+  function paint(job){
+    const t=job.tracking,report=job.stage_results?.LEMO_RECOVERY;
+    if(heading.textContent!==t.title)heading.textContent=t.title;
+    showLemoMeter(bar,t);
+    const note=lemoSceneCount(t);
+    if(count.textContent!==note)count.textContent=note;
+    count.hidden=!note;
+    if(detail.textContent!==t.detail)detail.textContent=t.detail||'';
+    detail.hidden=!t.detail;
+    const sceneText=t.scene&&!t.detail?.includes(t.scene)?'ฉาก '+t.scene:'';
+    if(scene.textContent!==sceneText)scene.textContent=sceneText;
+    scene.hidden=!sceneText;
+    cost.hidden=!t.pending_costs;
+    cost.textContent=t.pending_costs?'ยังไม่ทราบยอดเรียกเก็บจริง '+t.pending_costs+' คำขอ':'';
+    const key=JSON.stringify([t.action,job.status,report]);
+    if(controlsKey!==key){
+      controlsKey=key;
+      const recovery=h('div',{class:'lemo-recovery'});
+      if(report?.draft_id&&report.draft_id!==d.id)recovery.append(h('button',{class:'btn',on:{click:()=>{close();openDraft(report.draft_id);}}},'เปิดงานซ่อมที่อนุมัติไว้'));
+      if(report?.call_id)recovery.append(h('p',{class:'sub'},'งานต้นทาง '+report.owner+' · คำขอ '+report.call_id));
+      if(report?.render_request)recovery.append(h('details',{},h('summary',{},'ข้อมูลสำหรับตรวจ executor'),h('code',{},JSON.stringify({job_id:report.owner,call_id:report.call_id,request_hash:report.request_hash,render_request:report.render_request}))));
+      if(report?.verified?.reused?.length)recovery.append(h('p',{class:'sub'},'ตรวจไฟล์ฉากเดิมแล้ว · '+report.verified.reused.join(', ')));
+      if(t.action==='approve'&&report?.quote)appendQuote(recovery,report);
+      if(t.action==='inspect'||t.action==='retry'){
+        const label=t.phase==='inspecting'?'ตรวจคำขอเดิมและไฟล์อีกครั้ง':'ซ่อมต่อจากจุดที่บันทึกไว้';
+        recovery.append(h('button',{class:'btn primary',on:{click:()=>mutate(t.action)}},label));
+      }
+      if(!['READY_TO_POST','CANCELLED','FAILED'].includes(job.status))recovery.append(h('button',{class:'btn',on:{click:()=>mutate('cancel')}},'ยกเลิกงาน'));
+      put(controls,recovery);controls.hidden=!recovery.childElementCount;
+    }
+    const previews=(job.assets||[]).filter(a=>a.kind==='preview'&&a.url);
+    const mediaId=JSON.stringify([!!job.result?.video_url,...previews.map(a=>a.id||a.storage_key||a.url)]);
+    if(mediaKey!==mediaId){
+      mediaKey=mediaId;
+      put(media,job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',
+        previews.map(a=>h('a',{href:a.url,target:'_blank',rel:'noopener'},h('img',{src:a.url,alt:'เฟรมฉาก '+(a.meta?.seg||''),style:'width:120px;border-radius:10px'}))));
+      media.hidden=!media.childElementCount;
+    }
+  }
+  function appendQuote(recovery,report){
+    const q=report.quote,fmt=n=>Number(n).toLocaleString('en-US',{maximumFractionDigits:6})+' USD';
+    const confirmRepair=h('button',{class:'btn primary',disabled:!report.pricing?.within_cap,on:{click:()=>{
+      if(!confirmRepair.disabled)mutate('approve-repair',{revision:report.revision,price_hash:report.pricing.price_hash,confirm:true});
+    }}},'ยืนยันวงเงินและซ่อมงานที่เหลือ');
+    recovery.append(h('h3',{},'ใบราคาซ่อมเฉพาะส่วน'),h('p',{},'ใช้เสียงและ timeline เดิม · ฉากที่ใช้ไฟล์เดิม '+(q.reused.join(', ')||'—')),
+      h('p',{},'เขียนฉาก '+(q.write.join(', ')||'—')+' · '+q.brain.provider+' / '+q.brain.model+' · วงเงิน '+fmt(q.allocations.coding)),
+      h('p',{},'เรนเดอร์ '+(q.render.join(', ')||'—')+' และประกอบคลิป · วงเงิน '+fmt(q.allocations.compute)),
+      h('strong',{},'วงเงินเพิ่มสูงสุด '+fmt(q.max_usd)),h('ul',{},(report.pricing?.items||[]).map(i=>h('li',{},({coding:'เขียนฉาก',render:'เรนเดอร์',compose:'ประกอบคลิป'}[i.action])+' '+(i.seg||'')+' · '+(i.rate?fmt(i.rate.unit_usd):'ยังไม่มีราคาต่อหน่วยที่ยืนยันได้')))),
+      h('p',{class:'sub'},report.pricing?.within_cap?'ยอดจริงรอใบแจ้งค่าใช้จ่ายจากผู้ให้บริการ':'ราคาที่ตรวจได้เกินวงเงินซ่อม'),confirmRepair);
+    if(q.write.length||Object.keys(q.replaces).length){
+      const chooser=lemoSceneBrain(q.brain),base=report.original_quote||q;
+      const required=Object.keys(base.rewrite_sources||{}).filter(seg=>base.write.includes(seg));
+      if(required.length)recovery.append(h('p',{},'ต้องเขียนฉาก '+required.join(', ')+' ใหม่จากโค้ดที่บันทึกไว้ ค่าใช้จ่ายส่วนนี้รวมอยู่ในใบราคาแล้ว'));
+      const choices=Object.keys(base.replaces).filter(seg=>base.sources[seg]&&!required.includes(seg)).map(seg=>[seg,h('input',{type:'checkbox',checked:!!q.rewrite_sources?.[seg]})]);
+      const change=h('details',{},h('summary',{},'เปลี่ยนสมองหรือเขียนฉากที่หยุดแล้วใหม่'),chooser.node,
+        ...choices.map(([seg,box])=>h('label',{class:'check'},box,' เขียนฉาก '+seg+' ใหม่จาก source เดิม')));
+      const recalc=h('button',{class:'btn',on:{click:()=>mutate('repair-quote',{
+        revision:report.revision,rewrite:choices.filter(([,box])=>box.checked).map(([seg])=>seg),scene_brain:chooser.value()
+      })}},'คำนวณใบราคาซ่อมใหม่');
+      change.addEventListener('change',()=>confirmRepair.disabled=true);
+      change.addEventListener('toggle',()=>{if(change.open)chooser.load();});change.append(recalc);recovery.append(change);
+    }
+  }
+  read();
+}
+
+async function creativeDraftView(body,d,refresh,close){
   if(d.creative.engine==='classic')return classicDraftView(body,d,refresh);
+  const title=h('h2',{class:'d-title'},d.draft?.title_th||d.topic);
+  const production=h('section',{class:'chars','aria-label':d.job_id?'ติดตามงาน Lemo':'ยืนยันการผลิต Lemo'});
+  if(d.job_id){
+    put(body,title,production);lemoJobTracker(production,d,close);
+    if(!d.creative.selection?.plan||!d.storyboard?.script||!d.draft)return;
+  }
   const creative=d.creative,selection=creative.selection,plan=structuredClone(selection.plan),settings=structuredClone(creative.settings),script=structuredClone(d.storyboard.script);
   const editable=d.status==='ready'&&!d.job_id;
-  const title=h('h2',{class:'d-title'},d.draft.title_th);
   const err=h('div',{class:'err',role:'alert'}),status=h('p',{class:'sub',role:'status',hidden:true});
-  const production=h('section',{class:'chars','aria-label':'ยืนยันการผลิต Lemo'});
   const editor=h('fieldset',{style:'border:0;min-width:0;margin:0;padding:0'});
   const details=h('details',{},h('summary',{},editable?'ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต':'ดูบท สไตล์ และรายละเอียดฉาก'),editor);
   let dirty=false,busy=false,approve;
@@ -1485,7 +1647,8 @@ async function creativeDraftView(body,d,refresh){
   }
   editor.addEventListener('input',markEdited);
   editor.addEventListener('change',markEdited);
-  put(body,title,production,status,details,err);
+  if(d.job_id)body.append(status,details,err);
+  else put(body,title,production,status,details,err);
   const sceneBrain=lemoSceneBrain(settings.scene_brain||{provider:'openai',model:d.model},editable);
   if(editable)sceneBrain.load();
   const quoteReady=editable?loadQuote():Promise.resolve();
@@ -1526,48 +1689,6 @@ async function creativeDraftView(body,d,refresh){
     const cues=scene.sound.cues.map(c=>{const el=h('textarea',{class:'field',value:c.prompt,disabled:!editable,'aria-label':'เสียง '+c.id});el.value=c.prompt;el.addEventListener('input',()=>c.prompt=el.value);return h('label',{class:'sub'},c.word+' · '+c.duration+' วินาที',el);});
     return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),text,...fields,h('label',{class:'sub'},'ตัวละคร (คั่นด้วย ,)',chars),h('p',{class:'sub'},'การเคลื่อนไหว: '+scene.events.map(e=>e.action).join(' → ')),h('details',{},h('summary',{},'เสียงประกอบ · '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])),h('p',{},scene.sound.reason),...cues),creative.engine==='lemo'?h('button',{class:'btn quiet',on:{click:async()=>{try{const r=await api('/app/api/creative/'+d.id+'/regenerate-scene',{method:'POST',body:JSON.stringify({seg:scene.seg})});openDraft(r.id);}catch(e){err.textContent=e.message;}}}},'สร้างเวอร์ชันเพื่อวาดฉากนี้ใหม่…'):'');
   });
-  if(d.job_id){
-    try{const job=await api('/app/api/creative/jobs/'+d.job_id);
-      const report=job.stage_results?.LEMO_RECOVERY;
-      const interrupted=!report&&job.status==='FAILED'&&/AmbiguousCall|execution time exceeded|timeout/i.test(job.error||'');
-      const inspectScene=creative.engine==='lemo'&&!job.stage_results?.CAPTION_REPAIR&&!job.stage_results?.TYPOGRAPHY_REPAIR&&(interrupted||['unknown','running','awaiting_approval','assigned'].includes(report?.state));
-      const failure=interrupted?h('div',{},h('p',{},'ต้องตรวจว่าคำขอเดิมยังทำงานอยู่หรือมีไฟล์แล้ว กดซ่อมต่อจากจุดที่บันทึกไว้เพื่อตรวจสถานะ'),h('details',{},h('summary',{},'ข้อผิดพลาดเดิม'),h('p',{},job.error))):h('p',{},job.error||job.stage);
-      const recovery=h('section',{class:'chars',hidden:!report});
-      if(report){
-        recovery.append(h('p',{role:'status'},report.message||({approved:'ยืนยันใบราคาซ่อมแล้ว',inspect:'กำลังตรวจไฟล์และคำขอเดิม'}[report.state]||'')));
-        if(report.draft_id&&report.draft_id!==d.id)recovery.append(h('button',{class:'btn',on:{click:()=>openDraft(report.draft_id)}},'เปิดงานซ่อมที่อนุมัติไว้'));
-        if(report.call_id)recovery.append(h('p',{class:'sub'},'งานต้นทาง '+report.owner+' · คำขอ '+report.call_id));
-        if(report.render_request)recovery.append(h('details',{},h('summary',{},'ข้อมูลสำหรับตรวจ executor'),h('code',{},JSON.stringify({job_id:report.owner,call_id:report.call_id,request_hash:report.request_hash,render_request:report.render_request}))));
-        if(report.verified?.reused?.length)recovery.append(h('p',{class:'sub'},'ตรวจไฟล์ฉากเดิมแล้ว · '+report.verified.reused.join(', ')));
-        if(report.state==='awaiting_approval'&&job.status==='FAILED'){
-          const q=report.quote,fmt=n=>Number(n).toLocaleString('en-US',{maximumFractionDigits:6})+' USD';
-          const confirmRepair=h('button',{class:'btn primary',disabled:!report.pricing?.within_cap,on:{click:async()=>{
-            if(confirmRepair.disabled)return;confirmRepair.disabled=true;
-            try{await api('/app/api/creative/jobs/'+d.job_id+'/approve-repair',{method:'POST',body:JSON.stringify({revision:report.revision,price_hash:report.pricing.price_hash,confirm:true})});await refresh();}
-            catch(e){err.textContent=e.message;confirmRepair.disabled=false;}
-          }}},'ยืนยันวงเงินและซ่อมงานที่เหลือ');
-          recovery.append(h('h3',{},'ใบราคาซ่อมเฉพาะส่วน'),h('p',{},'ใช้เสียงและ timeline เดิม · ฉากที่ใช้ไฟล์เดิม '+(q.reused.join(', ')||'—')),
-            h('p',{},'เขียนฉาก '+(q.write.join(', ')||'—')+' · '+q.brain.provider+' / '+q.brain.model+' · วงเงิน '+fmt(q.allocations.coding)),
-            h('p',{},'เรนเดอร์ '+(q.render.join(', ')||'—')+' และประกอบคลิป · วงเงิน '+fmt(q.allocations.compute)),
-            h('strong',{},'วงเงินเพิ่มสูงสุด '+fmt(q.max_usd)),h('ul',{},(report.pricing?.items||[]).map(i=>h('li',{},({coding:'เขียนฉาก',render:'เรนเดอร์',compose:'ประกอบคลิป'}[i.action])+' '+(i.seg||'')+' · '+(i.rate?fmt(i.rate.unit_usd):'ยังไม่มีราคาต่อหน่วยที่ยืนยันได้')))),
-            h('p',{class:'sub'},report.pricing?.within_cap?'ยอดจริงรอใบแจ้งค่าใช้จ่ายจากผู้ให้บริการ':'ราคาที่ตรวจได้เกินวงเงินซ่อม'),confirmRepair);
-          if(q.write.length||Object.keys(q.replaces).length){
-            const chooser=lemoSceneBrain(q.brain),base=report.original_quote||q;
-            const choices=Object.keys(base.replaces).filter(seg=>base.sources[seg]).map(seg=>[seg,h('input',{type:'checkbox',checked:!!q.rewrite_sources?.[seg]})]);
-            const change=h('details',{},h('summary',{},'เปลี่ยนสมองหรือเขียนฉากที่หยุดแล้วใหม่'),chooser.node,
-              ...choices.map(([seg,box])=>h('label',{class:'check'},box,' เขียนฉาก '+seg+' ใหม่จาก source เดิม')));
-            const recalc=h('button',{class:'btn',on:{click:async()=>{
-              if(recalc.disabled)return;recalc.disabled=true;
-              try{await api('/app/api/creative/jobs/'+d.job_id+'/repair-quote',{method:'POST',body:JSON.stringify({revision:report.revision,rewrite:choices.filter(([,box])=>box.checked).map(([seg])=>seg),scene_brain:chooser.value()})});await refresh();}
-              catch(e){err.textContent=e.message;recalc.disabled=false;}
-            }}},'คำนวณใบราคาซ่อมใหม่');
-            change.addEventListener('change',()=>confirmRepair.disabled=true);
-            change.addEventListener('toggle',()=>{if(change.open)chooser.load();});change.append(recalc);recovery.append(change);
-          }
-        }
-      }
-      put(production,recovery,h('h3',{},({awaiting_approval:'รอยืนยันวงเงินซ่อม',running:'กำลังรอ renderer',unknown:'รอตรวจผลคำขอเดิม',inspect:'กำลังตรวจงานเดิม',assigned:'ติดตามงานซ่อมเดิม'}[report?.state]||job.status)),h('progress',{value:job.progress,max:1}),failure,job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('div',{class:'row'},job.assets.filter(a=>a.kind==='preview'&&a.url).map(a=>h('a',{href:a.url,target:'_blank',rel:'noopener'},h('img',{src:a.url,alt:'เฟรมฉาก '+(a.meta?.seg||''),style:'width:120px;border-radius:10px'})))),h('p',{class:'sub'},'คำขอที่บันทึก '+job.calls.length+' · ราคาที่ยังรอยืนยัน '+job.calls.filter(x=>x.actual_usd===null).length+' รายการ'),h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),!['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?h('button',{class:'btn',on:{click:async()=>{await api('/app/api/creative/jobs/'+d.job_id+'/cancel',{method:'POST'});refresh();}}},'ยกเลิกงาน'):job.status==='FAILED'?h('button',{class:'btn',on:{click:async()=>{try{await api('/app/api/creative/jobs/'+d.job_id+(inspectScene?'/inspect':'/retry'),{method:'POST'});await refresh();}catch(e){err.textContent=e.message;}}}},'ซ่อมต่อจากจุดที่บันทึกไว้'):'');}catch(e){err.textContent=e.message;}
-  }
   const saveButton=h('button',{class:'btn',on:{click:async()=>{
     if(busy)return;
     busy=true;editor.disabled=true;
@@ -1608,7 +1729,7 @@ async function creativeDraftView(body,d,refresh){
       busy=true;editor.disabled=true;approve.disabled=true;approve.textContent='กำลังส่งผลิต…';submitError.hidden=true;
       try{
         await api('/app/api/creative/'+d.id+'/approve',{method:'POST',body:JSON.stringify({revision:q.revision,quote_hash:q.quote_hash,confirm:true})});
-        toast('ส่งเข้าคิวผลิตแล้ว');await refresh();
+        await refresh();
       }catch(e){
         if(e.status===409){
           toast('โปรดตรวจวงเงินล่าสุดก่อนยืนยันอีกครั้ง · '+e.message);
@@ -1697,6 +1818,7 @@ function classicReviewPanel(draft, onReady) {
 
 
 function openDraft(id){
+  const trackingHash='#lemo-job='+id;
   drawer(({body, titleEl, close})=>{
     let timer=null, dirty=false, previousStatus;
     const panel=body.closest('.drawer');
@@ -1704,18 +1826,25 @@ function openDraft(id){
     const obs = new MutationObserver(()=>{ if(!body.isConnected){ stop(); obs.disconnect(); } }); obs.observe(document.body,{childList:true});
     async function refresh(){
       stop();
-      let d; try{ d=await api('/app/api/studio/drafts/'+id); }catch(x){ put(body, h('div',{class:'err'},x.message)); return; }
+      let d;
+      try{ d=await api('/app/api/studio/drafts/'+id,{cache:'no-store'}); }
+      catch(x){
+        if(body.isConnected)put(body,h('p',{class:'err'},x.message),h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'));
+        return;
+      }
       if (!body.isConnected) return;
-      titleEl.textContent = draftState(d)[1];
+      const trackingLemo=d.creative?.engine==='lemo'&&!!d.job_id;
+      titleEl.textContent=trackingLemo?'ติดตามงานผลิต':draftState(d)[1];
+      if(trackingLemo&&location.hash!==trackingHash)history.replaceState(null,'',trackingHash);
       if (dirty) return;
       const scroll=panel.scrollTop;
       const justReady=d.creative?.engine==='lemo'&&d.status==='ready'&&['queued','researching','writing'].includes(previousStatus);
       previousStatus=d.status;
-      if(d.creative&&d.draft&&!['failed','queued','researching','writing'].includes(d.status)){
-        await creativeDraftView(body,d,refresh);
+      if(trackingLemo||(d.creative&&d.draft&&!['failed','queued','researching','writing'].includes(d.status))){
+        await creativeDraftView(body,d,refresh,close);
       }else render(d);
       panel.scrollTop=justReady?0:scroll;
-      if (body.isConnected && inProgress(d)) timer=setTimeout(refresh, 4000);
+      if (body.isConnected && !trackingLemo && inProgress(d)) timer=setTimeout(refresh, 4000);
     }
     function logList(d){ return h('ol',{class:'logl'}, (d.log||[]).slice(-14).map(l=>h('li',{}, h('time',{},hhmm(l.at)), h('span',{},l.msg)))); }
     function usage(d){
@@ -1853,7 +1982,7 @@ function openDraft(id){
     async function discard(d){ try{ await api('/app/api/studio/drafts/'+d.id+'/discard',{method:'POST',body:'{}'}); toast('ทิ้งร่างแล้ว'); close(true); }catch(x){ toast(x.message); } }
     put(body, h('div',{class:'sub'},'กำลังโหลด…'));
     refresh();
-  }, true);
+  },true,()=>{if(location.hash===trackingHash)history.replaceState(null,'',location.pathname+location.search);});
 }
 
 /* ---------- working (live) ---------- */
@@ -1898,6 +2027,17 @@ function setFeed(c, rows){
   c.feed.replaceChildren(...rows.map((r,i)=>h('div',{class:(r.lv||'')+(i===rows.length-1?' new':'')}, r.t+'  '+r.m))); c.feed.scrollTop = c.feed.scrollHeight;
 }
 function patchJob(c, j){
+  if(j.kind==='lemo'&&j.tracking){
+    const t=j.tracking;
+    c.mode='lemo';c.title.textContent=j.title||j.id.slice(0,8);
+    c.state.className='state '+(t.phase==='failed'?'bad':'wait');c.state.textContent=t.title;
+    c.pct.textContent='';showLemoMeter(c.bar,t);
+    c.who.textContent=[lemoSceneCount(t),t.detail,t.scene&&!t.detail?.includes(t.scene)?'ฉาก '+t.scene:''].filter(Boolean).join(' · ');
+    c.feed.hidden=true;
+    c.sub.textContent=t.pending_costs?'ยังไม่ทราบยอดเรียกเก็บจริง '+t.pending_costs+' คำขอ':'';
+    if(j.draft_id&&!c.act.childElementCount)c.act.append(h('button',{class:'btn',on:{click:()=>openDraft(j.draft_id)}},'ดูความคืบหน้าและงานซ่อม'));
+    return;
+  }
   const bad = j.status==='FAILED' || j.status==='CANCELLED';
   c.mode='job'; c.bad=bad; c.title.textContent = j.title || j.id.slice(0,8);
   const st = bad ? (j.stage||'') : j.status;
@@ -1957,6 +2097,7 @@ function tick(){
   if (S.view!=='working' || !S.liveOn) return;
   const now = srvNow();
   for (const c of LIVE.cards.values()){
+    if(c.mode==='lemo')continue;
     if(c.mode==='draft' && c.planning){
       const timing=plannerTiming(c.planning,now);
       if(c.clock.textContent!==timing)c.clock.textContent=timing;
@@ -2081,7 +2222,9 @@ async function start(){
       try{localStorage.setItem('ms.view',S.view);}catch{}
       history.replaceState(null,'',location.pathname+location.search);
     }
+    const lemoLink=/^#lemo-job=([a-f0-9-]{36})$/i.exec(location.hash);
     await load();
+    if(lemoLink)openDraft(lemoLink[1]);
     if(incoming && incoming[2] && S.view===incoming[1]){
       const selected=(S.eps||[]).find(ep=>ep.id===incoming[2]);
       if(selected)detail(selected);

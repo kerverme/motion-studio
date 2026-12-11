@@ -1,7 +1,7 @@
 import subprocess, sys, tempfile, unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import numpy as np
 from PIL import ImageFont
 
@@ -56,6 +56,26 @@ class SubtitleTests(unittest.TestCase):
         with patch.object(render.pipeline,'load_timeline',return_value=self.timing()),patch.object(render,'generate_scene') as code,patch.object(render,'remote_render') as executor,patch.object(render.pipeline,'stage_audio') as audio:
             with self.assertRaisesRegex(RuntimeError,'Cached scene missing'):render.stage_recompose(ctx)
             code.assert_not_called();executor.assert_not_called();audio.assert_not_called()
+
+    def test_caption_repair_reports_local_composition_using_saved_parts(self):
+        stages={'CAPTION_REPAIR':{'version':subtitles.VERSION},'GENERATING_AUDIO':{'narration_key':'saved/audio'},
+                'BUILDING_TIMELINE':{'timeline_key':'saved/timeline'},
+                'LEMO_RENDER':{'scenes':[{'seg':'cover','identity':'original','video_key':'saved/cover.mp4'}]},
+                'LEMO_ACTIVITY':{'claimed_at':'fixture','phase':'preparing','attempt':1}}
+        db=Mock()
+        db.save_stage.side_effect=lambda _,key,value:stages.update({key:value})
+        ctx=SimpleNamespace(r=stages,job={'id':'fixture','stage_results':stages},db=db,
+            pkg={'creative':{'selection':{'plan':{'scenes':[{'seg':'cover'}]}}}},
+            store=SimpleNamespace(exists=lambda key:key=='saved/cover.mp4'),path=Mock(),fetch=lambda key,_:key)
+        def compose(current,_timeline,parts):
+            self.assertEqual(parts,['saved/cover.mp4'])
+            self.assertEqual(current.r['LEMO_ACTIVITY']['phase'],'composing')
+            self.assertNotIn('call_id',current.r['LEMO_ACTIVITY'])
+            return {'usage':{},'final_key':'captioned.mp4'}
+        with patch.object(render.pipeline,'load_timeline',return_value=self.timing()), \
+             patch.object(render,'compose_video',side_effect=compose),patch('requests.post') as provider:
+            self.assertEqual(render.stage_recompose(ctx)['final_key'],'captioned.mp4')
+            provider.assert_not_called()
 
     def test_caption_repair_only_runs_local_composition_qa_and_delivery(self):
         with tempfile.TemporaryDirectory() as d:

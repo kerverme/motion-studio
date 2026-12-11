@@ -18,14 +18,19 @@ export async function retryCreativeJob(pool:pg.Pool,id:string,inspectionOnly=fal
     if(inspectionOnly&&!inspectable)throw Error('ขั้นตรวจนี้รองรับงานเรนเดอร์ฉาก Lemo เท่านั้น');
     if(inspectable){
       const ids=[id,job.package.creative.reference_job].filter(Boolean);
-      const ambiguous=await cl.query("SELECT 1 FROM creative_calls WHERE job_id=ANY($1::uuid[]) AND provider='executor' AND status IN ('started','uncertain','reserved') LIMIT 1",[ids]);
+      const ambiguous=inspectionOnly?null:await cl.query("SELECT 1 FROM creative_calls WHERE job_id=ANY($1::uuid[]) AND provider='executor' AND status IN ('started','uncertain','reserved') LIMIT 1",[ids]);
       const repair=job.stage_results?.LEMO_REPAIR,approved=job.stage_results?.LEMO_RECOVERY?.state==='approved'&&repair?.approval_id;
-      const currentAmbiguity=approved?await cl.query("SELECT 1 FROM creative_calls WHERE repair_id=$1 AND status IN ('reserved','started','uncertain') LIMIT 1",[repair.approval_id]):null;
+      const currentAmbiguity=approved&&!inspectionOnly?await cl.query("SELECT 1 FROM creative_calls WHERE repair_id=$1 AND status IN ('reserved','started','uncertain') LIMIT 1",[repair.approval_id]):null;
       const safeResume=approved&&!currentAmbiguity?.rowCount&&!/AmbiguousCall|Matching paid asset/.test(job.error||'');
-      if(inspectionOnly||(!safeResume&&(ambiguous.rowCount||job.stage_results?.LEMO_RECOVERY||/AmbiguousCall|Matching paid asset/.test(job.error||'')))){
+      if(inspectionOnly||(!safeResume&&(ambiguous?.rowCount||job.stage_results?.LEMO_RECOVERY||/AmbiguousCall|Matching paid asset/.test(job.error||'')))){
         // The worker now runs storage/receipt inspection only, including a parent cache owner.
+        const stages=job.stage_results, last=stages.LEMO_RECOVERY_INCIDENT;
+        const realFailure=!last || !['unknown','running','assigned','awaiting_approval','inspect'].includes(stages.LEMO_RECOVERY?.state);
+        const incident=realFailure?{error:job.error,stage:job.stage,at:job.updated_at,seg:stages.LEMO_ACTIVITY?.seg}:last;
         await cl.query(`UPDATE jobs SET status='NEW',error=NULL,locked_by=NULL,locked_until=NULL,attempts=0,finished_at=NULL,
-          stage_results=jsonb_set(stage_results || jsonb_build_object('LEMO_RECOVERY_INCIDENT',coalesce(stage_results->'LEMO_RECOVERY_INCIDENT',jsonb_build_object('error',error,'stage',stage,'at',updated_at))),'{LEMO_RECOVERY}','{"state":"inspect","message":"กำลังตรวจไฟล์และสถานะ executor เดิม"}'),updated_at=now() WHERE id=$1`,[id]);
+          stage_results=(stage_results-'LEMO_ACTIVITY')||$2::jsonb,updated_at=now() WHERE id=$1`,[id,JSON.stringify({
+            LEMO_RECOVERY_INCIDENT:incident,LEMO_RECOVERY:{state:'inspect',message:'กำลังตรวจไฟล์และสถานะ executor เดิม'},
+          })]);
         await cl.query('COMMIT');return {ok:true,id,status:'inspecting'};
       }
     }

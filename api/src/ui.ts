@@ -11,6 +11,7 @@ import * as buffer from './buffer.js';
 import * as notion from './notion.js';
 import { analytics, syncPosts, reconcile } from './metrics.js';
 import {IS_STUDIO_DRAFT,DRAFT_SCENE_PROGRESS} from './studio-draft-queries.js';
+import {lemoTracking} from './lemo-tracking.js';
 import {plannerStatus} from './planner-checkpoint.js';
 
 import {removalRequest, removeStudioItems} from './studio-removal.js';
@@ -240,7 +241,17 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
         d.id AS draft_id, COALESCE(d.model,j.package->>'generation_model') AS draft_model, d.reasoning AS draft_reasoning,
         j.package->'text_video'->>'plan_id' AS text_video_plan_id, j.package->>'video_model' AS video_model,
         COALESCE((SELECT json_agg(x ORDER BY x.id) FROM (SELECT id, status, level, message, created_at FROM job_events WHERE job_id=j.id ORDER BY id DESC LIMIT 8) x), '[]'::json) AS events,
-        (SELECT max(created_at) FROM job_events WHERE job_id=j.id) AS last_event_at
+        (SELECT max(created_at) FROM job_events WHERE job_id=j.id) AS last_event_at,
+        (j.locked_by IS NOT NULL AND j.locked_until>now()) IS TRUE AS claimed,
+        CASE WHEN j.kind='lemo' THEN j.package#>'{creative,selection,plan,scenes}' END AS planned_scenes,
+        CASE WHEN j.kind='lemo' THEN jsonb_build_object(
+          'LEMO_RENDER',j.stage_results->'LEMO_RENDER','LEMO_ACTIVITY',j.stage_results->'LEMO_ACTIVITY',
+          'LEMO_RECOVERY',(j.stage_results->'LEMO_RECOVERY')-'quote'-'original_quote',
+          'LEMO_REPAIR',jsonb_strip_nulls(jsonb_build_object('approval_id',j.stage_results#>'{LEMO_REPAIR,approval_id}')),
+          'LEMO_RECOVERY_INCIDENT',j.stage_results->'LEMO_RECOVERY_INCIDENT',
+          'TYPOGRAPHY_REPAIR',j.stage_results ? 'TYPOGRAPHY_REPAIR','CAPTION_REPAIR',j.stage_results ? 'CAPTION_REPAIR') END AS tracking_stages,
+        CASE WHEN j.kind='lemo' THEN (SELECT count(*)::integer FROM creative_calls WHERE job_id=j.id AND actual_usd IS NULL
+          AND status IN ('started','uncertain','complete')) END AS pending_costs
       FROM jobs j LEFT JOIN episodes e ON e.id = j.episode_id LEFT JOIN drafts d ON d.job_id = j.id
       WHERE j.removed_at IS NULL AND j.kind IN ('episode','text_video','lemo') AND NOT COALESCE(j.package ? 'ugc',false) AND (j.status NOT IN ('READY_TO_POST','CANCELLED')
          OR (j.status='CANCELLED' AND j.updated_at > now() - interval '2 days'))
@@ -248,7 +259,10 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     // drafts an LLM is writing right now (the only place an LLM runs)
     const dr = await pool.query(`SELECT id, topic, status, model, reasoning, log, created_at, updated_at, planner_checkpoint->'wait' AS planner_wait, ${DRAFT_SCENE_PROGRESS} FROM drafts d
       WHERE status IN ('queued','researching','writing') AND removed_at IS NULL AND ${IS_STUDIO_DRAFT} ORDER BY created_at DESC LIMIT 5`);
-    return c.json({ jobs: r.rows, drafts: dr.rows.map(({planner_wait,...x}: any) =>
+    c.header('Cache-Control','no-store');
+    const jobs=r.rows.map(({claimed,planned_scenes,tracking_stages,pending_costs,...job})=>job.kind==='lemo'?
+      {...job,tracking:lemoTracking({...job,claimed,planned_scenes,stage_results:tracking_stages,pending_costs})}:job);
+    return c.json({ jobs, drafts: dr.rows.map(({planner_wait,...x}: any) =>
       ({ ...x, planning:plannerStatus(x.status,planner_wait),log: Array.isArray(x.log) ? x.log.slice(-6) : [] })), now: new Date().toISOString() });
   });
 

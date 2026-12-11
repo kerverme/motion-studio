@@ -1,15 +1,27 @@
-const {chromium}=require('playwright-core');const fs=require('fs'),http=require('http'),assert=require('assert/strict');
+const {chromium,webkit,devices}=require('playwright-core');const fs=require('fs'),http=require('http'),assert=require('assert/strict');
 const root=require('path').resolve(__dirname,'../..');const fixture=JSON.parse(fs.readFileSync(root+'/lemo-worker/tests/fixtures/dream.json'));const plan=fixture.creative;
 const styles=JSON.parse(fs.readFileSync(root+'/api/src/lemo-styles.json'));
 const previews=JSON.parse(fs.readFileSync(root+'/api/src/lemo-style-previews.json'));
 const weights={relevance:.3,storytelling:.25,emotion:.15,characters:.1,continuity:.1,feasibility:.1};
 const ranked=plan.candidates.map(c=>({...c,score:Object.entries(weights).reduce((a,[k,v])=>a+c.scores[k]*v,0)})).sort((a,b)=>b.score-a.score);
 const settings={version:1,engine:'lemo',mode:'auto',locked:false,tts_model:'eleven_v4',sfx_model:'eleven_text_to_sound_v3',max_usd:10,weights};
-const d={id:'10000000-0000-0000-0000-000000000888',status:'ready',topic:fixture.topic,story_mode:'general',draft:{title_th:fixture.topic,script:fixture.script},storyboard:{script:fixture.script,creative:plan},creative:{engine:'lemo',settings,selection:{selected:ranked[0],alternatives:ranked.slice(1),plan,low_confidence:false}},model:'gpt-6.1-sol',usage:{input_tokens:0,output_tokens:0},source_text:'Mock source fixture'};
+const incidentTitle='คนชื่อแว่นในไทยมีกี่คน แล้วกี่คนใส่แว่น?';
+const d={id:'10000000-0000-0000-0000-000000000888',status:'ready',topic:incidentTitle,story_mode:'general',draft:{title_th:incidentTitle,script:fixture.script},storyboard:{script:fixture.script,creative:plan},creative:{engine:'lemo',settings,selection:{selected:ranked[0],alternatives:ranked.slice(1),plan,low_confidence:false}},model:'gpt-6.1-sol',usage:{input_tokens:0,output_tokens:0},source_text:'Mock source fixture'};
 const calls=[], errors=[];
 const output=process.env.LEMO_UI_OUTPUT||'/tmp/lemo-ui';
 const jobId='10000000-0000-0000-0000-000000000889';
-let revision=1, jobStatus='FAILED',repairReview=false;
+let revision=1, jobStatus='FAILED',repairReview=false,phase='failed',jobReads=0,failNextRead=false;
+const phases={
+  failed:{title:'พบข้อผิดพลาด',detail:'ฉาก cover หยุดตอนเริ่มเรนเดอร์ หน้าแสดงฉากยังไม่พร้อมสร้างเฟรม ตรวจผลคำขอเดิมก่อนซ่อม',scene:'cover',terminal:true,action:'inspect',progress:0},
+  awaiting_approval:{title:'รอยืนยันใบราคาซ่อม',detail:'ต้องเขียนฉาก cover ใหม่และเรนเดอร์เฉพาะงานที่เหลือ',scene:'cover',terminal:true,action:'approve',progress:0},
+  queued:{title:'รอคิว',detail:'ยืนยันใบราคาแล้ว รอ worker รับงาน',terminal:false,action:'wait',progress:null},
+  repairing:{title:'เริ่มซ่อมฉาก',detail:'กำลังโหลด source และเสียงเดิม',scene:'cover',terminal:false,action:'wait',progress:null},
+  rendering:{title:'กำลังเรนเดอร์',detail:'กำลังสร้างเฟรมของฉาก cover',scene:'cover',terminal:false,action:'wait',progress:3/8},
+  composing:{title:'กำลังประกอบคลิป',detail:'กำลังรวมภาพกับเสียงเดิม',terminal:false,action:'wait',progress:null},
+  complete:{title:'เสร็จแล้ว',detail:'มีไฟล์คลิปพร้อมใช้งาน',terminal:true,action:'none',progress:1}
+};
+const projection=()=>({phase,...phases[phase],total_scenes:8,completed_scenes:['complete','composing'].includes(phase)?8:phase==='rendering'?3:0,pending_costs:21});
+
 const quote=()=>({
   revision:'mock-revision-'+revision,quote_hash:'mock-quote-'+revision,
   items:['planning','style','coding','narration','sfx','music','compute','other'].map((category,i)=>({
@@ -22,9 +34,14 @@ const quote=()=>({
 });
 fs.mkdirSync(output,{recursive:true});
 const server=http.createServer((req,res)=>{const path=req.url.split('?')[0];res.setHeader('Content-Type',path.endsWith('.js')?'application/javascript':'text/html; charset=utf-8');const file={'/app/text-video.js':'text-video-ui.js','/app/ugc.js':'ugc-ui.js','/app/social-captions.js':'social-caption-ui.js','/app/trend-search.js':'trend-search-ui.js'}[path]||'ui.html';res.end(fs.readFileSync(root+'/api/src/'+file));});
-(async()=>{await new Promise(r=>server.listen(8766,'127.0.0.1',r));const browser=await chromium.launch({executablePath:process.env.LEMO_CHROMIUM||'/usr/bin/chromium',args:['--no-sandbox']});try{const page=await browser.newPage({viewport:process.env.LEMO_UI_MOBILE==='1'?{width:390,height:844}:{width:1440,height:1100},deviceScaleFactor:1});page.on('pageerror',e=>errors.push(e.message));
+(async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));
+const browser=process.env.LEMO_UI_WEBKIT==='1'?await webkit.launch():await chromium.launch({executablePath:process.env.LEMO_CHROMIUM||'/usr/bin/chromium',args:['--no-sandbox']});
+try{const page=await browser.newPage(process.env.LEMO_UI_MOBILE==='1'?devices['iPhone 13']:{viewport:{width:1440,height:1100},deviceScaleFactor:1});page.on('pageerror',e=>errors.push(e.message));
 await page.route('**/app/api/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname;let data={};
-if(['POST','PATCH'].includes(req.method()))calls.push({method:req.method(),path,body:req.postData()?req.postDataJSON():null});
+if(['POST','PATCH'].includes(req.method())){
+  if(req.headers()['x-motion-ui']!=='1')return route.fulfill({status:400,json:{error:'bad request'}});
+  calls.push({method:req.method(),path,body:req.postData()?req.postDataJSON():null});
+}
 if(path.endsWith('/scene-models'))data={openai:{status:'ready',models:['gpt-6.1-sol']},gemini:{status:'unset',models:[]},anthropic:{status:'ready',models:['claude-sonnet-4-6']}};
 else if(path.endsWith('/me'))data={ui_enabled:true,authed:true};
 else if(path.endsWith('/studio/status'))data={llm:true,web_search:true,models:[{id:'gpt-6.1-sol',label:'GPT-6.1 Sol'}],model:'gpt-6.1-sol',reasoning_levels:['medium'],reasoning:'medium',formats:{},daily_limit:100,drafts_today:0,max_credits:6000,creative:{enabled:true,development:false,styles}};
@@ -32,6 +49,7 @@ else if(path==='/app/api/studio/drafts'&&req.method()==='POST'){d.creative.setti
 else if(path==='/app/api/studio/drafts')data={drafts:[]};
 else if(path.startsWith('/app/api/studio/drafts/'))data=d;
 else if(path.endsWith('/studio/characters'))data={characters:[]};
+else if(path==='/app/api/working')data={jobs:[{id:jobId,title:d.topic,kind:'lemo',draft_id:d.id,status:jobStatus,stage:'RENDERING',tracking:projection()}],drafts:[]};
 else if(path.endsWith('/episodes'))data={episodes:[],counts:{ready:0,used:0,working:0}};
 else if(path.endsWith('/studio/styles'))data={styles:[]};
 else if(path.endsWith('/studio/music-default'))data={available:false,candidates:[]};
@@ -45,15 +63,21 @@ else if(path==='/app/api/creative/'+d.id+'/approve'){
   d.status='submitted';d.job_id=jobId;d.job_status=jobStatus;data={id:jobId};
 }
 else if(path==='/app/api/creative/jobs/'+jobId){
-  data={id:jobId,status:jobStatus,stage_results:repairReview?{LEMO_RECOVERY:{state:'awaiting_approval',revision:'mock-repair',pricing:{within_cap:true,price_hash:'mock-rate',items:[]},message:'ตรวจงานเดิมแล้ว',quote:{
-    allocations:{compute:.3,coding:0},max_usd:.3,brain:{provider:'openai',model:'gpt-6.1-sol'},reused:['hook'],render:['meet'],write:[],replaces:{meet:'old'},sources:{meet:{source_key:'saved'}}}}}:{},stage:'RENDERING',progress:.25,assets:[],calls:[],error:jobStatus==='FAILED'?'AmbiguousCall at meet':null};
+  jobReads++;
+  if(failNextRead){failNextRead=false;return route.fulfill({status:503,json:{error:'บริการสถานะยังไม่พร้อม'}});}
+  data={id:jobId,tracking:projection(),status:jobStatus,stage_results:repairReview?{LEMO_RECOVERY:{state:'awaiting_approval',revision:'mock-repair',pricing:{within_cap:true,price_hash:'mock-rate',items:[]},message:'ตรวจงานเดิมแล้ว',quote:{
+    allocations:{compute:.3,coding:0},max_usd:.3,brain:{provider:'openai',model:'gpt-6.1-sol'},reused:[],render:['cover'],write:['cover'],replaces:{cover:'old'},sources:{},rewrite_sources:{cover:{source_key:'saved'}}}}}:{},stage:'RENDERING',progress:.25,assets:[],calls:[],error:jobStatus==='FAILED'?'AmbiguousCall at cover':null};
 }
-else if(path==='/app/api/creative/jobs/'+jobId+'/inspect'){repairReview=true;data={ok:true,id:jobId};}
-else if(path==='/app/api/creative/jobs/'+jobId+'/approve-repair'){jobStatus=d.job_status='NEW';data={id:jobId};}
+else if(path==='/app/api/creative/jobs/'+jobId+'/inspect'){repairReview=true;phase='awaiting_approval';data={ok:true,id:jobId};}
+else if(path==='/app/api/creative/jobs/'+jobId+'/approve-repair'){
+  repairReview=false;phase='queued';jobStatus=d.job_status='NEW';failNextRead=true;
+  // The backend committed the approval. Simulate losing the acknowledgement and then one status read.
+  return route.abort('failed');
+}
 else if(path==='/app/api/creative/capabilities')data={styles:styles.map(style=>({...style,preview:previews[style.id]}))};
 else if(path.startsWith('/app/api/creative/'))data={ok:true};
 await route.fulfill({json:data});});
-await page.goto('http://127.0.0.1:8766/app/');await page.getByLabel('Rendering engine').waitFor();assert.equal(await page.getByLabel('โมเดลเสียง',{exact:true}).inputValue(),'eleven_v4');
+await page.goto('http://127.0.0.1:'+server.address().port+'/app/');await page.getByLabel('Rendering engine').waitFor();assert.equal(await page.getByLabel('โมเดลเสียง',{exact:true}).inputValue(),'eleven_v4');
 await page.getByLabel('Rendering engine').selectOption('lemo');
 const createBrain=page.getByLabel('ผู้ให้บริการเขียนฉาก',{exact:true});
 await createBrain.locator('option[value=gemini]:disabled').waitFor({state:'attached'});
@@ -64,7 +88,7 @@ await mode.selectOption('manual');
 const picker=page.getByLabel('สไตล์ Lemo',{exact:true});
 assert.equal(await picker.locator('option').count(),99);
 assert.equal(await picker.locator('optgroup').count(),15);
-await picker.selectOption('glass-product');await page.getByLabel('หัวข้อเรื่อง',{exact:true}).fill(fixture.topic);
+await picker.selectOption('glass-product');await page.getByLabel('หัวข้อเรื่อง',{exact:true}).fill(incidentTitle);
 await page.screenshot({path:(process.env.LEMO_UI_OUTPUT||'/tmp/lemo-ui')+'/create-engine.png',fullPage:true});
 await page.getByRole('button',{name:'เริ่มค้นและเขียน',exact:true}).click();
 const production=page.getByLabel('ยืนยันการผลิต Lemo',{exact:true});
@@ -123,16 +147,72 @@ await retry.waitFor();
 assert.deepEqual(calls.filter(c=>c.path===approvePath),[{
   method:'POST',path:approvePath,body:{confirm:true,revision:'mock-revision-2',quote_hash:'mock-quote-2'}
 }]);
-await Promise.all([
-  page.waitForResponse(r=>r.url().endsWith('/jobs/'+jobId+'/inspect')&&r.status()===200),
-  retry.click(),
-]);
-assert.equal(calls.filter(c=>c.path===approvePath).length,1);
-assert.equal(calls.filter(c=>c.path.endsWith('/inspect')).length,1);
+const tracker=page.getByLabel('ติดตามงาน Lemo',{exact:true});
+const heading=tracker.locator('.lemo-status h3'),meter=tracker.getByRole('progressbar');
+assert.equal(await heading.textContent(),phases.failed.title);
+assert.equal(await page.getByText('ส่งเข้าคิวผลิตแล้ว',{exact:true}).count(),0);
+assert.match(await tracker.innerText(),/ฉาก cover หยุดตอนเริ่มเรนเดอร์/);
+assert.match(await tracker.innerText(),/ยังไม่ทราบยอดเรียกเก็บจริง 21 คำขอ/);
+assert.doesNotMatch(await tracker.innerText(),/ราคาที่ยังรอยืนยัน|RENDERING|NEW/);
+await page.screenshot({path:output+'/repair-failed.png'});
+await retry.evaluate(btn=>{btn.click();btn.click();});
 const confirmRepair=page.getByRole('button',{name:'ยืนยันวงเงินและซ่อมงานที่เหลือ'});
-await confirmRepair.waitFor();assert.equal(calls.filter(c=>c.path.endsWith('/approve-repair')).length,0);
-await Promise.all([page.waitForResponse(r=>r.url().endsWith('/approve-repair')),confirmRepair.evaluate(btn=>{btn.click();btn.click();})]);
+await confirmRepair.waitFor();assert.equal(calls.filter(c=>c.path.endsWith('/inspect')).length,1);
+assert.equal(calls.filter(c=>c.path.endsWith('/approve-repair')).length,0);
+const refreshJob=tracker.getByRole('button',{name:'ตรวจสถานะอีกครั้ง'});
+const quoteDetails=tracker.locator('details').filter({hasText:'เปลี่ยนสมองหรือเขียนฉากที่หยุดแล้วใหม่'});
+await quoteDetails.locator('summary').click();
+assert.ok(await tracker.getByText(/ต้องเขียนฉาก cover ใหม่จากโค้ดที่บันทึกไว้/).isVisible());
+assert.equal(await quoteDetails.getByRole('checkbox').count(),0);
+const beforeManual=jobReads;
+await Promise.all([page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/jobs/'+jobId) && new URL(r.url()).searchParams.get('view')==='tracking'),refreshJob.evaluate(btn=>{btn.click();btn.click();})]);
+assert.equal(jobReads,beforeManual+1);
+assert.ok(await quoteDetails.evaluate(el=>el.open),'polling closed the quote being edited');
+await quoteDetails.locator('summary').click();
+await confirmRepair.evaluate(btn=>{btn.click();btn.click();});
+await tracker.getByRole('alert').filter({hasText:'บริการสถานะยังไม่พร้อม'}).waitFor();
+assert.ok(await confirmRepair.isDisabled());
+await refreshJob.evaluate(btn=>{btn.click();btn.click();});
+await tracker.getByRole('heading',{name:phases.queued.title}).waitFor();
+assert.equal(await meter.getAttribute('aria-valuenow'),null);
+assert.ok(await meter.evaluate(el=>el.classList.contains('pending')));
+assert.doesNotMatch(await tracker.innerText(),/RENDERING|NEW/);
+const bounds=await meter.evaluate(el=>({height:el.clientHeight,width:el.clientWidth,container:el.closest('section').clientWidth}));
+assert.ok(bounds.height>=14&&bounds.width>=bounds.container*.95,JSON.stringify(bounds));
+await page.screenshot({path:output+'/repair-queued.png'});
+assert.equal(new URL(page.url()).hash,'#lemo-job='+d.id);
+const beforeReload=jobReads;
+phase='repairing';jobStatus=d.job_status='RENDERING';
+await page.reload();
+await tracker.getByRole('heading',{name:phases.repairing.title}).waitFor();
+assert.ok(jobReads>beforeReload);
+phase='rendering';
+await tracker.getByRole('heading',{name:phases.rendering.title}).waitFor({timeout:10000});
+assert.equal(await meter.getAttribute('aria-valuenow'),'38');
+assert.ok(await tracker.getByText('เรนเดอร์แล้ว 3/8 ฉาก',{exact:true}).isVisible());
+assert.ok(await tracker.getByText('กำลังสร้างเฟรมของฉาก cover',{exact:true}).isVisible());
+await page.screenshot({path:output+'/repair-rendering.png'});
+failNextRead=true;await refreshJob.click();
+await tracker.getByRole('alert').filter({hasText:'บริการสถานะยังไม่พร้อม'}).waitFor();
+assert.equal(await heading.textContent(),phases.rendering.title);
+phase='composing';
+await tracker.getByRole('heading',{name:phases.composing.title}).waitFor({timeout:10000});
+phase='complete';jobStatus=d.job_status='READY_TO_POST';await refreshJob.click();
+await tracker.getByRole('heading',{name:phases.complete.title}).waitFor();
+assert.equal(await meter.getAttribute('aria-valuenow'),'100');
+await page.getByRole('dialog').getByRole('button',{name:'ปิด',exact:true}).click();
+assert.equal(new URL(page.url()).hash,'');
+await page.evaluate(()=>localStorage.setItem('ms.view','working'));
+phase='rendering';jobStatus='RENDERING';await page.reload();
+const row=page.locator('.job').filter({hasText:d.topic});
+await row.getByText(phases.rendering.title,{exact:true}).waitFor();
+assert.equal(await row.getByRole('progressbar').getAttribute('aria-valuenow'),'38');
+assert.ok(!(await row.innerText()).includes('RENDERING'));
+await row.getByRole('button',{name:'ดูความคืบหน้าและงานซ่อม'}).click();
+await tracker.getByRole('heading',{name:phases.rendering.title}).waitFor();
 assert.equal(calls.filter(c=>c.path.endsWith('/approve-repair')).length,1);
+assert.equal(calls.filter(c=>c.path.endsWith('/inspect')).length,1);
+assert.equal(calls.filter(c=>c.path.endsWith('/retry')).length,0);
 assert.equal(errors.length,0,errors.join('\n'));
 console.log(JSON.stringify({passed:true,requests:calls.length,productionApprovals:1,repairApprovals:1,jobRetries:1,paid_provider_calls:0,screenshots:output}));
 }finally{await browser.close();server.close();}})().catch(e=>{console.error(e);process.exitCode=1;server.close();});

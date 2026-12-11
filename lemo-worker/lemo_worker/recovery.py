@@ -1,4 +1,5 @@
 """Inspect an interrupted render without invoking readiness, a sandbox or a model."""
+import hashlib
 import json
 import math
 import os
@@ -16,7 +17,7 @@ from motion_worker.storage import sha256_file
 from .coding import generate_scene
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .scene_providers import scene_brain
-from .typography import LEGACY_VERSION
+from .typography import LEGACY_VERSION, prepare_source
 
 FILES = {'video.mp4': 'scene_video', **{f'preview-{i}.png': 'preview' for i in range(3)}, 'metadata.json': 'render_metadata'}
 LIMIT = 96 * 1024 * 1024
@@ -237,6 +238,24 @@ def inspect_job(ctx):
                             'draft_id':str(assigned['draft_id']) if assigned['draft_id'] else None,
                             'message':'คำขอนี้มีงานซ่อมที่อนุมัติแล้ว ติดตามผลจากงานซ่อมเดิม · '+seg}
                 quote['replaces'][seg] = str(call['id'])
+            # Bind a new quote to the exact scene HTML after local preparation.
+            # Completed clips and unsettled calls above keep their historical identity.
+            prepared=prepare_source(Path(source_path).read_text(),creative.get('typography_version',LEGACY_VERSION))
+            prepared_hash=hashlib.sha256(prepared.encode()).hexdigest()
+            quote['sources'][seg]['prepared_sha256']=prepared_hash
+            rejected=prior.get('rewrite_sources',{}).get(seg,{})
+            if not call and rejected.get('failed_prepared_sha256')==prepared_hash:
+                return {'state':'unknown','seg':seg,'call_id':previous,
+                        'message':'โค้ดที่เขียนซ่อมยังตรงกับฉากที่เริ่มวาดไม่ได้ กรุณาตรวจโค้ดฉากนี้ก่อนขอราคาใหม่ · '+seg}
+            if seg in quote['replaces']:
+                owner=ctx.db.one("SELECT stage_results->'LEMO_SCENE_FAILURE' AS failure FROM jobs WHERE id=%s",(call['job_id'],))
+                failure=(owner or {}).get('failure') or {}
+                if (failure.get('reason')=='scene_ready_timeout' and failure.get('seg')==seg
+                        and failure.get('call_id')==str(call['id']) and failure.get('request_hash')==call['request_hash']
+                        and failure.get('prepared_sha256')==prepared_hash):
+                    failed_source=quote['sources'].pop(seg)
+                    quote.setdefault('rewrite_sources',{})[seg]={**failed_source,'failed_prepared_sha256':prepared_hash}
+                    quote['write'].append(seg)
         else:
             quote['write'].append(seg)
         quote['render'].append(seg)

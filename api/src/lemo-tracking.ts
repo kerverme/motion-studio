@@ -1,0 +1,75 @@
+// One public status for both the job drawer and the working list. A queue row
+// can retain the previous attempt's RENDERING stage until a worker claims it.
+type Scene = {seg?: string; identity?: string; video_key?: string};
+type Activity = {phase?: string; seg?: string; attempt?: number; approval_id?: string};
+type Recovery = {state?: string; seg?: string; message?: string};
+type Checkpoints = {
+  LEMO_ACTIVITY?: Activity; LEMO_RECOVERY?: Recovery; LEMO_REPAIR?: {approval_id?: string};
+  LEMO_RENDER?: {scenes?: Scene[]}; LEMO_RECOVERY_INCIDENT?: {error?: string; stage?: string; seg?: string};
+  CAPTION_REPAIR?: unknown; TYPOGRAPHY_REPAIR?: unknown;
+};
+type Input = {
+  status: string; stage: string | null; error: string | null; attempts: number; claimed: boolean;
+  stage_results: Checkpoints; planned_scenes?: Scene[]; pending_costs: number;
+};
+type Phase = 'queued'|'repairing'|'rendering'|'composing'|'complete'|'failed'|'inspecting'|'awaiting_approval'|'cancelled';
+type Action = 'inspect'|'approve'|'wait'|'none'|'retry';
+
+function failureDetail(error: string, step: string, seg: string|null): string {
+  const location = seg ? 'ฉาก '+seg : 'งานนี้';
+  if (/waitForFunction.*Timeout|SceneStartupTimeout|scene.*readiness|scene.*initialization/i.test(error))
+    return location+' หยุดตอนเริ่มเรนเดอร์ หน้าแสดงฉากยังไม่พร้อมสร้างเฟรม ตรวจผลคำขอเดิมก่อนซ่อม';
+  if (/AmbiguousCall|Matching paid asset/.test(error))
+    return location+' ยังยืนยันผลคำขอเดิมไม่ได้ ตรวจไฟล์และสถานะคำขอนั้นก่อนซ่อม';
+  if (/timeout|timed out/i.test(error))
+    return location+' เกินเวลารอ ต้องตรวจผลจาก executor ก่อนทราบว่าได้ไฟล์หรือยัง';
+  const steps: Record<string,string> = {checking:'ตรวจผลคำขอเดิม',preparing:'เตรียมงาน',writing:'เขียนโค้ดฉาก',rendering:'เรนเดอร์',
+    composing:'ประกอบคลิป',RENDERING:'เรนเดอร์',GENERATING_AUDIO:'เตรียมเสียง',BUILDING_TIMELINE:'จัดลำดับฉาก',
+    QUALITY_CHECK:'ตรวจคุณภาพ',UPLOADING_DRIVE:'จัดเก็บคลิป'};
+  return location+' หยุดที่ขั้น'+(steps[step]||'เตรียมผลิต')+' · ตรวจข้อมูลและไฟล์ที่บันทึกไว้';
+}
+
+export function lemoTracking(job: Input) {
+  const cp=job.stage_results||{}, report=cp.LEMO_RECOVERY||{}, approval=cp.LEMO_REPAIR?.approval_id;
+  const activity=cp.LEMO_ACTIVITY;
+  const current=activity?.attempt===job.attempts && activity?.approval_id===approval ? activity : undefined;
+  const planned=new Set((job.planned_scenes||[]).map(s=>s.seg).filter((seg): seg is string=>!!seg));
+  const completed=new Set((cp.LEMO_RENDER?.scenes||[]).filter(s=>s.seg && planned.has(s.seg) && s.identity && s.video_key).map(s=>s.seg));
+  const count=completed.size, total=planned.size;
+  const fraction=total ? count/total : null;
+  const status=(phase:Phase,title:string,detail:string,action:Action,scene:string|null=null,progress:number|null=null,terminal=false)=>({
+    phase,title,detail,action,scene,progress,terminal,completed_scenes:count,total_scenes:total,pending_costs:job.pending_costs,
+  });
+  if(job.status==='READY_TO_POST')return status('complete','เสร็จแล้ว','คลิปพร้อมเปิดดู','none',null,1,true);
+  if(job.status==='CANCELLED')return status('cancelled','ยกเลิกแล้ว','เก็บฉากที่เสร็จแล้วไว้ในงานเดิม','none',null,fraction,true);
+  if(job.status==='FAILED'){
+    const incident=cp.LEMO_RECOVERY_INCIDENT;
+    const failure=job.error||incident?.error||'';
+    const failedScene=/\bScene\s+([\w-]+)\s+failed/i;
+    const scene=report.seg||current?.seg||failedScene.exec(failure)?.[1]||incident?.seg||failedScene.exec(incident?.error||'')?.[1]||null;
+    if(report.state==='awaiting_approval')return status('awaiting_approval','รอยืนยันใบราคาซ่อม',
+      'ตรวจไฟล์เดิมแล้ว ใบราคาแสดงเฉพาะงานที่ยังต้องทำ','approve',scene,fraction,true);
+    if(report.state==='running'||report.state==='unknown'||report.state==='assigned'){
+      const titles={running:'กำลังติดตามคำขอเดิม',unknown:'ยังยืนยันผลคำขอเดิมไม่ได้',assigned:'ติดตามงานซ่อมที่อนุมัติแล้ว'};
+      return status('inspecting',titles[report.state],report.message||'ตรวจสถานะคำขอและไฟล์เดิมก่อนซ่อม',
+        report.state==='assigned'?'none':'inspect',scene,null,true);
+    }
+    return status('failed','พบข้อผิดพลาด',failureDetail(failure,current?.phase||job.stage||incident?.stage||'',scene),
+      cp.CAPTION_REPAIR||cp.TYPOGRAPHY_REPAIR?'retry':'inspect',scene,fraction,true);
+  }
+  if(!job.claimed){
+    const reason=report.state==='inspect'?'รอ worker ตรวจไฟล์และคำขอเดิม':approval?'ยืนยันใบราคาแล้ว รอ worker รับงานซ่อม':'รอ worker รับงานผลิต';
+    return status('queued','รอคิว',reason,'wait');
+  }
+  if(report.state==='inspect'||current?.phase==='checking')
+    return status('inspecting','กำลังตรวจผลคำขอเดิม','กำลังตรวจไฟล์และสถานะของ executor','wait',current?.seg||null);
+  const seg=current?.seg||null;
+  if(job.status==='QUALITY_CHECK'||job.status==='UPLOADING_DRIVE'||current?.phase==='composing')
+    return status('composing','กำลังประกอบคลิป',job.status==='QUALITY_CHECK'?'กำลังตรวจคุณภาพคลิป':
+      job.status==='UPLOADING_DRIVE'?'กำลังจัดเก็บคลิปที่ประกอบแล้ว':'กำลังรวมฉากกับเสียงบรรยาย','wait');
+  if(current?.phase==='rendering'||(!current && job.status==='RENDERING'))
+    return status('rendering','กำลังเรนเดอร์',seg?'กำลังสร้างเฟรมของฉาก '+seg:'กำลังสร้างเฟรมจากโค้ดฉาก','wait',seg,fraction);
+  const detail=current?.phase==='writing'?'กำลังเขียนโค้ดฉาก':job.status==='GENERATING_AUDIO'?'กำลังเตรียมเสียงบรรยาย':
+    job.status==='BUILDING_TIMELINE'?'กำลังจัดลำดับฉากและเสียง':approval?'worker รับงานแล้ว กำลังเตรียมไฟล์สำหรับซ่อม':'worker รับงานแล้ว กำลังเตรียมฉาก';
+  return status('repairing',approval?'เริ่มซ่อมฉาก':'กำลังเตรียมฉาก',detail,'wait',seg);
+}

@@ -1,10 +1,11 @@
-import io, json, os, tarfile
+import hashlib, io, json, os, re, tarfile
 from pathlib import Path
 import requests
 from motion_worker import pipeline, rendering, timeline
 from motion_worker.creative_ledger import digest, cached_call, Ledger
 from motion_worker.storage import sha256_file
 from .coding import generate_scene
+from .activity import ClaimLost, record_activity
 from .scene_providers import KEYS, scene_brain
 from .catalog import style_spec
 from . import subtitles, typography
@@ -14,7 +15,7 @@ def executor_tls():
     """Trust an explicitly provisioned private CA without disabling TLS checks."""
     certificate=os.environ.get('LEMO_EXECUTOR_CA_PEM')
     if not certificate:return True
-    import hashlib,tempfile
+    import tempfile
     path=Path(tempfile.gettempdir())/('lemo-executor-ca-'+hashlib.sha256(certificate.encode()).hexdigest()+'.pem')
     if not path.exists():
         with open(path,'x') as out:out.write(certificate)
@@ -23,6 +24,9 @@ def executor_tls():
 
 class ExecutorTemporarilyUnavailable(RuntimeError):
     """Only an executor readiness check, before this attempt sends provider work."""
+
+class SceneStartupTimeout(RuntimeError):
+    """The authenticated executor saw this scene miss its READY deadline."""
 
 class RepairInspectionUpdated(Exception):
     """The original output or status changed and the worker already recorded it."""
@@ -124,7 +128,16 @@ def remote_render(spec, folder):
     url=os.environ['LEMO_EXECUTOR_URL'].rstrip('/')
     if not url.startswith('https://') and os.environ.get('LEMO_DEVELOPMENT')!='true':raise RuntimeError('Executor requires authenticated TLS')
     with requests.post(url+'/render',json=spec,headers={'Authorization':'Bearer '+os.environ['LEMO_EXECUTOR_TOKEN']},timeout=(15,390),verify=executor_tls(),stream=True,allow_redirects=False) as r:
-        if not r.ok:raise RuntimeError('Renderer: '+r.text[:1800])
+        if not r.ok:
+            if r.status_code==422:
+                try:
+                    failure=r.json().get('error')
+                except (ValueError,AttributeError):
+                    failure=None
+                if (isinstance(failure,str) and failure.startswith('Sandbox render failed:')
+                        and re.search(r'\npage\.waitForFunction: Timeout \d+ms exceeded\.\s+at /renderer/render\.mjs:',failure)):
+                    raise SceneStartupTimeout('ฉากเริ่มวาดภาพไม่ทันเวลาที่ renderer กำหนด กรุณาตรวจผลคำขอเดิม')
+            raise RuntimeError('Renderer: '+r.text[:1800])
         data=bytearray()
         for chunk in r.iter_content(65536):
             data.extend(chunk)
@@ -167,10 +180,13 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
             raise RuntimeError('ฉากเปลี่ยนหลังยืนยันราคา กรุณาตรวจใหม่')
         replacement=repair.get('replaces',{}).get(seg_id)
         source=repair.get('sources',{}).get(seg_id)
+        record_activity(ctx,'preparing',seg_id)
         if source is None:
             if repair and seg_id not in repair['write']:raise RuntimeError('การเขียนฉากอยู่นอกใบอนุมัติ')
             if replacement:recheck_replacement(ctx,seg_id)
+            record_activity(ctx,'writing',seg_id)
             source=code(ctx,scene,duration,0,None)
+            record_activity(ctx,'preparing',seg_id)
         source_id=digest(source['source_key'])
         folder=ctx.path('renders',identity,source_id)
         local=ctx.path('source',source_id+'.html')
@@ -179,24 +195,41 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
             if sha256_file(local)!=source['sha256']:raise ValueError('source เปลี่ยนหลังยืนยันใบราคาซ่อม · '+seg_id)
         html=Path(ctx.fetch(source['source_key'],local)).read_text()
         html=typography.prepare_source(html,text_version)
+        prepared_hash=hashlib.sha256(html.encode()).hexdigest()
+        if source.get('prepared_sha256') and prepared_hash!=source['prepared_sha256']:
+            raise RuntimeError('โค้ดพร้อมเรนเดอร์เปลี่ยนหลังยืนยันใบราคา กรุณาตรวจฉากเดิมอีกครั้ง · '+seg_id)
+        rewrite=repair.get('rewrite_sources',{}).get(seg_id,{})
+        if prepared_hash==rewrite.get('failed_prepared_sha256'):
+            raise RuntimeError('โค้ดพร้อมเรนเดอร์ยังเหมือนฉากที่เริ่มวาดไม่ได้ กรุณาตรวจอีกครั้งก่อนเรนเดอร์ · '+seg_id)
         render_name=identity+('-'+source_id if repair else '')+'-render.html'
         rendered_source=ctx.path('source',render_name);Path(rendered_source).write_text(html)
         rendered_source_key=ctx.save('lemo_render_source',rendered_source,meta={'seg':scene['seg'],'typography_version':text_version})
         # Readiness, earlier scenes and an approved rewrite can take minutes.
         # Reconcile again before creating this scene's executor reservation.
         if replacement:recheck_replacement(ctx,seg_id)
+        record_activity(ctx,'rendering',seg_id)
         try:
             cap=creative['allocations']['compute']/(len(T['timeline'])*2)
             payload=render_request(identity,source['source_key'],replacement)
             rendered_here=False
             def run(reservation):
                 nonlocal rendered_here
+                record_activity(ctx,'rendering',seg_id,reservation)
                 spec={'html':html,'duration':duration,'width':1080,'height':1920,'fps':30}
                 if getattr(ctx,'render_receipts',False):
                     prefix=f'lemo-receipts/{reservation}/'
                     spec['receipt']={'id':str(reservation),'hash':digest(payload),
                                      'archive':ctx.store.signed_put(prefix+'archive.tar'),'stopped':ctx.store.signed_put(prefix+'stopped.json')}
-                render(spec,folder)
+                try:
+                    render(spec,folder)
+                except SceneStartupTimeout:
+                    # Startup evidence identifies the input. Only a separately verified
+                    # stop receipt or an existing artifact can settle this reservation.
+                    ctx.db.save_stage(ctx.job,'LEMO_SCENE_FAILURE',{
+                        'reason':'scene_ready_timeout','seg':seg_id,'call_id':str(reservation),
+                        'request_hash':digest(payload),'prepared_sha256':prepared_hash,
+                    })
+                    raise
                 artifacts={}
                 prefix=artifact_prefix(ctx.job['id'],identity,reservation,payload)
                 for name,kind in [('video.mp4','scene_video'),('preview-0.png','preview'),('preview-1.png','preview'),('preview-2.png','preview'),('metadata.json','render_metadata')]:
@@ -206,6 +239,8 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
             rendered=cached_call(ctx,'compute','canvas2d',payload,cap,run)
             if not rendered_here:
                 for name,key in rendered['artifacts'].items():ctx.store.get_file(key,str(Path(folder)/name))
+        except ClaimLost:
+            raise
         except Exception as exc:
             # Never silently spend a second code attempt after a render failure.
             # Preserve source/paid assets; owner can inspect and explicitly regenerate.
@@ -214,6 +249,7 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
         done[scene['seg']]=item;partial={'scenes':list(done.values())};ctx.db.save_stage(ctx.job,'LEMO_RENDER',partial)
         ctx.db.status(ctx.job,'RENDERING','RENDERING',.25+.5*(i+1)/len(T['timeline']),f"Lemo rendered {i+1}/{len(T['timeline'])}")
         parts.append(str(Path(folder)/'video.mp4'))
+    record_activity(ctx,'composing')
     return Ledger(ctx).execute('lemo-composition-'+subtitles.VERSION,'infrastructure','ffmpeg','compute',{'scenes':[s['identity'] for s in partial['scenes']],'timeline':T,'captions':subtitles.VERSION},creative['allocations']['compute']/2,lambda _:compose_video(ctx,T,parts))
 
 
@@ -241,10 +277,12 @@ def stage_recompose(ctx):
     scenes={s['seg']:s for s in ctx.r['LEMO_RENDER']['scenes']}
     parts=[]
     for scene in ctx.pkg['creative']['selection']['plan']['scenes']:
+        record_activity(ctx,'preparing',scene['seg'])
         saved=scenes.get(scene['seg'])
         if not saved or not ctx.store.exists(saved['video_key']):
             raise RuntimeError('Cached scene missing; caption repair will not regenerate it')
         parts.append(ctx.fetch(saved['video_key'],ctx.path('cached-scenes',saved['identity']+'.mp4')))
+    record_activity(ctx,'composing')
     result=compose_video(ctx,T,parts)
     ctx.db.event(ctx.job['id'],'Updated captions using saved scene videos and audio; no provider generation',{'caption_version':subtitles.VERSION,**result['usage']},status='RENDERING')
     return result
@@ -263,6 +301,7 @@ def stage_retype(ctx, render=remote_render):
     done={s['seg']:s for s in ctx.r.get('LEMO_RENDER',{}).get('scenes',[])}
     for i,scene in enumerate(plan):
         old=original[scene['seg']]
+        record_activity(ctx,'preparing',scene['seg'])
         raw=Path(ctx.fetch(old['source_key'],ctx.path('original-source',scene['seg']+'.html'))).read_text()
         clean=typography.repair_source(raw)
         start=0 if i==0 else T['timeline'][i]['s']
@@ -278,6 +317,7 @@ def stage_retype(ctx, render=remote_render):
         source=ctx.path('source',identity+'-render.html');Path(source).write_text(html)
         render_source_key=ctx.save('lemo_render_source',source,meta={'seg':scene['seg'],'typography_version':text_version})
         folder=ctx.path('renders',identity)
+        record_activity(ctx,'rendering',scene['seg'])
         render({'html':html,'duration':duration,'width':1080,'height':1920,'fps':30},folder)
         artifacts={}
         for name,kind in [('video.mp4','scene_video'),('preview-0.png','preview'),('preview-1.png','preview'),('preview-2.png','preview'),('metadata.json','render_metadata')]:
@@ -286,4 +326,5 @@ def stage_retype(ctx, render=remote_render):
         ctx.db.save_stage(ctx.job,'LEMO_RENDER',{'scenes':list(done.values())})
         ctx.db.status(ctx.job,'RENDERING','RENDERING',.25+.5*(i+1)/len(plan),f"Updated all scene text {i+1}/{len(plan)} using saved source")
         parts.append(str(Path(folder)/'video.mp4'))
+    record_activity(ctx,'composing')
     return compose_video(ctx,T,parts)

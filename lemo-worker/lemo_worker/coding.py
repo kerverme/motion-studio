@@ -83,7 +83,9 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
     brain=repair_quote.get('brain') or brain
     rewrite=repair_quote.get('rewrite_sources',{}).get(scene['seg'])
     if rewrite:
-        payload['repair']={'source_key':rewrite['source_key'],'sha256':rewrite['sha256'],'error':'ลดงานวาดต่อเฟรมให้เรนเดอร์ฉากนี้ทันภายในเวลาที่กำหนด'}
+        problem=('แก้การเริ่มฉากให้ window.render เรียกได้และ window.READY เป็น true หลัง MotionText.ready ก่อนเริ่มเรนเดอร์'
+                 if rewrite.get('failed_prepared_sha256') else 'ลดงานวาดต่อเฟรมให้เรนเดอร์ฉากนี้ทันภายในเวลาที่กำหนด')
+        payload['repair']={'source_key':rewrite['source_key'],'sha256':rewrite['sha256'],'error':problem}
         payload['nonce']=repair_quote['replaces'][scene['seg']]
     # Preserve the pre-provider OpenAI cache identity for the exact historical model.
     if brain['provider']!='openai' or brain['model']!=creative.get('model') or rewrite:
