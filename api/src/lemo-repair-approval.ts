@@ -11,7 +11,7 @@ export function repairPricing(quote:any){
       ||!Number.isFinite(rate.usd_per_unit)||rate.usd_per_unit<0)return null;
     return {unit_usd:rate.usd_per_unit,source:rate.source,checked_at:rate.checked_at,valid_until:rate.valid_until||null};
   };
-  const coding=unit(rates.coding,quote.brain.model,'attempt',quote.brain.provider);
+  const coding=rates.coding?.reasoning&&rates.coding.reasoning!==quote.brain.reasoning?null:unit(rates.coding,quote.brain.model,'attempt',quote.brain.provider);
   // The studio's existing canvas2d rate is per job. It cannot price one remaining scene.
   const render=rates.scene_render?.unit==='scene'?unit(rates.scene_render,'canvas2d','scene','executor'):null;
   const compose=unit(rates.composition,'ffmpeg','job','infrastructure');

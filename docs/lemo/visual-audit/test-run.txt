@@ -1,0 +1,138 @@
+Node 22.23.5 · PostgreSQL 16.2 · FFmpeg 7.1.5 · Chromium 156
+API typecheck passed
+1..370
+# tests 370
+# suites 0
+# pass 370
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 178696.473375
+----------------------------------------------------------------------
+Ran 58 tests in 12.421s
+
+OK
+Cancelled recovery: 7 inspections, 0 provider calls/credits. Original 100-frame cover reused; final H.264 + AAC, 4 s.
+----------------------------------------------------------------------
+Ran 60 tests in 92.930s
+
+OK
+Node render startup
+# tests 1
+# suites 0
+# pass 1
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 3965.725083
+desktop
+{"passed":true,"requests":7,"productionApprovals":1,"repairApprovals":1,"jobRetries":1,"paid_provider_calls":0}
+mobile
+{"passed":true,"requests":7,"productionApprovals":1,"repairApprovals":1,"jobRetries":1,"paid_provider_calls":0}
+Composition
+boundaries and handles ([0, 42, 85, 93, 136], [0, 4, 0, 0, 0])
+before.mp4 134 frames, audio 4.551125 s, min frame MAD 0.157 peak RGB jump near dissolve 108.45 hard cut 43
+after.mp4 136 frames, audio 4.551125 s, min frame MAD 0.164 peak RGB jump near dissolve 14.49 hard cut 85
+PASS · checkpoint inputs only, no generation or executor calls
+Final style sweep, all 99 pass with fixture limitations
+caption-news
+newsreel
+countdown
+city-symphony
+visual-investigation
+kino-montage
+telestrator
+news-package
+crayon-book
+watercolor
+impasto
+urban-sketch
+colored-pencil
+one-line
+whiteboard
+chalkboard
+sketchnote
+stick-explainer
+ipad-sketch
+marker-paper
+ink-wash
+shadow-puppet
+ukiyoe
+papercut-red
+paper-lantern
+stained-glass
+gilded-illumination
+risograph
+halftone-dossier
+woodcut
+engraving
+silkscreen-poster
+printed-long-take
+pop-art
+vintage-collage
+swiss-motion
+spy-titles
+art-deco
+pictogram-motion
+bauhaus-shapes
+flat-space-explainer
+text-flash-cuts
+silhouette-rhythm
+blueprint
+iso-infographic
+teardown
+hardcore-info
+precise-mechanism
+instruction-manual
+pen-plotter
+assembly-line-diagram
+rubber-hose
+cel-anime-80s
+scifi-toon
+midcentury-toon
+comic-history
+manga-panels
+pixel-rpg
+hd-2d
+microgame
+game-show
+ascii-crt
+silent-film
+backrooms
+scratch-film
+double-exposure
+dark-keynote
+living-screencast
+hologram-hud
+desktop-flythrough
+spreadsheet
+one-bit-dither
+circuit-board
+firefly-pointillism
+flow-field
+oscilloscope-math
+neon-tubes
+brick-toy
+paper-popup
+tilt-shift
+lowpoly-island
+glass-product
+memphis-diorama
+isometric-picture-book
+crayon-world
+satellite-briefing
+briefing-board
+lidar-survey
+microscope
+archive-lighttable
+security-xray
+dark-documentary
+thermal-camera
+dataviz
+white-model
+data-physical
+transit-map
+map-explainer
+pip-simulation

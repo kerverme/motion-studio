@@ -8,7 +8,7 @@ from .coding import generate_scene
 from .activity import ClaimLost, record_activity
 from .scene_providers import KEYS, scene_brain
 from .catalog import style_spec
-from . import subtitles, typography
+from . import subtitles, typography, transitions
 
 
 def executor_tls():
@@ -66,7 +66,9 @@ def preflight(ctx):
     creative=ctx.pkg['creative']
     if creative.get('scene_brain'):
         signed=ctx.db.one('SELECT revision,quote FROM creative_approvals WHERE job_id=%s',(ctx.job['id'],))
-        if not signed or signed['revision']!=creative.get('revision') or signed['quote'].get('scene_brain')!=creative['scene_brain']:
+        if (not signed or signed['revision']!=creative.get('revision')
+                or any(signed['quote'].get(k)!=creative.get(k)
+                       for k in ('scene_brain','writing_brain','visual_version'))):
             raise RuntimeError('สมองเขียนฉากของงานไม่ตรงกับใบอนุมัติ ต้องขอราคาใหม่')
     provider=(approved.get('brain') if approved else scene_brain(creative))['provider']
     if (not approved or approved['write']) and not os.environ.get(KEYS[provider]):raise RuntimeError(f'{provider} ยังไม่ได้ตั้งค่าบน lemo-worker')
@@ -152,6 +154,10 @@ def scene_specs(ctx,T):
         seg=T['timeline'][i];start=0 if i==0 else seg['s'];end=T['timeline'][i+1]['s'] if i+1<len(T['timeline']) else T['end'];duration=end-start
         identity_data={'scene':scene,'identity':creative['selection']['plan']['identity'],'script':ctx.pkg['script'][i],'duration':duration,'nonce':creative.get('scene_nonces',{}).get(scene['seg']),'typography':text_version}
         if text_version != typography.LEGACY_VERSION:identity_data['style']=creative['selection']['selected']['id']
+        if creative.get('visual_version') == transitions.VERSION:
+            identity_data.update(visual_version=transitions.VERSION, scene_brain=scene_brain(creative),
+                                 storyboard=ctx.pkg.get('storyboard'), directions=creative['selection']['plan']['scenes'],
+                                 character_notes=creative.get('character_notes'))
         yield i,scene,duration,digest(identity_data)
 
 
@@ -256,15 +262,21 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
 def compose_video(ctx,T,parts):
     import time
     started=time.monotonic()
-    raw=rendering.concat(parts,ctx.path('raw.mp4'))
+    creative=ctx.pkg.get('creative',{})
+    precise=creative.get('visual_version')==transitions.VERSION
+    raw=parts if precise else rendering.concat(parts,ctx.path('raw.mp4'))
     Path(ctx.path('subtitles.srt')).write_text(timeline.srt(T['timeline'],T['end']))
-    silent=subtitles.burn(raw,T,ctx.dir)
+    silent=(subtitles.burn(raw,T,ctx.dir,scenes=creative['selection']['plan']['scenes'])
+            if precise else subtitles.burn(raw,T,ctx.dir))
     captions_key=ctx.save('captions',ctx.path('subtitles.ass'),ctype='text/x-ssa')
-    mix,*_=pipeline.do_mix(ctx,T);final=rendering.mux(silent,mix,ctx.path('final.mp4'))
+    mix,*_=pipeline.do_mix(ctx,T)
+    # Mix length is already exactly T.end. -shortest can drop trailing B-frames / AAC packets.
+    final=rendering.mux(silent,mix,ctx.path('final.mp4'),**({'shortest':False} if precise else {}))
+    if precise:transitions.verify(final,T)
     scenes=ctx.r.get('LEMO_RENDER',{}).get('scenes',[])
     text_versions={scene.get('typography_version') for scene in scenes}
     text_version=next(iter(text_versions)) if len(text_versions)==1 else None
-    return {'silent_key':ctx.save('video_silent',silent),'final_key':ctx.save('video',final),'captions_key':captions_key,'caption_version':subtitles.VERSION,'typography_version':text_version,'missing_words':[],'frames':round(T['end']*30),'usage':{'wall_seconds':time.monotonic()-started}}
+    return {'silent_key':ctx.save('video_silent',silent),'final_key':ctx.save('video',final),'captions_key':captions_key,'caption_version':subtitles.VERSION,'typography_version':text_version,'missing_words':[],'frames':transitions.boundaries(T)[-1] if precise else round(T['end']*30),'usage':{'wall_seconds':time.monotonic()-started}}
 
 
 def stage_recompose(ctx):

@@ -81,6 +81,12 @@ def structured_response(ctx, reservation, brain, prompt, references):
         headers = {'x-goog-api-key': key}
         body = {'contents': [{'role': 'user', 'parts': [{'text': prompt}, *parts]}],
                 'generationConfig': {'maxOutputTokens': limit, 'responseMimeType': 'application/json', 'responseJsonSchema': SCHEMA}}
+    effort = brain.get('reasoning')
+    if effort and effort != 'auto':
+        if claude:
+            body['output_config']['effort'] = effort
+        else:
+            body['generationConfig']['thinkingConfig'] = {'thinkingLevel': effort.upper()}
     reply = requests.post(url, headers=headers, json=body, timeout=(10, 300), allow_redirects=False)
     reply.raise_for_status()
     data = reply.json()

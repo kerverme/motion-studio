@@ -26,6 +26,9 @@ class Ledger:
     def reserve(self, key, provider, model, category, payload, cap):
         if not math.isfinite(cap) or cap <= 0:
             raise ValueError('A positive bounded reservation is required')
+        requested_brain = {'provider':provider, 'model':model}
+        if category == 'coding' and payload.get('scene_brain', {}).get('reasoning'):
+            requested_brain['reasoning'] = payload['scene_brain']['reasoning']
         with self.db.lock, self.db.conn.transaction():
             c = self.db.conn
             job = c.execute("""SELECT status,kind,package,stage_results#>>'{LEMO_ACTIVITY,claimed_at}' AS claim,
@@ -46,7 +49,7 @@ class Ledger:
                 creative = (job['package'] or {}).get('creative', {})
                 if approved_brain is None and creative.get('scene_brain'):
                     raise RuntimeError('ไม่พบสมองเขียนฉากในใบอนุมัติ')
-                if approved_brain and approved_brain != {'provider':provider,'model':model}:
+                if approved_brain and approved_brain != requested_brain:
                     raise RuntimeError('สมองเขียนฉากต่างจากใบอนุมัติ ต้องขอราคาใหม่')
             old = c.execute('SELECT * FROM creative_calls WHERE job_id=%s AND call_key=%s', (self.job['id'], key)).fetchone()
             if old:
@@ -70,7 +73,7 @@ class Ledger:
                 if not record:
                     raise RuntimeError('ไม่พบใบอนุมัติซ่อมของงานนี้')
                 approval = record['quote']
-                coding = category == 'coding' and payload.get('scene', {}).get('seg') in approval['write'] and {'model':model,'provider':provider} == approval['brain']
+                coding = category == 'coding' and payload.get('scene', {}).get('seg') in approval['write'] and requested_brain == approval['brain']
                 rendering = provider == 'executor' and payload.get('identity') in approval['render_identities']
                 composing = provider == 'infrastructure' and model == 'ffmpeg' and key.startswith('lemo-composition-')
                 if not (coding or rendering or composing):
