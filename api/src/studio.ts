@@ -229,8 +229,8 @@ function sceneRepairPrompt(repairs: { seg: string; problem: string }[]) {
   return 'Repair these worker-reported scene errors with draw_scene, one at a time, before submitting again. Keep the saved storyboard, other scenes, cast and shared helpers. Correct the reported rendering/API errors. For frame timeouts, simplify the scene code: fewer drawing operations, small bounded loops, and no repeated expensive effects. Preserve the subjects and meaningful planned movement.\n- ' + repairs.map(repair => repair.problem).join('\n- ');
 }
 // which research tools are usable right now (changes during a draft when Firecrawl runs out of credits or the web search budget is spent)
-type Active = { fc: boolean; ws: boolean; drawing?: boolean; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
-const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' || PROVIDER !== 'openai').filter(t => ['submit_episode','plan_story','revise_story',...ARTWORK_TOOLS.map(x=>x.name)].includes(t.name) || (t.name === 'read_source_material' ? !!a.source : t.name === 'read_page' ? !!env.OPENAI_API_KEY : t.name === 'openai_search' && !a.drawing && a.ws)).filter(t=>!a.lemo||!ARTWORK_TOOLS.some(x=>x.name===t.name)).map(t => {
+type Active = { planner?:'openai'|'anthropic'; fc: boolean; ws: boolean; drawing?: boolean; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
+const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' || (a.planner??PROVIDER) !== 'openai').filter(t => ['submit_episode','plan_story','revise_story',...ARTWORK_TOOLS.map(x=>x.name)].includes(t.name) || (t.name === 'read_source_material' ? !!a.source : t.name === 'read_page' ? !!env.OPENAI_API_KEY : t.name === 'openai_search' && !a.drawing && a.ws)).filter(t=>!a.lemo||!ARTWORK_TOOLS.some(x=>x.name===t.name)).map(t => {
   if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...t.input_schema.properties,creative:CreativePlanToolSchema},required:[...(t.input_schema.required||[]),'creative']}};
   if (t.name !== 'submit_episode') return t;
   const schema:any = t.input_schema;
@@ -256,7 +256,7 @@ interface Conversation {
 }
 
 // Anthropic Messages API; the conversation is cached so each turn re-reads it at the cache price.
-function anthropicConversation(system: string, messages: any[], model: string, active: Active, request: typeof claude): Conversation {
+function anthropicConversation(system: string, messages: any[], model: string, active: Active, request: typeof claude, effort?:string): Conversation {
   const sys = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }];
   return {
     async turn(force, focused, allowed) {
@@ -264,7 +264,7 @@ function anthropicConversation(system: string, messages: any[], model: string, a
       const last = msgs[msgs.length - 1];
       if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
       last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
-      const resp = await request({ model, max_tokens: 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
+      const resp = await request({ model, ...(effort&&effort!=='auto'?{output_config:{effort}}:{}), max_tokens: 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
         ...(force ? { tool_choice: { type: 'tool', name: force } } : {}) });
       messages.push({ role: 'assistant', content: resp.content });
       const u = resp.usage || {};
@@ -1152,10 +1152,17 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const log = (id: string, msg: string, status?: string) => writeLog(db,id,msg,status);
     const row = (await db.query(STUDIO_DRAFT_BY_ID, [id])).rows[0];
     if (!row || !['queued','researching','writing'].includes(row.status)) return;
-    const previous = readPlannerCheckpoint(row.planner_checkpoint, PROVIDER);
+    const writing = row.creative?.engine==='lemo' ? row.creative.settings?.writing_brain : undefined;
+    const planner: 'openai'|'anthropic' = writing?.provider ?? PROVIDER;
+    if(writing){
+      CreativeSettings.parse(row.creative.settings);
+      if(writing.model!==row.model||writing.reasoning!==row.reasoning)
+        throw new PlannerRecoveryError('สมองเขียนบทไม่ตรงกับร่างที่บันทึกไว้');
+    }
+    const previous = readPlannerCheckpoint(row.planner_checkpoint, planner);
     if (row.status !== 'queued' && !previous) throw new PlannerRecoveryError('ร่างที่ถูกขัดจังหวะไม่มีจุดบันทึกสำหรับกลับไปทำงานเดิม');
     const saved = previous?.state;
-    let checkpoint: PlannerCheckpoint = previous ?? {version:1,provider:PROVIDER,turn:-1,calls:{}};
+    let checkpoint: PlannerCheckpoint = previous ?? {version:1,provider:planner,turn:-1,calls:{}};
     // The advisory lock holding this SQL connection fences every reservation and receipt.
     const verifyWrite = (changed: {rowCount: number | null}) => {
       if (changed.rowCount !== 1) throw new PlannerRecoveryError('ร่างถูกลบหรือหยุดแล้ว จึงหยุดก่อนส่งคำขอเพิ่ม');
@@ -1192,7 +1199,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, firecrawl_calls: 0, web_searches: 0, turns: 0 };
     const cfg0 = configured();
     const sourceText = String(row.source_text || '');
-    const active: Active = { fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo' };
+    const active: Active = { planner, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo' };
     const researchJob = row.research_job_id || row.id;
     const fcStore = new PgResearchBudget(pool);
     const fc = new BudgetedFirecrawl(fcStore,{apiKey:env.FIRECRAWL_API_KEY || '',baseUrl:FIRECRAWL_URL});
@@ -1203,7 +1210,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (!active.ws) { await db.query("UPDATE drafts SET status='failed', error=$2, updated_at=now() WHERE id=$1 AND removed_at IS NULL", [id, 'ต้องเปิด OpenAI Web Search เพื่อค้นข้อมูลก่อนใช้ Firecrawl']); return; }
     const saveUsage = () => db.query('UPDATE drafts SET usage=$2, research=$3, updated_at=now() WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(usage), JSON.stringify(research)]);
     const useModel = row.model && MODEL_RE.test(row.model) ? row.model : MODEL;
-    const useEffort = PROVIDER === 'openai' ? (REASONING_LEVELS.includes(row.reasoning) ? row.reasoning : REASONING) : null;
+    const useEffort = writing?.reasoning ?? (planner === 'openai' ? (REASONING_LEVELS.includes(row.reasoning) ? row.reasoning : REASONING) : null);
     if (!previous) await log(id, `เริ่มค้นข้อมูลด้วย OpenAI Web Search ก่อน · Firecrawl สำรองไม่เกิน ${fcBudget?.limit || 25} เครดิตต่อ Research Job (${useModel}${useEffort ? ' · reasoning ' + useEffort : ''})`);
 
     const storyMode = row.story_mode === 'general' ? 'general' as const : 'name_story' as const;
@@ -1242,16 +1249,16 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       ? `\n\nRecent episodes, newest first — ${directionVersion===1?'use for inspiration without breaking this story’s causal continuity':'use a different format than the last two and do not repeat a scene sequence'}:\n${recent.map((r) => `- "${r.title}" | format: ${r.format || 'classic quiz'} | style: ${r.style} | music: ${r.music || '-'} | scenes: ${r.types.join(' > ')}`).join('\n')}`
       : `\n\nEarlier episodes used the classic order hook > number > myth > quiz > reveal > close; choose a different format.`;
     const model = row.model && MODEL_RE.test(row.model) ? row.model : MODEL;
-    const effort = REASONING_LEVELS.includes(row.reasoning) ? row.reasoning : REASONING;
+    const effort = useEffort ?? REASONING;
     const narration = parseNarration(row);
     const system = systemPrompt(active, storyMode, directionVersion, visualVersion) + (row.creative?creativePrompt(CreativeSettings.parse(row.creative.settings)):'') + '\n\n## Owner-selected narration style\n' + narrationPrompt(narration) + '\n\n## Recurring character policy\n' + characterPolicyPrompt(recurringCharacter, reqChars[0]?.name, presenterKind) +
       (sourceText ? '\nThe complete owner source is supplied for planning. Identify the sections and claims relevant to the chosen topic and preserve their caveats in the angle, narration and source metadata. After plan_story succeeds the raw source is removed from repeated drawing requests; the full original remains available through read_source_material. Do not claim the entire pasted document has been verified.' : '');
     const depictionInstructions = presenterKind==='context' && !active.lemo ? '\n\n## Draw the storyboard examples\nEvery shot must list 1–8 concrete visual subjects in subjects [{id,description}]: include the people or animals, relevant objects, setting details, and the actual example or demonstration the narration describes. Give each a short unique ASCII id. Draw those subjects and actions visibly in the scene; labels, badges, a presenter pointing at a card, or a written description alone do not depict them. For a narrated example such as a child riding a bicycle, draw the child and bicycle in that situation. When draw_scene is complete, acknowledge only the subjects actually drawn in depicted_subjects using the exact planned ids. This acknowledgement is a checklist, not evidence: preview review must still confirm what the pictures show.' : '';
     const instructions = saved?.instructions ?? system+depictionInstructions;
     const history: any[] = saved?.history ?? [{role:'user',content:userText}];
-    const conv = PROVIDER === 'openai'
+    const conv = planner === 'openai'
       ? openaiConversation(instructions, history, model, effort, active, plannerRequest('main'), message => log(id, message))
-      : anthropicConversation(instructions, history, model, active, body => plannerCalls(checkpoint, saveCalls).foreground('main', () => claude(body)));
+      : anthropicConversation(instructions, history, model, active, body => plannerCalls(checkpoint, saveCalls).foreground('main', () => claude(body)), writing?.reasoning);
     let sourceCompacted = false;
     const compactSource = () => {
       if (!sourceBlock || sourceCompacted) return;
@@ -1314,7 +1321,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         creative:row.creative,trendContext:row.trend_context,sourceCompacted,verificationCalls,
         attemptedVerification:[...attemptedVerification],sourceReviewTurn,sourceReviewEvidence,reviewedArt,
         submits,rejectedLemoSubmits,sceneRepairs,classicSubmit,recheckMetadata,needsFirstSubmit,toolFailures:[...toolFailures].map(([key,values])=>[key,[...values]])};
-      checkpoint={version:1,provider:PROVIDER,turn,state,calls,...(checkpoint.turn===turn && checkpoint.wait?{wait:checkpoint.wait}:{})};
+      checkpoint={version:1,provider:planner,turn,state,calls,...(checkpoint.turn===turn && checkpoint.wait?{wait:checkpoint.wait}:{})};
       if (row.status==='queued') {
         verifyWrite(await db.query("UPDATE drafts SET status='researching', model=$2, reasoning=$3, planner_checkpoint=$4, updated_at=now() WHERE id=$1 AND removed_at IS NULL AND status='queued'",[id,useModel,useEffort,JSON.stringify(checkpoint)]));
         row.status='researching';
@@ -1330,7 +1337,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const researchOptions=(key:string)=>{
       if (inputTokens() >= MAX_INPUT_TOKENS && !Object.hasOwn(checkpoint.calls,key)) throw new PlannerRecoveryError(budgetNotice());
       return {apiKey:env.OPENAI_API_KEY!,baseUrl:OPENAI_URL,
-      model:PROVIDER==='openai'?model:DEFAULT_OPENAI_MODEL,onProgress:(message:string)=>log(id,message),request:plannerRequest(key)};
+      model:planner==='openai'?model:DEFAULT_OPENAI_MODEL,onProgress:(message:string)=>log(id,message),request:plannerRequest(key)};
     };
     function recordWebRead(checked:SourceVerification,query:string,cacheHit=false){
       for(const src of checked.sources)seen.set(normUrl(src.url),{...src,collected:checked.collected_at,via:'web'});
@@ -1562,7 +1569,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             const d = { ...d0, ...narration, cover_mode: 'opening_frame' as const, ...(fixedStyle ? { style: fixedStyle } : {}), music_mode: row.music_mode === 'ai' ? 'ai' as const : 'default' as const };
             let sourceReview = '';
             const missing = d.sources.filter(src => !seen.has(normUrl(src.url)) && !attemptedVerification.has(normUrl(src.url))).slice(0,4);
-            if (!localSubmit && missing.length && PROVIDER === 'openai' && verificationCalls < 4) {
+            if (!localSubmit && missing.length && planner === 'openai' && verificationCalls < 4) {
               missing.forEach(src => attemptedVerification.add(normUrl(src.url))); verificationCalls++;
               await log(id, `กำลังเปิดแหล่งอ้างอิงที่ยังไม่มีหลักฐาน ${missing.length} หน้า`);
               const checked=await verifySources(missing.map(src=>src.url),researchOptions('submit-verify-'+u.id));
@@ -2044,7 +2051,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         if(settings.engine==='lemo'){
           const gates=releaseGates();
           if(!gates.enabled&&!gates.development)return c.json({error:'Lemo is disabled pending release approval'},409);
-          settings.scene_brain=brainFor({settings});
+          if(settings.writing_brain){
+            await sceneCatalog.verifyWriting(settings.writing_brain);
+            if((b.model!==undefined&&b.model!==settings.writing_brain.model)||(b.reasoning!==undefined&&b.reasoning!==settings.writing_brain.reasoning))
+              throw Error('สมองเขียนบทไม่ตรงกับโมเดลหรือระดับการคิดที่ส่งมา');
+          }
+          settings.scene_brain=brainFor({settings},b.model??MODEL);
           await sceneCatalog.verify(settings.scene_brain);
         }
         creative={engine:settings.engine,settings};
@@ -2060,11 +2072,14 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (!researchReady(cf)) return c.json({ error: `ยังไม่ได้ตั้งค่า ${researchMissing(cf)} ใน Railway (motion-api)` }, 503);
     const n = (await pool.query(DAILY_STUDIO_DRAFT_COUNT)).rows[0].n;
     if (n >= DAILY_LIMIT) return c.json({ error: `ครบโควตา ${DAILY_LIMIT} ร่างต่อวันแล้ว` }, 429);
-    const model = b.model ?? MODEL;
-    if (typeof model !== 'string' || !MODEL_RE.test(model) || (PROVIDER === 'openai' && !(await readModels(deps.models)).ids.includes(model))) {
+    const writing=creative?.settings?.writing_brain;
+    const model = writing?.model ?? b.model ?? MODEL;
+    if (typeof model !== 'string' || !MODEL_RE.test(model) || (!writing && PROVIDER === 'openai' && !(await readModels(deps.models)).ids.includes(model))) {
       return c.json({error:'เลือกสมองที่ใช้ได้จากรายชื่อโมเดลล่าสุด'}, 422);
     }
-    const reasoning = REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : REASONING;
+    if(creative?.engine==='lemo'&&!writing&&b.reasoning!==undefined&&!REASONING_LEVELS.includes(b.reasoning))
+      return c.json({error:'สมองเขียนบทไม่รองรับระดับที่เลือก'},422);
+    const reasoning = writing?.reasoning ?? (REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : REASONING);
     const ids: string[] = (Array.isArray(b.characters) ? b.characters : []).map(String).filter(isId).slice(0, 3);
     const chars = ids.length ? (await pool.query('SELECT id, name, look, backdrop FROM characters WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids])).rows.map((x: any) => ({ id: x.id, name: x.name, look: x.backdrop ? { ...x.look, backdrop: x.backdrop } : x.look })) : [];
     const style = typeof b.style === 'string' && (STYLES[b.style] || b.style==='auto') ? b.style : 'classic';
@@ -2072,7 +2087,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let trendContext;
     try{trendContext=await selectedContext(pool,b.topic_selection,topic,storyMode==='name_story');}catch(e){return c.json({error:e instanceof Error?e.message:'invalid topic selection'},422);}
     const r = await pool.query('INSERT INTO drafts (topic, note, auto_produce, model, reasoning, characters, style, music_mode, story_mode, source_text, request_key, request_hash, narration_style, narration_custom, recurring_character, presenter_kind, director_version, presentation_version, creative, trend_context, research_job_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,COALESCE($21::uuid,gen_random_uuid())) ON CONFLICT (request_key) DO NOTHING RETURNING id',
-      [topic, String(b.note || '').trim().slice(0, 1000) || null, creative?false:!!b.auto_produce, model, PROVIDER === 'openai' ? reasoning : null, JSON.stringify(chars), style, musicMode, storyMode, sourceText || null, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, 1, creative?.engine==='lemo'?0:1, creative?JSON.stringify(creative):null,trendContext?JSON.stringify(trendContext):null,trendContext?.research_job_id||null]);
+      [topic, String(b.note || '').trim().slice(0, 1000) || null, creative?false:!!b.auto_produce, model, writing||PROVIDER === 'openai' ? reasoning : null, JSON.stringify(chars), style, musicMode, storyMode, sourceText || null, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, 1, creative?.engine==='lemo'?0:1, creative?JSON.stringify(creative):null,trendContext?JSON.stringify(trendContext):null,trendContext?.research_job_id||null]);
     if (!r.rows.length) {
       const old = (await pool.query('SELECT id, request_hash FROM drafts WHERE request_key=$1',[request.key])).rows[0];
       return old?.request_hash === request.hash ? c.json({id:old.id},201) : c.json({error:'idempotency-key already used for different input'},409);
@@ -2155,6 +2170,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if(row.creative&&b.creative){
       try{
         const settings=CreativeSettings.parse({...row.creative.settings,...b.creative});
+        if(settings.engine!==row.creative.engine||row.creative.settings.writing_brain&&!settings.writing_brain)throw Error('การตั้งค่าร่างไม่ครบ');
         if(row.creative.engine==='lemo'&&settings.scene_brain)await sceneCatalog.verify(settings.scene_brain);
         rewriteCreative={engine:row.creative.engine,settings};
       }catch(e){return c.json({error:String(e)},422);}
@@ -2165,9 +2181,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let narration: ReturnType<typeof parseNarration>, recurringCharacter: boolean, presenterKind: PresenterKind;
     try { narration = parseNarration({narration_style:b.narration_style ?? row.narration_style, narration_custom:b.narration_custom ?? row.narration_custom}); recurringCharacter = b.recurring_character === undefined ? row.recurring_character === true : parseRecurringCharacter(b.recurring_character); presenterKind = parsePresenterKind(b.presenter_kind, recurringCharacter && row.recurring_character !== true ? 'context' : parsePresenterKind(row.presenter_kind, 'legacy')); }
     catch (e) { return c.json({error:e instanceof Error ? e.message : 'invalid narration'},422); }
-    const model = b.model ?? row.model;
+    const writing=rewriteCreative?.settings?.writing_brain;
+    if(writing){
+      if(b.model!==undefined&&b.model!==writing.model||b.reasoning!==undefined&&b.reasoning!==writing.reasoning)
+        return c.json({error:'สมองเขียนบทไม่ตรงกับร่าง'},422);
+      try{
+        await sceneCatalog.verifyWriting(writing);
+        if(!b.creative)await sceneCatalog.verify(rewriteCreative.settings.scene_brain);
+      }catch(e){return c.json({error:String(e)},422);}
+    }
+    const model = writing?.model ?? b.model ?? row.model;
     if (b.model !== undefined && (typeof model !== 'string' || !MODEL_RE.test(model) ||
-        (model !== row.model && PROVIDER === 'openai' && !(await readModels(deps.models)).ids.includes(model)))) {
+        (!writing && model !== row.model && PROVIDER === 'openai' && !(await readModels(deps.models)).ids.includes(model)))) {
       return c.json({error:'เลือกสมองที่ใช้ได้จากรายชื่อโมเดลล่าสุด'}, 422);
     }
     if (['queued','researching','writing'].includes(row.status)) {
@@ -2175,7 +2200,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     const previousNarration = parseNarration(row);
     const sameNarration = narration.narration_style === previousNarration.narration_style && narration.narration_custom === previousNarration.narration_custom;
-    const reuseCheckpoints = !!(row.status === 'failed' && row.storyboard && sameNarration && recurringCharacter === (row.recurring_character === true) && presenterKind === parsePresenterKind(row.presenter_kind, 'legacy') && (b.note === undefined || String(b.note).trim() === String(row.note || '').trim()));
+    const reuseCheckpoints = !!(row.status === 'failed' && row.storyboard &&
+      (row.creative?.engine!=='lemo'||model===row.model&&(writing?.reasoning??b.reasoning??row.reasoning)===row.reasoning&&
+        JSON.stringify(rewriteCreative.settings)===JSON.stringify(row.creative.settings)) && sameNarration && recurringCharacter === (row.recurring_character === true) && presenterKind === parsePresenterKind(row.presenter_kind, 'legacy') && (b.note === undefined || String(b.note).trim() === String(row.note || '').trim()));
     const directionVersion = reuseCheckpoints ? directorVersion(row.director_version) : 1;
     const visualVersion = reuseCheckpoints ? presentationVersion(row.presentation_version) : 1;
     // Publish the child and all reusable assets together, while the parent is still in the state reviewed.
@@ -2193,7 +2220,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       UPDATE community_winners SET draft_id=child.id,updated_at=now() FROM child WHERE community_winners.id=$9 AND community_winners.draft_id=$3
     ) SELECT id FROM child`,
       [row.topic, String(b.note ?? row.note ?? '').trim().slice(0, 1000) || null, row.id, row.source_type === 'community'||row.creative ? false : !!b.auto_produce,
-        model, REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : row.reasoning,
+        model, writing?.reasoning ?? (REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : row.reasoning),
         JSON.stringify(row.characters ?? []), row.source_type || 'studio', row.community_id ?? null, keepStyle, keepMusic, row.story_mode || 'name_story', row.source_text || null, row.research_job_id || row.id, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, directionVersion, visualVersion, rewriteCreative?JSON.stringify(rewriteCreative):null,row.trend_context?JSON.stringify(row.trend_context):null,
         reuseCheckpoints ? JSON.stringify(row.storyboard) : null,
         reuseCheckpoints ? JSON.stringify(row.artwork || emptyArtwork()) : null,

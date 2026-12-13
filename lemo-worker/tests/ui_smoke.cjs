@@ -26,7 +26,9 @@ const phases={
 };
 const projection=()=>({phase,...phases[phase],total_scenes:8,completed_scenes:['complete','composing'].includes(phase)?8:phase==='rendering'?3:phase==='recovered'?1:0,pending_costs:21});
 
+let removed=false;
 const quote=()=>({
+  writing_brain:d.creative.settings.writing_brain,scene_brain:d.creative.settings.scene_brain,
   revision:'mock-revision-'+revision,quote_hash:'mock-quote-'+revision,
   items:['planning','style','coding','narration','sfx','music','compute','other'].map((category,i)=>({
     category,quantity:[0,0,8,100,2,0,1,0][i],estimated_usd:[0,0,null,null,null,0,null,0][i]})),
@@ -46,10 +48,18 @@ if(['POST','PATCH'].includes(req.method())){
   if(req.headers()['x-motion-ui']!=='1')return route.fulfill({status:400,json:{error:'bad request'}});
   calls.push({method:req.method(),path,body:req.postData()?req.postDataJSON():null});
 }
-if(path.endsWith('/scene-models'))data={openai:{status:'ready',models:['gpt-6.1-sol']},gemini:{status:'unset',models:[]},anthropic:{status:'ready',models:['claude-sonnet-4-6']}};
+if(path.endsWith('/scene-models')){
+  const full=['low','medium','high','xhigh','max'];
+  const models={'gpt-6.1-sol':full,'gpt-6.3-astra':full,'gpt-5.1':full.slice(0,3)};
+  const levels={...models};if(removed)delete levels['gpt-6.3-astra'];
+  data={openai:{status:'ready',models:Object.keys(levels),levels,writing:{status:'ready',levels:models}},
+    gemini:{status:'unset',models:[],levels:{}},
+    anthropic:{status:'ready',models:['claude-sonnet-4-6'],levels:{'claude-sonnet-4-6':['low','medium','high','max']}}};
+}
 else if(path.endsWith('/me'))data={ui_enabled:true,authed:true};
 else if(path.endsWith('/studio/status'))data={llm:true,web_search:true,models:[{id:'gpt-6.1-sol',label:'GPT-6.1 Sol'}],model:'gpt-6.1-sol',reasoning_levels:['medium'],reasoning:'medium',formats:{},daily_limit:100,drafts_today:0,max_credits:6000,creative:{enabled:true,development:false,styles}};
-else if(path==='/app/api/studio/drafts'&&req.method()==='POST'){d.creative.settings.scene_brain=req.postDataJSON().creative.scene_brain;data={id:d.id};}
+else if(path==='/app/api/studio/drafts'&&req.method()==='POST'){const {model,reasoning,creative}=req.postDataJSON();
+  Object.assign(d,{model,reasoning});Object.assign(d.creative.settings,creative);data={id:d.id};}
 else if(path==='/app/api/studio/drafts')data={drafts:[]};
 else if(path.startsWith('/app/api/studio/drafts/'))data=d;
 else if(path.endsWith('/studio/characters'))data={characters:[]};
@@ -94,7 +104,37 @@ await page.goto('http://127.0.0.1:'+server.address().port+'/app/');await page.ge
 await page.getByLabel('Rendering engine').selectOption('lemo');
 const createBrain=page.getByLabel('ผู้ให้บริการเขียนฉาก',{exact:true});
 await createBrain.locator('option[value=gemini]:disabled').waitFor({state:'attached'});
+const pair=page.locator('.composer .lemo-pair');
+const linkMode=pair.getByLabel('การใช้โมเดล Lemo');
+const writer=pair.getByLabel('โมเดลเขียนบท',{exact:true});
+const writerLevel=pair.getByLabel('ระดับการคิดเขียนบท');
+const drawLevel=pair.getByLabel('ระดับการคิดเขียนฉาก');
+assert.equal(await linkMode.inputValue(),'linked');
+await writer.selectOption('gpt-6.3-astra');
+assert.equal(await writerLevel.inputValue(),'medium');assert.equal(await drawLevel.inputValue(),'high');
+const panels=await pair.locator('.lemo-brain').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().top));
+assert.equal(panels[0]===panels[1],process.env.LEMO_UI_MOBILE!=='1');
+assert.match(await pair.locator('.lemo-picked:visible').innerText(),/gpt-6.3-astra/);
+const capture=async name=>{
+  await pair.evaluate(n=>n.scrollIntoView({block:'start',behavior:'instant'}));
+  await pair.screenshot({path:output+'/'+name+'.png'});
+};
+await capture('linked');
+await drawLevel.selectOption('max');
+await writer.selectOption('gpt-5.1');
+assert.equal(await drawLevel.locator('option[value=max]:enabled').count(),0);
+assert.match(await pair.innerText(),/ไม่รองรับระดับ max/);
+await writer.selectOption('gpt-6.3-astra');
+removed=true;await pair.getByText('อัปเดตโมเดล').click();
+await pair.getByText(/สมองวาดฉาก · gpt-6.3-astra ใช้ไม่ได้/).waitFor();
+removed=false;await pair.getByText('อัปเดตโมเดล').click();
+await pair.getByText(/สมองวาดฉาก · gpt-6.3-astra ใช้ไม่ได้/).waitFor({state:'hidden'});
+assert.equal(await writer.inputValue(),'gpt-6.3-astra');
+await linkMode.selectOption('separate');
 await createBrain.selectOption('anthropic');assert.equal(await page.getByLabel('โมเดลเขียนฉาก',{exact:true}).inputValue(),'claude-sonnet-4-6');
+await drawLevel.selectOption('max');
+await capture('separate');
+assert.ok(await pair.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
 const mode=page.getByLabel('การเลือกสไตล์');
 assert.equal(await mode.inputValue(),'auto');
 await mode.selectOption('manual');
@@ -113,13 +153,46 @@ const narration=page.getByLabel('บทฉาก s1',{exact:true});
 assert.equal(await narration.isVisible(),false);
 assert.match(await production.innerText(),/10(?:\.0+)?\s*USD/);
 assert.equal(calls.length,1);
-assert.deepEqual(calls[0].body.characters,[]);assert.deepEqual(calls[0].body.creative.scene_brain,{provider:'anthropic',model:'claude-sonnet-4-6'});
+assert.deepEqual(calls[0].body.characters,[]);assert.deepEqual(calls[0].body.creative.scene_brain,{provider:'anthropic',model:'claude-sonnet-4-6',reasoning:'max'});
+assert.deepEqual(calls[0].body.creative.writing_brain,{provider:'openai',model:'gpt-6.3-astra',reasoning:'medium'});
+assert.equal(calls[0].body.creative.brain_mode,'separate');
+assert.match(await production.innerText(),/Claude \/ claude-sonnet-4-6 \/ max/);
+assert.match(await production.innerText(),/OpenAI \/ gpt-6.3-astra \/ medium/);
 assert.equal(calls[0].body.creative.engine,'lemo');
 assert.equal(calls[0].body.creative.manual_style,'glass-product');
 await page.screenshot({path:output+'/ready-to-produce.png'});
+const stored=structuredClone(d.creative.settings);
+// The linked choice has become writer-only while the draft was closed.
+d.creative.settings.brain_mode='linked';
+d.creative.settings.scene_brain={...stored.writing_brain,reasoning:'high'};
+removed=true;
+await page.reload();
+await confirm.waitFor();
+const drawerPair=page.locator('#drawer, [role=dialog]').last().locator('.lemo-pair');
+await drawerPair.getByText(/สมองวาดฉาก · gpt-6.3-astra ใช้ไม่ได้/).waitFor({state:'attached'});
+await confirm.click();
+await drawerPair.getByText(/สมองวาดฉาก · gpt-6.3-astra ใช้ไม่ได้/).waitFor();
+assert.equal(await drawerPair.getByLabel('การใช้โมเดล Lemo').inputValue(),'linked');
+assert.equal(calls.length,1);
+removed=false;
+delete d.creative.settings.writing_brain;delete d.creative.settings.brain_mode;
+d.creative.settings.scene_brain={provider:'openai',model:d.model};
+await page.reload();
+await confirm.waitFor();
+assert.match(await production.innerText(),/OpenAI \/ gpt-6.3-astra \/ medium/);
+d.creative.settings=stored;
+await page.reload();
+await confirm.waitFor();
+assert.equal(calls.length,1);
+assert.match(await production.innerText(),/Claude \/ claude-sonnet-4-6 \/ max/);
 
 await page.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}).click();
 assert.equal(await narration.inputValue(),fixture.script[0].text);
+const reviewPair=page.locator('#drawer, [role=dialog]').last().locator('.lemo-pair');
+assert.equal(await reviewPair.getByLabel('ระดับการคิดเขียนฉาก').inputValue(),'max');
+assert.equal(await reviewPair.getByLabel('โมเดลเขียนบท').inputValue(),'gpt-6.3-astra');
+await page.getByLabel('เปลี่ยนฉาก s1').selectOption('dissolve');
+assert.ok(await confirm.isDisabled());
 await page.locator('#drawer, [role=dialog]').last().getByLabel('ผู้ให้บริการเขียนฉาก',{exact:true}).selectOption('openai');
 const reviewPicker=page.getByLabel('สไตล์หลัก',{exact:true}),reviewMode=page.getByLabel('การเลือกสไตล์ตอนตรวจบท');
 assert.equal(await reviewPicker.locator('option').count(),99);
@@ -145,7 +218,7 @@ await Promise.all([
 ]);
 assert.equal(calls.filter(c=>c.method==='PATCH').length,1);
 assert.equal(calls.find(c=>c.method==='PATCH').body.settings.max_usd,8);
-assert.equal(d.storyboard.script[0].text,edited);
+assert.equal(d.storyboard.script[0].text,edited);assert.equal(d.creative.selection.plan.scenes[0].transition,'dissolve');
 await production.getByText('วงเงินผลิตสูงสุด 8.00 USD',{exact:true}).waitFor();
 assert.match(await production.innerText(),/วงเงินผลิตสูงสุด 8\.00 USD/);
 assert.ok(await confirm.isEnabled());

@@ -1,7 +1,9 @@
 import {z} from 'zod';
+import {Effort,checkEffort,levels} from './lemo-effort.js';
 import {DEFAULT_OPENAI_MODEL, createOpenAIModelCatalog,isStoryModel} from './openai-models.js';
 
-export const SceneBrain=z.object({provider:z.enum(['openai','gemini','anthropic']),model:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/)}).strict();
+export const SceneBrain=z.object({provider:z.enum(['openai','gemini','anthropic']),reasoning:Effort.optional(),model:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/)}).strict();
+export const WritingBrain=SceneBrain.extend({provider:z.enum(['openai','anthropic']),reasoning:Effort});
 export type SceneBrainT=z.infer<typeof SceneBrain>;
 type Entry={models:string[];status:'ready'|'unset'|'unavailable';checked_at:string|null;partial?:boolean};
 type Provider=SceneBrainT['provider'];
@@ -69,9 +71,9 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
     if(partial&&!ids.size)throw Error('Google model cards unavailable');
     return {models:[...ids],...(partial?{partial:true}:{})};
   }
-  async function read(provider:Provider,refresh=false):Promise<Entry>{
+  async function read(provider:Provider,refresh=false,writing=false):Promise<Entry>{
     if(!env[keys[provider]])return {models:[],status:'unset',checked_at:null};
-    if(workerKeys){
+    if(workerKeys&&!writing){
       const available=await workerKeys(refresh);
       if(available[provider]===false)return {status:'unset',models:[],checked_at:null};
       if(available[provider]!==true)return {status:'unavailable',models:last.get(provider)?.models??[],checked_at:last.get(provider)?.checked_at??null};
@@ -85,7 +87,19 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
     })().finally(()=>pending.delete(provider)));
     return pending.get(provider)!;
   }
-  return {read,async verify(brain:SceneBrainT){
+  return {read,async options(provider:Provider,refresh=false){
+    const entry=await read(provider,refresh);
+    const planner=provider==='gemini'?null:entry.status==='ready'?entry:await read(provider,refresh,true);
+    const options=(ids:string[],workflow:'drawing'|'writing')=>Object.fromEntries(ids
+      .map(id=>[id,levels(provider,id,workflow)] as const).filter(([,values])=>values.length));
+    return {...entry,levels:options(entry.models,'drawing'),
+      writing:{status:planner?.status||'unset',levels:options(planner?.models||[],'writing')}};
+  },async verifyWriting(brain:z.infer<typeof WritingBrain>){
+    checkEffort(brain,'writing');
+    const entry=await read(brain.provider,false,true);
+    if(entry.status!=='ready'||!entry.models.includes(brain.model))throw Error('สมองเขียนบท · ยังยืนยันสิทธิ์ใช้ '+brain.model+' ไม่ได้ กรุณาเลือกใหม่');
+  },async verify(brain:SceneBrainT){
+    if(brain.reasoning!==undefined)checkEffort(brain,'drawing');
     const entry=await read(brain.provider);
     if(entry.status!=='ready'||!entry.models.includes(brain.model))throw Error(entry.status==='unset'?'สมองเขียนฉากยังไม่ได้ตั้งค่า':'ยังยืนยันโมเดลเขียนฉากนี้กับผู้ให้บริการไม่ได้ กรุณาอัปเดตโมเดลและตรวจใบราคาอีกครั้ง');
   }};

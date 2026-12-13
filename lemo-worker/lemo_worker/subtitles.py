@@ -88,15 +88,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return header + '\n'.join(events) + '\n'
 
 
-def burn(raw, timing, folder):
+def burn(raw, timing, folder, *, scenes=None):
     folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
     fonts = folder / 'caption-fonts'; fonts.mkdir(exist_ok=True)
     cache = folder.resolve() / 'font-cache'; cache.mkdir(exist_ok=True)
     shutil.copyfile(FONT, fonts / FONT.name)  # fail loudly if the bundled font is missing
     (folder / 'subtitles.ass').write_text(ass(timing), encoding='utf-8')
     output = folder / 'video_silent.mp4'
-    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-filter_threads', '2', '-i', str(Path(raw).resolve()),
-                    '-vf', 'setsar=1,ass=subtitles.ass:fontsdir=caption-fonts', '-an', '-c:v', 'libx264',
+    captions = 'setsar=1,ass=subtitles.ass:fontsdir=caption-fonts'
+    if scenes is not None:
+        from .transitions import inputs
+        args, graph = inputs(raw, scenes, timing)
+        args.extend(['-filter_complex', graph + captions + '[video]', '-map','[video]'])
+    else:
+        args = ['-i',str(Path(raw).resolve()),'-vf',captions]
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-filter_threads', '2', *args, '-an', '-c:v', 'libx264',
                     '-threads', '2', '-preset', 'fast', '-crf', '18', '-pix_fmt', 'yuv420p', '-r', '30',
                     str(output.resolve())], cwd=folder, env={**os.environ, 'XDG_CACHE_HOME':str(cache)}, check=True, timeout=600)
     return str(output)

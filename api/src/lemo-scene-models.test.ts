@@ -77,3 +77,41 @@ test('one inaccessible Gemini model card does not block verified models or autho
   assert.equal(unavailable.status,'unavailable');assert.equal(unavailable.checked_at,partial.checked_at);assert.deepEqual(unavailable.models,[known]);
   await assert.rejects(catalog.verify({provider:'gemini',model:known}));
 });
+
+import {levels} from './lemo-effort.js';
+import {CreativeSettings} from './creative.js';
+
+test('linked and separate Lemo effort policies use exact model IDs, provider and workflow',()=>{
+  const writing={provider:'openai',model:'gpt-6.3-astra',reasoning:'medium'};
+  const linked={engine:'lemo',brain_mode:'linked',writing_brain:writing,scene_brain:{...writing,reasoning:'high'}};
+  assert.equal(CreativeSettings.parse(linked).scene_brain?.reasoning,'high');
+  assert.throws(()=>CreativeSettings.parse({...linked,scene_brain:{...writing,model:'gpt-6.2-sol'}}));
+  assert.throws(()=>CreativeSettings.parse({...linked,writing_brain:{...writing,reasoning:'none'}}));
+  const drawing={provider:'gemini',model:'gemini-4-neon',reasoning:'xhigh'};
+  assert.doesNotThrow(()=>CreativeSettings.parse({...linked,brain_mode:'separate',scene_brain:drawing}));
+  assert.throws(()=>CreativeSettings.parse({...linked,brain_mode:'separate',scene_brain:{...drawing,reasoning:'max'}}));
+  assert.deepEqual(levels('gemini','gemini-4-neon','writing'),[]);
+  assert.deepEqual(levels('openai','gpt-6.3-astra-preview','drawing'),[]);
+  assert.equal(levels('openai','gpt-5.5','writing').includes('max'),false);
+  assert.equal(levels('anthropic','claude-sonnet-4-6','drawing').includes('xhigh'),false);
+  assert.equal(levels('anthropic','claude-opus-4-7','drawing').includes('max'),true);
+  const row={model:writing.model,reasoning:writing.reasoning,creative:{engine:'lemo',settings:linked}};
+  const pkg={script:[{text:'test'}],sfx:[]};
+  const revision=estimateCreative(row,pkg).revision;
+  const legacy={...row,creative:{engine:'lemo',reference_job:'old',settings:{engine:'lemo'}}};
+  assert.equal(estimateCreative(legacy,pkg).visual_version,1);
+  assert.equal(estimateCreative({...row,creative:{...row.creative,reference_job:'new',reference_visual_version:2}},pkg).visual_version,2);
+  assert.ok(levels('anthropic','claude-sonnet-4-6','drawing').includes('auto'));
+  assert.ok(levels('gemini','gemini-2.5-flash-lite','drawing').includes('high'));
+  writing.reasoning='xhigh';
+  assert.notEqual(estimateCreative(row,pkg).revision,revision);
+});
+
+test('writing remains available when a worker key is absent and no unverified link is offered',async()=>{
+  const list=createSceneCatalog({OPENAI_API_KEY:'mock'},async()=>Response.json({data:[{id:'gpt-6.3-astra'}]}),async()=>({openai:false}));
+  const choices=await list.options('openai');
+  assert.equal(choices.status,'unset');
+  assert.deepEqual(choices.levels,{});
+  assert.ok(choices.writing.levels['gpt-6.3-astra'].includes('max'));
+  await assert.rejects(list.verify({provider:'openai',model:'gpt-6.3-astra',reasoning:'high'}));
+});

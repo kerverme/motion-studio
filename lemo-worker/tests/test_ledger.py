@@ -96,13 +96,18 @@ class LedgerTests(unittest.TestCase):
             ctx=pipeline.Ctx(self.db,LocalStorage(root+'/store'),self.job)
             code={'html':'<canvas></canvas><script>window.render=t=>{};window.READY=true;</script>','description':'แผนที่'}
             for provider,model in [('openai','gpt-6.2-sol'),('gemini','gemini-2.5-pro'),('anthropic','claude-sonnet-4-6')]:
-                creative['scene_brain']={'provider':provider,'model':model}
+                creative['scene_brain']={'provider':provider,'model':model,'reasoning':'auto' if provider=='gemini' else 'high'}
                 self.db.q('UPDATE jobs SET package=%s WHERE id=%s',(json.dumps(ctx.pkg),self.job['id']))
                 self.db.q('UPDATE creative_approvals SET quote=%s WHERE job_id=%s',(json.dumps({'scene_brain':creative['scene_brain']}),self.job['id']))
                 with patch.object(coding,'response',return_value=(code,{},'saved-id')) as api:
                     first=coding.generate_scene(ctx,scene,1);again=coding.generate_scene(ctx,scene,1)
                     self.assertEqual(first['source_key'],again['source_key']);api.assert_called_once()
                     self.assertEqual(first['provenance']['provider'],provider)
+                    if provider=='openai':
+                        creative['scene_brain']['reasoning']='max'
+                        with self.assertRaisesRegex(RuntimeError,'ใบอนุมัติ'):
+                            coding.generate_scene(ctx,scene,1)
+                        api.assert_called_once()
             rows=self.db.q('SELECT provider,model FROM creative_calls WHERE job_id=%s',(self.job['id'],))
             self.assertEqual({(r['provider'],r['model']) for r in rows},{('openai','gpt-6.2-sol'),('gemini','gemini-2.5-pro'),('anthropic','claude-sonnet-4-6')})
             creative['scene_nonces']['meet']=str(uuid.uuid4())

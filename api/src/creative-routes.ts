@@ -16,7 +16,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
   const quote=(r:any)=>estimateCreative(r,deps.prepare(r),rates());
   app.get('/app/api/creative/scene-models',g,async c=>{
     const refresh=c.req.query('refresh')==='1';
-    return c.json(Object.fromEntries(await Promise.all((['openai','gemini','anthropic'] as const).map(async p=>[p,await sceneCatalog.read(p,refresh)]))));
+    return c.json(Object.fromEntries(await Promise.all((['openai','gemini','anthropic'] as const).map(async p=>[p,await sceneCatalog.options(p,refresh)]))));
   });
   app.get('/app/api/creative/capabilities',g,c=>c.json({...releaseGates(),styles:publicStyles(),defaults:{mode:process.env.LEMO_DEFAULT_STYLE_MODE||'auto',tts_model:process.env.MOTION_DEFAULT_TTS_MODEL||'eleven_v4',sfx_model:process.env.MOTION_DEFAULT_SFX_MODEL||'eleven_text_to_sound_v3'}}));
   app.get('/app/api/creative/:id/estimate',g,async c=>{
@@ -29,6 +29,11 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       await cl.query('BEGIN');const r=(await cl.query(STUDIO_DRAFT_BY_ID + ' FOR UPDATE',[c.req.param('id')])).rows[0];
       if(!r?.creative||r.status!=='ready')throw Error('Only ready drafts can be edited');
       const settings=CreativeSettings.parse({...r.creative.settings,...b.settings});
+      const writer=r.creative.settings.writing_brain??(settings.writing_brain?{
+        provider:r.model?.startsWith('claude-')?'anthropic':'openai',model:r.model,reasoning:r.reasoning||(r.model?.startsWith('claude-')?'auto':'medium')
+      }:null);
+      if(settings.engine!==r.creative.engine||hash(settings.writing_brain??null)!==hash(writer))
+        throw Error('เปลี่ยนสมองเขียนบทด้วยการเขียนใหม่เท่านั้น');
       if(settings.engine==='lemo'&&settings.scene_brain)await sceneCatalog.verify(settings.scene_brain);
       if(settings.mode==='auto')delete settings.manual_style;
       if(settings.locked){settings.mode='manual';settings.manual_style=b.settings?.manual_style||r.creative.selection.selected.id;}
@@ -68,7 +73,12 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       }
       const pkg=deps.prepare(r),q=estimateCreative(r,pkg,rates());
       if(q.revision!==input.revision||hash(q)!==input.quote_hash)throw Error('Story, rates or settings changed; review a new quote');
-      if(r.creative.engine==='lemo'&&r.creative.settings.scene_brain)await sceneCatalog.verify(r.creative.settings.scene_brain);
+      if(r.creative.engine==='lemo'&&r.creative.settings.scene_brain){
+        const settings=CreativeSettings.parse(r.creative.settings);
+        if(settings.writing_brain&&(settings.writing_brain.model!==r.model||settings.writing_brain.reasoning!==(r.reasoning||(settings.writing_brain.provider==='anthropic'?'auto':'medium'))))
+          throw Error('สมองเขียนบทไม่ตรงกับร่างที่บันทึกไว้');
+        await sceneCatalog.verify(r.creative.settings.scene_brain);
+      }
       let b:z.infer<typeof advanced>;
       if('confirm' in input){
         const recommendation='lemo_approval' in q?q.lemo_approval:q.classic_approval;
@@ -86,7 +96,11 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       const episode=(await cl.query("INSERT INTO episodes(topic,title_th,status) VALUES($1,$2,'NEW') RETURNING id",[r.topic,pkg.title_th])).rows[0];
       const approval=(await cl.query('INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,unknown_ack) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[r.id,q.revision,JSON.stringify(q),JSON.stringify(b.allocations),b.max_usd,b.unknown_ack])).rows[0];
       pkg.creative={...r.creative,approval_id:approval.id,revision:q.revision,allocations:b.allocations,max_usd:b.max_usd,rates:rates(),planning_usage:r.usage,model:r.model,reasoning:r.reasoning};
-      if(r.creative.engine==='lemo'){pkg.creative.typography_version=LEMO_TYPOGRAPHY_VERSION;pkg.creative.scene_brain=brainFor(r.creative,r.model);pkg.creative.render_receipt_version=1;}
+      if(r.creative.engine==='lemo'){pkg.creative.typography_version=LEMO_TYPOGRAPHY_VERSION;
+        pkg.creative.visual_version=q.visual_version;
+        pkg.creative.character_notes=r.storyboard.character_notes;
+        pkg.creative.writing_brain=q.writing_brain;
+        pkg.creative.scene_brain=brainFor(r.creative,r.model);pkg.creative.render_receipt_version=1;}
       const job=(await cl.query("INSERT INTO jobs(episode_id,kind,status,package,package_sha256,idempotency_key) VALUES($1,$2,'NEW',$3,$4,$5) RETURNING id",[episode.id,r.creative.engine==='lemo'?'lemo':'episode',JSON.stringify(pkg),hash(pkg),'creative:'+r.id+':'+q.revision])).rows[0];
       if(r.creative.reference_job){
         await cl.query('INSERT INTO creative_job_references(job_id,reference_id,name,look,reference_image,image_hash) SELECT $1,reference_id,name,look,reference_image,image_hash FROM creative_job_references WHERE job_id=$2',[job.id,r.creative.reference_job]);
@@ -110,9 +124,9 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       if(unresolved.rowCount)return c.json({error:'กรุณาซ่อมต่อจากจุดที่บันทึกไว้ เพื่อตรวจผลคำขอเดิมก่อนสร้างฉากใหม่'},409);
     }
     // Immutable old job/package; a new reviewable draft reuses audio and other scene caches.
-    const failed=r.job_id?(await pool.query('SELECT error FROM jobs WHERE id=$1',[r.job_id])).rows[0]:null;
+    const failed=r.job_id?(await pool.query("SELECT error,package#>>'{creative,visual_version}' AS visual_version FROM jobs WHERE id=$1",[r.job_id])).rows[0]:null;
     const source=r.job_id?(await pool.query("SELECT storage_key FROM assets WHERE job_id=$1 AND kind='lemo_source' AND meta->>'seg'=$2 ORDER BY id DESC LIMIT 1",[r.job_id,b.seg])).rows[0]:null;
-    const creative={...r.creative,scene_repairs:{...r.creative.scene_repairs,[b.seg]:{error:failed?.error,source_key:source?.storage_key}},reference_job:r.job_id||r.creative.reference_job,scene_nonces:{...r.creative.scene_nonces,[b.seg]:randomUUID()}};
+    const creative={...r.creative,reference_visual_version:r.job_id?Number(failed?.visual_version||1):r.creative.reference_visual_version,scene_repairs:{...r.creative.scene_repairs,[b.seg]:{error:failed?.error,source_key:source?.storage_key}},reference_job:r.job_id||r.creative.reference_job,scene_nonces:{...r.creative.scene_nonces,[b.seg]:randomUUID()}};
     const copy=(await pool.query(`INSERT INTO drafts(topic,note,status,parent_id,model,reasoning,story_mode,source_text,characters,storyboard,draft,research,research_job_id,creative,narration_style,narration_custom,presenter_kind,director_version,presentation_version,usage)
       VALUES($1,$2,'ready',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,[r.topic,r.note,r.id,r.model,r.reasoning,r.story_mode,r.source_text,JSON.stringify(r.characters||[]),JSON.stringify(r.storyboard),JSON.stringify(r.draft),JSON.stringify(r.research||[]),r.research_job_id||r.id,JSON.stringify(creative),r.narration_style,r.narration_custom,r.presenter_kind,r.director_version,r.presentation_version,JSON.stringify(r.usage||{})])).rows[0];
     return c.json({id:copy.id,requires_approval:true},201);

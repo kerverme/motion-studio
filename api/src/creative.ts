@@ -2,7 +2,8 @@ import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {zodToJsonSchema} from 'zod-to-json-schema';
-import {SceneBrain,brainFor} from './lemo-scene-models.js';
+import {SceneBrain,WritingBrain,brainFor} from './lemo-scene-models.js';
+import {checkEffort} from './lemo-effort.js';
 import {sourceKey} from './source-evidence.js';
 
 // Registry contains identifiers/metadata only, never upstream style documents.
@@ -35,7 +36,7 @@ export const WEIGHTS={relevance:.30,storytelling:.25,emotion:.15,characters:.10,
 const S=z.string().trim().min(3).max(1200);
 export const CreativeSettings=z.object({
   version:z.literal(1).default(1),engine:z.enum(['classic','lemo']).default('classic'),
-  scene_brain:SceneBrain.optional(),
+  scene_brain:SceneBrain.optional(),writing_brain:WritingBrain.optional(),brain_mode:z.enum(['linked','separate']).optional(),
   mode:z.enum(['auto','manual']).default('auto'),manual_style:z.string().optional(),locked:z.boolean().default(false),
   tts_model:z.enum(['eleven_v4','eleven_v3','eleven_multilingual_v2']).default('eleven_v4'),
   sfx_model:z.enum(['eleven_text_to_sound_v3','eleven_text_to_sound_v2']).default('eleven_text_to_sound_v3'),
@@ -43,6 +44,16 @@ export const CreativeSettings=z.object({
   audience:z.string().max(300).default('Thai general audience'),max_usd:z.number().positive().max(1000).default(10),
   weights:z.object(Object.fromEntries(METRICS.map(k=>[k,z.number().min(0).max(1)])) as Record<typeof METRICS[number],z.ZodNumber>).default(WEIGHTS),
 }).strict().superRefine((s,c)=>{
+  if(s.writing_brain||s.brain_mode){
+    if(s.engine!=='lemo'||!s.brain_mode||!s.writing_brain||!s.scene_brain?.reasoning)
+      c.addIssue({code:'custom',message:'กรุณาเลือกสมองและระดับการคิดให้ครบทั้งสองส่วน'});
+    else {
+      if(s.brain_mode==='linked'&&(s.writing_brain.provider!==s.scene_brain.provider||s.writing_brain.model!==s.scene_brain.model))
+        c.addIssue({code:'custom',message:'โหมดเดียวกันต้องใช้ผู้ให้บริการและโมเดลเดียวกัน'});
+      try{checkEffort(s.writing_brain,'writing');checkEffort(s.scene_brain,'drawing');}
+      catch(e){c.addIssue({code:'custom',message:String(e)});}
+    }
+  }
   if(s.mode==='manual'&&!stylesFor(s.engine).some(x=>x.id===s.manual_style))c.addIssue({code:'custom',message:'Select an installed style'});
   if(Math.abs(Object.values(s.weights).reduce((a,b)=>a+b,0)-1)>.00001)c.addIssue({code:'custom',message:'Weights must sum to 1'});
 });
@@ -99,7 +110,7 @@ export function chooseStyle(raw:unknown,settings:CreativeSettingsT,script:{id:st
   if(!selected)throw Error('No compatible installed style; adjust the plan');
   return {selected,alternatives:ranked.filter(c=>c.id!==selected.id),low_confidence:selected.confidence<.65,plan,cache_key:hash({script,settings,plan}),weights:settings.weights};
 }
-export function creativePrompt(settings:CreativeSettingsT){return `\nCREATIVE MOTION v1: Include a creative object in plan_story in the SAME planning call. No extra style request. Analyze the actual complete story, not keywords or randomness. Explain all user-facing reasons and scene directions in Thai. In each regular storyboard shot also include subjects [{id,description}] naming the concrete subjects. Schema: analysis {genre,arc,tone,audience,hook,factual_density,complexity,characters,locations,metaphors,pacing,identity,brand,budget,capabilities}, candidates [{id,scores:{relevance,storytelling,emotion,characters,continuity,feasibility},confidence,reasons:[text],suitable}], identity {direction,palette:[hex],typography,camera,motion,characters,locations,props,lighting,transitions}, scenes [{seg,objective,shot,camera,composition,elements:[text],emotion,location,characters:[name],transition,events:[{at:0..1,action}],sound:{decision:effects|ambience|silence,reason,cues:[{id,word:EXACT narration anchor,occurrence:0,offset:0,action,prompt,duration:0.5..30,gain:0..0.6}]}}]. Scores/confidence 0..1. Describe ALL analysis fields substantively. At least two motivated motion events per scene. One stable film identity. Every scene needs a sound decision, deliberate silence has empty cues. Every sound cue prompt must describe the actual audible event in English, never cache instructions or library identifiers; the worker handles reuse automatically. Avoid repetitive whooshes, no automatic music or image generation. No invented statistics, evidence or medical claims. Consider the whole catalog below against the actual story before returning up to three candidates. In manual mode include and plan the visual identity for the owner-selected style. Each row is ID | name | category | typical uses. Available styles:\n${stylesFor(settings.engine).map(style=>[style.id,style.name,style.category,style.uses.join(', ')].join(' | ')).join('\n')}\n Settings: ${JSON.stringify(settings)}. ${settings.engine==='lemo'?'LEMO OVERRIDE: After plan_story, submit_episode with title_th, angle, sources, claims and captions only; do NOT call drawing tools or write Python. The separate isolated coding worker renders after owner approval.':''}`;}
+export function creativePrompt(settings:CreativeSettingsT){return `\nCREATIVE MOTION v1: Include a creative object in plan_story in the SAME planning call. No extra style request. Analyze the actual complete story, not keywords or randomness. Explain all user-facing reasons and scene directions in Thai. In each regular storyboard shot also include subjects [{id,description}] naming the concrete subjects. Schema: analysis {genre,arc,tone,audience,hook,factual_density,complexity,characters,locations,metaphors,pacing,identity,brand,budget,capabilities}, candidates [{id,scores:{relevance,storytelling,emotion,characters,continuity,feasibility},confidence,reasons:[text],suitable}], identity {direction,palette:[hex],typography,camera,motion,characters,locations,props,lighting,transitions}, scenes [{seg,objective,shot,camera,composition,elements:[text],emotion,location,characters:[name],transition,events:[{at:0..1,action}],sound:{decision:effects|ambience|silence,reason,cues:[{id,word:EXACT narration anchor,occurrence:0,offset:0,action,prompt,duration:0.5..30,gain:0..0.6}]}}]. Scores/confidence 0..1. Describe ALL analysis fields substantively. At least two motivated motion events per scene. One stable film identity. Every scene needs a sound decision, deliberate silence has empty cues. Every sound cue prompt must describe the actual audible event in English, never cache instructions or library identifiers; the worker handles reuse automatically. Avoid repetitive whooshes, no automatic music or image generation. No invented statistics, evidence or medical claims. Consider the whole catalog below against the actual story before returning up to three candidates. In manual mode include and plan the visual identity for the owner-selected style. Each row is ID | name | category | typical uses. Available styles:\n${stylesFor(settings.engine).map(style=>[style.id,style.name,style.category,style.uses.join(', ')].join(' | ')).join('\n')}\n Settings: ${JSON.stringify(settings)}. ${settings.engine==='lemo'?'LEMO OVERRIDE: Each scene.transition describes its EXIT. Use exactly cut for a hard edit (default), dissolve for a soft handoff between compatible images without competing text, or match cut for continuous action with matching composition, prop position, scale, direction and colors across both shots. Keep the first and last frames fully visible. No baked fades. After plan_story, submit_episode with title_th, angle, sources, claims and captions only; do NOT call drawing tools or write Python. The separate isolated coding worker renders after owner approval.':''}`;}
 export function releaseGates(env:NodeJS.ProcessEnv=process.env){
   const library=env.LEMO_STYLE_LIBRARY||'cloudbath-original-v1';
   const permission=library==='cloudbath-original-v1'?['LEMO_ORIGINAL_STYLE_VERIFIED']:library==='owner-films'?['LEMO_FILM_USE_APPROVED','LEMO_PRIVATE_OWNER_MODE']:['LEMO_LICENSE_APPROVED'];
@@ -136,11 +147,16 @@ export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
   const items=CATEGORIES.map(category=>{
     const rate=rates[category],quantity=quantities[category];
     // Existing coding rates without a unit represent one bounded attempt.
-    const codingMatch=category!=='coding'||((rate?.provider===undefined||rate.provider===codingBrain.provider)&&(!scene_brain||rate?.unit===undefined||rate.unit==='attempt'));
+    const codingMatch=category!=='coding'||((rate?.provider===undefined||rate.provider===codingBrain.provider)&&(!rate?.reasoning||rate.reasoning===codingBrain.reasoning)&&(!scene_brain||rate?.unit===undefined||rate.unit==='attempt'));
     const valid=rate&&rate.model===models[category]&&codingMatch&&(!rate.valid_until||Date.parse(rate.valid_until)>Date.now())&&typeof rate.usd_per_unit==='number'&&Number.isFinite(rate.usd_per_unit)&&rate.usd_per_unit>=0&&typeof rate.source==='string'&&rate.source.trim()&&typeof rate.checked_at==='string'&&!Number.isNaN(Date.parse(rate.checked_at));
     return {category,quantity,unit:{planning:'already incurred',style:'included in planning',coding:'bounded code attempts',narration:'characters',sfx:'seconds',music:'track',compute:'job',other:'none'}[category],estimated_usd:quantity===0?0:valid?quantity*rate.usd_per_unit:null,rate:valid?rate:null,note:category==='planning'?'Planning already incurred; actual provider token usage shown separately':category==='style'?'Included in story planning; explicit regeneration needs a new approval':''};
   });
-  const quote={...(scene_brain?{scene_brain}:{}),revision:hash({...(scene_brain?{scene_brain}:{}),draft:row.draft,storyboard:row.storyboard,creative:row.creative,source_text:row.source_text}),items,known_total_usd:items.reduce((n,i)=>n+(i.estimated_usd||0),0),unknown:items.filter(i=>i.estimated_usd===null).map(i=>i.category),planning_usage:row.usage||{},currency:'USD'};
+  // Targeted regeneration of a legacy job must still hit its sibling scenes' original cache keys.
+  const visualVersion=row.creative.reference_job&&row.creative.reference_visual_version!==2?1:2;
+  const brains=scene_brain?{scene_brain,visual_version:visualVersion,writing_brain:row.creative.settings?.writing_brain??{
+    provider:row.model?.startsWith('claude-')?'anthropic':'openai',model:row.model,reasoning:row.reasoning??'auto'
+  },brain_mode:row.creative.settings?.brain_mode??'separate'}:{};
+  const quote={...brains,revision:hash({...brains,draft:row.draft,storyboard:row.storyboard,creative:row.creative,source_text:row.source_text}),items,known_total_usd:items.reduce((n,i)=>n+(i.estimated_usd||0),0),unknown:items.filter(i=>i.estimated_usd===null).map(i=>i.category),planning_usage:row.usage||{},currency:'USD'};
   const approval=productionApproval(row,quote);
   return {...quote,...(row.creative.engine==='lemo'?{lemo_approval:approval}:{classic_approval:approval})};
 }

@@ -6,7 +6,7 @@ process.env.MOTION_LLM_PROVIDER='openai';
 process.env.OPENAI_API_KEY='mock-key';
 const {registerStudio}=await import('../tests/studio-fixture.js');
 
-test('general mode and source text persist with Sol and survive rewrite; old clients retain name-series',async()=>{
+test('general mode and source text persist with Sol and survive rewrite; old clients retain name-series',async t=>{
   const id='10000000-0000-0000-0000-000000000020';
   const source='บทความและแหล่งต้นทางสำหรับเล่าเรื่อง '.repeat(80).trim();
   const inserts:{sql:string,args:any[]}[]=[];
@@ -41,5 +41,31 @@ test('general mode and source text persist with Sol and survive rewrite; old cli
     assert.equal((await create('gpt-7.1-nova')).status,201);assert.equal(inserts[3].args[3],'gpt-7.1-nova');
     assert.equal((await create('gpt-image-2')).status,422);assert.equal(inserts.length,4);
 
+    const {sceneCatalog}=await import('./lemo-scene-models.js');
+    const previous=process.env.LEMO_DEVELOPMENT;
+    process.env.LEMO_DEVELOPMENT='true';
+    t.after(()=>{if(previous===undefined)delete process.env.LEMO_DEVELOPMENT;else process.env.LEMO_DEVELOPMENT=previous;});
+    t.mock.method(sceneCatalog,'verifyWriting',async()=>{});
+    t.mock.method(sceneCatalog,'verify',async()=>{});
+    const writer={provider:'openai',model:'gpt-6.3-astra',reasoning:'medium'};
+    const linked={engine:'lemo',brain_mode:'linked',writing_brain:writer,scene_brain:{...writer,reasoning:'max'}};
+    const post=(path:string,data:object)=>app.request('/app/api/studio/drafts'+path,{method:'POST',
+      headers:{'content-type':'application/json'},body:JSON.stringify(data)});
+    assert.equal((await post('',{topic:row.topic,creative:linked,reasoning:'high'})).status,422);
+    const paired=await post('',{topic:row.topic,creative:linked});
+    assert.equal(paired.status,201,await paired.text());
+    const saved=JSON.parse(inserts[4].args[18]);
+    assert.deepEqual(inserts[4].args.slice(3,5),['gpt-6.3-astra','medium']);
+    assert.deepEqual(saved.settings.writing_brain,writer);
+    assert.deepEqual(saved.settings.scene_brain,linked.scene_brain);
+    Object.assign(row,{creative:saved,model:writer.model,reasoning:writer.reasoning});
+    const separate={...linked,brain_mode:'separate',writing_brain:{...writer,reasoning:'high'},
+      scene_brain:{provider:'gemini',model:'gemini-4-neon',reasoning:'xhigh'}};
+    const child=await post('/'+id+'/rewrite',{creative:separate});
+    assert.equal(child.status,201,await child.text());
+    assert.deepEqual(inserts[5].args.slice(4,6),['gpt-6.3-astra','high']);
+    const rewritten=JSON.parse(inserts[5].args[22]);
+    assert.deepEqual(rewritten.settings.scene_brain,separate.scene_brain);
+    assert.deepEqual(rewritten.settings.writing_brain,separate.writing_brain);
   }finally{globalThis.setTimeout=nativeTimeout;}
 });

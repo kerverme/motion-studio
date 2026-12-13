@@ -17,7 +17,7 @@ class CodingTests(unittest.TestCase):
         ctx,queries=self.ctx();r=SimpleNamespace(raise_for_status=lambda:None,json=self.data)
         with patch.dict('os.environ',{'OPENAI_API_KEY':'mock-only'}),patch('lemo_worker.coding.requests.post',return_value=r) as post:
             code,usage,rid=response(ctx,'reservation','draw this scene',[{'reference_image':'data:image/png;base64,bW9jaw=='}])
-            body=post.call_args.kwargs['json'];self.assertEqual(body['model'],'gpt-6.1-sol');self.assertTrue(body['background']);self.assertEqual(body['max_output_tokens'],12000)
+            body=post.call_args.kwargs['json'];self.assertEqual(body['model'],'gpt-6.1-sol');self.assertTrue(body['background']);self.assertEqual(body['reasoning'],{'effort':'medium'});self.assertEqual(body['max_output_tokens'],12000)
             self.assertEqual(body['input'][0]['content'][1]['type'],'input_image');self.assertEqual(rid,'resp_fixture');self.assertEqual(len(queries),1)
     def test_saved_response_resumes_get_without_second_post(self):
         ctx,_=self.ctx('resp_fixture');r=SimpleNamespace(raise_for_status=lambda:None,json=self.data)

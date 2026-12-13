@@ -51,10 +51,10 @@ def concat(files, out):
     return out
 
 
-def mux(video, audio_wav, out):
+def mux(video, audio_wav, out, *, shortest=True):
     tmp = out[:-4] + '.part.mp4'
     subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', video, '-i', audio_wav, '-map', '0:v', '-map', '1:a', '-c:v', 'copy',
-                    '-c:a', 'aac', '-b:a', '192k', '-shortest', '-movflags', '+faststart', tmp], check=True)
+                    '-c:a', 'aac', '-b:a', '192k', *(['-shortest'] if shortest else []), '-movflags', '+faststart', tmp], check=True)
     os.replace(tmp, out)
     return out
 

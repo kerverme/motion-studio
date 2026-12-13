@@ -155,22 +155,33 @@ test('reviewing the scene model invalidates the old production quote and leaves 
       assert.equal(url.hostname,'generativelanguage.googleapis.com');
       return Response.json({models:[{name:'models/gemini-2.5-pro',supportedGenerationMethods:['generateContent']}]});
     };
-    const story=fixtures[0],brain={provider:'anthropic',model:'claude-sonnet-4-6'};
-    const settings=CreativeSettings.parse({engine:'lemo',scene_brain:brain}),selection=chooseStyle(story.creative,settings,story.script);
-    const id=(await query("INSERT INTO drafts(topic,model,status,draft,storyboard,creative) VALUES($1,'gpt-6.2-sol','ready',$2,$3,$4) RETURNING id",[story.topic,JSON.stringify({title_th:story.topic}),JSON.stringify({script:story.script,creative:story.creative}),JSON.stringify({engine:'lemo',settings,selection})])).rows[0].id;
+    const story=fixtures[0],brain={provider:'anthropic',model:'claude-sonnet-4-6',reasoning:'high'};
+    const writer={provider:'openai',model:'gpt-6.2-sol',reasoning:'medium'};
+    const settings=CreativeSettings.parse({engine:'lemo',brain_mode:'separate',writing_brain:writer,scene_brain:brain}),selection=chooseStyle(story.creative,settings,story.script);
+    const id=(await query("INSERT INTO drafts(topic,model,reasoning,status,draft,storyboard,creative) VALUES($1,'gpt-6.2-sol','medium','ready',$2,$3,$4) RETURNING id",[story.topic,JSON.stringify({title_th:story.topic}),JSON.stringify({script:story.script,creative:story.creative}),JSON.stringify({engine:'lemo',settings,selection})])).rows[0].id;
     const app=new Hono();registerCreative(app,pool as any,{guard:async(_c,n)=>n(),prepare:r=>({title_th:r.topic,script:story.script,storyboard:[],sfx:[],sources:[]})});
     const url='/app/api/creative/'+id;
     const estimate=async()=>await (await app.request(url+'/estimate')).json() as any;
     const approve=(q:any)=>app.request(url+'/approve',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({revision:q.revision,quote_hash:q.quote_hash,confirm:true})});
     const original=await estimate();assert.deepEqual(original.scene_brain,brain);
-    const replacement={provider:'gemini',model:'gemini-2.5-pro'};
+    const patchBrain=(reasoning:string)=>app.request(url,{method:'PATCH',headers:{'content-type':'application/json'},
+      body:JSON.stringify({settings:{scene_brain:{...brain,reasoning}}})});
+    assert.equal((await patchBrain('xhigh')).status,422);
+    assert.equal((await patchBrain('max')).status,200);
+    assert.equal((await approve(original)).status,409);
+    const maxEstimate=await estimate();
+    assert.notEqual(maxEstimate.revision,original.revision);
+    const replacement={provider:'gemini',model:'gemini-2.5-pro',reasoning:'auto'};
     const edited=await app.request(url,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify({settings:{scene_brain:replacement}})});
     assert.equal(edited.status,200,await edited.text());
     assert.equal((await approve(original)).status,409);
+    assert.equal((await approve(maxEstimate)).status,409);
     const updated=await estimate(),production=await approve(updated);assert.equal(production.status,201);
     const job=(await production.json() as any).id;
     const row=(await query('SELECT d.model,d.creative,j.package,a.quote FROM jobs j JOIN drafts d ON d.job_id=j.id JOIN creative_approvals a ON a.job_id=j.id WHERE j.id=$1',[job])).rows[0];
     assert.equal(row.model,'gpt-6.2-sol');assert.equal(row.package.creative.model,'gpt-6.2-sol');
+    assert.equal(row.package.creative.visual_version,2);
+    for(const stored of [row.creative.settings.writing_brain,row.package.creative.writing_brain,row.quote.writing_brain])assert.deepEqual(stored,writer);
     for(const stored of [row.creative.settings.scene_brain,row.package.creative.scene_brain,row.quote.scene_brain])assert.deepEqual(stored,replacement);
   }finally{globalThis.fetch=oldFetch;for(const key of Object.keys(process.env))if(!(key in env))delete process.env[key];Object.assign(process.env,env);}
 });

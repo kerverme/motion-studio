@@ -56,6 +56,11 @@ const read=async(service:ReturnType<typeof setup>,id:string)=>{
 
 test('two replicas advance new drafts while an existing request waits, then resume by receipt',databaseOptions,async t=>{
   const a=await seed('fixture-A'),b=await seed('fixture-B'),ambiguous=await seed('fixture-unknown'),failed=await seed('fixture-failed');
+  const linked={...settings,brain_mode:'linked',
+    writing_brain:{provider:'openai',model:'gpt-6.3-astra',reasoning:'xhigh'},
+    scene_brain:{provider:'openai',model:'gpt-6.3-astra',reasoning:'medium'}};
+  await primary.query("UPDATE drafts SET creative=$1,model='gpt-6.3-astra', reasoning='xhigh' WHERE id=$2",
+    [JSON.stringify({...creative,settings:linked}),b]);
   const wire:string[]=[];
   const posts=new Map<string,number>();
   let aStatus='queued', failedRead=false;
@@ -76,7 +81,12 @@ test('two replicas advance new drafts while an existing request waits, then resu
       if(topic==='fixture-unknown')throw TypeError('provider disconnected before response');
       if(topic==='fixture-A')return Response.json({id:'resp_pending',status:'queued'});
       if(topic==='fixture-failed')return Response.json({id:'resp_failed',status:'in_progress'});
-      if(topic==='fixture-B')return completed('resp_new_draft');
+      if(topic==='fixture-B'){
+        assert.equal(body.model,'gpt-6.3-astra');
+        assert.deepEqual(body.reasoning,{effort:'xhigh'});
+        assert.match(body.instructions,/scene.transition describes its EXIT/);
+        return completed('resp_new_draft');
+      }
       throw Error('unexpected create');
     }
     assert.equal(init?.method,'GET');
@@ -96,6 +106,10 @@ test('two replicas advance new drafts while an existing request waits, then resu
   const other=setup(replica,mock,now);
   await Promise.all([first.startup,other.startup]);
   assert.equal((await row(b)).status,'ready');
+  const reopened=await read(other,b);
+  assert.deepEqual(reopened.creative.settings.writing_brain,linked.writing_brain);
+  assert.deepEqual(reopened.creative.settings.scene_brain,linked.scene_brain);
+  assert.equal(reopened.reasoning,'xhigh');
   assert.equal((await row(a)).planner_checkpoint.calls.main.response_id,'resp_pending');
   assert.ok((await row(a)).planner_checkpoint.wait.next_poll_at>Date.now());
   assert.equal((await read(first,a)).planning.label,'รอคิว OpenAI');
@@ -287,4 +301,34 @@ test('a suspended trend source check restores its consulted URLs by reading the 
   assert.equal(result.status,'ready');
   assert.deepEqual(result.trend_context.rechecked_urls,[source]);
   assert.deepEqual(calls,['POST verify','GET /v1/responses/resp_saved_source','POST main']);
+});
+
+test('separate writer reaches Claude Messages with the saved effort, even on an OpenAI planner',databaseOptions,async t=>{
+  const id=await seed('fixture-claude');
+  const separate={...settings,brain_mode:'separate',
+    writing_brain:{provider:'anthropic',model:'claude-sonnet-4-6',reasoning:'max'},
+    scene_brain:{provider:'openai',model:'gpt-6.3-astra',reasoning:'medium'}};
+  await primary.query("UPDATE drafts SET creative=$1,model='claude-sonnet-4-6',reasoning='max' WHERE id=$2",
+    [JSON.stringify({...creative,settings:separate}),id]);
+  const old=process.env.ANTHROPIC_API_KEY;
+  process.env.ANTHROPIC_API_KEY='mock-only';
+  t.after(()=>{if(old===undefined)delete process.env.ANTHROPIC_API_KEY;else process.env.ANTHROPIC_API_KEY=old;});
+  const original=setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>ms===8000?undefined:original(fn,ms,...args));
+  const requests:any[]=[];
+  t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
+    assert.equal(new URL(url).pathname,'/v1/messages');
+    requests.push(JSON.parse(String(init.body)));
+    return Response.json({usage:{input_tokens:20,output_tokens:8},content:[
+      {type:'tool_use',id:'tool_claude',name:'submit_episode',input:{title_th:'เพลงของแสงบนผิวน้ำ',sources:[],claims:[],captions:{}}}
+    ]});
+  });
+  const service=setup(primary,async()=>{throw Error('unexpected OpenAI call');},Date.now);
+  await service.startup;
+  const result=await row(id);
+  assert.equal(result.status,'ready',result.error);
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].model,'claude-sonnet-4-6');
+  assert.deepEqual(requests[0].output_config,{effort:'max'});
+  assert.deepEqual((await read(service,id)).creative.settings.scene_brain,separate.scene_brain);
 });
