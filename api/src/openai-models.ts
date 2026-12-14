@@ -1,3 +1,4 @@
+import {drawingOptions} from './lemo-effort.js';
 import type { Hono, MiddlewareHandler } from 'hono';
 
 // Studio sends reasoning, images and function tools to the Responses API. The
@@ -79,7 +80,7 @@ export function registerOpenAIBrainCatalog(app:Hono, guard:MiddlewareHandler, so
     const catalog=await readModels(source,refreshNow);
     return {
       default_model: DEFAULT_OPENAI_MODEL,
-      models:catalog.ids.map(id=>({id,label:openAIModelLabel(id)})),
+      models:catalog.ids.map(id=>({id,label:openAIModelLabel(id),...drawingOptions('openai',id)})),
       model_catalog:{source:catalog.source,checked_at:catalog.checked_at},
     };
   }
