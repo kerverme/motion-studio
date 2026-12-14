@@ -14,6 +14,7 @@ from motion_worker.storage import sha256_file
 from . import images
 
 KEY = 'parallax-trial-v1'
+RETRY_KEY = KEY + '-images-after-402'
 TEXT = 'แสงเล็ก ๆ จากเรือกระดาษ กำลังล่องไปตามสายน้ำยามค่ำคืน'
 PROMPT = """A portrait storybook gouache illustration, serene Thai river at blue hour. Bold distinct
 silhouettes, textured paper grain, painterly ultramarine and jade, one luminous amber focal point.
@@ -46,9 +47,9 @@ def claim(db, worker_id):
     return db.one("""UPDATE jobs SET locked_by=%s,locked_until=now()+interval '10 minutes',
       attempts=1,status='RUNNING',updated_at=now(),
       stage_results=jsonb_set(stage_results,'{LEMO_ACTIVITY}',jsonb_build_object('claimed_at',clock_timestamp()))
-      WHERE id=(SELECT id FROM jobs WHERE idempotency_key=%s AND kind='lemo_director'
+      WHERE id=(SELECT id FROM jobs WHERE idempotency_key IN (%s,%s) AND kind='lemo_director'
         AND package#>>'{creative,engine}'='parallax_trial' AND status='NEW' AND attempts=0
-        AND removed_at IS NULL AND episode_id IS NULL FOR UPDATE SKIP LOCKED) RETURNING *""", (worker_id, KEY))
+        AND removed_at IS NULL AND episode_id IS NULL FOR UPDATE SKIP LOCKED) RETURNING *""", (worker_id, KEY, RETRY_KEY))
 
 
 def _save(ctx, part, path, mime):
@@ -66,6 +67,36 @@ def _voice(ctx):
                 'usage': {'characters': len(TEXT), 'character_cost': meta.get('character_cost')}}
     return Ledger(ctx).execute('voice', 'elevenlabs', 'eleven_v4', 'narration',
                                {'voice_hash': ctx.pkg['trial']['voiceHash'], 'text': TEXT, 'language': 'th'}, .01, generate)
+
+
+def _restore_voice(ctx, quote):
+    # Never synthesize a replacement. Verify the original reservation, asset and
+    # alignment before this owner-authorized retry can spend on even one image.
+    source = quote['reuse']
+    voice = ctx.db.one("""SELECT v.result FROM jobs j JOIN creative_calls v ON j.id=v.job_id
+        JOIN creative_calls m ON j.id=m.job_id JOIN assets a ON a.job_id=j.id
+        WHERE j.id=%s AND j.idempotency_key=%s AND j.removed_at IS NULL AND j.status='FAILED'
+          AND j.result#>>'{errors,main}'='http_402' AND j.package#>>'{trial,text}'=%s
+          AND j.package#>>'{creative,draft_id}'=%s AND j.package#>>'{trial,voiceHash}'=%s
+          AND m.id=%s AND m.call_key='main' AND m.status='uncertain' AND m.model=%s AND m.provider='gemini'
+          AND m.provider_id IS NULL AND m.result IS NULL AND m.error='ImageProviderError'
+          AND coalesce(m.usage,'{}')='{}' AND (m.actual_usd IS NULL OR m.actual_usd=0)
+          AND (SELECT count(*) FROM creative_calls WHERE job_id=j.id)=2
+          AND v.id=%s AND v.call_key='voice' AND v.model='eleven_v4' AND v.status='complete'
+          AND v.provider='elevenlabs' AND a.kind='px_trial' AND a.meta->>'part'='voice'
+          AND a.storage_key=v.result->>'audio_key' AND a.sha256=%s""",
+        (source['id'], KEY, TEXT, ctx.pkg['creative']['draft_id'], quote['voiceHash'],
+         source['refusal'], images.MODEL, source['voice'], source['sha256']))
+    if not voice or not re.fullmatch('[a-f0-9]{64}', source['sha256']):
+        raise ValueError('Missing paid voice receipt')
+    item = voice['result']
+    key = 'jobs/' + source['id'] + '/trial/voice/' + source['sha256'] + '.mp3'
+    if item['audio_key'] != key or sha256_file(ctx.fetch(key, ctx.path('voice.mp3'))) != source['sha256']:
+        raise ValueError('Voice integrity error')
+    eleven.validated_alignment({'alignment': item['alignment']}, TEXT)
+    from . import audio
+    audio._decode(ctx.path('voice.mp3'), 20)
+    return item
 
 
 def _picture(ctx, mode, prompt, refs, paths):
@@ -136,6 +167,11 @@ def _execute(ctx):
             or quote['imageModel'] not in (images.MODEL, None) or quote['voiceModel'] not in ('eleven_v4', None)
             or quote['outputs'] != (5 if quote['imageModel'] else 0)):
         raise ValueError('Invalid trial approval')
+    retry = ctx.job.get('idempotency_key') == RETRY_KEY
+    if retry != bool(quote.get('reuse')) or retry and (quote['voiceModel'] is not None
+            or quote['imageModel'] != images.MODEL or quote['allocations'] != {'images': 1.46, 'narration': 0}
+            or quote['maxUsd'] != 1.46):
+        raise ValueError('Unexpected trial recovery plan')
     # Validate private bucket write + read before spending any credits.
     proof = Path(ctx.path('probe.txt'))
     proof.write_bytes(b'parallax-trial-v1')
@@ -156,7 +192,11 @@ def _execute(ctx):
             return None
 
     voice = None
-    if quote['voiceModel'] and caps['voice']:
+    if retry:
+        voice = step('restore', .05, lambda: _restore_voice(ctx, quote))
+        if not voice:
+            return result
+    elif quote['voiceModel'] and caps['voice']:
         voice = step('voice', .05, lambda: _voice(ctx))
     else:
         errors['voice'] = 'unavailable'

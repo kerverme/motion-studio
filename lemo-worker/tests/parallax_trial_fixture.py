@@ -32,9 +32,13 @@ with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp) / 'art'
     artwork(trial._scene(), work)
     events = []
+    mode = sys.argv[1]
+    bucket = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(tmp) / 'store'
 
     def images(prompt, refs, tier, mode, paths):
         events.append(mode)
+        if mode == 'main' and sys.argv[1] == 'payment':
+            raise trial.images.ImageProviderError('http_402', uncertain=True)
         if mode == 'decompose' and sys.argv[1] == 'timeout':
             raise trial.images.ImageProviderError('timeout', uncertain=True)
         for dest in paths:
@@ -57,11 +61,19 @@ with tempfile.TemporaryDirectory() as tmp:
     job = trial.claim(db, 'trial')
     assert job and trial.claim(db, 'trial2') is None
     assert job['package']['trial']['voiceHash'] == hashlib.sha256(b'fixture').hexdigest()
-    main.run_claimed_job(db, LocalStorage(str(Path(tmp) / 'store')), job)
+    if mode == 'damaged':
+        for f in bucket.rglob('*.mp3'):
+            f.write_bytes(b'bad checksum')
+    main.run_claimed_job(db, LocalStorage(str(bucket)), job)
     result = db.one('SELECT status,result,error FROM jobs WHERE id=%s', (job['id'],))
-    assert events == ['voice', 'main', 'decompose'], (result, events)
+    expected = {'payment': ['voice', 'main'], 'recover': ['main', 'decompose'], 'damaged': []}
+    assert events == expected.get(mode, ['voice', 'main', 'decompose']), (result, events)
     assert trial.claim(db, 'trial3') is None
-    if sys.argv[1] == 'timeout':
+    if mode == 'payment':
+        assert result['result']['errors'] == {'main': 'http_402'}, result
+    elif mode == 'damaged':
+        assert result['result']['errors'] == {'restore': 'ValueError'}, result
+    elif mode == 'timeout':
         assert result['result']['errors'] == {'decompose': 'timeout'}, result
     else:
         assert result['status'] == 'TRIAL_DONE', result

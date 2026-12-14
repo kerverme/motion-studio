@@ -384,7 +384,7 @@ window.MotionParallax=(()=>{
 
   async function trial(root){
     const url='/app/api/parallax-trial';
-    const stages={voice:'พากย์ภาษาไทย',main:'สร้างภาพหลัก',decompose:'แยกภาพเป็น 4 ชั้น',layers:'ตรวจความตรงของภาพ',render:'ประกอบคลิปและตรวจเสียง',setup:'ตรวจการตั้งค่า'};
+    const stages={restore:'กำลังตรวจเสียงเดิม',voice:'พากย์ภาษาไทย',main:'สร้างภาพหลัก',decompose:'แยกภาพเป็น 4 ชั้น',layers:'ตรวจความตรงของภาพ',render:'ประกอบคลิปและตรวจเสียง',setup:'ตรวจการตั้งค่า'};
     const parts={main:'ภาพต้นฉบับ',composite:'ภาพที่ประกอบจาก 4 ชั้น',l1:'ฉากหลัง',l2:'บ้านริมน้ำ',l3:'เรือกระดาษ',l4:'กออ้อ'};
     const body=flow(),note=h('div',{role:'status',class:'px-notice'});
     const refresh=button('ตรวจสถานะอีกครั้ง',()=>load());
@@ -395,13 +395,13 @@ window.MotionParallax=(()=>{
       hint('ทดสอบภาพและเสียงหนึ่งฉาก เก็บผลใน Studio เท่านั้น ไม่เผยแพร่และไม่เปิดผลิตทั้งคลิป'),
       note,body,refresh));
     let timer,busy=false;
-    async function load(revision){
+    async function load(revision,resume){
       if(busy)return;
       clearTimeout(timer);
       busy=refresh.disabled=true;
       note.textContent=revision?'กำลังส่งคำขอทดสอบหนึ่งครั้ง':'';
       try{
-        if(revision)await request(url,{confirm:true,revision});
+        if(revision)await request(url,{confirm:true,revision,resume});
         const r=await api(url,{cache:'no-store'});
         note.textContent='';
         if(!r.job){
@@ -423,6 +423,21 @@ window.MotionParallax=(()=>{
         const {job,calls,media}=r,result=job.result||{},v=result.video;
         const running=live(job);
         const summary=running?(stages[job.stage]||'รอคิวทดสอบ'):v?.ok?'ประกอบและตรวจคลิปแล้ว':job.status==='RECONCILIATION'?'ต้องตรวจคำขอเดิมก่อนทำต่อ':'ทดสอบได้ไม่ครบ';
+        let recovery;
+        if(r.retry){
+          const ack=check('ยืนยันการลองใหม่เฉพาะภาพ',false);
+          const send=button('ลองสร้างภาพอีกครั้ง ใช้เสียงเดิม',()=>{
+            if(!ack.checked||busy)return;
+            send.disabled=ack.disabled=true;
+            load(r.retry.revision,'images-402');
+          },'primary');
+          send.disabled=true;
+          ack.onchange=()=>send.disabled=!ack.checked;
+          recovery=h('section',{class:'px-section px-flow'},
+            h('strong',{},'ลองใหม่หลังเติมเครดิต Google'),
+            hint('สร้างภาพหลัก 1K และแยก 4 ชั้น ใช้เสียงจาก ElevenLabs ที่บันทึกไว้ ค่าภาพออกประมาณ 0.168 USD ก่อนรวมโทเค็นอื่น'),
+            toggle(ack,'ยืนยันการลองใหม่เฉพาะภาพหนึ่งครั้ง กันวงเงินในระบบ '+usd(r.retry.maxUsd)),send);
+        }
         const src=part=>url+'/media/'+part;
         const item=(k,name)=>media.includes(k)?h('a',{href:src(k),target:'_blank',rel:'noreferrer',class:'px-flow'},
           h('img',{src:src(k),alt:name,loading:'lazy',style:'width:100%;height:auto;border-radius:10px;background:#ddd'}),name):null;
@@ -432,14 +447,16 @@ window.MotionParallax=(()=>{
           v?hint(v.size.join(' × ')+' · '+v.fps+' fps · '+v.frames+' เฟรม · '+number.format(v.duration)+' วินาที · '+v.integrated_lufs+' LUFS'):null,
           result.layers?hint('ตรวจ 4 เลเยอร์ · ค่าคลาดเคลื่อนเฉลี่ย '+result.layers.mae+' · พื้นที่ต่างชัดเจน '+number.format(result.layers.changed_area*100)+'%'):null,
           (result.layers?.warnings||[]).map(w=>hint(w)),
-          Object.entries(result.errors||{}).map(([k,msg])=>h('div',{class:'px-warning'},(stages[k]||k)+' ไม่ผ่าน · '+msg)),
+          Object.entries(result.errors||{}).map(([k,msg])=>h('div',{class:'px-warning'},msg==='http_402'?'Google ปฏิเสธการชำระเงิน (402) กรุณาตรวจเครดิตของโปรเจกต์ที่ใช้สร้างภาพ':(stages[k]||k)+' ไม่ผ่าน · '+msg)),
           media.includes('video')?h('video',{controls:true,playsinline:true,preload:'metadata',src:src('video'),style:'display:block;max-height:62vh;width:100%;border-radius:12px;background:#111'}):null,
           media.includes('voice')&&!running?flow(hint(job.quote.text),h('audio',{controls:true,preload:'metadata',src:src('voice'),style:'width:100%'})):null),
-          calls.map(c=>flow(h('b',{},(stages[c.call_key]||c.call_key)+' · '+c.model),
+          recovery,
+          job.quote.reuse?hint('กำลังใช้เสียงที่บันทึกไว้จากรอบก่อน ไม่มีคำขอพากย์ใหม่ · เก็บประวัติ Google 402 เดิมไว้แล้ว'):null,
+          calls.map(c=>flow(h('b',{},(c.call_key==='voice'&&job.quote.reuse?'ใช้เสียงเดิม':stages[c.call_key]||c.call_key)+' · '+c.model),
             hint(({complete:'ได้รับผลแล้ว',started:'กำลังรอ',uncertain:'ยังยืนยันผลไม่ได้',reconciled:'ตรวจสอบแล้ว'})[c.status]||c.status),
             hint([c.outputs!=null?c.outputs+' ภาพ':null,c.inputs!=null?'โทเค็นเข้า '+c.inputs:null,c.output_tokens!=null?'ออก '+c.output_tokens:null,c.thoughts!=null?'คิด '+c.thoughts:null,
               c.character_cost!=null?'หน่วยเสียงที่รายงาน '+c.character_cost:null,c.actual_usd==null?'รอยืนยันยอดจริง':usd(c.actual_usd)].filter(Boolean).join(' · ')))),
-          hint('กันวงเงินในระบบ '+usd(job.quote.maxUsd)+' · เปิดหน้านี้อีกครั้งจะไม่ส่งคำขอซ้ำ'),
+          hint((job.quote.reuse?'กันวงเงินเฉพาะภาพรอบนี้ ':'กันวงเงินในระบบ ')+usd(job.quote.maxUsd)+' · เปิดหน้านี้อีกครั้งจะไม่ส่งคำขอซ้ำ'),
           group(item('main',parts.main),item('composite',parts.composite)),
           media.includes('l1')?h('details',{},h('summary',{},'ดูภาพแยกชั้น'),group(['l1','l2','l3','l4'].map(k=>item(k,parts[k])))):null);
         if(running)timer=setTimeout(()=>load(),5000);

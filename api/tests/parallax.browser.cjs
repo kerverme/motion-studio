@@ -204,7 +204,7 @@ async function test(browser,mobile){
 async function trial(browser){
   const page=await browser.newPage({viewport:{width:390,height:844}});
   page.setDefaultTimeout(5000);
-  let requests=0;
+  let requests=0,paidRefusal=false;
   const quote={imageModel:'gemini-nano-banana-3',voiceModel:'eleven_v4',text:'ทดสอบ',maxUsd:1.47};
   await page.route('**/*',async route=>{
     const req=route.request(),url=new URL(req.url()),p=url.pathname;
@@ -214,9 +214,15 @@ async function trial(browser){
     if(p.endsWith('/me'))return route.fulfill({json:{ui_enabled:true,authed:true}});
     if(p.endsWith('/parallax-trial')){
       if(req.method()==='POST'){
-        assert.deepEqual(req.postDataJSON(),{confirm:true,revision:'trial'});
+        assert.deepEqual(req.postDataJSON(),paidRefusal?{confirm:true,revision:'recover',resume:'images-402'}:{confirm:true,revision:'trial'});
         requests++;
         return route.fulfill({json:{id}});
+      }
+      if(paidRefusal){
+        const done=requests===2;
+        return route.fulfill({json:{job:{quote:done?{...quote,reuse:true,maxUsd:1.46}:quote,status:done?'TRIAL_DONE':'FAILED',
+          result:done?{video:{ok:true,size:[1080,1920],duration:4.7,frames:141,fps:30,integrated_lufs:-14}}:{errors:{main:'http_402'}}},
+          calls:[],media:[],retry:done?null:{revision:'recover',maxUsd:1.46}}});
       }
       return route.fulfill({json:requests?{job:{quote,status:'FAILED',result:{errors:{decompose:'timeout'}}},calls:[],media:[]}:{revision:'trial',quote}});
     }
@@ -235,6 +241,19 @@ async function trial(browser){
   await page.getByText(/ไม่ผ่าน · timeout/).waitFor();
   assert.equal(await send.count(),0);
   assert.equal(requests,1);
+  paidRefusal=true;
+  await page.reload();
+  const recover=page.getByRole('button',{name:'ลองสร้างภาพอีกครั้ง ใช้เสียงเดิม'});
+  await recover.waitFor();
+  assert.ok(await recover.isDisabled());
+  await page.getByRole('checkbox',{name:'ยืนยันการลองใหม่เฉพาะภาพ'}).check();
+  assert.equal(requests,1);
+  await recover.click();
+  await page.getByText('ประกอบและตรวจคลิปแล้ว').waitFor();
+  await page.reload();
+  await page.getByText(/ไม่มีคำขอพากย์ใหม่/).waitFor();
+  assert.equal(await recover.count(),0);
+  assert.equal(requests,2);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.close();
   console.log('Private trial on mobile: approval, refresh, failure and reload passed');
