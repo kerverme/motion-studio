@@ -7,9 +7,10 @@ import {hash} from './creative.js';
 import {IMAGE_MODEL} from './parallax-quote.js';
 
 const key='parallax-trial-v1', base='/app/api/parallax-trial';
+const retryKey=key+'-images-after-402';
 const parts=['video','main','voice','l1','l2','l3','l4','composite'];
 const text='แสงเล็ก ๆ จากเรือกระดาษ กำลังล่องไปตามสายน้ำยามค่ำคืน';
-const ack=z.object({confirm:z.literal(true),revision:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
+const ack=z.object({confirm:z.literal(true),resume:z.literal('images-402').optional(),revision:z.string().regex(/^[a-f0-9]{64}$/)}).strict();
 const capabilities=z.object({
   version:z.literal(1),storage:z.literal(true),voice:z.boolean(),voiceHash:z.string().regex(/^[a-f0-9]{64}$/),
   image:z.object({model:z.literal(IMAGE_MODEL),available:z.boolean(),reason:z.string().regex(/^[a-z0-9_]{0,40}$/)})
@@ -31,16 +32,44 @@ export function registerParallaxTrial(app:Hono,pool:pg.Pool,deps:Deps){
       voiceHash,text,outputs:image.available?5:0,resolution:'1K',allocations,maxUsd:allocations.images+allocations.narration};
     return {quote,revision:hash(quote),imageReason:image.reason};
   }
+  // A payment refusal permits one new image-only offer. Leave the old call, approval
+  // and reservation intact. No timeout, pending receipt or existing output qualifies.
+  async function recovery(db:pg.Pool|pg.PoolClient,current:Awaited<ReturnType<typeof offer>>){
+    if(!current?.quote.imageModel)return null;
+    const row=(await db.query(`SELECT j.id,j.package#>>'{creative,draft_id}' AS draft_id,
+        v.id AS voice,m.id AS refusal,a.sha256
+      FROM jobs j JOIN creative_calls m ON m.job_id=j.id AND m.call_key='main'
+      JOIN creative_calls v ON v.job_id=j.id AND v.call_key='voice'
+      JOIN assets a ON a.job_id=j.id AND a.storage_key=v.result->>'audio_key'
+      WHERE j.idempotency_key=$1 AND j.status='FAILED' AND j.removed_at IS NULL AND j.episode_id IS NULL
+        AND j.package#>>'{creative,engine}'='parallax_trial' AND j.result#>>'{errors,main}'='http_402'
+        AND j.package#>>'{trial,voiceHash}'=$2 AND j.package#>>'{trial,text}'=$3
+        AND m.provider='gemini' AND m.model=$4 AND m.status='uncertain' AND m.error='ImageProviderError'
+        AND m.provider_id IS NULL AND m.result IS NULL AND coalesce(m.usage,'{}')='{}'
+        AND (m.actual_usd IS NULL OR m.actual_usd=0)
+        AND v.status='complete' AND v.provider='elevenlabs' AND v.model='eleven_v4'
+        AND v.result ? 'alignment' AND a.kind='px_trial' AND a.meta->>'part'='voice'
+        AND a.storage_key='jobs/'||j.id::text||'/trial/voice/'||a.sha256||'.mp3'
+        AND (SELECT count(*) FROM creative_calls WHERE job_id=j.id)=2
+        AND NOT EXISTS(SELECT 1 FROM assets WHERE job_id=j.id AND kind='px_trial' AND meta->>'part' NOT IN ('voice','probe'))
+        ${'release' in db?'FOR UPDATE OF j,m,v,a':''}`,[key,current.quote.voiceHash,text,IMAGE_MODEL])).rows[0];
+    if(!row)return null;
+    const quote={...current.quote,voiceModel:null,reuse:row,allocations:{images:1.46,narration:0},maxUsd:1.46};
+    return {quote,revision:hash(quote)};
+  }
   app.get(base,deps.guard,async c=>{
     c.header('Cache-Control','private, no-store');
     const job=(await pool.query(`SELECT id,CASE WHEN status='RUNNING' AND locked_until < now() THEN 'RECONCILIATION' ELSE status END AS status,
-      stage,progress,package->'trial' AS quote,result FROM jobs WHERE idempotency_key=$1`,[key])).rows[0];
+      stage,progress,package->'trial' AS quote,result FROM jobs WHERE idempotency_key IN ($1,$2)
+      ORDER BY (idempotency_key=$2) DESC LIMIT 1`,[key,retryKey])).rows[0];
     if(!job)return c.json((await offer())||{reason:'ยังติดต่อ worker หรือพื้นที่เก็บไฟล์ส่วนตัวไม่ได้'});
+    const reuse=job.quote.reuse;
+    const retry=!reuse&&job.status==='FAILED'&&job.result?.errors?.main==='http_402'?await recovery(pool,await offer()):null;
     const calls=(await pool.query(`SELECT call_key,model,status,actual_usd,usage->'outputs' AS outputs,
       usage->'total_input_tokens' AS inputs,usage->'total_output_tokens' AS output_tokens,usage->'total_thought_tokens' AS thoughts,
-      usage->'character_cost' AS character_cost FROM creative_calls WHERE job_id=$1 ORDER BY created_at`,[job.id])).rows;
-    const media=(await pool.query("SELECT meta->>'part' AS part FROM assets WHERE job_id=$1 AND kind='px_trial'",[job.id])).rows;
-    return c.json({job,calls,media:media.map(v=>v.part).filter(p=>parts.includes(p))});
+      usage->'character_cost' AS character_cost FROM creative_calls WHERE job_id=$1 OR (job_id=$2 AND call_key='voice') ORDER BY created_at`,[job.id,reuse?.id||null])).rows;
+    const media=(await pool.query("SELECT meta->>'part' AS part FROM assets WHERE kind='px_trial' AND (job_id=$1 OR (job_id=$2 AND meta->>'part'='voice'))",[job.id,reuse?.id||null])).rows;
+    return c.json({job,calls,retry:retry?{revision:retry.revision,maxUsd:retry.quote.maxUsd}:null,media:media.map(v=>v.part).filter(p=>parts.includes(p))});
   });
   app.get(base+'/media/:part',deps.guard,async c=>{
     c.header('Cache-Control','private, no-store');
@@ -48,7 +77,8 @@ export function registerParallaxTrial(app:Hono,pool:pg.Pool,deps:Deps){
     const part=c.req.param('part');
     if(!parts.includes(part))return c.notFound();
     const row=(await pool.query(`SELECT a.storage_key,j.id FROM jobs j JOIN assets a ON j.id=a.job_id
-      WHERE j.idempotency_key=$1 AND a.kind='px_trial' AND a.meta->>'part'=$2`,[key,part])).rows[0];
+      WHERE j.idempotency_key IN ($1,$3) AND a.kind='px_trial' AND a.meta->>'part'=$2
+      ORDER BY (j.idempotency_key=$3) DESC LIMIT 1`,[key,part,retryKey])).rows[0];
     if(!row||!row.storage_key.startsWith('jobs/'+row.id+'/trial/'))return c.notFound();
     const url=await deps.signAsset?.(row.storage_key);
     return url?.startsWith('https://')?c.redirect(url):c.notFound();
@@ -57,22 +87,28 @@ export function registerParallaxTrial(app:Hono,pool:pg.Pool,deps:Deps){
     const parsed=ack.safeParse(await c.req.json().catch(()=>null));
     if(!parsed.success)return c.json({error:'โปรดยืนยันรายการทดสอบก่อน'},400);
     const current=await offer();
-    if(!current?.quote.maxUsd||current.revision!==parsed.data.revision)return c.json({error:'การตั้งค่าเปลี่ยน โปรดตรวจสอบอีกครั้ง'},409);
-    const {quote,revision}=current;
+    const resume=!!parsed.data.resume,requestKey=resume?retryKey:key;
+    if(!current?.quote.maxUsd)return c.json({error:'การตั้งค่าเปลี่ยน โปรดตรวจสอบอีกครั้ง'},409);
     const db=await pool.connect();
     try{
       await db.query('BEGIN');
       await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[key]);
-      let job=(await db.query('SELECT id FROM jobs WHERE idempotency_key=$1',[key])).rows[0];
-      if(!job){
-        const draft=(await db.query("INSERT INTO drafts(topic,status,creative) VALUES($1,'submitted',$2) RETURNING id",
+      let job=(await db.query("SELECT id,package#>>'{creative,revision}' AS revision FROM jobs WHERE idempotency_key=$1",[requestKey])).rows[0];
+      const approved=job?null:resume?await recovery(db,current):current;
+      if(parsed.data.revision!==(job?.revision||approved?.revision)){
+        await db.query('ROLLBACK');
+        return c.json({error:'ตรวจใบยืนยันอีกครั้ง ระบบจะไม่ส่งภาพซ้ำเมื่อผลเดิมยังไม่ชัดเจน'},409);
+      }
+      if(!job&&approved){
+        const {quote,revision}=approved;
+        const draft='reuse' in quote?{id:(quote.reuse as {draft_id:string}).draft_id}:(await db.query("INSERT INTO drafts(topic,status,creative) VALUES($1,'submitted',$2) RETURNING id",
           ['ทดสอบ Parallax · เรือกระดาษ',{parallax_trial:true}])).rows[0];
         const pkg={creative:{engine:'parallax_trial',draft_id:draft.id,revision},trial:quote};
         job=(await db.query(`INSERT INTO jobs(kind,package,package_sha256,idempotency_key,max_attempts)
-          VALUES('lemo_director',$1,$2,$3,1) RETURNING id`,[pkg,hash(pkg),key])).rows[0];
+          VALUES('lemo_director',$1,$2,$3,1) RETURNING id`,[pkg,hash(pkg),requestKey])).rows[0];
         await db.query(`INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,unknown_ack,job_id)
           VALUES($1,$2,$3,$4,$5,true,$6)`,[draft.id,revision,quote,quote.allocations,quote.maxUsd,job.id]);
-        await db.query('UPDATE drafts SET job_id=$1 WHERE id=$2',[job.id,draft.id]);
+        if(!resume)await db.query('UPDATE drafts SET job_id=$1 WHERE id=$2',[job.id,draft.id]);
       }
       await db.query('COMMIT');
       return c.json({id:job.id});

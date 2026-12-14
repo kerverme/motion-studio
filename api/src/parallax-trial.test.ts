@@ -1,6 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {Hono} from 'hono';
 import pg from 'pg';
@@ -8,7 +11,7 @@ import {registerParallaxTrial} from './parallax-trial.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 
 test('Private qualification uses one approval, never publishes or retries an uncertain call',
-  {skip:!process.env.LEMO_TEST_DATABASE_URL,timeout:180000},async t=>{
+  {skip:!process.env.LEMO_TEST_DATABASE_URL,timeout:300000},async t=>{
     const url=new URL(process.env.LEMO_TEST_DATABASE_URL!);
     assert.equal(url.pathname,'/lemo_test');
     assert.ok(['localhost','127.0.0.1'].includes(url.hostname));
@@ -25,7 +28,8 @@ test('Private qualification uses one approval, never publishes or retries an unc
     const post=(revision:string,extra={})=>app.request(base,{headers,method:'POST',body:JSON.stringify({confirm:true,revision,...extra})});
     assert.equal((await app.request(base)).status,401);
     assert.equal((await app.request(base+'/media/main')).status,401);
-    for(const mode of ['done','timeout']){
+    const modes=process.env.PARALLAX_FIXTURE_PYTHON?['recover','damaged','done','timeout']:['done'];
+    for(const mode of modes){
       const {revision,quote}=await get();
       assert.equal(quote.outputs,5);
       assert.equal(quote.text.length,53);
@@ -40,15 +44,49 @@ test('Private qualification uses one approval, never publishes or retries an unc
       const draft=job.package.creative.draft_id;
       assert.equal((await db.query(STUDIO_DRAFT_BY_ID,[draft])).rowCount,0);
       if(process.env.PARALLAX_FIXTURE_PYTHON){
-        const out=spawnSync(process.env.PARALLAX_FIXTURE_PYTHON,['../lemo-worker/tests/parallax_trial_fixture.py',mode],
-          {encoding:'utf8',timeout:80000});
-        assert.equal(out.status,0,out.stderr+out.stdout);
-        console.log(out.stdout);
+        const store=mkdtempSync(join(tmpdir(),'trial-store-'));
+        t.after(()=>rmSync(store,{recursive:true,force:true}));
+        const run=(arg:string)=>{
+          const out=spawnSync(process.env.PARALLAX_FIXTURE_PYTHON!,['../lemo-worker/tests/parallax_trial_fixture.py',arg,store],
+            {encoding:'utf8',timeout:90000});
+          assert.equal(out.status,0,out.stderr+out.stdout);
+          console.log(arg,out.stdout);
+        };
+        const payment=['recover','damaged'].includes(mode);
+        run(payment?'payment':mode);
         const r=await get();
-        assert.equal(r.calls.length,3);
-        assert.equal(r.calls.at(-1).status,mode==='done'?'complete':'uncertain');
-        assert.equal(r.media.includes('video'),mode==='done');
-        assert.ok(r.media.includes('main')&&r.media.includes('voice'));
+        if(payment){
+          const original=(await db.query('SELECT * FROM creative_calls WHERE job_id=$1 ORDER BY id',[job.id])).rows;
+          assert.equal(r.calls.length,2);
+          assert.equal(r.retry?.maxUsd,1.46);
+          const resume=(version:string)=>post(version,{resume:'images-402'});
+          assert.equal((await resume(revision)).status,409);
+          await db.query("UPDATE jobs SET result=jsonb_set(result,'{errors,main}',to_jsonb('timeout'::text)) WHERE id=$1",[job.id]);
+          assert.equal((await get()).retry,null);
+          assert.equal((await resume(r.retry.revision)).status,409);
+          await db.query("UPDATE jobs SET result=$2 WHERE id=$1",[job.id,r.job.result]);
+          const ids=await Promise.all(Array.from({length:3},async()=>(await (await resume(r.retry.revision)).json() as any).id));
+          assert.ok(ids[0]&&ids[0]!==job.id&&ids.every(i=>i===ids[0]));
+          assert.equal((await get()).job.quote.allocations.narration,0);
+          run(mode);
+          const after=await get();
+          assert.equal(after.retry,null);
+          assert.equal(after.job.id,ids[0]);
+          assert.equal(after.media.includes('video'),mode==='recover');
+          assert.equal(after.calls.length,mode==='recover'?3:1);
+          assert.equal(after.calls.filter((c:any)=>c.call_key==='voice').length,1);
+          assert.equal((await (await resume(r.retry.revision)).json() as any).id,ids[0]);
+          assert.deepEqual((await db.query('SELECT * FROM creative_calls WHERE job_id=$1 ORDER BY id',[job.id])).rows,original);
+          await db.query('DELETE FROM creative_calls WHERE job_id=$1',[ids[0]]);
+          await db.query('DELETE FROM creative_approvals WHERE job_id=$1',[ids[0]]);
+          await db.query('DELETE FROM jobs WHERE id=$1',[ids[0]]);
+        }else{
+          assert.equal(r.retry,null);
+          assert.equal(r.calls.length,3);
+          assert.equal(r.calls.at(-1).status,mode==='done'?'complete':'uncertain');
+          assert.equal(r.media.includes('video'),mode==='done');
+          assert.ok(r.media.includes('main')&&r.media.includes('voice'));
+        }
         assert.equal((await app.request(base+'/media/voice',{headers})).status,302);
         assert.equal((await app.request(base+'/media/probe',{headers})).status,404);
         assert.equal((await (await post(revision)).json() as any).id,job.id);
