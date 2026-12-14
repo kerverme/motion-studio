@@ -81,6 +81,7 @@ function titleOf(row: any) {
 
 export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; retryJob: (id: string) => Promise<{ ok: boolean; status?: string; error?: string }>; revideoStore?:()=>RevideoStore; models?:ModelSource }) {
   const html = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'ui.html'), 'utf8');
+  app.get('/app/parallax.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'parallax-ui.js'),'utf8'));});
   app.get('/app/trend-search.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'trend-search-ui.js'),'utf8'));});
   app.get('/app/social-captions.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'social-caption-ui.js'),'utf8'));});
   app.get('/app/text-video.js',c=>{c.header('Content-Type','application/javascript; charset=utf-8');c.header('Cache-Control','no-store');return c.body(readFileSync(join(dirname(fileURLToPath(import.meta.url)),'text-video-ui.js'),'utf8'));});
@@ -140,7 +141,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   // A deduplicated render can be linked to later drafts. Its original idempotency key identifies the creator.
   // Chat imports stored an author in model; their import marker must not be presented as model provenance.
   const CLIP_SQL = `
-    SELECT e.id, e.number, e.title_th, e.topic, e.ui_status, e.used_at, e.created_at, e.notion_page_id, e.notion_synced_at, e.notion_error,
+    SELECT CASE WHEN j.kind='lemo_director' THEN j.id END AS parallax_job, e.id, e.number, e.title_th, e.topic, e.ui_status, e.used_at, e.created_at, e.notion_page_id, e.notion_synced_at, e.notion_error,
            h.files, h.created_at AS delivered_at, j.package->'captions' AS captions, sc.captions AS social_captions,
            (SELECT CASE WHEN state IN ('submitting','pending') OR (state='done' AND editorial IS NOT NULL AND reviewed_at IS NULL) THEN id END
               FROM episode_caption_requests WHERE episode_id=e.id ORDER BY created_at DESC LIMIT 1) AS caption_request_id,
@@ -172,8 +173,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       id: r.id, number: r.number, title: titleOf(r), generation_model: typeof r.generation_model === 'string' && r.generation_model.trim() ? r.generation_model.trim() : null, topic: r.topic, series_tag: r.series_tag, ui_status: r.ui_status, used_at: r.used_at, delivered_at: r.delivered_at, produce_seconds: r.produce_seconds ?? null, source_type: r.source_type ?? 'studio',
       video_model: r.video_model || null,
       thumbnail_offset_ms: buffer.thumbnailOffsetFor(r.thumbnail_mode),
-      video_url: video?.url ?? null, preview_url: r.revideo_media_id ? '/media/revideo/'+r.revideo_media_id+'/video.mp4' : null,
-      thumbnail_url: thumb?.url ?? null, video_bytes: video?.bytes ?? null,
+      video_url: r.parallax_job && video ? video.link || '/app/api/parallax-media/'+r.parallax_job+'/video' : video?.url ?? null, preview_url: r.parallax_job ? '/app/api/parallax-media/'+r.parallax_job+'/video' : r.revideo_media_id ? '/media/revideo/'+r.revideo_media_id+'/video.mp4' : null,
+      thumbnail_url: r.parallax_job ? '/app/api/parallax-media/'+r.parallax_job+'/thumb' : thumb?.url ?? null, video_bytes: video?.bytes ?? null,
       caption_request_id: r.caption_request_id ?? null,
       captions: {
         facebook: caps.facebook ?? '', instagram: caps.instagram ?? '', tiktok: caps.tiktok ?? '',
@@ -189,7 +190,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     const tab = c.req.query('tab') === 'used' ? 'used' : 'ready';
     const r = await pool.query(`${CLIP_SQL} WHERE e.ui_status = $1 ORDER BY e.number DESC NULLS LAST LIMIT 200`, [tab]);
     const cnt = (await pool.query(`SELECT e.ui_status, count(*)::int AS n FROM episodes e WHERE EXISTS (SELECT 1 FROM publication_handoffs h WHERE h.episode_id = e.id) GROUP BY 1`)).rows;
-    const working = (await pool.query("SELECT count(*)::int AS n FROM jobs WHERE kind IN ('episode','text_video','lemo') AND NOT COALESCE(package ? 'ugc',false) AND status NOT IN ('READY_TO_POST','CANCELLED')")).rows[0].n;
+    const working = (await pool.query("SELECT count(*)::int AS n FROM jobs WHERE kind IN ('episode','text_video','lemo','lemo_director') AND NOT COALESCE(package ? 'ugc',false) AND status NOT IN ('READY_TO_POST','CANCELLED')")).rows[0].n;
     const counts = { ready: cnt.find((x) => x.ui_status === 'ready')?.n ?? 0, used: cnt.find((x) => x.ui_status === 'used')?.n ?? 0, working };
     return c.json({ episodes: r.rows.map(shape).filter((e) => e.video_url), counts });
   });
@@ -255,11 +256,11 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
         CASE WHEN j.kind='lemo' THEN (SELECT count(*)::integer FROM creative_calls WHERE job_id=j.id AND actual_usd IS NULL
           AND status IN ('started','uncertain','complete')) END AS pending_costs
       FROM jobs j LEFT JOIN episodes e ON e.id = j.episode_id LEFT JOIN drafts d ON d.job_id = j.id
-      WHERE j.removed_at IS NULL AND j.kind IN ('episode','text_video','lemo') AND NOT COALESCE(j.package ? 'ugc',false) AND (j.status NOT IN ('READY_TO_POST','CANCELLED')
+      WHERE j.removed_at IS NULL AND j.kind IN ('episode','text_video','lemo','lemo_director') AND NOT COALESCE(j.package ? 'ugc',false) AND (j.status NOT IN ('READY_TO_POST','CANCELLED')
          OR (j.status='CANCELLED' AND j.updated_at > now() - interval '2 days'))
       ORDER BY j.created_at DESC LIMIT 30`);
     // drafts an LLM is writing right now (the only place an LLM runs)
-    const dr = await pool.query(`SELECT id, topic, status, model, reasoning, log, created_at, updated_at, planner_checkpoint->'wait' AS planner_wait, ${DRAFT_SCENE_PROGRESS} FROM drafts d
+    const dr = await pool.query(`SELECT id, topic, status, model, reasoning, creative ? 'parallax' AS parallax, log, created_at, updated_at, planner_checkpoint->'wait' AS planner_wait, ${DRAFT_SCENE_PROGRESS} FROM drafts d
       WHERE status IN ('queued','researching','writing') AND removed_at IS NULL AND ${IS_STUDIO_DRAFT} ORDER BY created_at DESC LIMIT 5`);
     c.header('Cache-Control','no-store');
     const jobs=r.rows.map(({claimed,planned_scenes,tracking_stages,pending_costs,...job})=>job.kind==='lemo'?

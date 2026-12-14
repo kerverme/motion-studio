@@ -15,12 +15,16 @@ export async function removeStudioItems(pool: pg.Pool, input: z.infer<typeof rem
       `SELECT id, job_id FROM drafts WHERE id=ANY($1::uuid[]) AND ${IS_STUDIO_DRAFT} ORDER BY id FOR UPDATE`, [drafts]);
     const linked = selected.rows.flatMap(row => row.job_id ? [row.job_id] : []);
     const targets = await client.query(
-      `SELECT id, status FROM jobs WHERE kind IN ('episode','lemo','text_video') AND
+      `SELECT id, status, kind FROM jobs WHERE kind IN ('episode','lemo','text_video','lemo_director') AND
          (id=ANY($1::uuid[]) OR idempotency_key=ANY($2::text[])) ORDER BY id FOR UPDATE`,
       [[...jobs, ...linked], drafts.map(id => 'draft:'+id)]);
     if (selected.rows.length !== drafts.length || jobs.some(id => !targets.rows.some(j => j.id === id))) {
       await client.query('ROLLBACK');
       return {ok:false, error:'ไม่พบรายการที่เลือก กรุณาโหลดรายการใหม่'} as const;
+    }
+    if (targets.rows.some(j=>j.kind==='lemo_director' && j.status!=='READY_TO_POST')) {
+      await client.query('ROLLBACK');
+      return {ok:false,error:'โปรดตรวจสถานะและเก็บใบอนุมัติของงาน Parallax ไว้เพื่อป้องกันการผลิตซ้ำ'} as const;
     }
     if (targets.rows.some(j => j.status === 'READY_TO_POST' && jobs.includes(j.id))) {
       await client.query('ROLLBACK');

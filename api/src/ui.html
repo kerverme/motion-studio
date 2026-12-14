@@ -450,6 +450,63 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .ugc-player{max-height:66vh;max-width:100%;display:block;margin:12px 0}
 .ugc-price{display:block;overflow-x:auto;max-width:100%;white-space:nowrap}
 .ugc-price th,.ugc-price td{padding:6px 12px;text-align:left}
+
+/* Parallax uses the same Studio palette and scale in both themes. */
+.px-panel{container-type:inline-size;overflow-wrap:anywhere}
+.px-flow,.px-scene{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;min-width:0}
+.px-flow:empty,.px-ref:empty,.px-notice:empty,.px-flow [role=status]:empty{display:none}
+.px-panel .field,.px-panel input,.px-panel .control-label{min-width:0;max-width:100%;font-weight:400;font-size:15px;color:var(--ink)}
+.px-panel .field{padding:10px 12px;min-height:44px}
+.px-panel .check{align-items:flex-start;cursor:pointer;line-height:1.6}
+.px-panel input[type=checkbox]{width:18px;height:18px;flex:none;accent-color:var(--accent)}
+.px-panel input[type=file]{padding-block:6px}
+.px-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px;align-items:start}
+.px-banner,.px-split,.px-actions,.px-data,.px-ref,.px-step{display:flex;gap:6px 10px;align-items:center;flex-wrap:wrap}
+.px-banner,.px-split,.px-step{justify-content:space-between}
+.px-banner{border-block:1px solid var(--line);padding:14px 0}
+.px-banner strong,.px-review h3{font:600 20px/1.4 var(--serif);margin:0}
+.px-badge{font-size:13px;line-height:1.6;padding:2px 9px;border-radius:8px;background:var(--accent-soft);color:var(--accent);font-weight:600;max-width:100%}
+.px-metrics{display:grid;gap:3px 12px;grid-template-columns:minmax(0,1fr) auto;align-items:center;border-left:3px solid var(--accent);padding:4px 0 4px 12px}
+.px-metrics .px-badge{grid-area:1/2/3;justify-self:start}
+.px-section,.px-scene{padding:14px 16px;border:1px solid var(--line);border-radius:var(--r-lg);background:var(--raised)}
+.px-review .px-section{background:var(--surface)}
+.px-scene{scroll-margin-top:80px;gap:9px}
+.px-scene.px-current{border-color:var(--accent);box-shadow:inset 3px 0 var(--accent)}
+.px-scene details{border-top:1px solid var(--line-2);padding-top:9px}
+.px-scene textarea{background:var(--surface)}
+.px-panel summary{font-weight:600;margin:0;color:var(--ink-2);padding:3px 0}
+.px-panel details[open]>summary{margin-bottom:12px}
+.px-panel .sub{color:var(--ink-2);font-size:13px}
+.px-warning,.px-change,.px-notice{padding:10px 12px;background:var(--accent-soft);border-radius:var(--r-md);color:var(--ink);font-size:14px;margin:0}
+.px-notice{display:grid;gap:8px;scroll-margin-top:84px}
+.px-ok{color:var(--ok)}
+.px-progress{display:block;width:100%;height:16px;appearance:none;border:none;background:var(--line);border-radius:16px;overflow:hidden;accent-color:var(--ok)}
+.px-progress::-webkit-progress-bar{background:var(--line)}
+.px-progress::-webkit-progress-value{background:var(--ok)}
+.px-progress::-moz-progress-bar{background:var(--ok)}
+.px-step{font-size:14px;border-bottom:1px solid var(--line-2);padding-bottom:4px}
+.px-step b,.px-table{font-variant-numeric:tabular-nums}
+.px-table{border-collapse:collapse;width:100%;font-size:14px}
+.px-table th,.px-table td{text-align:right;padding:8px 0 8px 8px;border-bottom:1px solid var(--line-2)}
+.px-table th:first-child{text-align:left;padding-left:0}
+.px-table tbody th{font-weight:500}
+.px-table td:last-child{min-width:76px}
+.px-actions .field{flex:1;min-width:150px}
+.px-actions .btn{flex:auto}
+.px-sticky{align-items:center;justify-content:space-between;margin-top:0}
+.px-assets{display:flex;flex-wrap:wrap;gap:12px}
+.px-assets a{width:104px;text-align:center;font-size:13px}
+.px-assets img,.px-ref img{width:104px;max-width:100%;aspect-ratio:9/16;object-fit:contain;border-radius:var(--r-sm);display:block;background:var(--line-2)}
+.px-ref img{aspect-ratio:1}
+@container (max-width:485px){
+  .px-grid,.px-metrics{grid-template-columns:minmax(0,1fr)}
+  .px-metrics .px-badge{grid-area:auto}
+  .px-panel .field{font-size:16px}
+  .px-scene,.px-section{padding:12px}
+  .px-sticky .btn{width:100%}
+  .px-table{font-size:13px}
+  .px-table tbody .sub{font-size:12px}
+}
 </style>
 </head>
 <body>
@@ -894,6 +951,11 @@ function draftState(d){
     if (d.job_status==='READY_TO_POST') return ['ok', d.episode_number? 'เสร็จ · EP'+String(d.episode_number).padStart(3,'0') : 'เสร็จแล้ว'];
     if (d.job_status==='FAILED') return ['bad','ผลิตไม่สำเร็จ'];
     if (d.job_status==='CANCELLED') return ['','ยกเลิกการผลิตแล้ว'];
+    if (d.parallax){
+      if (d.job_status==='RATE_LIMITED') return ['wait','รอโควตาผู้ให้บริการ'];
+      if (d.job_status==='RECONCILIATION') return ['bad','ต้องตรวจผลคำขอเดิม'];
+      if (d.job_status==='RUNNING') return ['wait','กำลังผลิต',true];
+    }
     return ['wait','กำลังผลิต · '+(STAGE[d.job_status]||d.job_status),true];
   }
   const [style,label,busy]=DSTATE[d.status]||['',d.status];
@@ -1169,7 +1231,7 @@ function draftList(drafts) {
   return drafts.length ? h('section',{class:'drafts',id:'recent-drafts'}, h('h2',{},'ร่างล่าสุด'),controls.bar,drafts.map(d=>{
     const [cls,txt]=draftState(d), {box,del}=controls.row('d'+d.id,title(d));
     const open=h('button',{class:'draft',on:{click:()=>openDraft(d.id)}},
-      h('b',{},d.source_type==='community'?'[Community] ':'',title(d)),h('span',{class:'chip '+cls},inProgress(d)?h('i',{class:'pulse','aria-hidden':'true'}):'',txt),
+      h('b',{},d.parallax?'Parallax 2.5D · ':d.source_type==='community'?'[Community] ':'',title(d)),h('span',{class:'chip '+cls},inProgress(d)?h('i',{class:'pulse','aria-hidden':'true'}):'',txt),
       h('span',{class:'sub planner-timing'},((inProgress(d)||d.status==='failed')&&plannerTiming(d))||fmtD(d.created_at)+(d.last?' · '+d.last:'')));
     return h('div',{class:'draft-row'},box,open,del);
   })) : h('section',{class:'empty',id:'recent-drafts'},h('h2',{},'ยังไม่มีร่าง'),h('p',{},'พิมพ์หัวข้อด้านบน แล้วระบบจะเริ่มค้นข้อมูลให้'));
@@ -1186,6 +1248,19 @@ async function refreshDraftRows(){
   const badge=document.querySelector('.nav [aria-current="page"] .n');
   if(badge) badge.textContent=ready||'';
   rows.replaceWith(draftList(drafts));
+}
+
+// Keep the optional Parallax client out of the Classic and Lemo startup path.
+let parallaxClient;
+function parallaxUI(){
+  if(!parallaxClient)parallaxClient=new Promise((resolve,reject)=>{
+    const script=h('script',{src:'/app/parallax.js'});
+    const failed=()=>{script.remove();parallaxClient=null;reject(Error('โหลดเครื่องมือ Parallax ไม่สำเร็จ กรุณาลองอีกครั้ง'));};
+    script.onerror=failed;
+    script.onload=()=>window.MotionParallax?resolve(window.MotionParallax):failed();
+    document.head.append(script);
+  });
+  return parallaxClient;
 }
 
 function studio(st, drafts){
@@ -1234,9 +1309,28 @@ function studio(st, drafts){
   const narrationHint=h('div',{class:'hint'});
   const narrationChange=()=>{narrationCustomLabel.hidden=narrationSel.value!=='custom';narrationHint.textContent=(narrationChoices.find(x=>x.id===narrationSel.value)||{}).description||'';try{sessionStorage.setItem('ms.narration_style',narrationSel.value);sessionStorage.setItem('ms.narration_custom',narrationCustom.value);}catch{}};
   narrationSel.addEventListener('change',narrationChange);narrationCustom.addEventListener('input',narrationChange);narrationChange();
-  const inputProblem=()=>engineSel.value!=='lemo'&&!modelSel.value?'เลือกสมองที่ใช้ได้ก่อน':modeSel.value==='general'&&sourceText.value.length>sourceLimit?'เนื้อหาเกิน '+sourceLimit.toLocaleString('th-TH')+' ตัวอักษร กรุณาลดหรือแบ่งเป็นหลายเรื่องก่อนส่ง':narrationSel.value==='custom'&&!narrationCustom.value.trim()?'กรุณาบอกสไตล์การเล่าที่ต้องการในช่องกำหนดเอง':narrationSel.value==='custom'&&narrationCustom.value.trim().length>1000?'สไตล์ที่กำหนดเองเกิน 1,000 ตัวอักษร กรุณาย่อก่อนส่ง':'';
+  const inputProblem=()=>engineSel.value==='classic'&&!modelSel.value?'เลือกสมองที่ใช้ได้ก่อน':modeSel.value==='general'&&sourceText.value.length>sourceLimit?'เนื้อหาเกิน '+sourceLimit.toLocaleString('th-TH')+' ตัวอักษร กรุณาลดหรือแบ่งเป็นหลายเรื่องก่อนส่ง':narrationSel.value==='custom'&&!narrationCustom.value.trim()?'กรุณาบอกสไตล์การเล่าที่ต้องการในช่องกำหนดเอง':narrationSel.value==='custom'&&narrationCustom.value.trim().length>1000?'สไตล์ที่กำหนดเองเกิน 1,000 ตัวอักษร กรุณาย่อก่อนส่ง':'';
   const auto = h('input',{type:'checkbox',disabled:true});
   const engineSel=h('select',{class:'field','aria-label':'Rendering engine'},h('option',{value:'classic'},'Classic Motion Studio'),h('option',{value:'lemo',disabled:!st.creative?.enabled&&!st.creative?.development},'Lemo Creative Motion'+(!st.creative?.enabled?' · ทดลองพัฒนา':'')));
+  const isParallax=()=>engineSel.value==='parallax_25d';
+  if(st.parallax===true){
+    const name='Parallax 2.5D — AI Cinematic Storytelling';
+    engineSel.append(h('option',{value:'parallax_25d','aria-label':name},window.innerWidth<500?'Parallax 2.5D — Cinematic':name));
+  }
+  const parallaxPanel=h('section',{hidden:true,'aria-label':'ตั้งค่า Parallax 2.5D'});
+  let parallaxConfig,parallaxPending;
+  async function showParallax(){
+    if(parallaxConfig||parallaxPending)return;
+    parallaxPending=true;
+    put(parallaxPanel,h('span',{class:'sub',role:'status'},'กำลังตรวจความพร้อมของ Parallax…'));
+    try{
+      const client=await parallaxUI();
+      parallaxConfig=await client.configure();
+      put(parallaxPanel,parallaxConfig.node);
+    }catch(e){put(parallaxPanel,h('p',{class:'err',role:'alert'},e.message),
+      h('button',{type:'button',class:'btn',on:{click:showParallax}},'ตรวจความพร้อมอีกครั้ง'));}
+    finally{parallaxPending=false;}
+  }
   const creativeMode=h('select',{class:'field','aria-label':'การเลือกสไตล์'},h('option',{value:'auto'},'Auto — AI Director'),h('option',{value:'manual'},'Manual — เลือกเอง'));
   const creativeStyle=h('select',{class:'field','aria-label':'สไตล์ Lemo',hidden:true},lemoStyleOptions(st.creative?.styles||[]));
   creativeMode.addEventListener('change',()=>creativeStyle.hidden=creativeMode.value!=='manual');
@@ -1248,18 +1342,37 @@ function studio(st, drafts){
   const lemoOptions=h('div',{hidden:true},h('label',{},'การกำกับภาพ',creativeMode),creativeStyle);
   const lemoBudget=h('label',{hidden:true},'งบผลิตสูงสุด (USD)',creativeBudget);
   const productionNotice=h('p',{class:'sub'},'Classic จัดรายการผลิตให้แล้ว ตรวจสรุปและกดยืนยันครั้งเดียวเมื่อบทพร้อม');
-  engineSel.addEventListener('change',()=>{const lemo=engineSel.value==='lemo';lemoOptions.hidden=sceneBrain.node.hidden=!lemo;classicBrain.hidden=lemo;if(lemo)sceneBrain.load();lemoBudget.hidden=!lemo;productionNotice.textContent=lemo?'วางแผนเสียงให้ทุกฉาก · ตรวจราคาและอนุมัติก่อนผลิต':'Classic จัดรายการผลิตให้แล้ว ตรวจสรุปและกดยืนยันครั้งเดียวเมื่อบทพร้อม';});
-  const creativePanel=h('div',{class:'chars'},h('h3',{},'เครื่องมือสร้างภาพ'),engineSel,sceneBrain.node,lemoOptions,h('div',{class:'row'},h('label',{},'เสียงบรรยาย',voiceModel),lemoBudget),productionNotice);
-  const creativeInput=()=>({engine:engineSel.value,tts_model:voiceModel.value,sfx_model:'eleven_text_to_sound_v3',...(engineSel.value==='lemo'?{...sceneBrain.value(),mode:creativeMode.value,...(creativeMode.value==='manual'?{manual_style:creativeStyle.value}:{}),max_usd:Number(creativeBudget.value)}:{mode:'auto'})});
+  const classicMusic=musicPanel();
+  const startLabel=()=>isParallax()?'เริ่มค้นและวางสตอรีบอร์ด':'เริ่มค้นและเขียน';
+  engineSel.addEventListener('change',()=>{
+    const lemo=engineSel.value==='lemo',px=isParallax();
+    lemoOptions.hidden=!lemo;
+    sceneBrain.node.hidden=lemoBudget.hidden=!lemo&&!px;
+    sceneBrain.describeDrawing(px);
+    classicBrain.hidden=lemo||px;
+    classicMusic.hidden=px;
+    parallaxPanel.hidden=!px;
+    if(lemo||px)sceneBrain.load();
+    if(px)void showParallax();
+    if(!go.disabled)go.textContent=startLabel();
+    productionNotice.textContent=px?'งบนี้ใช้กับขั้นตอนผลิตหลังตรวจสตอรีบอร์ด ต้องอนุมัติใบราคาอีกครั้งก่อนสร้างภาพและเสียง':
+      lemo?'วางแผนเสียงให้ทุกฉาก · ตรวจราคาและอนุมัติก่อนผลิต':'Classic จัดรายการผลิตให้แล้ว ตรวจสรุปและกดยืนยันครั้งเดียวเมื่อบทพร้อม';
+  });
+  const creativePanel=h('div',{class:'chars'},h('h3',{},'เครื่องมือสร้างภาพ'),engineSel,sceneBrain.node,lemoOptions,parallaxPanel,h('div',{class:'row'},h('label',{},'เสียงบรรยาย',voiceModel),lemoBudget),productionNotice);
+  const creativeInput=()=>({engine:isParallax()?'lemo':engineSel.value,tts_model:voiceModel.value,sfx_model:'eleven_text_to_sound_v3',
+    ...(engineSel.value==='classic'?{mode:'auto'}:{...sceneBrain.value(),mode:isParallax()?'auto':creativeMode.value,
+      ...(!isParallax()&&creativeMode.value==='manual'?{manual_style:creativeStyle.value}:{}),max_usd:Number(creativeBudget.value)})});
   const {modelSel,effSel,notice:brainNotice,refreshBtn:refreshStoryModels}=brainControls(st.models||[],st.model,st.reasoning_levels||[],st.reasoning,st.model_catalog,'โมเดล','Reasoning');
   const err = h('div',{class:'err',role:'alert'});
   const go = h('button',{class:'btn primary',disabled:!ready,on:{click:async()=>{
     err.textContent=inputProblem();if(err.textContent)return; const general=modeSel.value==='general'; const t=general?(topic.value.trim()||sourceText.value.trim().slice(0,120)):openerTopic(heroName.value.trim(), topic.value.trim()); if (t.length<4){ err.textContent=general?'พิมพ์หัวข้อหรือเนื้อหาอย่างน้อย 4 ตัวอักษร':'ใส่ชื่อตัวเอก หรือพิมพ์เรื่องที่จะเล่าอย่างน้อย 4 ตัวอักษร'; topic.focus(); return; }
     go.disabled=true; go.textContent='กำลังส่ง…';
     try{ const creative=creativeInput(),writer=creative.writing_brain;
-      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,drawing_reasoning:creative.engine==='classic'&&!drawingEffort.disabled?drawingEffort.value:undefined,model:writer?.model||modelSel.value,reasoning:writer?.reasoning||(effSel?effSel.value:undefined),characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
+      if(isParallax()&&!parallaxConfig)throw Error('รอตรวจความพร้อมของ Parallax ก่อนเริ่มงาน');
+      const parallax=isParallax()?parallaxConfig.value(creative):undefined;
+      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,drawing_reasoning:creative.engine==='classic'&&!drawingEffort.disabled?drawingEffort.value:undefined,model:writer?.model||modelSel.value,reasoning:writer?.reasoning||(effSel?effSel.value:undefined),characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
       try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
-    catch(x){ err.textContent=x.message; go.disabled=false; go.textContent='เริ่มค้นและเขียน'; } }}},'เริ่มค้นและเขียน');
+    catch(x){ err.textContent=x.message; go.disabled=false; go.textContent=startLabel(); } }}},'เริ่มค้นและเขียน');
   const heroGroup=h('label',{class:'sub'},'ชื่อตัวเอก ',heroName);
   const modeHint=h('div',{class:'sub'});
   const changeMode=()=>{const general=modeSel.value==='general';heroGroup.hidden=general;sourcePanel.hidden=!general;charChoice.hidden=!general;recurringPanel.hidden=!general;charsPanel.hidden=general&&!useChars.checked;topic.setAttribute('aria-label',general?'หัวข้อเรื่อง':'เรื่องที่จะเล่าต่อ');topic.placeholder=general?'หัวข้อหรือสิ่งที่อยากเล่า เช่น มอร์นิ่งรูทีนช่วยให้ตื่นสดชื่นอย่างไร':'เรื่องที่จะเล่าต่อจากคำถามชื่อ';modeHint.textContent=general?'เปิดเรื่องตามหัวข้อ วาดฉาก สิ่งของ หรือภาพอธิบายตามบท ไม่ต้องกรอกชื่อตัวเอก':'เปิดด้วย “คนชื่อ … ในประเทศไทย มีกี่คน” และใช้ตัวเอกบนปก';try{sessionStorage.setItem('ms.story_mode',modeSel.value);}catch{}};
@@ -1387,7 +1500,7 @@ function studio(st, drafts){
   [topic,sourceText,note,heroName,narrationCustom].forEach(el=>el.addEventListener('input',drawPreview));
   [modeSel,narrationSel,modelSel,...(effSel?[effSel]:[])].forEach(el=>el.addEventListener('change',drawPreview));
   drawPreview();const oldPreview=readPreviewStore(previewSlot);if(oldPreview)setTimeout(()=>{if(narrationPanel.isConnected)void getPreview(oldPreview);},0);
-  const classicStylePanel=stylePanel();const updateEnginePanel=()=>classicStylePanel.hidden=engineSel.value==='lemo';engineSel.addEventListener('change',updateEnginePanel);updateEnginePanel();
+  const classicStylePanel=stylePanel();const updateEnginePanel=()=>classicStylePanel.hidden=engineSel.value!=='classic';engineSel.addEventListener('change',updateEnginePanel);updateEnginePanel();
   const drawingEffort=h('select',{class:'field','aria-label':'ระดับการคิดวาดฉาก Classic'});
   const drawingModel=h('div',{class:'lemo-picked'});
   const drawingNotice=h('small',{class:'sub',role:'status'});
@@ -1437,7 +1550,7 @@ function studio(st, drafts){
     creativePanel,
     recurringPanel,
     classicStylePanel,
-    musicPanel(),
+    classicMusic,
     charChoice, charsPanel,
     h('p',{class:'sub'},'ตรวจรายการและยืนยันก่อนเริ่มผลิต'),
     h('div',{class:'row'}, h('span',{class:'sub'}, 'วันนี้ใช้ไป '+st.drafts_today+' จาก '+st.daily_limit+' ร่าง · ค่าเสียงไม่เกิน '+fmtN(st.max_credits)+' เครดิต/คลิป'), go),
@@ -1651,7 +1764,12 @@ function lemoBrains({writing,drawing,mode,review=false,repair=false,onRewrite}){
   }
   const node=h('div',{class:'lemo-pair'},h('div',{class:'lemo-bar'},repair?'':chooser,update),
     h('div',{class:repair?'':'brain-grid'},repair?'':w.node,d.node),notice,rewrite);
-  return {node,load,value,changed};
+  const drawingExplanation=d.node.querySelector('.sub');
+  function describeDrawing(px){
+    chooser.setAttribute('aria-label',px?'การใช้โมเดล Parallax':'การใช้โมเดล Lemo');
+    drawingExplanation.textContent=px?'กำกับภาพและวางเลเยอร์ให้ Nano Banana 3':'เขียนโค้ดวาดและเคลื่อนไหว';
+  }
+  return {node,load,value,changed,describeDrawing};
 }
 
 function lemoSceneCount(tracking){
@@ -2045,7 +2163,7 @@ function classicReviewPanel(draft, onReady) {
 
 
 function openDraft(id){
-  const trackingHash='#lemo-job='+id;
+  let trackingHash='#lemo-job='+id;
   drawer(({body, titleEl, close})=>{
     let timer=null, dirty=false, previousStatus;
     const panel=body.closest('.drawer');
@@ -2060,6 +2178,18 @@ function openDraft(id){
         return;
       }
       if (!body.isConnected) return;
+      if(d.parallax){
+        trackingHash='#parallax-job='+id;
+        if(location.hash!==trackingHash)history.replaceState(null,'',trackingHash);
+        if(d.job_id||d.status==='ready'||d.status==='submitted'){
+          titleEl.textContent='Parallax 2.5D';
+          try{
+            const client=await parallaxUI();
+            if(body.isConnected)await client.review(body,d,titleEl);
+          }catch(e){if(body.isConnected)put(body,h('p',{class:'err',role:'alert'},e.message),h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'));}
+          return;
+        }
+      }
       const trackingLemo=d.creative?.engine==='lemo'&&!!d.job_id;
       titleEl.textContent=trackingLemo?'ติดตามงานผลิต':draftState(d)[1];
       if((trackingLemo||d.creative?.engine==='lemo'&&d.status==='ready')&&location.hash!==trackingHash)history.replaceState(null,'',trackingHash);
@@ -2253,7 +2383,20 @@ function setFeed(c, rows){
   const sig = rows.map(r=>r.k).join('|'); if (c.feedSig===sig) return; c.feedSig=sig;
   c.feed.replaceChildren(...rows.map((r,i)=>h('div',{class:(r.lv||'')+(i===rows.length-1?' new':'')}, r.t+'  '+r.m))); c.feed.scrollTop = c.feed.scrollHeight;
 }
+const parallaxStage={audio:'สร้างเสียงพากย์',sound:'ดนตรี บรรยากาศ และเสียงประกอบ',timeline:'จัดจังหวะคำพูด',references:'สร้างภาพตัวละคร',painting:'กำกับภาพ',main:'สร้างภาพหลัก',layers:'แยกเลเยอร์',visual_qa:'ตรวจภาพ',render:'เรนเดอร์ฉาก',compose:'ประกอบคลิป',qa:'ตรวจไฟล์สุดท้าย',delivery:'ส่งมอบไฟล์'};
 function patchJob(c, j){
+  if(j.kind==='lemo_director'){
+    const pct=Math.floor(Math.min(1,Math.max(0,Number(j.progress)||0))*100);
+    c.mode='parallax';c.title.textContent='Parallax 2.5D · '+(j.title||j.id.slice(0,8));
+    c.state.className='state '+(['FAILED','RECONCILIATION'].includes(j.status)?'bad':'wait');
+    c.state.textContent=STAGE[j.status]||({RUNNING:'กำลังผลิต',RATE_LIMITED:'รอโควตา',RECONCILIATION:'รอตรวจคำขอเดิม'})[j.status]||j.status;
+    c.pct.textContent=pct+'%';c.fill.style.width=pct+'%';
+    c.bar.setAttribute('aria-valuenow',pct);c.bar.classList.remove('live','indet');
+    c.who.textContent=parallaxStage[j.stage]||STAGE[j.stage]||j.stage||'';
+    c.feed.hidden=true;c.sub.textContent=j.error||'';
+    if(j.draft_id&&!c.act.childElementCount)c.act.append(h('button',{class:'btn',on:{click:()=>openDraft(j.draft_id)}},'ดูสตอรีบอร์ดและสถานะรายฉาก'));
+    return;
+  }
   if(j.kind==='lemo'&&j.tracking){
     const t=j.tracking;
     c.mode='lemo';c.title.textContent=j.title||j.id.slice(0,8);
@@ -2287,6 +2430,15 @@ function patchJob(c, j){
   c.bar.classList.toggle('bad', bad); c.bar.classList.remove('indet');
 }
 function patchDraft(c, d){
+  if(d.parallax){
+    c.mode='parallax';c.title.textContent='Parallax 2.5D · '+d.topic;
+    c.state.textContent=draftState(d)[1];c.bar.hidden=true;
+    c.who.textContent='เขียนบทและวางสตอรีบอร์ด · '+whoWrote(d.model,d.reasoning);
+    c.sub.textContent=plannerTiming(d);
+    setFeed(c,(d.log||[]).map((l,i)=>({k:l.at+i,t:tm(l.at),m:l.msg})));
+    if(!c.act.childElementCount)c.act.append(h('button',{class:'btn',on:{click:()=>openDraft(d.id)}},'ดูรายละเอียด'));
+    return;
+  }
   c.mode='draft'; c.bad=false; c.title.textContent = 'เขียนคลิป: '+d.topic;
   c.state.className='state wait'; c.state.textContent = draftState(d)[1];
   c.planning=d.planning?d:null;
@@ -2324,7 +2476,7 @@ function tick(){
   if (S.view!=='working' || !S.liveOn) return;
   const now = srvNow();
   for (const c of LIVE.cards.values()){
-    if(c.mode==='lemo')continue;
+    if(c.mode==='lemo'||c.mode==='parallax')continue;
     if(c.mode==='draft' && c.planning){
       const timing=plannerTiming(c.planning,now);
       if(c.clock.textContent!==timing)c.clock.textContent=timing;
@@ -2449,7 +2601,7 @@ async function start(){
       try{localStorage.setItem('ms.view',S.view);}catch{}
       history.replaceState(null,'',location.pathname+location.search);
     }
-    const lemoLink=/^#lemo-job=([a-f0-9-]{36})$/i.exec(location.hash);
+    const lemoLink=/^#(?:lemo|parallax)-job=([a-f0-9-]{36})$/i.exec(location.hash);
     await load();
     if(lemoLink)openDraft(lemoLink[1]);
     if(incoming && incoming[2] && S.view===incoming[1]){

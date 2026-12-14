@@ -15,12 +15,21 @@ STOP=threading.Event()
 
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path=='/parallax-capabilities':
+            from .parallax.production import capabilities
+            data=capabilities() if enabled() else {'version':1,'ready':False}
+            self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers()
+            self.wfile.write(json.dumps(data).encode())
+            return
         self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers()
         self.wfile.write(json.dumps({'service':'lemo-worker','scene_provider_keys':{provider:bool(os.environ.get(key)) for provider,key in KEYS.items()},'enabled':enabled(),'blocked_gates':[k for k in GATES if os.environ.get(k)!='true']}).encode())
     def log_message(self,*args):pass
 
 
 def run(ctx):
+    if getattr(ctx,'job',{}).get('kind')=='lemo_director':
+        from .parallax.production import run as run_parallax
+        return run_parallax(ctx)
     recovery=getattr(ctx,'r',{}).get('LEMO_RECOVERY',{})
     if getattr(ctx,'job',{}).get('status')=='CANCELLED' and not (recovery.get('state')=='inspect' and recovery.get('cancellation_id')):
         return
@@ -123,6 +132,9 @@ def main():
         if not enabled():STOP.wait(5);continue
         if db is None:db=DB();store=get_storage(signed_writes=True)
         job=claim_job(db,'lemo:'+config.WORKER_ID)
+        if not job and os.getenv('PARALLAX_ENABLED')=='true':
+            from .parallax.production import claim
+            job=claim(db,'lemo:'+config.WORKER_ID)
         if not queue_ready:
             print('Lemo queue poll succeeded',flush=True)
             queue_ready=True

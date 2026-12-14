@@ -9,6 +9,7 @@ export async function retryCreativeJob(pool:pg.Pool,id:string,inspectionOnly=fal
   try{
     await cl.query('BEGIN');
     const job=(await cl.query("SELECT *,locked_until>now() AS lease_active FROM jobs WHERE id=$1 AND package ? 'creative' FOR UPDATE",[id])).rows[0];
+    if(job?.kind==='lemo_director')throw Error('เปิด Parallax เพื่อตรวจและซ่อมงานนี้');
     // A cancelled production job stays cancelled. Only a worker's explicit
     // inspection claim may adopt a verified scene and publish a fresh quote.
     if(job?.status==='CANCELLED'&&inspectionOnly){

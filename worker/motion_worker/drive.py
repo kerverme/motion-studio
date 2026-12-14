@@ -59,7 +59,8 @@ class Drive:
 
     def upload(self, path, name, parent, mime, chunk=8 * 1024 * 1024):
         size = os.path.getsize(path)
-        md5 = hashlib.md5(open(path, 'rb').read()).hexdigest()
+        with open(path,'rb') as source:
+            md5 = hashlib.file_digest(source, 'md5').hexdigest()
         existing = self.find(name, parent)
         if existing:
             got = self.meta(existing['id'])
