@@ -657,6 +657,7 @@ function brainControls(models,defaultModel,levels,defaultEffort,catalog,modelLab
     put(modelSel,available?null:h('option',{value:'',disabled:true},'เลือกโมเดลที่บัญชีใช้ได้'),list.map(m=>{
       const option=h('option',{value:m.id},m.label);
       if(m.drawing_default)option.dataset.drawingDefault=m.drawing_default;
+      if(m.drawing_levels)option.dataset.drawingLevels=m.drawing_levels.join(',');
       return option;
     }));
     modelSel.value=available?selected:'';
@@ -1256,7 +1257,7 @@ function studio(st, drafts){
     err.textContent=inputProblem();if(err.textContent)return; const general=modeSel.value==='general'; const t=general?(topic.value.trim()||sourceText.value.trim().slice(0,120)):openerTopic(heroName.value.trim(), topic.value.trim()); if (t.length<4){ err.textContent=general?'พิมพ์หัวข้อหรือเนื้อหาอย่างน้อย 4 ตัวอักษร':'ใส่ชื่อตัวเอก หรือพิมพ์เรื่องที่จะเล่าอย่างน้อย 4 ตัวอักษร'; topic.focus(); return; }
     go.disabled=true; go.textContent='กำลังส่ง…';
     try{ const creative=creativeInput(),writer=creative.writing_brain;
-      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,model:writer?.model||modelSel.value,reasoning:writer?.reasoning||(effSel?effSel.value:undefined),characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
+      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,drawing_reasoning:creative.engine==='classic'&&!drawingEffort.disabled?drawingEffort.value:undefined,model:writer?.model||modelSel.value,reasoning:writer?.reasoning||(effSel?effSel.value:undefined),characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
       try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
     catch(x){ err.textContent=x.message; go.disabled=false; go.textContent='เริ่มค้นและเขียน'; } }}},'เริ่มค้นและเขียน');
   const heroGroup=h('label',{class:'sub'},'ชื่อตัวเอก ',heroName);
@@ -1387,20 +1388,44 @@ function studio(st, drafts){
   [modeSel,narrationSel,modelSel,...(effSel?[effSel]:[])].forEach(el=>el.addEventListener('change',drawPreview));
   drawPreview();const oldPreview=readPreviewStore(previewSlot);if(oldPreview)setTimeout(()=>{if(narrationPanel.isConnected)void getPreview(oldPreview);},0);
   const classicStylePanel=stylePanel();const updateEnginePanel=()=>classicStylePanel.hidden=engineSel.value==='lemo';engineSel.addEventListener('change',updateEnginePanel);updateEnginePanel();
-  const drawingInfo=h('div',{class:'lemo-summary',role:'status'});
+  const drawingEffort=h('select',{class:'field','aria-label':'ระดับการคิดวาดฉาก Classic'});
+  const drawingModel=h('div',{class:'lemo-picked'});
+  const drawingNotice=h('small',{class:'sub',role:'status'});
+  const drawingChoices=new Map();
   function showClassicDrawing(){
-    const level=modelSel.selectedOptions[0]?.dataset.drawingDefault;
-    const label=level==='auto'?'ค่าเริ่มต้นของโมเดล':level||effSel?.value||'ค่าเริ่มต้นของโมเดล';
-    put(drawingInfo,h('strong',{},'สมองวาดฉาก'),modelSel.value?
-      modelSel.value+' · '+label+(level==='xhigh'?'':' · ไม่มีข้อมูลรองรับ xhigh'):'เลือกโมเดลเขียนบทก่อน');
+    const id=modelSel.value,meta=modelSel.selectedOptions[0]?.dataset;
+    const levels=meta?.drawingLevels?.split(',').filter(Boolean)||[];
+    const saved=drawingChoices.get(id);
+    drawingModel.textContent=id||'เลือกโมเดลเขียนบทก่อน';
+    drawingEffort.disabled=!levels.length;
+    if(levels.length){
+      put(drawingEffort,levels.map(level=>h('option',{value:level},level==='auto'?'ค่าเริ่มต้นของโมเดล':level)));
+      drawingEffort.value=levels.includes(saved)?saved:meta.drawingDefault||levels[0];
+    }else{
+      put(drawingEffort,h('option',{value:''},id?effSel?.value||'ค่าเริ่มต้นของโมเดล':'—'));
+    }
+    drawingNotice.textContent=!id?'':!levels.length?'ยังไม่ทราบระดับที่รองรับ ใช้ค่าเดียวกับการเขียนบท':
+      saved&&!levels.includes(saved)?'ระดับเดิมใช้ไม่ได้ กรุณาตรวจระดับใหม่':
+      drawingEffort.value==='max'?'ระดับ max อาจใช้เวลาและโทเค็นเพิ่มขึ้น':'';
+    drawingNotice.hidden=!drawingNotice.textContent;
   }
+  drawingEffort.addEventListener('change',()=>{
+    drawingChoices.set(modelSel.value,drawingEffort.value);
+    showClassicDrawing();
+  });
   modelSel.addEventListener('change',showClassicDrawing);
   modelSel.addEventListener('catalogchange',showClassicDrawing);
   effSel?.addEventListener('change',showClassicDrawing);
   showClassicDrawing();
-  const classicBrain=h('section',{class:'brain-panel','aria-label':'สมองเขียนบท'},
-      h('div',{class:'brain-grid'},h('label',{class:'control-label'},'สมองเขียนบท',modelSel),effSel?h('label',{class:'control-label'},'ระดับการคิด',effSel):null),
-      h('div',{class:'catalog-line'},brainNotice,refreshStoryModels),drawingInfo);
+  const classicBrain=h('div',{class:'brain-panel'},
+    h('div',{class:'brain-grid'},
+      h('section',{class:'lemo-brain','aria-label':'สมองเขียนบท'},
+        h('strong',{},'สมองเขียนบท'),h('label',{class:'control-label'},'โมเดล',modelSel),
+        effSel?h('label',{class:'control-label'},'ระดับการคิด',effSel):null),
+      h('section',{class:'lemo-brain','aria-label':'สมองวาดฉาก Classic'},
+        h('strong',{},'สมองวาดฉาก'),h('div',{class:'control-label'},'ใช้โมเดลเดียวกับบท',drawingModel),
+        h('label',{class:'control-label'},'ระดับการคิด',drawingEffort),drawingNotice)),
+    h('div',{class:'catalog-line'},brainNotice,refreshStoryModels));
   const composer = h('div',{class:'composer'},
     !ready ? h('div',{class:'note'},'ยังเขียนอัตโนมัติไม่ได้: ตั้งค่า ', [!st.llm&&('ANTHROPIC_API_KEY หรือ OPENAI_API_KEY'), !st.web_search&&'OPENAI_API_KEY (Web Search)'].filter(Boolean).join(' และ '), ' ใน Railway → motion-api → Variables แล้วกด Deploy') : '',
     h('label',{class:'sub'},'โหมดการเล่าเรื่อง',modeSel), modeHint, heroGroup, topic, sourcePanel,

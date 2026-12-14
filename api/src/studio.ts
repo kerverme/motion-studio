@@ -32,7 +32,7 @@ import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, refer
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
 import {LAYOUTS,presentationVersion,withPresentationPolicy,presentationPrompt} from './presentation.js';
 
-import {drawingDefault,checkEffort} from './lemo-effort.js';
+import {drawingDefault,drawingOptions,checkEffort} from './lemo-effort.js';
 import {plannerProvider,brainFor,sceneCatalog} from './lemo-scene-models.js';
 
 const env = process.env;
@@ -47,6 +47,12 @@ const ANTHROPIC_MODELS = [
   {id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5'},
 ];
 if (PROVIDER === 'anthropic' && !ANTHROPIC_MODELS.some(m => m.id === MODEL)) ANTHROPIC_MODELS.unshift({id: MODEL, label: MODEL});
+// Validate explicit choices before enqueueing any work. Undefined keeps legacy clients compatible.
+function validateDrawingRequest(engine:unknown,model:string,value:unknown){
+  if(value===undefined)return;
+  if(engine!=='classic'||typeof value!=='string')throw Error('กรุณาเลือกระดับการคิดวาดฉากของ Classic ให้ถูกต้อง');
+  checkEffort({provider:PROVIDER,model,reasoning:value},'drawing');
+}
 const MODEL_RE = /^[a-z0-9][a-z0-9.\-]{2,60}$/;
 const MAX_TURNS = Number(env.MOTION_LLM_MAX_TURNS || 48);
 const MAX_INPUT_TOKENS = Number(env.MOTION_LLM_MAX_INPUT_TOKENS || 1_200_000); // incl. cache reads, per draft
@@ -1812,7 +1818,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const n = (await pool.query(DAILY_STUDIO_DRAFT_COUNT)).rows[0].n;
     const trends = trendSettings();
     const openAI = PROVIDER === 'openai' || trends.enabled ? await openAIBrainOptions() : null;
-    const brainOptions = PROVIDER === 'openai' ? openAI : {models:ANTHROPIC_MODELS.map(m=>({...m,drawing_default:drawingDefault('anthropic',m.id)})), model_catalog:null};
+    const brainOptions = PROVIDER === 'openai' ? openAI : {models:ANTHROPIC_MODELS.map(m=>({...m,...drawingOptions('anthropic',m.id)})), model_catalog:null};
     return c.json({ ...configured(), creative:{...releaseGates(),styles:lemoStyles()}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
       ...brainOptions, reasoning: PROVIDER === 'openai' ? REASONING : null, reasoning_levels: PROVIDER === 'openai' ? REASONING_LEVELS : [], ai_suggestions:!!env.OPENAI_API_KEY, trend_research:{...trends,...openAI}, narration_previews:!!env.OPENAI_API_KEY, narration_styles:NARRATION_STYLES.map(({prompt,...style})=>style), source_text_limit:SOURCE_TEXT_LIMIT, drafts_today: n, daily_limit: DAILY_LIMIT, busy, max_credits: DRAFT_MAX_CREDITS });
   });
@@ -2095,7 +2101,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       return c.json({error:'สมองเขียนบทไม่รองรับระดับที่เลือก'},422);
     const reasoning = writing?.reasoning ?? (REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : REASONING);
     // Snapshot on creation so deployments and retries never change old artwork.
-    if(creative?.engine==='classic')creative.drawing_reasoning=drawingDefault(PROVIDER,model);
+    try{validateDrawingRequest(creative?.engine,model,b.drawing_reasoning);}
+    catch(e){return c.json({error:String(e)},422);}
+    if(creative?.engine==='classic')creative.drawing_reasoning=b.drawing_reasoning??drawingDefault(PROVIDER,model);
     const ids: string[] = (Array.isArray(b.characters) ? b.characters : []).map(String).filter(isId).slice(0, 3);
     const chars = ids.length ? (await pool.query('SELECT id, name, look, backdrop FROM characters WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids])).rows.map((x: any) => ({ id: x.id, name: x.name, look: x.backdrop ? { ...x.look, backdrop: x.backdrop } : x.look })) : [];
     const style = typeof b.style === 'string' && (STYLES[b.style] || b.style==='auto') ? b.style : 'classic';
@@ -2214,14 +2222,17 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (['queued','researching','writing'].includes(row.status)) {
       return c.json({error:'ร่างนี้อยู่ระหว่างทำงาน โปรดรอผลของร่างเดิมก่อนเขียนใหม่'},409);
     }
+    try{validateDrawingRequest(rewriteCreative?.engine,model,b.drawing_reasoning);}
+    catch(e){return c.json({error:String(e)},422);}
     const previousNarration = parseNarration(row);
     const sameNarration = narration.narration_style === previousNarration.narration_style && narration.narration_custom === previousNarration.narration_custom;
     const reuseCheckpoints = !!(row.status === 'failed' && row.storyboard &&
       (row.creative?.engine!=='lemo'||model===row.model&&(writing?.reasoning??b.reasoning??row.reasoning)===row.reasoning&&
         JSON.stringify(rewriteCreative.settings)===JSON.stringify(row.creative.settings)) && sameNarration && recurringCharacter === (row.recurring_character === true) && presenterKind === parsePresenterKind(row.presenter_kind, 'legacy') && (b.note === undefined || String(b.note).trim() === String(row.note || '').trim()));
     if(rewriteCreative?.engine==='classic'){
-      const keep=reuseCheckpoints&&model===row.model;
-      rewriteCreative={...rewriteCreative,drawing_reasoning:keep?row.creative.drawing_reasoning:drawingDefault(PROVIDER,model)};
+      const saved=model===row.model?row.creative.drawing_reasoning:undefined;
+      const fallback=reuseCheckpoints&&model===row.model?undefined:drawingDefault(PROVIDER,model);
+      rewriteCreative={...rewriteCreative,drawing_reasoning:b.drawing_reasoning??saved??fallback};
     }
     const directionVersion = reuseCheckpoints ? directorVersion(row.director_version) : 1;
     const visualVersion = reuseCheckpoints ? presentationVersion(row.presentation_version) : 1;

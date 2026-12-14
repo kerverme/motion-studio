@@ -11,19 +11,49 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
  const browser=await driver.launch({executablePath:process.env.CHROME_BIN,headless:true,env:{...process.env,MOZ_DISABLE_CONTENT_SANDBOX:'1'}}),results=[];
  async function test(name,fn){const context=await browser.newContext({viewport:{width:1200,height:900}});await context.route('**/*',r=>r.request().isNavigationRequest()?r.fulfill({contentType:'text/html',body:'<!doctype html><html><body></body></html>'}):r.abort());const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));try{await page.goto('https://studio.test/');await page.setContent('<!doctype html><html><head><style>'+html.match(/<style>([\s\S]*?)<\/style>/)[1]+'</style></head><body><div id="root"></div><div id="test-target"></div></body></html>');await page.addScriptTag({content:fs.readFileSync(path.join(__dirname,'../src/trend-search-ui.js'),'utf8')});await page.addScriptTag({content:code});await page.evaluate(({fixture,quote})=>{window.fixture=fixture;window.quote=quote;window.calls=[];window.opened=[];window.estimateCount=0;window.approvalCount=0;api=async(path,opts={})=>{calls.push({path,method:opts.method||'GET',body:opts.body?JSON.parse(opts.body):undefined});if(path.endsWith('/estimate')){estimateCount++;return structuredClone(quote);}if(path.endsWith('/approve')){approvalCount++;return {id:'one-job'};}if(path.endsWith('/capabilities'))return {styles:[]};return {};};window.openStudioDraft=openDraft;openDraft=id=>opened.push(id);load=async()=>{};}, {fixture,quote});await fn(page);assert.deepEqual(errors,[]);results.push(name);console.log('PASS '+name);}finally{await context.close();}}
  try{
- await test('Classic displays the effective drawing default without changing the writer',async p=>{
+ await test('Classic sends all supported drawing choices independently and restores a per-model choice',async p=>{
+  await p.setViewportSize({width:390,height:844});
   await p.evaluate(()=>{
    frame();STYLE_LIST=[];MUSIC_LIST=[];
+   const old=api;
+   api=async(path,opts)=>path.endsWith('/drafts')&&opts?.method==='POST'?
+     (window.created=JSON.parse(opts.body),{id:'created'}):old(path,opts);
    studio({llm:true,web_search:true,model:'gpt-6.3-astra',models:[
-    {id:'gpt-6.3-astra',label:'Astra',drawing_default:'xhigh'},
-    {id:'gpt-5.1',label:'Other',drawing_default:'high'}],
+    {id:'gpt-6.3-astra',label:'Astra',drawing_default:'xhigh',drawing_levels:['low','medium','high','xhigh','max']},
+    {id:'gpt-5.1',label:'Other',drawing_default:'high',drawing_levels:['none','low','medium','high']},
+    {id:'unknown',label:'Not verified'}],
     reasoning:'low',reasoning_levels:['low','medium','high'],formats:{},daily_limit:20,drafts_today:0,max_credits:4500},[]);
   });
-  const panel=p.locator('.brain-panel:visible');
-  assert.match(await panel.textContent(),/gpt-6.3-astra · xhigh/);
-  await panel.getByLabel('โมเดล',{exact:true}).selectOption('gpt-5.1');
-  assert.match(await panel.textContent(),/gpt-5.1 · high/);
-  assert.equal(await panel.getByLabel('Reasoning').inputValue(),'low');
+  const panel=p.locator('.brain-panel:visible'),model=panel.getByLabel('โมเดล',{exact:true});
+  const drawing=panel.getByLabel('ระดับการคิดวาดฉาก Classic'),writer=panel.getByLabel('Reasoning');
+  assert.deepEqual(await drawing.locator('option').allTextContents(),['low','medium','high','xhigh','max']);
+  assert.equal(await drawing.inputValue(),'xhigh');
+  await drawing.selectOption('max');
+  await model.dispatchEvent('catalogchange');
+  assert.equal(await drawing.inputValue(),'max');
+  assert.equal(await writer.inputValue(),'low');
+  await model.selectOption('gpt-5.1');
+  assert.equal(await drawing.inputValue(),'high');
+  assert.equal(await drawing.locator('option[value=max]').count(),0);
+  await drawing.selectOption('none');
+  await model.selectOption('unknown');
+  assert.equal(await drawing.isDisabled(),true);
+  await model.selectOption('gpt-6.3-astra');
+  assert.equal(await drawing.inputValue(),'max');
+  assert.ok(await panel.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  await p.getByLabel('หัวข้อเรื่อง',{exact:true}).fill('ทดสอบวาดฉาก');
+  await p.getByRole('button',{name:'เริ่มค้นและเขียน',exact:true}).click();
+  await p.waitForFunction(()=>window.created);
+  const result=await p.evaluate(()=>created);
+  assert.equal(result.drawing_reasoning,'max');assert.equal(result.reasoning,'low');
+  assert.equal(result.model,'gpt-6.3-astra');
+ });
+ await test('Classic review distinguishes chosen max from writer and keeps legacy defaults',async p=>{
+  await p.evaluate(()=>{fixture.creative.drawing_reasoning='max';return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});});
+  const summary=p.locator('#test-target .lemo-summary');
+  assert.match(await summary.innerText(),/สมองเขียนบท.*?reasoning high.*?สมองวาดฉาก.*?reasoning max/s);
+  await p.evaluate(()=>{delete fixture.creative.drawing_reasoning;return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});});
+  assert.match(await summary.innerText(),/สมองวาดฉาก.*?reasoning high/s);
  });
  await test('Lemo recomputes new model defaults, preserves explicit choices and restores review and repair',async p=>{
   await p.setViewportSize({width:390,height:844});

@@ -50,6 +50,10 @@ export function drawingDefault(provider:Provider,model:string){
   return ['xhigh','high','auto','medium','low'].find(level=>allowed.includes(level));
 }
 
+export function drawingOptions(provider:Provider,model:string){
+  return {drawing_levels:levels(provider,model,'drawing'),drawing_default:drawingDefault(provider,model)};
+}
+
 export function checkEffort(brain:{provider:Provider;model:string;reasoning?:string},workflow:Workflow){
   if(!brain.reasoning||!levels(brain.provider,brain.model,workflow).includes(brain.reasoning))
     throw Error((workflow==='writing'?'สมองเขียนบท':'สมองวาดฉาก')+' · '+brain.model+' ไม่รองรับระดับ '+(brain.reasoning||'ที่เลือก')+' กรุณาเลือกใหม่');

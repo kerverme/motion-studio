@@ -78,5 +78,27 @@ test('general mode and source text persist with Sol and survive rewrite; old cli
     assert.equal(implicit.status,201,await implicit.text());
     assert.equal(JSON.parse(inserts.at(-1)!.args[18]).settings.scene_brain.reasoning,'xhigh');
     assert.equal(inserts.at(-1)!.args[4],'medium');
+    const classicLevels=status.models.find((m:any)=>m.id==='gpt-6.2-sol').drawing_levels;
+    assert.deepEqual(classicLevels,['low','medium','high','xhigh','max']);
+    const createClassic=(drawing_reasoning:unknown,model='gpt-6.2-sol')=>post('',{
+      topic:row.topic,creative:{engine:'classic'},model,reasoning:'low',drawing_reasoning});
+    for(const level of classicLevels){
+      const result=await createClassic(level);
+      assert.equal(result.status,201,await result.text());
+      assert.equal(inserts.at(-1)!.args[4],'low');
+      assert.equal(JSON.parse(inserts.at(-1)!.args[18]).drawing_reasoning,level);
+    }
+    const chosen=JSON.parse(inserts.at(-1)!.args[18]);
+    Object.assign(row,{creative:chosen,model:'gpt-6.2-sol',reasoning:'low'});
+    const again=await post('/'+id+'/rewrite',{note:'ปรับภาพ'});
+    assert.equal(again.status,201,await again.text());
+    assert.equal(JSON.parse(inserts.at(-1)!.args[22]).drawing_reasoning,'max');
+    assert.equal(inserts.at(-1)!.args[5],'low');
+    const count=inserts.length;
+    for(const bad of ['auto','none','MAX',null,{},42])assert.equal((await createClassic(bad)).status,422);
+    assert.equal((await createClassic('max','gpt-7.1-nova')).status,422);
+    assert.equal((await post('/'+id+'/rewrite',{drawing_reasoning:'unknown'})).status,422);
+    assert.equal((await post('',{topic:row.topic,creative:linked,drawing_reasoning:'max'})).status,422);
+    assert.equal(inserts.length,count);
   }finally{globalThis.setTimeout=nativeTimeout;}
 });
