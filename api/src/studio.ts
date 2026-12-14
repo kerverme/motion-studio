@@ -32,6 +32,9 @@ import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, refer
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
 import {LAYOUTS,presentationVersion,withPresentationPolicy,presentationPrompt} from './presentation.js';
 
+import {ParallaxSettings, makeBoard, planInstruction} from './parallax-board.js';
+import {parallaxEnabled,registerParallax} from './parallax-routes.js';
+import {hash as creativeHash} from './creative.js';
 import {drawingDefault,drawingOptions,checkEffort} from './lemo-effort.js';
 import {plannerProvider,brainFor,sceneCatalog} from './lemo-scene-models.js';
 
@@ -934,6 +937,7 @@ type Deps = {
   plannerNow?: () => number;
   models?: ModelSource;
   guard: (c: Context, next: Next) => Promise<any>;
+  putReference?: (key:string,bytes:Buffer,mime:string)=>Promise<void>;
   signAsset?: (key:string)=>Promise<string|null>;
   createJob: (body: any, idem: string | null) => Promise<{ status: number; body: any }>;
   estimateCredits: (p: unknown) => number;
@@ -1111,6 +1115,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     return pkg;
   }
+  registerParallax(app,pool,{guard:deps.guard,prepare:prepareCreative,signAsset:deps.signAsset,putReference:deps.putReference});
   registerCreative(app,pool,{guard:deps.guard,prepare:prepareCreative,signAsset:deps.signAsset});
 
   function finalCheck(topic: string, d: DraftT, research: Seen[]) {
@@ -1266,7 +1271,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const system = systemPrompt(active, storyMode, directionVersion, visualVersion) + (row.creative?creativePrompt(CreativeSettings.parse(row.creative.settings)):'') + '\n\n## Owner-selected narration style\n' + narrationPrompt(narration) + '\n\n## Recurring character policy\n' + characterPolicyPrompt(recurringCharacter, reqChars[0]?.name, presenterKind) +
       (sourceText ? '\nThe complete owner source is supplied for planning. Identify the sections and claims relevant to the chosen topic and preserve their caveats in the angle, narration and source metadata. After plan_story succeeds the raw source is removed from repeated drawing requests; the full original remains available through read_source_material. Do not claim the entire pasted document has been verified.' : '');
     const depictionInstructions = presenterKind==='context' && !active.lemo ? '\n\n## Draw the storyboard examples\nEvery shot must list 1–8 concrete visual subjects in subjects [{id,description}]: include the people or animals, relevant objects, setting details, and the actual example or demonstration the narration describes. Give each a short unique ASCII id. Draw those subjects and actions visibly in the scene; labels, badges, a presenter pointing at a card, or a written description alone do not depict them. For a narrated example such as a child riding a bicycle, draw the child and bicycle in that situation. When draw_scene is complete, acknowledge only the subjects actually drawn in depicted_subjects using the exact planned ids. This acknowledgement is a checklist, not evidence: preview review must still confirm what the pictures show.' : '';
-    const instructions = saved?.instructions ?? system+depictionInstructions;
+    const parallax=row.creative?.parallax;
+    const instructions = saved?.instructions ?? system+depictionInstructions+(parallax?'\n'+planInstruction(parallax.settings):'');
     const history: any[] = saved?.history ?? [{role:'user',content:userText}];
     const conv = planner === 'openai'
       ? openaiConversation(instructions, history, model, effort, active, plannerRequest('main'), message => log(id, message))
@@ -1561,8 +1567,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             if(row.creative?.engine==='lemo'){
               const d={...u.input,script:storyboard.script,storyboard,research_seen:[...seen.values()]};
               prepareCreative({...row,storyboard,draft:d});
+              if(row.creative.parallax){
+                const state=row.creative.parallax;
+                state.board=makeBoard({...row,parallax:state,storyboard,draft:d});
+              }
               await db.query("UPDATE drafts SET draft=$2,creative=$3,status='ready',research=$4,usage=$5,problems='[]',error=NULL,planner_checkpoint=NULL,updated_at=now() WHERE id=$1 AND removed_at IS NULL",[id,JSON.stringify(d),JSON.stringify(row.creative),JSON.stringify(research),JSON.stringify(usage)]);
-              await log(id,'บทและสไตล์ Lemo พร้อมตรวจ · ต้องอนุมัติค่าใช้จ่ายก่อนผลิต');return;
+              await log(id,row.creative.parallax?'สตอรีบอร์ด Parallax พร้อมตรวจและประเมินค่าใช้จ่าย':'บทและสไตล์ Lemo พร้อมตรวจ · ต้องอนุมัติค่าใช้จ่ายก่อนผลิต');return;
             }
             submits++;
             await db.query("UPDATE drafts SET status='writing', updated_at=now() WHERE id=$1 AND removed_at IS NULL", [id]);
@@ -1802,6 +1812,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   const g = deps.guard;
   const isId = (s: string) => /^[0-9a-f-]{36}$/.test(s);
   const summary = (r: any) => ({
+    parallax:!!(r.is_parallax||r.creative?.parallax),
     trend_context:r.trend_context||null,
     id: r.id, topic: r.topic, note: r.note, status: r.status, title: r.draft?.title_th ?? null, angle: r.draft?.angle ?? null, created_at: r.created_at,
     planning:plannerStatus(r.status,r.planner_wait??r.planner_checkpoint?.wait,deps.plannerNow?.()), scene_progress:r.scene_progress??null,
@@ -1819,7 +1830,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const trends = trendSettings();
     const openAI = PROVIDER === 'openai' || trends.enabled ? await openAIBrainOptions() : null;
     const brainOptions = PROVIDER === 'openai' ? openAI : {models:ANTHROPIC_MODELS.map(m=>({...m,...drawingOptions('anthropic',m.id)})), model_catalog:null};
-    return c.json({ ...configured(), creative:{...releaseGates(),styles:lemoStyles()}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
+    return c.json({ ...configured(), parallax:parallaxEnabled(), creative:{...releaseGates(),styles:lemoStyles()}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
       ...brainOptions, reasoning: PROVIDER === 'openai' ? REASONING : null, reasoning_levels: PROVIDER === 'openai' ? REASONING_LEVELS : [], ai_suggestions:!!env.OPENAI_API_KEY, trend_research:{...trends,...openAI}, narration_previews:!!env.OPENAI_API_KEY, narration_styles:NARRATION_STYLES.map(({prompt,...style})=>style), source_text_limit:SOURCE_TEXT_LIMIT, drafts_today: n, daily_limit: DAILY_LIMIT, busy, max_credits: DRAFT_MAX_CREDITS });
   });
 
@@ -1905,7 +1916,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
 
   app.get('/app/api/studio/drafts', g, async (c) => {
     // This polled list must not load private planner transcripts or reference images.
-    const r = await pool.query(`SELECT d.id, d.topic, d.note, d.status, d.trend_context, d.created_at, d.updated_at,
+    const r = await pool.query(`SELECT d.id, d.creative ? 'parallax' AS is_parallax, d.topic, d.note, d.status, d.trend_context, d.created_at, d.updated_at,
       d.director_version, d.presentation_version, d.recurring_character, d.presenter_kind, d.narration_style,
       d.narration_custom, d.source_text, d.estimated_credits, d.job_id, d.error, d.auto_produce, d.source_type, d.community_id,
       jsonb_build_object('title_th', d.draft->'title_th', 'angle', d.draft->'angle') AS draft,
@@ -2038,10 +2049,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     try{
       const draft=savedLemoDraft(row,JSON.parse(call.arguments),body.reviewed_citation);
       prepareCreative({...row,draft});
+      if(row.creative.parallax)row.creative.parallax.board=makeBoard({...row,draft,parallax:row.creative.parallax});
       const stamp=new Date().toISOString();
       const messages=body.reviewed_citation ? [{at:stamp,msg:`แก้แหล่งอ้างอิงลำดับ ${body.reviewed_citation.index+1} หลังตรวจต้นฉบับ: ${body.reviewed_citation.original_url} → ${body.reviewed_citation.url}`}] : [];
       messages.push({at:stamp,msg:'กู้บทจากคำตอบ OpenAI ที่บันทึกไว้แล้ว · ไม่มีการเรียกสร้างใหม่หรือส่งผลิตอัตโนมัติ'});
-      const changed=await pool.query("UPDATE drafts SET draft=$2,status='ready',problems='[]',error=NULL,log=log||$3::jsonb,updated_at=now() WHERE id=$1 AND status='failed' RETURNING id",[id,JSON.stringify(draft),JSON.stringify(messages)]);
+      const changed=await pool.query("UPDATE drafts SET draft=$2,status='ready',problems='[]',error=NULL,creative=$4,log=log||$3::jsonb,updated_at=now() WHERE id=$1 AND status='failed' RETURNING id",[id,JSON.stringify(draft),JSON.stringify(messages),JSON.stringify(row.creative)]);
       if(!changed.rowCount)return c.json({error:'Draft changed during recovery'},409);
       return c.json({id,recovered:true,response_id:responseId});
     }catch(error){return c.json({error:error instanceof Error?error.message:String(error)},422);}
@@ -2081,6 +2093,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         }
         creative={engine:settings.engine,settings};
       }catch(e){return c.json({error:String(e)},422);}
+    }
+    if(b.parallax!==undefined){
+      if(!parallaxEnabled()||creative?.engine!=='lemo'||b.parallax_planning_approved!==true)
+        return c.json({error:'ต้องเปิด Parallax และยืนยันค่าเขียนบทก่อน'},409);
+      const result=ParallaxSettings.safeParse(b.parallax);
+      if(!result.success)return c.json({error:'ตรวจการตั้งค่า Parallax อีกครั้ง',problems:result.error.issues.map(i=>i.path.join('.'))},422);
+      const p=result.data;
+      if(creativeHash(p.writing_brain)!==creativeHash(creative.settings.writing_brain??null)||
+        creativeHash(p.scene_brain)!==creativeHash(creative.settings.scene_brain??null)||
+        p.voice_model!==creative.settings.tts_model||p.max_usd!==creative.settings.max_usd||
+        (p.fps===60&&env.PARALLAX_60FPS_VERIFIED!=='true'))return c.json({error:'การตั้งค่า Parallax ไม่ตรงกับใบสั่งงาน'},422);
+      creative.parallax={settings:p};
     }
     const storyMode = b.story_mode === 'general' ? 'general' : 'name_story';
     let sourceText: string, narration: ReturnType<typeof parseNarration>, recurringCharacter: boolean, presenterKind: PresenterKind;
@@ -2128,6 +2152,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (!isId(id)) return c.json({ error: 'not found' }, 404);
     const row = (await pool.query(STUDIO_DRAFT_BY_ID, [id])).rows[0];
     if (!row || !row.draft) return c.json({ error: 'not found' }, 404);
+    if(row.creative?.parallax)return c.json({error:'แก้ในสตอรีบอร์ด Parallax'},409);
     if (row.status !== 'ready') return c.json({ error: `แก้ได้เฉพาะร่างที่พร้อมตรวจ (ตอนนี้: ${row.status})` }, 409);
     const b = await c.req.json().catch(() => ({}));
     if (b.recurring_character !== undefined) {
@@ -2190,6 +2215,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (needsFreshPlannerConsent(row) && b.confirm_new_planning !== true) {
       return c.json({error:'ยังยืนยันยอดของคำขอก่อนไม่ได้ การเริ่มร่างใหม่อาจใช้เครดิตซ้ำ กรุณายืนยันก่อนเริ่ม'},409);
     }
+    if(row.creative?.parallax&&(!parallaxEnabled()||b.creative||row.job_id||row.status!=='failed'||row.creative.parallax.board))return c.json({error:'แก้ในสตอรีบอร์ด Parallax หรือสร้างร่างใหม่'},409);
     let rewriteCreative=row.creative;
     if(row.creative&&b.creative){
       try{

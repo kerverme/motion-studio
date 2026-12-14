@@ -37,7 +37,7 @@ class Ledger:
             if not job or job['status'] == 'CANCELLED':
                 raise RuntimeError('Job cancelled')
             claim = (getattr(self.ctx, 'r', {}).get('LEMO_ACTIVITY') or {}).get('claimed_at')
-            if job['kind']=='lemo' and claim and (job['claim']!=claim or not job['leased']):
+            if job['kind'] in ('lemo','lemo_director') and claim and (job['claim']!=claim or not job['leased']):
                 from .db import ClaimLost
                 raise ClaimLost()
             approval = c.execute('SELECT * FROM creative_approvals WHERE job_id=%s', (self.job['id'],)).fetchone()

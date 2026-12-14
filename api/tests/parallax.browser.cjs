@@ -1,0 +1,246 @@
+// Local Chromium, no provider/production network. Exercises the real /app document and lazy script.
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {chromium}=require('playwright-core');
+const read=name=>fs.readFileSync(path.resolve(__dirname,'../src',name),'utf8');
+const origin='https://studio.test',id='00000000-0000-4000-8000-000000000001';
+const output=process.env.PARALLAX_UI_OUTPUT||'/tmp/parallax-ui';
+fs.mkdirSync(output,{recursive:true});
+require('tsx/cjs');
+const {sampleRow}=require('./parallax-sample.ts');
+const {Board,makeBoard,ParallaxSettings,styles,cameras,transitions,effects}=require('../src/parallax-board.ts');
+const caps={enabled:true,production:true,styles,cameras,transitions,effects,fps60:false};
+const levels={'gpt-6.3-astra':['low','medium','high','xhigh','max']};
+const status={llm:true,web_search:true,provider:'openai',model:'gpt-6.3-astra',models:[{id:'gpt-6.3-astra',label:'Astra',drawing_default:'xhigh',drawing_levels:levels['gpt-6.3-astra']}],
+  reasoning:'medium',reasoning_levels:['low','medium','high'],daily_limit:20,drafts_today:0,max_credits:4500,creative:{enabled:true,styles:[]}};
+const sample=sampleRow();
+const {topic}=sample;
+const draft={id,title:topic,topic,draft:sample.draft,creative:{engine:'lemo'},parallax:true,status:'ready',created_at:'2026-12-11T12:00:00Z'};
+function board(settings){
+  return makeBoard({...sample,parallax:{settings:ParallaxSettings.parse(settings)}});
+}
+const job={id:'j1',status:'RUNNING',stage:'layers',progress:.41,counts:{main:{done:5,total:6},layers:{done:12,total:24}},scene_id:'s04',reserved_usd:.8,actual_usd:null,max_usd:10,
+  assets:[{kind:'main',scene_id:'s02',url:'/app/api/parallax/'+id+'/asset/1'},
+    {kind:'composite',scene_id:'s02',url:'/app/api/parallax/'+id+'/asset/2'},
+    {kind:'main',scene_id:'s02',url:'https://external.test/blocked.png'}]};
+const quote={available:true,items:[{category:'main',units:6,usd:2.3,model:'Fixture model'},{category:'layers',units:24,usd:4.2}],scene_usd:{s01:1.2},estimated_usd:6.5,max_usd:10,previous_usd:0};
+async function test(browser,mobile){
+  const size=mobile?{width:390,height:844}:{width:1440,height:1100};
+  const name=mobile?'mobile':'desktop';
+  const page=await browser.newPage({viewport:size,reducedMotion:'reduce'});
+  const events=[],errors=[],unexpected=[];
+  let feature=false,opened=false,state=null,abortApproval=false;
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('dialog',d=>d.accept());
+  page.setDefaultTimeout(5500);
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url()),p=url.pathname,post=req.method()==='POST';
+    if(url.origin!==origin)return route.abort();
+    if(p==='/app')return route.fulfill({contentType:'text/html',body:read('ui.html')});
+    const file={'/app/text-video.js':'text-video-ui.js','/app/ugc.js':'ugc-ui.js','/app/social-captions.js':'social-caption-ui.js','/app/trend-search.js':'trend-search-ui.js','/app/parallax.js':'parallax-ui.js'}[p];
+    if(file)return route.fulfill({contentType:'application/javascript',body:read(file)});
+    const data=req.postDataJSON();
+    if(post)events.push({p,data});
+    const response=json=>route.fulfill({json});
+    if(p.startsWith('/app/api/parallax/'+id+'/asset/')){
+      const png=events.find(x=>x.p.endsWith('/reference')).data.data_url;
+      return route.fulfill({contentType:'image/png',body:Buffer.from(png.split(',')[1],'base64')});
+    }
+    if(p.endsWith('/me'))return response({ui_enabled:true,authed:true});
+    if(p.endsWith('/studio/status'))return response({...status,parallax:feature});
+    if(p.endsWith('/studio/drafts')){
+      if(!post)return response({drafts:opened?[draft]:[]});
+      opened=true;state={board:board(data.parallax),job:null,revision:'r1',quote};
+      return response({id});
+    }
+    if(p.endsWith('/studio/drafts/'+id))return response(draft);
+    if(p.endsWith('/creative/scene-models'))return response({openai:{status:'ready',levels,writing:{status:'ready',levels}}});
+    if(p==='/app/api/parallax')return response({...caps,production:!mobile,reason:mobile?'ตรวจสิทธิ์โมเดลก่อนการผลิต':''});
+    if(p==='/app/api/parallax/reference')return response({sha256:'a'.repeat(64)});
+    if(p.startsWith('/app/api/parallax/'+id)){
+      if(p.endsWith('/approve')){
+        state.job=structuredClone(job);
+        if(abortApproval)return route.abort();
+      }
+      if(p.endsWith('/save')){state.board=Board.parse(data.board);state.revision='r2';state.job=null;}
+      if(p.endsWith('/repair')){state.revision='r3';state.job=null;}
+      if(p.endsWith('/cancel'))state.job.status='CANCELLED';
+      if(p.endsWith('/resume'))state.job.status='RUNNING';
+      return response(state);
+    }
+    if(post)unexpected.push(p);
+    return response({});
+  });
+  const by=name=>page.getByLabel(name,{exact:true});
+  const btn=name=>page.getByRole('button',{name,exact:true});
+  const click=name=>btn(name).click();
+  const noOverflow=async()=>assert.ok(await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.px-panel,.drawer')].every(n=>n.scrollWidth<=n.clientWidth+1)));
+  const engine=by('Rendering engine');
+  try{
+    await page.goto(origin+'/app');
+    await engine.waitFor();
+    assert.equal(await engine.locator('option[value=parallax_25d]').count(),0);
+    feature=true;
+    await page.reload();
+    await engine.waitFor();
+    assert.deepEqual(await engine.locator('option').evaluateAll(nodes=>nodes.map(n=>n.value)),['classic','lemo','parallax_25d']);
+    await engine.selectOption('parallax_25d');
+    await by('สไตล์ภาพ Parallax').waitFor();
+    assert.equal(await by('สไตล์ภาพ Parallax').locator('option').count(),9);
+    assert.equal(await by('ความยาวเป้าหมาย').inputValue(),'60');
+    assert.equal(await by('จำนวนเลเยอร์ต่อฉาก').inputValue(),'auto');
+    assert.match(await page.locator('.px-metrics').innerText(),/12 ฉาก · 48 เลเยอร์/);
+    assert.equal(await by('ระดับการคิดเขียนฉาก').inputValue(),'xhigh');
+    await noOverflow();
+    if(mobile){
+      await page.getByText(/ตรวจสิทธิ์โมเดลก่อนการผลิต/).waitFor();
+      // Capture the full panel without the fixed bottom navigation in the middle of the screenshot.
+      await page.setViewportSize({...size,height:3200});
+    }
+    const panel=page.locator('.composer .chars').filter({has:engine});
+    await panel.evaluate(node=>node.scrollIntoView({block:'start',behavior:'instant'}));
+    await panel.screenshot({path:path.join(output,name+'.png')});
+    if(mobile)await page.setViewportSize(size);
+    await engine.selectOption('lemo');
+    assert.equal(await by('สไตล์ภาพ Parallax').isVisible(),false);
+    await engine.selectOption('parallax_25d');
+    await by('ความยาวเป้าหมาย').selectOption('30');
+    assert.deepEqual(await by('จำนวนฉาก').locator('option').evaluateAll(nodes=>nodes.map(n=>n.value)),['auto','5','6','7','8']);
+    await by('จำนวนฉาก').selectOption('6');await by('จำนวนเลเยอร์ต่อฉาก').selectOption('4');
+    await by('หัวข้อเรื่อง').fill(topic);
+    await click('เริ่มค้นและวางสตอรีบอร์ด');
+    assert.equal(events.length,0);
+    await by('อนุมัติเฉพาะการค้นและเขียนบท').check();
+    await by('สไตล์ภาพ Parallax').selectOption('custom');
+    await click('เริ่มค้นและวางสตอรีบอร์ด');assert.equal(events.length,0);
+    await by('แนวภาพที่ต้องการ').fill('แสงอุ่นยามเช้า');
+    await page.getByText('ภาพอ้างอิงและการตั้งค่าขั้นสูง',{exact:true}).click();
+    assert.deepEqual(await by('เฟรมต่อวินาที').locator('option').allTextContents(),['30 fps']);
+    await by('อัปโหลดภาพอ้างอิง').setInputFiles({name:'style.png',mimeType:'image/png',buffer:await page.screenshot({clip:{x:0,y:0,width:48,height:48}})});
+    await page.getByText('แนบภาพอ้างอิงแล้ว',{exact:true}).waitFor();
+    await by('ระดับการคิดเขียนฉาก').selectOption('max');
+    await click('เริ่มค้นและวางสตอรีบอร์ด');
+    await by('บทพากย์ s01').waitFor();
+    const creation=events.find(e=>e.p.endsWith('/studio/drafts')).data;
+    assert.equal(creation.parallax_planning_approved,true);assert.equal(creation.auto_produce,false);
+    assert.equal(creation.parallax.scene_brain.reasoning,'max');assert.equal(creation.parallax.writing_brain.reasoning,'medium');
+    assert.equal(creation.parallax.reference,'a'.repeat(64));assert.equal(creation.parallax.scene_count,6);
+    assert.equal(creation.parallax.resolution,'2K');
+    assert.equal(new URL(page.url()).hash,'#parallax-job='+id);
+    await noOverflow();
+    await page.locator('.toast').waitFor({state:'hidden'});
+    await page.locator('.drawer').screenshot({path:path.join(output,name+'-review.png')});
+    const approve=page.getByRole('button',{name:/^อนุมัติผลิต/});
+    assert.ok(await approve.isDisabled());
+    await by('บทพากย์ s01').fill('จะเป็นอย่างไร ถ้าเก็บแสงดาวไว้ได้');
+    assert.equal(await approve.isVisible(),false);
+    await page.locator('[data-scene=s01] summary').first().click();
+    await by('กล้อง s01').selectOption('hold');
+    await page.locator('[data-scene=s01] summary').last().click();
+    assert.match(await page.locator('[data-scene=s01] .px-data').innerText(),/ตั้งกล้องนิ่ง/);
+    await by('รูปแบบข้อความ s01').selectOption('fact');
+    await by('ข้อความบนภาพ s01').fill('แสงดาว');
+    await by('จังหวะคำครั้งที่ s01').fill('1');
+    await click('บันทึกและขอราคาใหม่');
+    await by('ยืนยันวงเงินผลิต').waitFor();
+    assert.equal(events.at(-1).data.board.scenes[0].camera,'hold');
+    assert.equal(events.at(-1).data.revision,'r1');
+    assert.equal(events.at(-1).data.board.scenes[0].keyword_occurrence,0);
+    assert.deepEqual(events.at(-1).data.board.scenes[0].overlay,{kind:'fact',text:'แสงดาว'});
+    await by('ยืนยันวงเงินผลิต').check();
+    await approve.evaluate(n=>{n.click();n.click();});
+    await by('ความคืบหน้าการผลิต').waitFor();
+    assert.equal(events.filter(e=>e.p.endsWith('/approve')).length,1);
+    assert.deepEqual(events.at(-1).data,{revision:'r2',confirm:true});
+    assert.equal(await by('ความคืบหน้าการผลิต').getAttribute('value'),'0.41');
+    assert.equal(await by('บทพากย์ s01').isDisabled(),true);
+    assert.match(await by('ความคืบหน้างาน').innerText(),/12 \/ 24/);
+    assert.equal(await page.locator('.px-assets img').count(),2);
+    await page.waitForFunction(()=>Array.from(document.querySelectorAll('.px-assets img')).every(i=>i.naturalWidth===48));
+    const card=await page.evaluate(({job,id})=>{
+      const card=mkCard('test');
+      patchJob(card,{...job,kind:'lemo_director',draft_id:id});
+      return [card.mode,card.fill.style.width,card.bar.getAttribute('aria-valuenow'),card.who.textContent,card.act.childElementCount];
+    },{job,id});
+    assert.deepEqual(card,['parallax','41%','41','แยกเลเยอร์',1]);
+    await page.reload();await by('ความคืบหน้าการผลิต').waitFor();
+    await page.locator('.drawer').screenshot({path:path.join(output,name+'-progress.png')});
+    assert.equal(events.filter(e=>e.p.endsWith('/approve')).length,1);
+    await click('ยกเลิกงาน');await click('ทำต่อในวงเงินเดิม');
+    await btn('ยกเลิกงาน').waitFor();
+    state.job.status='RECONCILIATION';await click('ตรวจสถานะอีกครั้ง');
+    await page.getByText('ต้องตรวจผลคำขอเดิม',{exact:true}).first().waitFor();
+    assert.equal(await btn('ตรวจราคาซ่อม').count(),0);assert.equal(await btn('ทำต่อในวงเงินเดิม').count(),0);
+    state.job.status='FAILED';await click('ตรวจสถานะอีกครั้ง');
+    await by('ส่วนที่ต้องซ่อม s04').selectOption('l2');
+    await page.locator('[data-scene=s04]').getByRole('button',{name:'ตรวจราคาซ่อม'}).click();
+    await by('ยืนยันวงเงินผลิต').waitFor();
+    assert.deepEqual(events.at(-1).data,{revision:'r2',scene_id:'s04',asset:'l2'});
+    assert.equal(events.filter(e=>e.p.endsWith('/approve')).length,1);
+    abortApproval=true;await by('ยืนยันวงเงินผลิต').check();await approve.click();
+    await page.locator('.px-notice').getByRole('button',{name:'ตรวจสถานะอีกครั้ง'}).click();
+    await by('ความคืบหน้าการผลิต').waitFor();
+    assert.equal(events.filter(e=>e.p.endsWith('/approve')).length,2);
+    state.job.status='RATE_LIMITED';
+    await click('ตรวจสถานะอีกครั้ง');
+    await btn('ทำต่อในวงเงินเดิม').waitFor();
+    assert.equal(await btn('ยกเลิกงาน').count(),0);
+    state.job.status='READY_TO_POST';
+    state.job.progress=1;
+    state.job.folder_url='https://drive.google.com/drive/folders/fixture';
+    await click('ตรวจสถานะอีกครั้ง');
+    await page.getByRole('link',{name:/เปิดไฟล์ที่ส่งมอบ/}).waitFor();
+    assert.equal(await btn('ทำต่อในวงเงินเดิม').count(),0);
+    assert.equal(await by('ความคืบหน้าการผลิต').getAttribute('value'),'1');
+    state.job=null;state.quote={...quote,estimated_usd:null,available:false,reason:'ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย'};
+    await page.reload();
+    await page.getByText('ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย',{exact:true}).waitFor();
+    assert.equal(await approve.count(),0);
+    assert.equal(await by('ยืนยันวงเงินผลิต').count(),0);
+    await noOverflow();assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
+    console.log('PASS',name,'configuration, board, budget, durability, repair, approval response loss');
+  }catch(error){console.error(errors);console.error((await page.locator('body').innerText()).slice(-900));throw error;}
+  finally{await page.close();}
+}
+async function trial(browser){
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  page.setDefaultTimeout(5000);
+  let requests=0;
+  const quote={imageModel:'gemini-nano-banana-3',voiceModel:'eleven_v4',text:'ทดสอบ',maxUsd:1.47};
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url()),p=url.pathname;
+    if(url.origin!==origin)return route.abort();
+    if(p==='/app')return route.fulfill({contentType:'text/html',body:read('ui.html')});
+    if(p==='/app/parallax.js')return route.fulfill({contentType:'application/javascript',body:read('parallax-ui.js')});
+    if(p.endsWith('/me'))return route.fulfill({json:{ui_enabled:true,authed:true}});
+    if(p.endsWith('/parallax-trial')){
+      if(req.method()==='POST'){
+        assert.deepEqual(req.postDataJSON(),{confirm:true,revision:'trial'});
+        requests++;
+        return route.fulfill({json:{id}});
+      }
+      return route.fulfill({json:requests?{job:{quote,status:'FAILED',result:{errors:{decompose:'timeout'}}},calls:[],media:[]}:{revision:'trial',quote}});
+    }
+    return route.abort();
+  });
+  await page.goto(origin+'/app#parallax-trial');
+  const send=page.getByRole('button',{name:'ทดสอบภาพและเสียงจริง'});
+  await send.waitFor();
+  assert.ok(await send.isDisabled());
+  await page.getByRole('button',{name:'ตรวจสถานะอีกครั้ง'}).click();
+  await page.getByRole('checkbox').check();
+  assert.equal(requests,0);
+  await send.click();
+  await page.getByText('ทดสอบได้ไม่ครบ').waitFor();
+  await page.reload();
+  await page.getByText(/ไม่ผ่าน · timeout/).waitFor();
+  assert.equal(await send.count(),0);
+  assert.equal(requests,1);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.close();
+  console.log('Private trial on mobile: approval, refresh, failure and reload passed');
+}
+
+(async()=>{
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/chromium',args:['--no-sandbox']});
+  try{await trial(browser);await test(browser,false);await test(browser,true);}finally{await browser.close();}
+})().catch(error=>{console.error(error);process.exitCode=1;});

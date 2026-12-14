@@ -365,6 +365,7 @@ app.post('/jobs/:id/retry', requireAuth, async (c) => {
 app.post('/jobs/:id/cancel', requireAuth, async (c) => {
   const j = await loadJob(c.req.param('id'));
   if (!j) return c.json({ error: 'not found' }, 404);
+  if(j.kind==='lemo_director')return c.json({error:'ใช้ปุ่มหยุดงานใน Parallax'},409);
   await pool.query("UPDATE jobs SET status='CANCELLED', updated_at=now() WHERE id=$1 AND status NOT IN ('READY_TO_POST','CANCELLED')", [j.id]);
   await event(j.id, 'cancelled', null, 'warn', 'CANCELLED');
   return c.json({ id: j.id, status: 'CANCELLED' });
@@ -459,7 +460,9 @@ const ugc = registerUgc(app,pool,{guard:ui.requireUi,workerGuard:requireInternal
   }:null,
 });
 ugc.start();
-const studio = registerStudio(app, pool, { guard: ui.requireUi, signAsset:async key=>s3&&env.BUCKET?getSignedUrl(s3,new GetObjectCommand({Bucket:env.BUCKET,Key:key}),{expiresIn:3600}):null, createJob, estimateCredits: (p: unknown) => estimateCredits(Package.parse(p)), researchFreshness: (p: unknown) => researchFreshness(Package.parse(p)), validate: (p: unknown) => {
+const studio = registerStudio(app, pool, { guard: ui.requireUi,
+  putReference:s3&&env.BUCKET?async(key,bytes,mime)=>{await s3.send(new PutObjectCommand({Bucket:env.BUCKET,Key:key,Body:bytes,ContentType:mime}));}:undefined,
+  signAsset:async key=>s3&&env.BUCKET?getSignedUrl(s3,new GetObjectCommand({Bucket:env.BUCKET,Key:key}),{expiresIn:3600}):null, createJob, estimateCredits: (p: unknown) => estimateCredits(Package.parse(p)), researchFreshness: (p: unknown) => researchFreshness(Package.parse(p)), validate: (p: unknown) => {
   const r = Package.safeParse(p);
   return r.success ? [] : r.error.issues.slice(0, 10).map((i) => `${i.path.join('.')}: ${i.message}`);
 } });

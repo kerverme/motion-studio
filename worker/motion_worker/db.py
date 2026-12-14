@@ -13,7 +13,7 @@ class ClaimLost(RuntimeError):
 
 def lemo_claim_guard(job):
     claim = (job.get('stage_results') or {}).get('LEMO_ACTIVITY') or {}
-    if job.get('kind') == 'lemo' and claim.get('claimed_at'):
+    if job.get('kind') in ('lemo','lemo_director') and claim.get('claimed_at'):
         return " AND status<>'CANCELLED' AND locked_by IS NOT NULL AND locked_until>now() AND stage_results#>>'{LEMO_ACTIVITY,claimed_at}'=%s", (claim['claimed_at'],)
     return '', ()
 

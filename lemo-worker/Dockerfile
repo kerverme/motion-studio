@@ -3,9 +3,9 @@
 FROM python:3.12-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-noto-core libcairo2 libraqm0 ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-COPY worker/requirements.txt /app/requirements.txt
+COPY lemo-worker/requirements.txt /app/requirements.txt
 # Railway validates secret mounts before building; this service needs no build secrets.
-RUN pip install --no-cache-dir -r requirements.txt
+RUN pip install --no-cache-dir --only-binary=:all: -r requirements.txt
 COPY worker /app/classic
 COPY lemo-worker /app/lemo
 RUN chmod -R a+rX /app

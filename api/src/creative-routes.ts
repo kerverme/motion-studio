@@ -20,14 +20,14 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
   });
   app.get('/app/api/creative/capabilities',g,c=>c.json({...releaseGates(),styles:publicStyles(),defaults:{mode:process.env.LEMO_DEFAULT_STYLE_MODE||'auto',tts_model:process.env.MOTION_DEFAULT_TTS_MODEL||'eleven_v4',sfx_model:process.env.MOTION_DEFAULT_SFX_MODEL||'eleven_text_to_sound_v3'}}));
   app.get('/app/api/creative/:id/estimate',g,async c=>{
-    const r=await rowFor(c.req.param('id'));if(!r?.creative||r.status!=='ready')return c.json({error:'Draft must be ready for review'},409);
+    const r=await rowFor(c.req.param('id'));if(!r?.creative||r.creative.parallax||r.status!=='ready')return c.json({error:'Draft must be ready for review'},409);
     try{const q=quote(r);return c.json({...q,quote_hash:hash(q),gates:releaseGates()});}catch(e){return c.json({error:String(e)},422);}
   });
   app.patch('/app/api/creative/:id',g,async c=>{
     const b=await c.req.json(),cl=await pool.connect();
     try{
       await cl.query('BEGIN');const r=(await cl.query(STUDIO_DRAFT_BY_ID + ' FOR UPDATE',[c.req.param('id')])).rows[0];
-      if(!r?.creative||r.status!=='ready')throw Error('Only ready drafts can be edited');
+      if(!r?.creative||r.creative.parallax||r.status!=='ready')throw Error('Only ready drafts can be edited');
       const settings=CreativeSettings.parse({...r.creative.settings,...b.settings});
       const writer=r.creative.settings.writing_brain??(settings.writing_brain?{
         provider:r.model?.startsWith('claude-')?'anthropic':'openai',model:r.model,reasoning:r.reasoning||(r.model?.startsWith('claude-')?'auto':'medium')
@@ -61,7 +61,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     const input=parsed.data,cl=await pool.connect();
     try{
       await cl.query('BEGIN');const r=(await cl.query(STUDIO_DRAFT_BY_ID + ' FOR UPDATE',[c.req.param('id')])).rows[0];
-      if(!r?.creative)throw Error('No creative project');
+      if(!r?.creative||r.creative.parallax)throw Error('No creative project');
       const old=(await cl.query('SELECT job_id,quote FROM creative_approvals WHERE draft_id=$1 AND revision=$2',[r.id,input.revision])).rows[0];
       if(old?.job_id){if(hash(old.quote)!==input.quote_hash)throw Error('Approval does not match the saved quote');await cl.query('COMMIT');return c.json({id:old.job_id,duplicate:true});}
       if(r.status!=='ready')throw Error('Draft is not ready');
@@ -118,7 +118,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
   });
   app.post('/app/api/creative/:id/regenerate-scene',g,async c=>{
     const r=await rowFor(c.req.param('id')),b=await c.req.json();
-    if(r?.creative?.engine!=='lemo'||!r.creative.selection?.plan.scenes.some((s:any)=>s.seg===b.seg))return c.json({error:'Unknown Lemo scene'},422);
+    if(r?.creative?.parallax||r?.creative?.engine!=='lemo'||!r.creative.selection?.plan.scenes.some((s:any)=>s.seg===b.seg))return c.json({error:'Unknown Lemo scene'},422);
     if(r.job_id){
       const unresolved=await pool.query(`SELECT 1 FROM creative_calls WHERE job_id=ANY($1::uuid[]) AND status IN ('reserved','started','uncertain') LIMIT 1`,[[r.job_id,r.creative.reference_job].filter(Boolean)]);
       if(unresolved.rowCount)return c.json({error:'กรุณาซ่อมต่อจากจุดที่บันทึกไว้ เพื่อตรวจผลคำขอเดิมก่อนสร้างฉากใหม่'},409);
@@ -152,7 +152,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     return c.json({...r,tracking,calls,assets});
   });
   app.post('/app/api/creative/jobs/:id/cancel',g,async c=>{
-    const r=await pool.query("UPDATE jobs SET status='CANCELLED',updated_at=now() WHERE id=$1 AND package ? 'creative' AND status NOT IN ('READY_TO_POST','CANCELLED') RETURNING id",[c.req.param('id')]);
+    const r=await pool.query("UPDATE jobs SET status='CANCELLED',updated_at=now() WHERE id=$1 AND package ? 'creative' AND kind<>'lemo_director' AND status NOT IN ('READY_TO_POST','CANCELLED') RETURNING id",[c.req.param('id')]);
     return c.json({cancelled:!!r.rowCount,note:'Already submitted provider requests may still incur costs; completed assets are retained'});
   });
   app.post('/app/api/creative/jobs/:id/retry',g,async c=>{
