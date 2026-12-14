@@ -111,7 +111,11 @@ const writerLevel=pair.getByLabel('ระดับการคิดเขีย
 const drawLevel=pair.getByLabel('ระดับการคิดเขียนฉาก');
 assert.equal(await linkMode.inputValue(),'linked');
 await writer.selectOption('gpt-6.3-astra');
-assert.equal(await writerLevel.inputValue(),'medium');assert.equal(await drawLevel.inputValue(),'high');
+assert.equal(await writerLevel.inputValue(),'medium');assert.equal(await drawLevel.inputValue(),'xhigh');
+await writer.selectOption('gpt-5.1');
+assert.equal(await drawLevel.inputValue(),'high');
+await writer.selectOption('gpt-6.3-astra');
+assert.equal(await drawLevel.inputValue(),'xhigh');
 const panels=await pair.locator('.lemo-brain').evaluateAll(nodes=>nodes.map(n=>n.getBoundingClientRect().top));
 assert.equal(panels[0]===panels[1],process.env.LEMO_UI_MOBILE!=='1');
 assert.match(await pair.locator('.lemo-picked:visible').innerText(),/gpt-6.3-astra/);

@@ -11,6 +11,58 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
  const browser=await driver.launch({executablePath:process.env.CHROME_BIN,headless:true,env:{...process.env,MOZ_DISABLE_CONTENT_SANDBOX:'1'}}),results=[];
  async function test(name,fn){const context=await browser.newContext({viewport:{width:1200,height:900}});await context.route('**/*',r=>r.request().isNavigationRequest()?r.fulfill({contentType:'text/html',body:'<!doctype html><html><body></body></html>'}):r.abort());const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));try{await page.goto('https://studio.test/');await page.setContent('<!doctype html><html><head><style>'+html.match(/<style>([\s\S]*?)<\/style>/)[1]+'</style></head><body><div id="root"></div><div id="test-target"></div></body></html>');await page.addScriptTag({content:fs.readFileSync(path.join(__dirname,'../src/trend-search-ui.js'),'utf8')});await page.addScriptTag({content:code});await page.evaluate(({fixture,quote})=>{window.fixture=fixture;window.quote=quote;window.calls=[];window.opened=[];window.estimateCount=0;window.approvalCount=0;api=async(path,opts={})=>{calls.push({path,method:opts.method||'GET',body:opts.body?JSON.parse(opts.body):undefined});if(path.endsWith('/estimate')){estimateCount++;return structuredClone(quote);}if(path.endsWith('/approve')){approvalCount++;return {id:'one-job'};}if(path.endsWith('/capabilities'))return {styles:[]};return {};};window.openStudioDraft=openDraft;openDraft=id=>opened.push(id);load=async()=>{};}, {fixture,quote});await fn(page);assert.deepEqual(errors,[]);results.push(name);console.log('PASS '+name);}finally{await context.close();}}
  try{
+ await test('Classic displays the effective drawing default without changing the writer',async p=>{
+  await p.evaluate(()=>{
+   frame();STYLE_LIST=[];MUSIC_LIST=[];
+   studio({llm:true,web_search:true,model:'gpt-6.3-astra',models:[
+    {id:'gpt-6.3-astra',label:'Astra',drawing_default:'xhigh'},
+    {id:'gpt-5.1',label:'Other',drawing_default:'high'}],
+    reasoning:'low',reasoning_levels:['low','medium','high'],formats:{},daily_limit:20,drafts_today:0,max_credits:4500},[]);
+  });
+  const panel=p.locator('.brain-panel:visible');
+  assert.match(await panel.textContent(),/gpt-6.3-astra · xhigh/);
+  await panel.getByLabel('โมเดล',{exact:true}).selectOption('gpt-5.1');
+  assert.match(await panel.textContent(),/gpt-5.1 · high/);
+  assert.equal(await panel.getByLabel('Reasoning').inputValue(),'low');
+ });
+ await test('Lemo recomputes new model defaults, preserves explicit choices and restores review and repair',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(async()=>{
+    const full=['low','medium','high','xhigh','max'];
+    const levels={astra:full,other:['low','medium','high']};
+    api=async()=>({openai:{status:'ready',levels,drawing_defaults:{astra:'xhigh',other:'high'},writing:{status:'ready',levels}},
+      gemini:{status:'ready',levels:{pro:['auto'],neon:['low','high','xhigh','auto']},drawing_defaults:{pro:'auto',neon:'xhigh'}}});
+    window.mount=async options=>{
+      const pair=lemoBrains({writing:{provider:'openai',model:'astra',reasoning:'medium'},drawing:{provider:'openai'},...options});
+      document.querySelector('#test-target').replaceChildren(pair.node);window.pair=pair;await pair.load();
+    };
+    await mount({});
+  });
+  const combo=name=>p.getByRole('combobox',{name,exact:true});
+  const drawing=combo('ระดับการคิดเขียนฉาก'),writer=combo('ระดับการคิดเขียนบท');
+  assert.equal(await drawing.inputValue(),'xhigh');
+  await combo('โมเดลเขียนบท').selectOption('other');
+  assert.equal(await drawing.inputValue(),'high');
+  await combo('โมเดลเขียนบท').selectOption('astra');
+  assert.equal(await drawing.inputValue(),'xhigh');
+  assert.equal(await writer.inputValue(),'medium');
+  await combo('การใช้โมเดล Lemo').selectOption('separate');
+  await combo('ผู้ให้บริการเขียนฉาก').selectOption('gemini');
+  assert.equal(await drawing.inputValue(),'auto');
+  await combo('โมเดลเขียนฉาก').selectOption('neon');
+  assert.equal(await drawing.inputValue(),'xhigh');
+  await drawing.selectOption('low');
+  await p.evaluate(()=>pair.load(true));
+  assert.equal(await drawing.inputValue(),'low');
+  await combo('การใช้โมเดล Lemo').selectOption('linked');
+  assert.equal(await drawing.inputValue(),'xhigh');
+  await combo('การใช้โมเดล Lemo').selectOption('separate');
+  assert.equal(await drawing.inputValue(),'low');
+  for(const mode of ['review','repair']){
+    await p.evaluate(mode=>mount({[mode]:true,drawing:{provider:'openai',model:'astra',reasoning:'high'}}),mode);
+    assert.equal(await drawing.inputValue(),'high');
+  }
+ });
  await test('Classic opens directly with a summary, no visible fields, and one duplicate-safe confirmation',async p=>{
   await p.evaluate(()=>creativeDraftView(document.getElementById('test-target'),fixture,async()=>{}));const target=p.locator('#test-target');
   assert.equal(await target.locator('input:visible,textarea:visible,select:visible').count(),0);assert.equal(await target.locator('input[type=checkbox]').count(),0);

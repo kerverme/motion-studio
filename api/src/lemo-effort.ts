@@ -43,6 +43,13 @@ export function levels(provider:Provider, model:string, workflow:Workflow):strin
   return workflow==='writing'?values.filter(x=>x!=='none'):[...values];
 }
 
+// Defaults apply only when choosing a drawing model for a new draft.
+// Never upgrade to max or infer capabilities from a similar model name.
+export function drawingDefault(provider:Provider,model:string){
+  const allowed=levels(provider,model,'drawing');
+  return ['xhigh','high','auto','medium','low'].find(level=>allowed.includes(level));
+}
+
 export function checkEffort(brain:{provider:Provider;model:string;reasoning?:string},workflow:Workflow){
   if(!brain.reasoning||!levels(brain.provider,brain.model,workflow).includes(brain.reasoning))
     throw Error((workflow==='writing'?'สมองเขียนบท':'สมองวาดฉาก')+' · '+brain.model+' ไม่รองรับระดับ '+(brain.reasoning||'ที่เลือก')+' กรุณาเลือกใหม่');

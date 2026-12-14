@@ -78,7 +78,7 @@ test('one inaccessible Gemini model card does not block verified models or autho
   await assert.rejects(catalog.verify({provider:'gemini',model:known}));
 });
 
-import {levels} from './lemo-effort.js';
+import {drawingDefault,levels} from './lemo-effort.js';
 import {CreativeSettings} from './creative.js';
 
 test('linked and separate Lemo effort policies use exact model IDs, provider and workflow',()=>{
@@ -114,4 +114,16 @@ test('writing remains available when a worker key is absent and no unverified li
   assert.deepEqual(choices.levels,{});
   assert.ok(choices.writing.levels['gpt-6.3-astra'].includes('max'));
   await assert.rejects(list.verify({provider:'openai',model:'gpt-6.3-astra',reasoning:'high'}));
+});
+
+test('drawing prefers xhigh across providers without guessing support or promoting to max',async()=>{
+  assert.equal(drawingDefault('openai','gpt-6.3-astra'),'xhigh');
+  assert.equal(drawingDefault('anthropic','claude-opus-4-7'),'xhigh');
+  assert.equal(drawingDefault('anthropic','claude-sonnet-4-6'),'high');
+  assert.equal(drawingDefault('gemini','gemini-4-neon'),'xhigh');
+  assert.equal(drawingDefault('gemini','gemini-3.1-pro-preview'),'high');
+  assert.equal(drawingDefault('gemini','gemini-2.5-pro'),'auto');
+  assert.equal(drawingDefault('openai','gpt-6.3-astra-preview'),undefined);
+  const catalog=createSceneCatalog({OPENAI_API_KEY:'mock'},async()=>Response.json({data:[{id:'gpt-6.3-astra'}]}));
+  assert.equal((await catalog.options('openai')).drawing_defaults['gpt-6.3-astra'],'xhigh');
 });

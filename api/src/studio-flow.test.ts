@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { CreativeSettings } from './creative.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Hono } from 'hono';
@@ -42,6 +44,13 @@ for (const scenario of ['preview', 'source', 'budget-source', 'slow', 'hard-and-
       sound_policy:{mode:'quiet', owner_quote:'งด SFX'},
     } : {}),
   };
+  // Use a Classic draft for one run and keep the legacy paths covered by the others.
+  const classic = scenario === 'preview';
+  if(classic){
+    const {creative}=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/nik.json',import.meta.url),'utf8'));
+    creative.scenes=script.map(s=>({...creative.scenes[0],seg:s.id,sound:{decision:'silence',reason:'No effects required',cues:[]}}));
+    Object.assign(plan,{creative});
+  }
   const submitted = Draft.parse({ title_th: 'แว่นของเบลหายไปไหน', format: 'mystery', script,
     scenes: script.map(s => ({ seg: s.id, type: 'custom', code: 'def draw(c,t,p):\n  c.grad("sky","cream")\n  c.person("เบล",450,700,250)' })),
     art: 'def ground(c):\n  c.rect(0,1200,1080,720,"cream")',
@@ -59,6 +68,7 @@ for (const scenario of ['preview', 'source', 'budget-source', 'slow', 'hard-and-
   let resolveDone!: () => void;
   const done = new Promise<void>(resolve => { resolveDone = resolve; });
   const row = { id: '10000000-0000-0000-0000-000000000001', topic: 'เรื่องเบล', model: 'gpt-6.2-sol', reasoning: 'high', characters: [{ id: '20000000-0000-0000-0000-000000000001', name: 'เบล', look }], style: 'classic', auto_produce: false, ...(slow ? {director_version:1, note:'งด SFX'} : {}) };
+  if(classic)Object.assign(row,{creative:{engine:'classic',settings:CreativeSettings.parse({engine:'classic'}),drawing_reasoning:'xhigh'}});
   const requests: any[] = [];
   let fetchError: unknown;
   const sql: string[] = [];
@@ -91,6 +101,7 @@ for (const scenario of ['preview', 'source', 'budget-source', 'slow', 'hard-and-
       return {rows:[{status:'done', result:{scenes}}]};
     }
     if (query.startsWith('UPDATE drafts SET artwork=')) { checkpoints.push(JSON.parse(args[1])); return {rows:[],rowCount:1}; }
+    if (query.startsWith('UPDATE drafts SET creative=')) { assert.equal(JSON.parse(args[1]).drawing_reasoning,'xhigh'); return {rows:[],rowCount:1}; }
     if (query.startsWith('UPDATE drafts SET storyboard=')) { persistedPlan = JSON.parse(args[1]); status = 'writing'; }
     else if (query.startsWith("UPDATE drafts SET status='researching'")) status = 'researching';
     else if (query.startsWith("UPDATE drafts SET status='writing'")) status = 'writing';
@@ -116,7 +127,7 @@ for (const scenario of ['preview', 'source', 'budget-source', 'slow', 'hard-and-
     assert.equal(body.parallel_tool_calls, false);
     assert.ok(body.max_tool_calls <= 3);
     assert.equal(body.max_output_tokens, calls <= 2 ? 24000 : 16000);
-    assert.equal(body.reasoning.effort, 'high');
+    assert.equal(body.reasoning.effort, classic && calls>2 ? 'xhigh' : 'high');
     assert.equal(body.model, row.model);
     if (calls >= 3) {
       if(calls<11) assert.ok(body.tools.some((t:any)=>t.name==='read_page'));

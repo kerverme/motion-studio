@@ -19,7 +19,7 @@ test('Lemo reuses the research planner, persists direction and stops before draw
     if(String(url).endsWith('/health'))return Response.json({service:'lemo-worker',scene_provider_keys:{openai:true}});
     if(String(url).endsWith('/v1/models'))return Response.json({data:FALLBACK_MODELS.map(id=>({id}))});
     if(!opts.body){reads++;assert.match(String(url),/\/v1\/responses\/resp_mock_2$/);return new Response(JSON.stringify({status:'completed',output:[{type:'function_call',name:'submit_episode',arguments:JSON.stringify(metadata)}]}),{headers:{'content-type':'application/json'}});}
-    calls++;const body=JSON.parse(opts.body);assert.equal(body.model,'gpt-6.1-sol');assert.ok(!body.tools.some((t:any)=>t.name==='draw_scene'),'Lemo planning must not draw Classic artwork');assert.ok(body.tools.find((t:any)=>t.name==='plan_story').parameters.required.includes('creative'));const schema=body.tools.find((t:any)=>t.name==='submit_episode').parameters;
+    calls++;const body=JSON.parse(opts.body);assert.equal(body.model,'gpt-6.1-sol');assert.equal(body.reasoning.effort,'high');assert.ok(!body.tools.some((t:any)=>t.name==='draw_scene'),'Lemo planning must not draw Classic artwork');assert.ok(body.tools.find((t:any)=>t.name==='plan_story').parameters.required.includes('creative'));const schema=body.tools.find((t:any)=>t.name==='submit_episode').parameters;
     assert.doesNotMatch(body.instructions,/Call draw_character|call draw_scene|submit motion_review/i);
     assert.match(body.instructions,/Never substitute its access date/);
     assert.deepEqual(Object.keys(schema.properties).sort(),Object.keys(metadata).sort());
@@ -38,7 +38,7 @@ test('Lemo reuses the research planner, persists direction and stops before draw
     assert.equal(res.status,201,await res.clone().text());const {id}=await res.json() as any;
     let row:any;const deadline=Date.now()+10000;
     do{await new Promise(r=>nativeTimeout(r,20));row=(await query('SELECT * FROM drafts WHERE id=$1',[id])).rows[0];}while(!['ready','failed'].includes(row.status)&&Date.now()<deadline);
-    assert.equal(row.status,'ready',JSON.stringify({error:row.error,log:row.log,problems:row.problems}));assert.equal(row.auto_produce,false);assert.equal(row.job_id,null);assert.equal(row.creative.selection.selected.id,'rubber-hose');assert.equal(calls,2,'Style is part of planning, not a third provider call');
+    assert.equal(row.status,'ready',JSON.stringify({error:row.error,log:row.log,problems:row.problems}));assert.equal(row.creative.settings.scene_brain.reasoning,'xhigh');assert.equal(row.auto_produce,false);assert.equal(row.job_id,null);assert.equal(row.creative.selection.selected.id,'rubber-hose');assert.equal(calls,2,'Style is part of planning, not a third provider call');
     assert.equal((await app.request('/app/api/studio/drafts/'+id+'/produce',{method:'POST'})).status,409);
     await query("UPDATE drafts SET status='failed',draft=NULL,log=log||$2::jsonb WHERE id=$1",[id,JSON.stringify([{msg:'Saved response [resp_mock_2]'}])]);
     const recover=(response_id:string)=>app.request('/app/api/studio/drafts/'+id+'/recover',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({response_id})});

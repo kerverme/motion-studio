@@ -67,5 +67,16 @@ test('general mode and source text persist with Sol and survive rewrite; old cli
     const rewritten=JSON.parse(inserts[5].args[22]);
     assert.deepEqual(rewritten.settings.scene_brain,separate.scene_brain);
     assert.deepEqual(rewritten.settings.writing_brain,separate.writing_brain);
+    const classic=await post('',{topic:row.topic,creative:{engine:'classic'},model:'gpt-6.2-sol',reasoning:'low'});
+    assert.equal(classic.status,201,await classic.text());
+    const args=inserts.at(-1)!.args;
+    assert.equal(args[4],'low');
+    assert.equal(JSON.parse(args[18]).drawing_reasoning,'xhigh');
+    assert.equal(status.models.find((m:any)=>m.id==='gpt-6.2-sol').drawing_default,'xhigh');
+    assert.equal(status.models.find((m:any)=>m.id==='gpt-7.1-nova').drawing_default,undefined);
+    const implicit=await post('',{topic:row.topic,creative:{...linked,scene_brain:{provider:'openai',model:writer.model}}});
+    assert.equal(implicit.status,201,await implicit.text());
+    assert.equal(JSON.parse(inserts.at(-1)!.args[18]).settings.scene_brain.reasoning,'xhigh');
+    assert.equal(inserts.at(-1)!.args[4],'medium');
   }finally{globalThis.setTimeout=nativeTimeout;}
 });

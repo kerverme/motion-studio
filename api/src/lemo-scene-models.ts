@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {Effort,checkEffort,levels} from './lemo-effort.js';
+import {Effort,checkEffort,drawingDefault,levels} from './lemo-effort.js';
 import {DEFAULT_OPENAI_MODEL, createOpenAIModelCatalog,isStoryModel} from './openai-models.js';
 
 export const SceneBrain=z.object({provider:z.enum(['openai','gemini','anthropic']),reasoning:Effort.optional(),model:z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/)}).strict();
@@ -93,6 +93,7 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
     const options=(ids:string[],workflow:'drawing'|'writing')=>Object.fromEntries(ids
       .map(id=>[id,levels(provider,id,workflow)] as const).filter(([,values])=>values.length));
     return {...entry,levels:options(entry.models,'drawing'),
+      drawing_defaults:Object.fromEntries(entry.models.map(id=>[id,drawingDefault(provider,id)])),
       writing:{status:planner?.status||'unset',levels:options(planner?.models||[],'writing')}};
   },async verifyWriting(brain:z.infer<typeof WritingBrain>){
     checkEffort(brain,'writing');

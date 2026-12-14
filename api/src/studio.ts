@@ -32,6 +32,7 @@ import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, refer
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
 import {LAYOUTS,presentationVersion,withPresentationPolicy,presentationPrompt} from './presentation.js';
 
+import {drawingDefault,checkEffort} from './lemo-effort.js';
 import {plannerProvider,brainFor,sceneCatalog} from './lemo-scene-models.js';
 
 const env = process.env;
@@ -229,7 +230,7 @@ function sceneRepairPrompt(repairs: { seg: string; problem: string }[]) {
   return 'Repair these worker-reported scene errors with draw_scene, one at a time, before submitting again. Keep the saved storyboard, other scenes, cast and shared helpers. Correct the reported rendering/API errors. For frame timeouts, simplify the scene code: fewer drawing operations, small bounded loops, and no repeated expensive effects. Preserve the subjects and meaningful planned movement.\n- ' + repairs.map(repair => repair.problem).join('\n- ');
 }
 // which research tools are usable right now (changes during a draft when Firecrawl runs out of credits or the web search budget is spent)
-type Active = { planner?:'openai'|'anthropic'; fc: boolean; ws: boolean; drawing?: boolean; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
+type Active = { planner?:'openai'|'anthropic'; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
 const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' || (a.planner??PROVIDER) !== 'openai').filter(t => ['submit_episode','plan_story','revise_story',...ARTWORK_TOOLS.map(x=>x.name)].includes(t.name) || (t.name === 'read_source_material' ? !!a.source : t.name === 'read_page' ? !!env.OPENAI_API_KEY : t.name === 'openai_search' && !a.drawing && a.ws)).filter(t=>!a.lemo||!ARTWORK_TOOLS.some(x=>x.name===t.name)).map(t => {
   if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...t.input_schema.properties,creative:CreativePlanToolSchema},required:[...(t.input_schema.required||[]),'creative']}};
   if (t.name !== 'submit_episode') return t;
@@ -264,7 +265,8 @@ function anthropicConversation(system: string, messages: any[], model: string, a
       const last = msgs[msgs.length - 1];
       if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
       last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
-      const resp = await request({ model, ...(effort&&effort!=='auto'?{output_config:{effort}}:{}), max_tokens: 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
+      const level=active.drawing ? active.drawingEffort ?? effort : effort;
+      const resp = await request({ model, ...(level&&level!=='auto'?{output_config:{effort:level}}:{}), max_tokens: 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
         ...(force ? { tool_choice: { type: 'tool', name: force } } : {}) });
       messages.push({ role: 'assistant', content: resp.content });
       const u = resp.usage || {};
@@ -294,7 +296,7 @@ function openaiConversation(system: string, input: any[], model: string, effort:
       // reasoning tokens count against max_output_tokens, so leave room for high effort
       const tools: any[] = fnTools(active).filter(t=>!allowed || allowed.has(t.name));
       if (active.ws && !active.drawing) tools.push({ type: 'web_search', search_context_size: WEB_SEARCH_CONTEXT, user_location: { type: 'approximate', country: 'TH', city: 'Bangkok', region: 'Bangkok', timezone: 'Asia/Bangkok' } });
-      const resp = await openai({ model, instructions: system, input: focused ?? input, tools, reasoning: { effort }, ...(active.ws && !active.drawing ? { include: ['web_search_call.action.sources'] } : {}),
+      const resp = await openai({ model, instructions: system, input: focused ?? input, tools, reasoning: { effort: active.drawing ? active.drawingEffort ?? effort : effort }, ...(active.ws && !active.drawing ? { include: ['web_search_call.action.sources'] } : {}),
         max_output_tokens: active.drawing ? 16000 : 24000,
         parallel_tool_calls: false, max_tool_calls: Math.max(1, Math.min(3, MAX_WEB_SEARCH - (active.searches || 0))),
         tool_choice: force ? { type: 'function', name: force } : 'auto' }, onProgress, request);
@@ -1199,7 +1201,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, firecrawl_calls: 0, web_searches: 0, turns: 0 };
     const cfg0 = configured();
     const sourceText = String(row.source_text || '');
-    const active: Active = { planner, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo' };
+    // Classic writes Python in the planner conversation. Keep the saved writer
+    // effort until a storyboard exists. Lemo draws separately in the worker.
+    const drawingEffort=row.creative?.engine==='classic' ? row.creative.drawing_reasoning : undefined;
+    if(drawingEffort)checkEffort({provider:planner,model:row.model,reasoning:drawingEffort},'drawing');
+    const active: Active = { planner, drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo' };
     const researchJob = row.research_job_id || row.id;
     const fcStore = new PgResearchBudget(pool);
     const fc = new BudgetedFirecrawl(fcStore,{apiKey:env.FIRECRAWL_API_KEY || '',baseUrl:FIRECRAWL_URL});
@@ -1386,7 +1392,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       const forcedTool = mustRepair ? 'draw_scene' : mustSubmit ? 'submit_episode' : undefined;
       if (!localSubmit && !Object.hasOwn(checkpoint.calls,'main')) {
         const repairNote = mustRepair ? `ซ่อมฉากที่วาดไม่ผ่าน: ${sceneRepairs.map(repair => repair.seg).join(', ')}` : '';
-        await log(id, `รอบที่ ${turn + 1}: ${repairNote || (storyboard ? active.lemo ? 'ตรวจบทและสไตล์ Lemo ก่อนอนุมัติผลิต' : `วาดทีละส่วน (${artwork.cast.length} ตัวละคร · ${artwork.scenes.length}/${storyboard.shots.length} ฉาก · reasoning ${effort})` : 'ค้นข้อมูล/วางบท')} (${model})`);
+        await log(id, `รอบที่ ${turn + 1}: ${repairNote || (storyboard ? active.lemo ? 'ตรวจบทและสไตล์ Lemo ก่อนอนุมัติผลิต' : `วาดทีละส่วน (${artwork.cast.length} ตัวละคร · ${artwork.scenes.length}/${storyboard.shots.length} ฉาก · reasoning ${drawingEffort ?? useEffort ?? 'auto'})` : 'ค้นข้อมูล/วางบท')} (${model})`);
       }
       const offeredTools = new Set(activeTools(active)
         .filter(tool => mustRepair ? tool.name === 'draw_scene' : active.lemo || (!mustSubmit && !inspecting) ||
@@ -1806,7 +1812,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const n = (await pool.query(DAILY_STUDIO_DRAFT_COUNT)).rows[0].n;
     const trends = trendSettings();
     const openAI = PROVIDER === 'openai' || trends.enabled ? await openAIBrainOptions() : null;
-    const brainOptions = PROVIDER === 'openai' ? openAI : {models:ANTHROPIC_MODELS, model_catalog:null};
+    const brainOptions = PROVIDER === 'openai' ? openAI : {models:ANTHROPIC_MODELS.map(m=>({...m,drawing_default:drawingDefault('anthropic',m.id)})), model_catalog:null};
     return c.json({ ...configured(), creative:{...releaseGates(),styles:lemoStyles()}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
       ...brainOptions, reasoning: PROVIDER === 'openai' ? REASONING : null, reasoning_levels: PROVIDER === 'openai' ? REASONING_LEVELS : [], ai_suggestions:!!env.OPENAI_API_KEY, trend_research:{...trends,...openAI}, narration_previews:!!env.OPENAI_API_KEY, narration_styles:NARRATION_STYLES.map(({prompt,...style})=>style), source_text_limit:SOURCE_TEXT_LIMIT, drafts_today: n, daily_limit: DAILY_LIMIT, busy, max_credits: DRAFT_MAX_CREDITS });
   });
@@ -2047,7 +2053,15 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let creative:any=null;
     if(b.creative){
       try{
-        const settings=CreativeSettings.parse(b.creative);
+        const input=b.creative;
+        if(input.engine==='lemo'){
+          const brain=brainFor({settings:input},input.writing_brain?.model??b.model??MODEL);
+          if(brain.reasoning===undefined){
+            const level=drawingDefault(brain.provider,brain.model);
+            if(level)input.scene_brain={...brain,reasoning:level};
+          }
+        }
+        const settings=CreativeSettings.parse(input);
         if(settings.engine==='lemo'){
           const gates=releaseGates();
           if(!gates.enabled&&!gates.development)return c.json({error:'Lemo is disabled pending release approval'},409);
@@ -2080,6 +2094,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if(creative?.engine==='lemo'&&!writing&&b.reasoning!==undefined&&!REASONING_LEVELS.includes(b.reasoning))
       return c.json({error:'สมองเขียนบทไม่รองรับระดับที่เลือก'},422);
     const reasoning = writing?.reasoning ?? (REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : REASONING);
+    // Snapshot on creation so deployments and retries never change old artwork.
+    if(creative?.engine==='classic')creative.drawing_reasoning=drawingDefault(PROVIDER,model);
     const ids: string[] = (Array.isArray(b.characters) ? b.characters : []).map(String).filter(isId).slice(0, 3);
     const chars = ids.length ? (await pool.query('SELECT id, name, look, backdrop FROM characters WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids])).rows.map((x: any) => ({ id: x.id, name: x.name, look: x.backdrop ? { ...x.look, backdrop: x.backdrop } : x.look })) : [];
     const style = typeof b.style === 'string' && (STYLES[b.style] || b.style==='auto') ? b.style : 'classic';
@@ -2203,6 +2219,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const reuseCheckpoints = !!(row.status === 'failed' && row.storyboard &&
       (row.creative?.engine!=='lemo'||model===row.model&&(writing?.reasoning??b.reasoning??row.reasoning)===row.reasoning&&
         JSON.stringify(rewriteCreative.settings)===JSON.stringify(row.creative.settings)) && sameNarration && recurringCharacter === (row.recurring_character === true) && presenterKind === parsePresenterKind(row.presenter_kind, 'legacy') && (b.note === undefined || String(b.note).trim() === String(row.note || '').trim()));
+    if(rewriteCreative?.engine==='classic'){
+      const keep=reuseCheckpoints&&model===row.model;
+      rewriteCreative={...rewriteCreative,drawing_reasoning:keep?row.creative.drawing_reasoning:drawingDefault(PROVIDER,model)};
+    }
     const directionVersion = reuseCheckpoints ? directorVersion(row.director_version) : 1;
     const visualVersion = reuseCheckpoints ? presentationVersion(row.presentation_version) : 1;
     // Publish the child and all reusable assets together, while the parent is still in the state reviewed.
