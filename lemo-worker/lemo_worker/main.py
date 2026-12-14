@@ -1,5 +1,5 @@
 import json, os, signal, socket, threading, time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from motion_worker import config, pipeline
 from motion_worker.db import DB, Heartbeat, lemo_claim_guard
 from motion_worker.storage import get_storage
@@ -15,8 +15,11 @@ STOP=threading.Event()
 
 class Health(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path=='/parallax-capabilities':
-            from .parallax.production import capabilities
+        if self.path in ('/parallax-capabilities','/parallax-trial-capabilities'):
+            if self.path=='/parallax-trial-capabilities':
+                from .parallax.trial import capabilities
+            else:
+                from .parallax.production import capabilities
             data=capabilities() if enabled() else {'version':1,'ready':False}
             self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers()
             self.wfile.write(json.dumps(data).encode())
@@ -28,6 +31,9 @@ class Health(BaseHTTPRequestHandler):
 
 def run(ctx):
     if getattr(ctx,'job',{}).get('kind')=='lemo_director':
+        if ctx.pkg.get('creative',{}).get('engine')=='parallax_trial':
+            from .parallax.trial import run as run_trial
+            return run_trial(ctx)
         from .parallax.production import run as run_parallax
         return run_parallax(ctx)
     recovery=getattr(ctx,'r',{}).get('LEMO_RECOVERY',{})
@@ -113,14 +119,14 @@ def run_claimed_job(db, store, job):
 def serve_health():
     port=int(os.environ.get('PORT','8080'))
     if socket.has_dualstack_ipv6():
-        class DualStack(HTTPServer):
+        class DualStack(ThreadingHTTPServer):
             address_family=socket.AF_INET6
             def server_bind(self):
                 self.socket.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,0)
                 super().server_bind()
         server=DualStack(('::',port),Health)
     else:
-        server=HTTPServer(('0.0.0.0',port),Health)
+        server=ThreadingHTTPServer(('0.0.0.0',port),Health)
     server.serve_forever()
 
 
@@ -135,6 +141,9 @@ def main():
         if not job and os.getenv('PARALLAX_ENABLED')=='true':
             from .parallax.production import claim
             job=claim(db,'lemo:'+config.WORKER_ID)
+            if not job:
+                from .parallax.trial import claim as claim_trial
+                job=claim_trial(db,'lemo:'+config.WORKER_ID)
         if not queue_ready:
             print('Lemo queue poll succeeded',flush=True)
             queue_ready=True

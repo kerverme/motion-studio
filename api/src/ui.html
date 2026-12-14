@@ -2594,6 +2594,7 @@ async function start(){
     const me = await api('/app/api/me');
     if (!me.ui_enabled){ put(root, h('div',{class:'login'}, h('div',{}, h('h1',{},'Motion Studio'), h('p',{},'หน้านี้ยังปิดอยู่ ตั้งค่า MOTION_UI_PASSWORD บน Railway แล้ว deploy ใหม่')))); return; }
     if (!me.authed) return login();
+    if(location.hash==='#parallax-trial')return (await parallaxUI()).trial(root);
     try{ const v=localStorage.getItem('ms.view'); if (v && VIEWS.some(x=>x[0]===v)) S.view=v; }catch{}
     const incoming=/^#revideo-(ready|used)(?:=([a-f0-9-]{36}))?$/.exec(location.hash);
     if(incoming){

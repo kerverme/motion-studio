@@ -1,6 +1,6 @@
 # Motion Studio Parallax 2.5D
 
-**Draft release.** Development and offline rendering were exercised on 14 December 2026. The feature is off by default. Live generation and Drive delivery have separate acceptance checks. The base branch is `codex/prompt-ab-sol-20261114` at `c7e956b929086acb6cb2f66adaad748e0f548122`.
+**Gated release.** Development and offline rendering were exercised on 14 December 2026. The feature is off by default. Live generation and Drive delivery have separate acceptance checks. The base branch is `codex/prompt-ab-sol-20261114` at `c7e956b929086acb6cb2f66adaad748e0f548122`.
 
 Read the [operator guide](UI.md), [story contract](STORY.md), [upstream audit and license](UPSTREAM.md), [Google adapter and trial](PROVIDER.md), [audio and joins](AUDIO.md), [independent QA](QA.md) and [performance evidence](BENCHMARK.md).
 
@@ -39,7 +39,7 @@ For `RECONCILIATION`, record the job and call IDs. Match the provider operation,
 
 ## Configuration and deployment order
 
-No Railway configuration was changed. These are staging instructions for an authorized release. Keep existing Studio and Lemo release controls enabled only according to their current policy.
+Use independent controls for the one-scene trial and normal production. Keep existing Studio and Lemo release controls enabled only according to their current policy.
 
 | Service | Setting | Effect |
 |---|---|---|
@@ -68,6 +68,14 @@ Planning follows Studio's existing separate consent, token and daily limits. Its
 2. Roll the worker first, then the API, both disabled. Verify both health endpoints, queue polling, migrations, the current Studio HTML and existing mode regressions. Do not trigger any planner or generation in a health check.
 3. Enable configuration in staging and confirm model visibility and private Drive access. Verify price cards, storage, media origin policy, original Drive scopes, quota, music rights and an approved account-level spend limit. A metadata GET cannot prove image generation or billing eligibility.
 4. Obtain specific owner approval for the small test described in [PROVIDER.md](PROVIDER.md) and a separate voice trial. Validate output alignment, identity, Thai pronunciation, true bill and delivery against those trials. Stress longer videos and measure the private queue before enabling larger profiles. Require approval for changes to infrastructure or live deployment.
+
+## Private one-scene qualification
+
+Set `PARALLAX_ENABLED=true` on both services. Leave `PARALLAX_PRODUCTION` off. Open `/app#parallax-trial` with the Studio owner session. Inspect the available providers and the fixed offer. Visiting, refreshing or deploying never buys media. The owner must explicitly confirm a single test. Only the approved and available items run. This route accepts no user prompts, keys, destination, model overrides or price changes.
+
+The complete test uses a Thai Eleven v4 utterance of 53 Unicode code points, one Nano Banana 3 1K portrait and one decomposition request for four 1K outputs. The internal reservations are USD 0.01 for speech, USD 0.292 for the main image and USD 1.168 for decomposition. The ledger records usage separately from confirmed charges. The private worker verifies storage before generation, checks layer registration, renders a single 30 fps scene with word captions and verifies its H.264 and AAC tracks. A provider failure leaves other successful assets available. Do not infer the fidelity of longer films or verify Drive delivery from this trial.
+
+There is one database-wide trial key, `parallax-trial-v1`. An expired claim needs inspection and never triggers a replacement request. Retrieve the results through the authenticated page. The normal job list, Ready to Post, Drive and social publication are excluded. Run the isolated queue test below with `src/parallax-trial.test.ts` for synthetic success and timeout checks.
 
 ## Reproduce the queue test
 

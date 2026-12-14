@@ -89,6 +89,7 @@ window.MotionParallax=(()=>{
     const node=flow(
       h('div',{class:'px-banner'},h('div',{},h('strong',{},'Parallax 2.5D'),hint('วางสตอรีบอร์ดด้วยสมองเขียนบท แล้วแยกภาพเป็นชั้นเพื่อสร้างความลึก')),
         badge('Nano Banana 3')),
+      h('a',{href:'/app#parallax-trial',target:'_blank',rel:'noopener',class:'btn'},'ดูการทดสอบภาพและเสียงส่วนตัว'),
       caps.production?null:h('div',{class:'px-warning',role:'status'},h('b',{},'ยังผลิตภาพไม่ได้ · '),caps.reason||'กำลังรอยืนยันโมเดลและราคา',' วางแผนและตรวจบทได้ก่อน'),
       group(label('สไตล์ภาพ',style),label('ความยาวเป้าหมาย',duration)),customBox,
       group(label('จำนวนฉาก',sceneCount),label('เลเยอร์ต่อฉาก',layers)),metrics,
@@ -381,5 +382,72 @@ window.MotionParallax=(()=>{
     await run('initial');
   }
 
-  return {configure,review};
+  async function trial(root){
+    const url='/app/api/parallax-trial';
+    const stages={voice:'พากย์ภาษาไทย',main:'สร้างภาพหลัก',decompose:'แยกภาพเป็น 4 ชั้น',layers:'ตรวจความตรงของภาพ',render:'ประกอบคลิปและตรวจเสียง',setup:'ตรวจการตั้งค่า'};
+    const parts={main:'ภาพต้นฉบับ',composite:'ภาพที่ประกอบจาก 4 ชั้น',l1:'ฉากหลัง',l2:'บ้านริมน้ำ',l3:'เรือกระดาษ',l4:'กออ้อ'};
+    const body=flow(),note=h('div',{role:'status',class:'px-notice'});
+    const refresh=button('ตรวจสถานะอีกครั้ง',()=>load());
+    const back=h('a',{href:'/app',class:'btn quiet',on:{click:e=>{e.preventDefault();location.replace('/app');location.reload();}}},'กลับสตูดิโอ');
+    put(root,h('main',{class:'px-panel px-flow',style:'max-width:680px;margin:2vh auto;padding:20px'},
+      h('div',{class:'px-split'},badge('Parallax 2.5D · ทดสอบส่วนตัว'),back),
+      h('h1',{style:'font-size:26px;margin:0'},'แสงจากเรือกระดาษ'),
+      hint('ทดสอบภาพและเสียงหนึ่งฉาก เก็บผลใน Studio เท่านั้น ไม่เผยแพร่และไม่เปิดผลิตทั้งคลิป'),
+      note,body,refresh));
+    let timer,busy=false;
+    async function load(revision){
+      if(busy)return;
+      clearTimeout(timer);
+      busy=refresh.disabled=true;
+      note.textContent=revision?'กำลังส่งคำขอทดสอบหนึ่งครั้ง':'';
+      try{
+        if(revision)await request(url,{confirm:true,revision});
+        const r=await api(url,{cache:'no-store'});
+        note.textContent='';
+        if(!r.job){
+          const q=r.quote;
+          if(!q){put(body,hint(r.reason));return;}
+          const ack=check('ยืนยันการทดสอบหนึ่งครั้ง',false);
+          const send=button('ทดสอบภาพและเสียงจริง',()=>{if(ack.checked){send.disabled=true;ack.disabled=true;load(r.revision);}},'primary');
+          send.disabled=true;
+          ack.onchange=()=>send.disabled=!ack.checked;
+          put(body,h('section',{class:'px-section px-flow'},
+            h('strong',{},'Nano Banana 3'),q.imageModel?'ภาพหลัก 1K และ 4 เลเยอร์ · รวม 5 ภาพ':hint('ยังใช้ภาพไม่ได้ · '+r.imageReason),
+            h('strong',{},'ElevenLabs · Eleven v4'),q.voiceModel?'“'+q.text+'” · '+q.text.length+' ตัวอักษร':hint('ยังใช้เสียงไม่ได้'),
+            hint('ไม่มีเพลงหรือเสียงประกอบ ไม่มีการลองใหม่อัตโนมัติ'),
+            h('b',{},'กันวงเงินในระบบ '+usd(q.maxUsd)),
+            hint('ราคาภาพออกและเสียงประมาณ '+usd((q.imageModel ? .168 : 0)+(q.voiceModel ? .00424 : 0))+' ยังไม่รวมโทเค็นนำเข้าและการคิด ยอดจริงขึ้นกับผู้ให้บริการ')),
+            q.maxUsd?toggle(ack,'ยืนยันการทดสอบหนึ่งครั้ง ยอมรับค่าใช้จ่ายจริงตามรายการที่พร้อมข้างต้น'):null,q.maxUsd?send:null);
+          return;
+        }
+        const {job,calls,media}=r,result=job.result||{},v=result.video;
+        const running=live(job);
+        const summary=running?(stages[job.stage]||'รอคิวทดสอบ'):v?.ok?'ประกอบและตรวจคลิปแล้ว':job.status==='RECONCILIATION'?'ต้องตรวจคำขอเดิมก่อนทำต่อ':'ทดสอบได้ไม่ครบ';
+        const src=part=>url+'/media/'+part;
+        const item=(k,name)=>media.includes(k)?h('a',{href:src(k),target:'_blank',rel:'noreferrer',class:'px-flow'},
+          h('img',{src:src(k),alt:name,loading:'lazy',style:'width:100%;height:auto;border-radius:10px;background:#ddd'}),name):null;
+        put(body,h('section',{class:'px-section px-flow'},
+          h('strong',{role:'status'},summary),
+          running?h('progress',{class:'px-progress','aria-label':summary,max:1,value:job.progress||null}):null,
+          v?hint(v.size.join(' × ')+' · '+v.fps+' fps · '+v.frames+' เฟรม · '+number.format(v.duration)+' วินาที · '+v.integrated_lufs+' LUFS'):null,
+          result.layers?hint('ตรวจ 4 เลเยอร์ · ค่าคลาดเคลื่อนเฉลี่ย '+result.layers.mae+' · พื้นที่ต่างชัดเจน '+number.format(result.layers.changed_area*100)+'%'):null,
+          (result.layers?.warnings||[]).map(w=>hint(w)),
+          Object.entries(result.errors||{}).map(([k,msg])=>h('div',{class:'px-warning'},(stages[k]||k)+' ไม่ผ่าน · '+msg)),
+          media.includes('video')?h('video',{controls:true,playsinline:true,preload:'metadata',src:src('video'),style:'display:block;max-height:62vh;width:100%;border-radius:12px;background:#111'}):null,
+          media.includes('voice')&&!running?flow(hint(job.quote.text),h('audio',{controls:true,preload:'metadata',src:src('voice'),style:'width:100%'})):null),
+          calls.map(c=>flow(h('b',{},(stages[c.call_key]||c.call_key)+' · '+c.model),
+            hint(({complete:'ได้รับผลแล้ว',started:'กำลังรอ',uncertain:'ยังยืนยันผลไม่ได้',reconciled:'ตรวจสอบแล้ว'})[c.status]||c.status),
+            hint([c.outputs!=null?c.outputs+' ภาพ':null,c.inputs!=null?'โทเค็นเข้า '+c.inputs:null,c.output_tokens!=null?'ออก '+c.output_tokens:null,c.thoughts!=null?'คิด '+c.thoughts:null,
+              c.character_cost!=null?'หน่วยเสียงที่รายงาน '+c.character_cost:null,c.actual_usd==null?'รอยืนยันยอดจริง':usd(c.actual_usd)].filter(Boolean).join(' · ')))),
+          hint('กันวงเงินในระบบ '+usd(job.quote.maxUsd)+' · เปิดหน้านี้อีกครั้งจะไม่ส่งคำขอซ้ำ'),
+          group(item('main',parts.main),item('composite',parts.composite)),
+          media.includes('l1')?h('details',{},h('summary',{},'ดูภาพแยกชั้น'),group(['l1','l2','l3','l4'].map(k=>item(k,parts[k])))):null);
+        if(running)timer=setTimeout(()=>load(),5000);
+      }catch(e){note.textContent='ตรวจผลไม่สำเร็จ · '+e.message+' กดตรวจสถานะอีกครั้งได้โดยไม่ต้องสั่งทดสอบใหม่';}
+      finally{busy=refresh.disabled=false;}
+    }
+    await load();
+  }
+
+  return {configure,review,trial};
 })();

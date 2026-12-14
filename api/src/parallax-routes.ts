@@ -1,3 +1,4 @@
+import {registerParallaxTrial} from './parallax-trial.js';
 import {bodyLimit} from 'hono/body-limit';
 import type {Hono, Context, Next} from 'hono';
 import type pg from 'pg';
@@ -101,6 +102,7 @@ async function enqueue(db:pg.PoolClient,row:any,board:BoardT,order:ReturnType<ty
 }
 
 export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
+  registerParallaxTrial(app,pool,deps);
   const guard=deps.guard;
   const ready=(board?:BoardT,db:Db=pool)=>deps.readiness?deps.readiness(board):readiness(db,board);
   app.get(base,guard,async c=>{

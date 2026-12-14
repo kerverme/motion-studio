@@ -201,7 +201,46 @@ async function test(browser,mobile){
   }catch(error){console.error(errors);console.error((await page.locator('body').innerText()).slice(-900));throw error;}
   finally{await page.close();}
 }
+async function trial(browser){
+  const page=await browser.newPage({viewport:{width:390,height:844}});
+  page.setDefaultTimeout(5000);
+  let requests=0;
+  const quote={imageModel:'gemini-nano-banana-3',voiceModel:'eleven_v4',text:'ทดสอบ',maxUsd:1.47};
+  await page.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url()),p=url.pathname;
+    if(url.origin!==origin)return route.abort();
+    if(p==='/app')return route.fulfill({contentType:'text/html',body:read('ui.html')});
+    if(p==='/app/parallax.js')return route.fulfill({contentType:'application/javascript',body:read('parallax-ui.js')});
+    if(p.endsWith('/me'))return route.fulfill({json:{ui_enabled:true,authed:true}});
+    if(p.endsWith('/parallax-trial')){
+      if(req.method()==='POST'){
+        assert.deepEqual(req.postDataJSON(),{confirm:true,revision:'trial'});
+        requests++;
+        return route.fulfill({json:{id}});
+      }
+      return route.fulfill({json:requests?{job:{quote,status:'FAILED',result:{errors:{decompose:'timeout'}}},calls:[],media:[]}:{revision:'trial',quote}});
+    }
+    return route.abort();
+  });
+  await page.goto(origin+'/app#parallax-trial');
+  const send=page.getByRole('button',{name:'ทดสอบภาพและเสียงจริง'});
+  await send.waitFor();
+  assert.ok(await send.isDisabled());
+  await page.getByRole('button',{name:'ตรวจสถานะอีกครั้ง'}).click();
+  await page.getByRole('checkbox').check();
+  assert.equal(requests,0);
+  await send.click();
+  await page.getByText('ทดสอบได้ไม่ครบ').waitFor();
+  await page.reload();
+  await page.getByText(/ไม่ผ่าน · timeout/).waitFor();
+  assert.equal(await send.count(),0);
+  assert.equal(requests,1);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.close();
+  console.log('Private trial on mobile: approval, refresh, failure and reload passed');
+}
+
 (async()=>{
   const browser=await chromium.launch({executablePath:process.env.CHROME_BIN||'/usr/bin/chromium',args:['--no-sandbox']});
-  try{await test(browser,false);await test(browser,true);}finally{await browser.close();}
+  try{await trial(browser);await test(browser,false);await test(browser,true);}finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});
