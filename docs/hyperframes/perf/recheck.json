@@ -1,0 +1,48 @@
+{
+  "base": "0dd9e1b",
+  "test": "#29 Parallax four-plane post-merge check",
+  "outputs": [
+    {
+      "feature": "parallax",
+      "mode": "legacy",
+      "scope": "cold",
+      "run": 1,
+      "workers": 1,
+      "seconds": 5.0,
+      "wall_s": 61.5098,
+      "cpu_s": 28.1923,
+      "peak_rss": 848998400,
+      "ram_byte_seconds": 29722829637,
+      "scratch_bytes": 11649015,
+      "samples": 276,
+      "frames": 150,
+      "audio_end_error_s": 0.0,
+      "audio_hz": 44100,
+      "pcm_sha256": "4937acbfa096310e26bd291941b27c543536e6af8819f4fb2cfb9010e6ae9782",
+      "bytes": 1062455,
+      "sha256": "ab91fd5f64e1e43be1528280134177591fe6dd67fd09046291367e1a5efafe1d",
+      "ok": true
+    },
+    {
+      "feature": "parallax",
+      "mode": "hybrid",
+      "scope": "cold",
+      "run": 1,
+      "workers": 1,
+      "seconds": 5.0,
+      "wall_s": 82.6181,
+      "cpu_s": 38.3246,
+      "peak_rss": 852918272,
+      "ram_byte_seconds": 41396447659,
+      "scratch_bytes": 19068973,
+      "samples": 360,
+      "frames": 150,
+      "audio_end_error_s": 0.0,
+      "audio_hz": 44100,
+      "pcm_sha256": "4937acbfa096310e26bd291941b27c543536e6af8819f4fb2cfb9010e6ae9782",
+      "bytes": 1420103,
+      "sha256": "db1e7a13594ffd348255857cbbad1064327c049e27343e8356166058af55597d",
+      "ok": true
+    }
+  ]
+}

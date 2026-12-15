@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 380" role="img">
+<title>Median resource use, three local cold trials</title>
+<rect width="960" height="380" rx="14" fill="#f7f8f5"/>
+<g font-family="Arial,sans-serif" fill="#162a35" font-size="15">
+<text x="26" y="37" font-size="21" font-weight="bold">Short fixture · cold runs</text>
+<text x="26" y="359">Each column starts at zero and uses its own scale. Values are medians of three runs.</text>
+<rect x="664" y="23" width="18" height="14" rx="3" fill="#275776"/>
+<text x="689" y="36">Legacy</text>
+<rect x="789" y="23" width="18" height="14" rx="3" fill="#a64613"/>
+<text x="814" y="36">Hybrid</text>
+<text x="26" y="135" font-weight="bold">Classic</text>
+<text x="26" y="215" font-weight="bold">Lemo</text>
+<text x="26" y="295" font-weight="bold">Parallax</text>
+<text x="140" y="80" font-weight="bold">CPU seconds</text>
+<rect x="140" y="105" width="40.66" height="17" rx="2" fill="#275776"/>
+<text x="187.66" y="119">6.31</text>
+<rect x="140" y="132" width="59.14" height="17" rx="2" fill="#a64613"/>
+<text x="206.14" y="146">9.18</text>
+<rect x="140" y="185" width="111.92" height="17" rx="2" fill="#275776"/>
+<text x="258.92" y="199">17.37</text>
+<rect x="140" y="212" width="116.12" height="17" rx="2" fill="#a64613"/>
+<text x="263.12" y="226">18.03</text>
+<rect x="140" y="265" width="148.35" height="17" rx="2" fill="#275776"/>
+<text x="295.35" y="279">23.03</text>
+<rect x="140" y="292" width="176.0" height="17" rx="2" fill="#a64613"/>
+<text x="323.0" y="306">27.32</text>
+<text x="410" y="80" font-weight="bold">Peak RSS · MiB</text>
+<rect x="410" y="105" width="80.41" height="17" rx="2" fill="#275776"/>
+<text x="497.40999999999997" y="119">484.73</text>
+<rect x="410" y="132" width="83.03" height="17" rx="2" fill="#a64613"/>
+<text x="500.03" y="146">500.50</text>
+<rect x="410" y="185" width="170.48" height="17" rx="2" fill="#275776"/>
+<text x="587.48" y="199">1027.66</text>
+<rect x="410" y="212" width="176.0" height="17" rx="2" fill="#a64613"/>
+<text x="593.0" y="226">1060.94</text>
+<rect x="410" y="265" width="133.26" height="17" rx="2" fill="#275776"/>
+<text x="550.26" y="279">803.32</text>
+<rect x="410" y="292" width="133.94" height="17" rx="2" fill="#a64613"/>
+<text x="550.94" y="306">807.39</text>
+<text x="680" y="80" font-weight="bold">MP4 · MiB</text>
+<rect x="680" y="105" width="130.77" height="17" rx="2" fill="#275776"/>
+<text x="817.77" y="119">1.01</text>
+<rect x="680" y="132" width="140.51" height="17" rx="2" fill="#a64613"/>
+<text x="827.51" y="146">1.08</text>
+<rect x="680" y="185" width="101.93" height="17" rx="2" fill="#275776"/>
+<text x="788.9300000000001" y="199">0.78</text>
+<rect x="680" y="212" width="108.27" height="17" rx="2" fill="#a64613"/>
+<text x="795.27" y="226">0.83</text>
+<rect x="680" y="265" width="131.68" height="17" rx="2" fill="#275776"/>
+<text x="818.6800000000001" y="279">1.01</text>
+<rect x="680" y="292" width="176.0" height="17" rx="2" fill="#a64613"/>
+<text x="863.0" y="306">1.35</text>
+</g></svg>

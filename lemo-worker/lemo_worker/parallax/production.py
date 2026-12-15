@@ -144,7 +144,39 @@ def _layers(ctx, scene, art, refs, done):
     return main,paths,composition
 
 
-def _render(ctx, scene, paths, time, size, folder):
+def _render_plan(ctx, size):
+    """Check the job's signed selection before any media calls."""
+    from motion_worker import hyperframes as hf
+    plan = hf.plan_for(ctx, 'parallax')
+    if plan is not None:
+        board = ctx.pkg['parallax']
+        selected = plan['segments']
+        available = {scene['id'] for scene in board['scenes']}
+        if (not selected or not set(selected).issubset(available)
+                or size != (1080, 1920) or board['settings']['fps'] != 30):
+            raise ValueError('Invalid HyperFrames Parallax shot or format')
+    return plan
+
+
+def _cached_clip(ctx, sid, signature, output, make):
+    cache=ctx.db.one("SELECT result FROM creative_cache WHERE category='px_render' AND cache_key=%s",(signature,))
+    files=[output]+[output+'.'+k+'.png' for k in ('first','middle','last','fg')]
+    if cache:
+        try:
+            for entry,path in zip(cache['result']['files'],files,strict=True):
+                _restore(ctx,entry,path)
+            return output,cache['result']['metrics']
+        except (ValueError, OSError):
+            pass  # Local rendering is free. Missing provider assets never take this path.
+    metrics=make()
+    entries=[_save(ctx,p,'px_render','video/mp4' if p==output else 'image/png',sid) for p in files]
+    ctx.db.q("""INSERT INTO creative_cache(cache_key,category,result) VALUES(%s,'px_render',%s)
+             ON CONFLICT(cache_key) DO UPDATE SET result=excluded.result WHERE creative_cache.category='px_render'""",
+             (signature,Jsonb({'files':entries,'metrics':metrics})))
+    return output,metrics
+
+
+def _render(ctx, scene, paths, time, size, folder, *, plan=None, on_compose=None):
     from .renderer import render_scene
     sid=scene['id']
     s=ctx.pkg['parallax']['settings']
@@ -156,27 +188,41 @@ def _render(ctx, scene, paths, time, size, folder):
     signature=digest(['parallax-render-v1',ctx.pkg['creative']['draft_id'],sid,
                       [sha256_file(p) for p in paths],settings,frames,fps,size,s['intensity'],cue,
                       ctx.pkg['production']['variants'].get('render:'+sid)])
-    cache=ctx.db.one("SELECT result FROM creative_cache WHERE category='px_render' AND cache_key=%s",(signature,))
-    files=[output]+[output+'.'+k+'.png' for k in ('first','middle','last','fg')]
-    if cache:
-        try:
-            for entry,path in zip(cache['result']['files'],files,strict=True):
-                _restore(ctx,entry,path)
-            return output,cache['result']['metrics']
-        except (ValueError, OSError):
-            pass  # Local rendering is free. Missing provider assets never take this path.
-    metrics=render_scene(scene,paths,output,frames,fps,size=size,intensity=s['intensity'],cue=cue,seed=int(signature[:8],16))
-    entries=[_save(ctx,p,'px_render','video/mp4' if p==output else 'image/png',sid) for p in files]
-    ctx.db.q("""INSERT INTO creative_cache(cache_key,category,result) VALUES(%s,'px_render',%s)
-             ON CONFLICT(cache_key) DO UPDATE SET result=excluded.result WHERE creative_cache.category='px_render'""",
-             (signature,Jsonb({'files':entries,'metrics':metrics})))
-    return output,metrics
+
+    # Retain the exact v1 identity, including the seed and the occlusion matte.
+    # A Hybrid failure or a later change of look can reuse this silent clip.
+    def legacy():
+        return _cached_clip(ctx, sid, signature, output, lambda: render_scene(
+            scene, paths, output, frames, fps, size=size, intensity=s['intensity'],
+            cue=cue, seed=int(signature[:8], 16)))
+
+    if plan is None or sid not in plan['segments']:
+        return legacy()
+
+    from motion_worker import hyperframes as hf
+    enhanced = str(folder/(sid+'.hybrid.mp4'))
+    key = digest(['parallax-hybrid-v1', signature, plan, hf.TEMPLATE, hf.RUNTIME])
+
+    def hybrid():
+        from .renderer import hybrid_samples
+        source, metrics = legacy()
+        ctx.check()
+        hf.apply(source, enhanced, plan, progress=lambda _: ctx.check())
+        ctx.check()
+        hybrid_samples(enhanced, frames, fps, size)
+        shutil.copyfile(source+'.fg.png', enhanced+'.fg.png')
+        if on_compose:
+            on_compose(key)
+        return {**metrics, 'hyperframes': plan}
+
+    return _cached_clip(ctx, sid, key, enhanced, hybrid)
 
 
 def produce(ctx, *, size=(1080,1920)):
     from . import audio, renderer, delivery
     board=ctx.pkg['parallax']
     scenes=board['scenes']
+    plan=_render_plan(ctx,size)
     ctx.check=lambda: live(ctx)
     ctx.progress=_progress(ctx)
     ctx.progress('audio',None,0)
@@ -217,7 +263,10 @@ def produce(ctx, *, size=(1080,1920)):
         ctx.save('px_composite',preview,ctx.prefix+'/review/'+sid+'/composite.png','image/png',{'scene_id':sid})
         ctx.progress('visual_qa',sid,i+1)
         ctx.progress('render',sid,i)
-        out,metrics=_render(ctx,scene,paths,t,size,folder)
+        def composed(key):
+            # Preserve this checkpoint on cache hits after restarting the same job.
+            ctx.db.save_stage(ctx.job,'HF_PX_COMPOSE',{'scene':sid,'key':key})
+        out,metrics=_render(ctx,scene,paths,t,size,folder,plan=plan,on_compose=composed)
         clips.append(out)
         checks.append({'id':sid,'source':original['source_sha256'],'composition':original,'qa':qa,'render':metrics})
         ctx.db.save_stage(ctx.job,'PX_SHOTS',checks)
@@ -230,6 +279,8 @@ def produce(ctx, *, size=(1080,1920)):
     if not review.get('ok') or review['frames']!=round(clock[-1]['end']*board['settings']['fps']):
         raise ValueError('Final QA')
     report={'video':review,'scenes':checks,'visual_identity':'owner review required'}
+    if plan is not None:
+        report['hyperframes']=plan
     ctx.db.save_stage(ctx.job,'PX_QA',report)
     ctx.progress('qa',None,1)
     ctx.progress('delivery',None,0)

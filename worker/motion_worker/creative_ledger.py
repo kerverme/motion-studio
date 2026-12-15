@@ -19,6 +19,33 @@ def local_classic_render(job, key, provider, model, category):
                 ('classic-render-v1', 'infrastructure', 'classic', 'compute'))
 
 
+LEMO_HYBRID_COMPOSE = 'lemo-composition-kanit-portrait-v2-hybrid-v1'
+
+
+def local_lemo_render(job, key, provider, model, category):
+    """Only the trusted, local, post-sandbox composition can resume on a new lease."""
+    creative = (job.get('package') or {}).get('creative') or {}
+    return (job.get('kind') == 'lemo' and creative.get('engine') == 'lemo'
+            and (key, provider, model, category) ==
+                (LEMO_HYBRID_COMPOSE, 'infrastructure', 'ffmpeg', 'compute'))
+
+
+def approved_local_reclaim(conn, job, job_id, old, repair_id, cap):
+    """After explicit inspection, a new repair approval can reuse the one local hold."""
+    if str(old['repair_id'] or '') == str(repair_id or ''):
+        return True
+    if not repair_id:
+        return False
+    row = conn.execute('SELECT quote FROM lemo_repair_approvals WHERE id=%s AND job_id=%s',
+                       (repair_id, job_id)).fetchone()
+    quote = row['quote'] if row else {}
+    local = quote.get('local_composition') or {}
+    return (quote.get('compose') is True and quote.get('write') == [] and quote.get('render') == []
+            and quote.get('package_hash') == digest(job['package'])
+            and local.get('call_id') == str(old['id']) and local.get('request_hash') == old['request_hash']
+            and cap <= min(quote['composition_cap'], quote['allocations']['compute'], quote['max_usd']) + 1e-8)
+
+
 class Ledger:
     def __init__(self, ctx):
         self.ctx, self.db, self.job = ctx, ctx.db, ctx.job
@@ -44,6 +71,19 @@ class Ledger:
             if not approval:
                 raise RuntimeError('No persisted owner approval')
             repair_id = (getattr(self.ctx, 'r', {}).get('LEMO_REPAIR') or {}).get('approval_id')
+            local = local_lemo_render(job, key, provider, model, category)
+            if key == LEMO_HYBRID_COMPOSE and not local:
+                raise RuntimeError('Hybrid composition requires a Lemo job')
+            if local:
+                creative = job['package']['creative']
+                estimate = (approval['quote'].get('hf_cost') or {}).get('estimate_usd')
+                plan = (creative.get('settings') or {}).get('hyperframes')
+                if (not claim or type(estimate) not in (int, float) or not 0 < estimate <= cap
+                        or not isinstance(plan, dict) or plan.get('renderer') != 'hybrid'
+                        or plan.get('feature') != 'lemo' or payload.get('hyperframes') != plan
+                        or approval['revision'] != creative.get('revision')
+                        or approval['quote'].get('hyperframes') != plan):
+                    raise RuntimeError('Missing Hybrid composition approval or active claim')
             if category == 'coding' and not repair_id:
                 approved_brain = approval['quote'].get('scene_brain')
                 creative = (job['package'] or {}).get('creative', {})
@@ -51,12 +91,25 @@ class Ledger:
                     raise RuntimeError('ไม่พบสมองเขียนฉากในใบอนุมัติ')
                 if approved_brain and approved_brain != requested_brain:
                     raise RuntimeError('สมองเขียนฉากต่างจากใบอนุมัติ ต้องขอราคาใหม่')
-            old = c.execute('SELECT * FROM creative_calls WHERE job_id=%s AND call_key=%s', (self.job['id'], key)).fetchone()
+            lock = ' FOR UPDATE' if local else ''
+            old = c.execute('SELECT * FROM creative_calls WHERE job_id=%s AND call_key=%s' + lock,
+                            (self.job['id'], key)).fetchone()
             if old:
                 if old['request_hash'] != digest(payload):
                     raise RuntimeError('Idempotency key changed request')
                 if old['status'] in ('complete', 'reconciled') and old['result']:
                     return old
+                if (local and old['status'] in ('started', 'reserved')
+                        and local_lemo_render(job, old['call_key'], old['provider'], old['model'], old['category'])
+                        and old.get('provider_id') is None and cap <= float(old['reserved_usd']) + 1e-8
+                        and approved_local_reclaim(c, job, self.job['id'], old, repair_id, cap)
+                        and (old.get('render_request') or {}).get('local_claim')
+                        and (old['status'] == 'reserved' or old['render_request']['local_claim'] != claim)):
+                    # A hard stop leaves a started row. Only the current job lease can
+                    # take it over, and a late result from the old lease cannot settle it.
+                    return c.execute('''UPDATE creative_calls SET status='started',error=NULL,
+                        render_request=%s,updated_at=now() WHERE id=%s RETURNING *''',
+                        (Jsonb({'local_claim': claim}), old['id'])).fetchone()
                 if (old['status'] == 'reserved'
                         and local_classic_render(job, key, provider, model, category)
                         and local_classic_render(job, old['call_key'], old['provider'], old['model'], old['category'])):
@@ -82,14 +135,25 @@ class Ledger:
             used = {r['category']: float(r['cost']) for r in rows}
             if sum(used.values()) + cap > float(approval['max_usd']) + 1e-8 or used.get(category, 0) + cap > float(approval['allocations'].get(category, 0)) + 1e-8:
                 raise RuntimeError('Approved job/category budget exhausted')
+            request = Jsonb({'local_claim': claim}) if local else Jsonb(payload) if provider == 'executor' else None
             return c.execute("INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status,repair_id,render_request) VALUES(%s,%s,%s,%s,%s,%s,%s,'started',%s,%s) RETURNING *",
-                             (self.job['id'], key, provider, model, category, digest(payload), cap, repair_id, Jsonb(payload) if provider=='executor' else None)).fetchone()
+                             (self.job['id'], key, provider, model, category, digest(payload), cap, repair_id, request)).fetchone()
 
     def execute(self, key, provider, model, category, payload, cap, call):
         row = self.reserve(key, provider, model, category, payload, cap)
         if row['status'] in ('complete', 'reconciled'):
             return row['result']
-        self.db.q("UPDATE creative_calls SET status='started',updated_at=now() WHERE id=%s AND status IN ('reserved','uncertain')", (row['id'],))
+        local = local_lemo_render(self.job, key, provider, model, category)
+        guard, owner = '', ()
+        if local:
+            guard = """ AND render_request=%s AND status='started' AND EXISTS (
+                SELECT 1 FROM jobs j WHERE j.id=creative_calls.job_id AND j.status<>'CANCELLED'
+                AND j.locked_by IS NOT NULL AND j.locked_until>now()
+                AND j.stage_results#>>'{LEMO_ACTIVITY,claimed_at}'=creative_calls.render_request->>'local_claim'
+                ) RETURNING id"""
+            owner = (Jsonb(row['render_request']),)
+        else:
+            self.db.q("UPDATE creative_calls SET status='started',updated_at=now() WHERE id=%s AND status IN ('reserved','uncertain')", (row['id'],))
         try:
             result = call(row['id'])
             # Result contains durable artifact keys, never temporary signed URLs.
@@ -97,18 +161,21 @@ class Ledger:
             actual = usage.get('verified_usd')
             if actual is not None and (not math.isfinite(actual) or actual < 0):
                 raise ValueError('Invalid reconciled cost')
-            self.db.q("UPDATE creative_calls SET status='complete',result=%s,usage=%s,actual_usd=%s,provider_id=coalesce(%s,provider_id),updated_at=now() WHERE id=%s",
-                      (Jsonb(result), Jsonb(usage), actual, result.get('provider_id'), row['id']))
+            updated = self.db.q("UPDATE creative_calls SET status='complete',result=%s,usage=%s,actual_usd=%s,provider_id=coalesce(%s,provider_id),updated_at=now() WHERE id=%s" + guard,
+                      (Jsonb(result), Jsonb(usage), actual, result.get('provider_id'), row['id']) + owner)
+            if local and not updated:
+                from .db import ClaimLost
+                raise ClaimLost()
             if actual is not None and actual > cap:
                 self.db.event(self.job['id'], 'Provider actual cost exceeded reservation; further spending blocked by ledger', {'category': category}, 'error')
                 raise RuntimeError('Actual provider cost exceeded reserved cap')
             return result
         except Exception as error:
-            # Local Classic rendering has no external generation request to
-            # reconcile. Preserve its reservation and allow the same work to
-            # resume; paid provider/executor outcomes remain uncertain.
-            retryable_local = local_classic_render(self.job, key, provider, model, category)
-            self.db.q("UPDATE creative_calls SET status=%s,error=%s,updated_at=now() WHERE id=%s AND status='started'", ('reserved' if retryable_local else 'uncertain', type(error).__name__, row['id']))
+            # Local composition has no external generation request to reconcile.
+            # Never release a reservation held by a newer Lemo claim.
+            retryable_local = local or local_classic_render(self.job, key, provider, model, category)
+            self.db.q("UPDATE creative_calls SET status=%s,error=%s,updated_at=now() WHERE id=%s AND status='started'" + guard,
+                      ('reserved' if retryable_local else 'uncertain', type(error).__name__, row['id']) + owner)
             raise
 
 

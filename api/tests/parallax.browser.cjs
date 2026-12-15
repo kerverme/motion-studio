@@ -11,8 +11,9 @@ const {quoteCosts,completedCosts}=require('../src/clip-costs.ts');
 const {Board,makeBoard,ParallaxSettings,styles,cameras,transitions,effects}=require('../src/parallax-board.ts');
 const caps={enabled:true,production:true,styles,cameras,transitions,effects,fps60:false};
 const levels={'gpt-6.3-astra':['low','medium','high','xhigh','max']};
+const hybrid=process.env.HF_SMOKE==='1';
 const status={llm:true,web_search:true,provider:'openai',model:'gpt-6.3-astra',models:[{id:'gpt-6.3-astra',label:'Astra',drawing_default:'xhigh',drawing_levels:levels['gpt-6.3-astra']}],
-  reasoning:'medium',reasoning_levels:['low','medium','high'],daily_limit:20,drafts_today:0,max_credits:4500,creative:{enabled:true,styles:[]}};
+  reasoning:'medium',reasoning_levels:['low','medium','high'],daily_limit:20,drafts_today:0,max_credits:4500,creative:{enabled:true,styles:[],...(hybrid?{hyperframes:{parallax:true,version:'0.10.45'}}:{})}};
 const sample=sampleRow();
 const {topic}=sample;
 const draft={id,title:topic,topic,draft:sample.draft,creative:{engine:'lemo'},parallax:true,status:'ready',created_at:'2026-12-11T12:00:00Z'};
@@ -23,7 +24,8 @@ const job={id:'j1',status:'RUNNING',stage:'layers',progress:.41,counts:{main:{do
   assets:[{kind:'main',scene_id:'s02',url:'/app/api/parallax/'+id+'/asset/1'},
     {kind:'composite',scene_id:'s02',url:'/app/api/parallax/'+id+'/asset/2'},
     {kind:'main',scene_id:'s02',url:'https://external.test/blocked.png'}]};
-const quote={available:true,items:[{category:'main',units:6,usd:2.3,model:'Fixture model'},{category:'layers',units:24,usd:4.2}],scene_usd:{s01:1.2},estimated_usd:6.5,max_usd:10,previous_usd:0};
+const quote={...(hybrid?{hyperframes:{feature:'parallax',version:'0.10.45',segments:['s01'],effect:'cinematic',reason:'เสริมบรรยากาศ'},
+  hf_cost:{license_usd:0,estimate_usd:.01}}:{}),available:true,items:[{category:'main',units:6,usd:2.3,model:'Fixture model'},{category:'layers',units:24,usd:4.2}],scene_usd:{s01:1.2},estimated_usd:6.5,max_usd:10,previous_usd:0};
 async function test(browser,mobile){
   const size=mobile?{width:390,height:844}:{width:1440,height:1100};
   const name=mobile?'mobile':'desktop';
@@ -109,6 +111,10 @@ async function test(browser,mobile){
     await engine.selectOption('lemo');
     assert.equal(await by('สไตล์ภาพ Parallax').isVisible(),false);
     await engine.selectOption('parallax_25d');
+    if(hybrid){
+      await page.getByText('ขั้นสูง · ตัวเรนเดอร์',{exact:true}).click();
+      await by('ตัวเรนเดอร์').selectOption('hybrid');
+    }
     await by('ความยาวเป้าหมาย').selectOption('30');
     assert.deepEqual(await by('จำนวนฉาก').locator('option').evaluateAll(nodes=>nodes.map(n=>n.value)),['auto','5','6','7','8']);
     await by('จำนวนฉาก').selectOption('6');await by('จำนวนเลเยอร์ต่อฉาก').selectOption('4');
@@ -137,6 +143,10 @@ async function test(browser,mobile){
     await page.locator('.toast').waitFor({state:'hidden'});
     await page.locator('.drawer').screenshot({path:path.join(output,name+'-review.png')});
     const approve=page.getByRole('button',{name:/^อนุมัติผลิต/});
+    if(hybrid){
+      assert.equal(creation.creative.hf_mode,'hybrid');
+      assert.match(await by('รายละเอียด Hybrid').innerText(),/0\.34 บาท/);
+    }
     const prices=page.locator('.clip-cost');
     assert.ok(await prices.isVisible());
     assert.ok((await prices.innerText()).includes('$0.3024 · ฿10.28'));
@@ -180,6 +190,8 @@ async function test(browser,mobile){
     assert.equal(await by('บทพากย์ s01').isDisabled(),true);
     assert.match(await by('ความคืบหน้างาน').innerText(),/12 \/ 24/);
     assert.equal(await page.locator('.px-assets img').count(),2);
+    // Enter the mobile viewport before checking lazy-loaded reference thumbnails.
+    for(const img of await page.locator('.px-assets img').all())await img.scrollIntoViewIfNeeded();
     await page.waitForFunction(()=>Array.from(document.querySelectorAll('.px-assets img')).every(i=>i.naturalWidth===48));
     const card=await page.evaluate(({job,id})=>{
       const card=mkCard('test');

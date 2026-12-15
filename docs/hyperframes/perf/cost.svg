@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 386" role="img">
+<title>Short clip cost estimates from compute, transfer and storage</title>
+<rect width="960" height="386" rx="14" fill="#f7f8f5"/>
+<g font-family="Arial,sans-serif" fill="#162a35" font-size="15">
+<text x="26" y="37" font-size="21" font-weight="bold">Short clip · list-rate scenario</text>
+<text x="26" y="363">Median subtotal. One upload and one month of storage. Actual production charges are unknown.</text>
+<rect x="563" y="23" width="18" height="14" rx="3" fill="#275776"/>
+<text x="588" y="36">Compute</text>
+<rect x="688" y="23" width="18" height="14" rx="3" fill="#a64613"/>
+<text x="713" y="36">Transfer</text>
+<rect x="813" y="23" width="18" height="14" rx="3" fill="#347652"/>
+<text x="838" y="36">Storage</text>
+<text x="26" y="94" font-weight="bold">Classic</text>
+<text x="128" y="94">Legacy</text>
+<rect x="203.00" y="78" width="68.25" height="20" fill="#275776"/>
+<rect x="271.25" y="78" width="62.14" height="20" fill="#a64613"/>
+<rect x="333.39" y="78" width="18.64" height="20" fill="#347652"/>
+<text x="717" y="94">USD 0.0001265</text>
+<text x="838" y="94">THB 0.00430</text>
+<text x="26" y="134" font-weight="bold">Classic</text>
+<text x="128" y="134">Hybrid</text>
+<rect x="203.00" y="118" width="99.38" height="20" fill="#275776"/>
+<rect x="302.38" y="118" width="66.77" height="20" fill="#a64613"/>
+<rect x="369.15" y="118" width="20.03" height="20" fill="#347652"/>
+<text x="717" y="134">USD 0.0001581</text>
+<text x="838" y="134">THB 0.00537</text>
+<text x="26" y="185" font-weight="bold">Lemo</text>
+<text x="128" y="185">Legacy</text>
+<rect x="203.00" y="169" width="255.96" height="20" fill="#275776"/>
+<rect x="458.96" y="169" width="48.44" height="20" fill="#a64613"/>
+<rect x="507.40" y="169" width="14.53" height="20" fill="#347652"/>
+<text x="717" y="185">USD 0.0002708</text>
+<text x="838" y="185">THB 0.00921</text>
+<text x="26" y="225" font-weight="bold">Lemo</text>
+<text x="128" y="225">Hybrid</text>
+<rect x="203.00" y="209" width="266.23" height="20" fill="#275776"/>
+<rect x="469.23" y="209" width="51.45" height="20" fill="#a64613"/>
+<rect x="520.68" y="209" width="15.43" height="20" fill="#347652"/>
+<text x="717" y="225">USD 0.0002828</text>
+<text x="838" y="225">THB 0.00962</text>
+<text x="26" y="276" font-weight="bold">Parallax</text>
+<text x="128" y="276">Legacy</text>
+<rect x="203.00" y="260" width="351.08" height="20" fill="#275776"/>
+<rect x="554.08" y="260" width="62.57" height="20" fill="#a64613"/>
+<rect x="616.65" y="260" width="18.77" height="20" fill="#347652"/>
+<text x="717" y="276">USD 0.0003671</text>
+<text x="838" y="276">THB 0.01248</text>
+<text x="26" y="316" font-weight="bold">Parallax</text>
+<text x="128" y="316">Hybrid</text>
+<rect x="203.00" y="300" width="384.28" height="20" fill="#275776"/>
+<rect x="587.28" y="300" width="83.63" height="20" fill="#a64613"/>
+<rect x="670.91" y="300" width="25.09" height="20" fill="#347652"/>
+<text x="717" y="316">USD 0.0004186</text>
+<text x="838" y="316">THB 0.01423</text>
+</g></svg>

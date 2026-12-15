@@ -1,0 +1,11 @@
+**/node_modules
+**/__pycache__
+**/.env
+hyperframes/*
+!hyperframes/bank
+hyperframes/bank/*
+!hyperframes/bank/README.md
+!hyperframes/bank/manifest.json
+!hyperframes/bank/focus.mov
+!hyperframes/bank/data.mov
+!hyperframes/bank/cinematic.mov

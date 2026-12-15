@@ -1,0 +1,3197 @@
+[
+  {
+    "id": "caption-news",
+    "category": "Edit & Documentary",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "ribbon",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 1.98,
+          "bytes": 39157
+        },
+        "extra_seconds": 1.198,
+        "extra_cpu": 0.902,
+        "output_bytes": 46176,
+        "source_sha256": "f07eaeee45fc790e823c14602ea2c904e1eaa192453f3808db2bd1156cc281e5",
+        "output_sha256": "9d6ce5dc2b46dc8583f5ab0cbba140094257f7700fdf868c3d5ffdc6dd9da490",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.162,
+        "caption_band_mad": 0.0,
+        "delta": 0.376
+      }
+    ]
+  },
+  {
+    "id": "newsreel",
+    "category": "Edit & Documentary",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "film",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 2.461,
+          "bytes": 70179
+        },
+        "extra_seconds": 1.343,
+        "extra_cpu": 1.119,
+        "output_bytes": 83144,
+        "source_sha256": "9ad2d922c107e1cd7a55d785421efd647f48356441ce0503da553a2202f4379f",
+        "output_sha256": "36aa19e3d780cdf7dfd9a35d7f35c2ddddf64e706ea51b74f9dec347953d01a7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.3695,
+        "caption_band_mad": 0.0,
+        "delta": 0.373
+      }
+    ]
+  },
+  {
+    "id": "countdown",
+    "category": "Edit & Documentary",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "dial",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 1.787,
+          "bytes": 102076
+        },
+        "extra_seconds": 1.712,
+        "extra_cpu": 1.016,
+        "output_bytes": 113174,
+        "source_sha256": "44ea58e413a577a197541af531841250fc174812340ff73131f3b1a075a99637",
+        "output_sha256": "d7e5ad90e546437978bc02e39187948fd329ccc15488c13c19e7d4e02dc0c223",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.7956,
+        "caption_band_mad": 0.0,
+        "delta": 0.4156
+      }
+    ]
+  },
+  {
+    "id": "city-symphony",
+    "category": "Edit & Documentary",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "sky",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 1.761,
+          "bytes": 63398
+        },
+        "extra_seconds": 0.926,
+        "extra_cpu": 0.878,
+        "output_bytes": 70147,
+        "source_sha256": "406131755413fbee54efc43bc1052984ba345fce4d4bdc1a50723215759dcfbb",
+        "output_sha256": "2a0eebd5552ad7bbd0c7aabfbb4240aa6657bf0ccceea4f699865c4f07304b74",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.085,
+        "caption_band_mad": 0.0,
+        "delta": 0.3971
+      }
+    ]
+  },
+  {
+    "id": "visual-investigation",
+    "category": "Edit & Documentary",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "links",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 1.468,
+          "bytes": 63238
+        },
+        "extra_seconds": 2.109,
+        "extra_cpu": 1.157,
+        "output_bytes": 67888,
+        "source_sha256": "364f0cbbc1c10057a68741f0339d2441e84e0694e963394e51d9564e769530aa",
+        "output_sha256": "65c3fdf2484c6f435c84074fa7ede9f0a4053824db78d83c2043061ec3099b81",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.4658,
+        "caption_band_mad": 0.0,
+        "delta": 0.3722
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 4.008,
+          "bytes": 107209
+        },
+        "extra_seconds": 2.824,
+        "extra_cpu": 1.864,
+        "output_bytes": 106661,
+        "source_sha256": "76cf9cd2123f67759c4ebefce4abdec4b5d63e04176b8f9d119589cef1ba2451",
+        "output_sha256": "332bd98f5838541ba6b6fc68ed28e29cf38dce44bfb89b16c1f6348ef688efbb",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.2946,
+        "caption_band_mad": 0.0,
+        "delta": 0.3723
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 5.523,
+          "bytes": 107209
+        },
+        "extra_seconds": 2.099,
+        "extra_cpu": 1.696,
+        "output_bytes": 106661,
+        "source_sha256": "76cf9cd2123f67759c4ebefce4abdec4b5d63e04176b8f9d119589cef1ba2451",
+        "output_sha256": "332bd98f5838541ba6b6fc68ed28e29cf38dce44bfb89b16c1f6348ef688efbb",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.2946,
+        "caption_band_mad": 0.0,
+        "delta": 0.3723
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 6.336,
+          "bytes": 107209
+        },
+        "extra_seconds": 1.626,
+        "extra_cpu": 1.506,
+        "output_bytes": 106661,
+        "source_sha256": "76cf9cd2123f67759c4ebefce4abdec4b5d63e04176b8f9d119589cef1ba2451",
+        "output_sha256": "332bd98f5838541ba6b6fc68ed28e29cf38dce44bfb89b16c1f6348ef688efbb",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.2946,
+        "caption_band_mad": 0.0,
+        "delta": 0.3723
+      }
+    ]
+  },
+  {
+    "id": "kino-montage",
+    "category": "Edit & Documentary",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "wedge",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.574,
+          "bytes": 52780
+        },
+        "extra_seconds": 1.341,
+        "extra_cpu": 0.931,
+        "output_bytes": 56888,
+        "source_sha256": "2bd7751ffbd0526915cd42ef15a517820d372e32e0478c1c32a3835d4f594d19",
+        "output_sha256": "8f5d37f84626206ee13045aa899151b919b8245155559e88c56b4ef511fc6a1d",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 4.953,
+        "caption_band_mad": 0.0,
+        "delta": 0.3684
+      }
+    ]
+  },
+  {
+    "id": "telestrator",
+    "category": "Edit & Documentary",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "rings",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.662,
+          "bytes": 93022
+        },
+        "extra_seconds": 1.633,
+        "extra_cpu": 0.983,
+        "output_bytes": 103986,
+        "source_sha256": "a62dbe2093323fd7002fcc670c7b3bd2dbc64c17d2a6442e2053027bfd73e852",
+        "output_sha256": "11be78f8fdd2630c99b5da756fcd9641bee6835b0a14f7656322bbf783129088",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 8.7796,
+        "caption_band_mad": 0.0,
+        "delta": 0.4533
+      }
+    ]
+  },
+  {
+    "id": "news-package",
+    "category": "Edit & Documentary",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "ribbon",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.126,
+          "bytes": 40758
+        },
+        "extra_seconds": 1.774,
+        "extra_cpu": 1.163,
+        "output_bytes": 47427,
+        "source_sha256": "400064939598020f6ea0a4468b8065ccd702aed7025daf7752c9eaa54c774cbc",
+        "output_sha256": "26f313e50458df12b3a4b5e788538998442cd43c2a2226237b6c0b36aeddf3f7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.2195,
+        "caption_band_mad": 0.0,
+        "delta": 0.3836
+      }
+    ]
+  },
+  {
+    "id": "crayon-book",
+    "category": "Painting & Illustration",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "hatch",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.66,
+          "bytes": 199480
+        },
+        "extra_seconds": 1.647,
+        "extra_cpu": 1.125,
+        "output_bytes": 193773,
+        "source_sha256": "4fb368e401c5f92eebe4f56b59142dd9c695ca4107a2760e888cce9e1c789645",
+        "output_sha256": "374091bd5390296bfdabc0bdc6abbf5f08d6bba5b3f2e86ee30fc39d0eb6e581",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.4436,
+        "caption_band_mad": 0.0,
+        "delta": 0.5146
+      }
+    ]
+  },
+  {
+    "id": "watercolor",
+    "category": "Painting & Illustration",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "wash",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.928,
+          "bytes": 73701
+        },
+        "extra_seconds": 2.662,
+        "extra_cpu": 1.192,
+        "output_bytes": 76278,
+        "source_sha256": "06d3d4b7778337567e33ca7f51df9e4e99f563c76be6dd8dd9e0eeab9628f0b9",
+        "output_sha256": "4437cd55897fa5f05e6ee4e7e919e1b8f569852f610437a42ca72fd0ec7cc871",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 4.4392,
+        "caption_band_mad": 0.0,
+        "delta": 0.3735
+      }
+    ]
+  },
+  {
+    "id": "impasto",
+    "category": "Painting & Illustration",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "paint",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.725,
+          "bytes": 265979
+        },
+        "extra_seconds": 1.883,
+        "extra_cpu": 1.185,
+        "output_bytes": 260244,
+        "source_sha256": "5d8bc8d660ab208567629c6d07da3500344dd1a89e0ff52fc4144aa17ad65fbe",
+        "output_sha256": "66c3dc1a3171c1961085dc9bd6c38061fcb246bbe5b0ed6ff3fdaaf5362b3f01",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.5195,
+        "caption_band_mad": 0.0,
+        "delta": 0.6882
+      }
+    ]
+  },
+  {
+    "id": "urban-sketch",
+    "category": "Painting & Illustration",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "sky",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.252,
+          "bytes": 77976
+        },
+        "extra_seconds": 1.112,
+        "extra_cpu": 0.921,
+        "output_bytes": 84312,
+        "source_sha256": "be21f42dda2f52a156f147ecf27a939ba354f6dcae433d52a9f369d58ab1bd97",
+        "output_sha256": "26ee96287bfe78b68a873a5d3d1df332f251d5e22fdfd75c3fa7a38987a55c9a",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.7271,
+        "caption_band_mad": 0.0,
+        "delta": 0.4211
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 7.894,
+          "bytes": 137534
+        },
+        "extra_seconds": 1.583,
+        "extra_cpu": 1.569,
+        "output_bytes": 139963,
+        "source_sha256": "cc7392852c6d389bfe85c8042bc3d6bc3e27c22469d153b46d1de56fd297da9c",
+        "output_sha256": "7f09429ad9150b6e264b37181a7050724007e4cacd5cec45dcc264680c7df158",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.3409,
+        "caption_band_mad": 0.0,
+        "delta": 0.4162
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 12.58,
+          "bytes": 137534
+        },
+        "extra_seconds": 1.857,
+        "extra_cpu": 1.645,
+        "output_bytes": 139963,
+        "source_sha256": "cc7392852c6d389bfe85c8042bc3d6bc3e27c22469d153b46d1de56fd297da9c",
+        "output_sha256": "7f09429ad9150b6e264b37181a7050724007e4cacd5cec45dcc264680c7df158",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.3409,
+        "caption_band_mad": 0.0,
+        "delta": 0.4162
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 9.804,
+          "bytes": 137534
+        },
+        "extra_seconds": 1.873,
+        "extra_cpu": 1.951,
+        "output_bytes": 139963,
+        "source_sha256": "cc7392852c6d389bfe85c8042bc3d6bc3e27c22469d153b46d1de56fd297da9c",
+        "output_sha256": "7f09429ad9150b6e264b37181a7050724007e4cacd5cec45dcc264680c7df158",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.3409,
+        "caption_band_mad": 0.0,
+        "delta": 0.4162
+      }
+    ]
+  },
+  {
+    "id": "colored-pencil",
+    "category": "Painting & Illustration",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "hatch",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 6.724,
+          "bytes": 189606
+        },
+        "extra_seconds": 1.679,
+        "extra_cpu": 1.125,
+        "output_bytes": 187351,
+        "source_sha256": "2a6a7de8d8a2fa1e928d0c9085b97e70f9ac13ec12417fd9508d30e13bf7af01",
+        "output_sha256": "1b7bf61a61021a6a00d7e9926cbe114da91f60158ca54fd8686101ae9e6f9f32",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.919,
+        "caption_band_mad": 0.0,
+        "delta": 0.528
+      }
+    ]
+  },
+  {
+    "id": "one-line",
+    "category": "Sketch & Board",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "wave",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 6.811,
+          "bytes": 133200
+        },
+        "extra_seconds": 2.018,
+        "extra_cpu": 1.176,
+        "output_bytes": 139618,
+        "source_sha256": "fb1ce6fab9814d769ad1fb2a8b178bd9b935bc3dafb0cab1cd0c588739db1c1a",
+        "output_sha256": "4ef543185bcaf8435a602cfc8119cd805caafc2f4db71ddf4144370b086d74ae",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 11.1119,
+        "caption_band_mad": 0.0,
+        "delta": 0.5419
+      }
+    ]
+  },
+  {
+    "id": "whiteboard",
+    "category": "Sketch & Board",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "links",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 8.214,
+          "bytes": 56181
+        },
+        "extra_seconds": 2.841,
+        "extra_cpu": 1.342,
+        "output_bytes": 62717,
+        "source_sha256": "c1909b0f5d2fecad32a8e453357c7ab5edc9feef5355cefdcfced4177447c1a4",
+        "output_sha256": "bc9aa13133d109942525ce4f1090d82694f3df47794b1354091281337d2a858e",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.7135,
+        "caption_band_mad": 0.0,
+        "delta": 0.3525
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 12.684,
+          "bytes": 93563
+        },
+        "extra_seconds": 3.086,
+        "extra_cpu": 1.719,
+        "output_bytes": 100458,
+        "source_sha256": "250c9e5fa41ee50659d30f5ca9d528a2766a6d400826fe6cf1ddd7c1c9ba8568",
+        "output_sha256": "ca5540ba4cb929590c5f3babe0f1fc02a69c6b9964feeb4fbe7442796fdcd1ea",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.3389,
+        "caption_band_mad": 0.0,
+        "delta": 0.3561
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 14.209,
+          "bytes": 93563
+        },
+        "extra_seconds": 2.141,
+        "extra_cpu": 1.809,
+        "output_bytes": 100458,
+        "source_sha256": "250c9e5fa41ee50659d30f5ca9d528a2766a6d400826fe6cf1ddd7c1c9ba8568",
+        "output_sha256": "ca5540ba4cb929590c5f3babe0f1fc02a69c6b9964feeb4fbe7442796fdcd1ea",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.3389,
+        "caption_band_mad": 0.0,
+        "delta": 0.3561
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 13.895,
+          "bytes": 93563
+        },
+        "extra_seconds": 2.589,
+        "extra_cpu": 1.624,
+        "output_bytes": 100458,
+        "source_sha256": "250c9e5fa41ee50659d30f5ca9d528a2766a6d400826fe6cf1ddd7c1c9ba8568",
+        "output_sha256": "ca5540ba4cb929590c5f3babe0f1fc02a69c6b9964feeb4fbe7442796fdcd1ea",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.3389,
+        "caption_band_mad": 0.0,
+        "delta": 0.3561
+      }
+    ]
+  },
+  {
+    "id": "chalkboard",
+    "category": "Sketch & Board",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "hatch",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.31,
+          "bytes": 192212
+        },
+        "extra_seconds": 1.518,
+        "extra_cpu": 1.084,
+        "output_bytes": 200698,
+        "source_sha256": "a03085071d16ee2910226d0f1fd7ef77d2ee5ed67c1f04811b678a8e6bbdef81",
+        "output_sha256": "3e10f6eee2a2e160e55c4e0204556032d61a24fde007976b7caa63df65badef6",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.6197,
+        "caption_band_mad": 0.0,
+        "delta": 0.5461
+      }
+    ]
+  },
+  {
+    "id": "sketchnote",
+    "category": "Sketch & Board",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "rings",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 7.541,
+          "bytes": 90405
+        },
+        "extra_seconds": 1.718,
+        "extra_cpu": 1.063,
+        "output_bytes": 99517,
+        "source_sha256": "a3c74b0bb503c2dcfc7637e057c70ed343e7a260a920e0560aae99b7056f40e9",
+        "output_sha256": "fbb131b00af2d584c77ec0b2b6d4c38c37402734374ca9fbd07b16c4c08a906a",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.9517,
+        "caption_band_mad": 0.0,
+        "delta": 0.4175
+      }
+    ]
+  },
+  {
+    "id": "stick-explainer",
+    "category": "Sketch & Board",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "links",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 6.803,
+          "bytes": 55851
+        },
+        "extra_seconds": 1.884,
+        "extra_cpu": 1.13,
+        "output_bytes": 62183,
+        "source_sha256": "b832e8d0f20b4ed71df4f6ec29f40bf65cbdf974daf20cfbb12b194bc1e50eda",
+        "output_sha256": "fcba016ac98fe3f55b84f15dce71edfb8f69dfa9778a2bf43e0ab0eed0d2304e",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.8741,
+        "caption_band_mad": 0.0,
+        "delta": 0.3712
+      }
+    ]
+  },
+  {
+    "id": "ipad-sketch",
+    "category": "Sketch & Board",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "paint",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 8.558,
+          "bytes": 219149
+        },
+        "extra_seconds": 1.987,
+        "extra_cpu": 1.374,
+        "output_bytes": 222530,
+        "source_sha256": "24d01c9af8e159011cc88179149ea86fbd3fcbf69bc5fd28906f691bb8af82f6",
+        "output_sha256": "1f854d977651e8607212c4c7d56f58555753bd51ca093c40fa5387b6d4e2045e",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.5768,
+        "caption_band_mad": 0.0,
+        "delta": 0.5502
+      }
+    ]
+  },
+  {
+    "id": "marker-paper",
+    "category": "Sketch & Board",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "hatch",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.465,
+          "bytes": 189508
+        },
+        "extra_seconds": 1.757,
+        "extra_cpu": 1.668,
+        "output_bytes": 190331,
+        "source_sha256": "f9981b8059809b88b89c0b2a55f66de409eff81a58f8545b8bdb0b65ca17a834",
+        "output_sha256": "cc9a7ad2f6c8821afa211d44f17dfaf598f14e5575115bc3843d3dec111d9b7d",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.2849,
+        "caption_band_mad": 0.0,
+        "delta": 0.5411
+      }
+    ]
+  },
+  {
+    "id": "ink-wash",
+    "category": "Traditional Crafts",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "wash",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 10.781,
+          "bytes": 70845
+        },
+        "extra_seconds": 1.403,
+        "extra_cpu": 1.168,
+        "output_bytes": 138349,
+        "source_sha256": "17628c4f0de4deb81e82457467d63e92af44b66a4e96eb3e09ccbca5e227d2be",
+        "output_sha256": "f535df811675dcfebc79ff9cc9cf93f74de78ae8dfb84e37d1709a2ee5f5780f",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.2062,
+        "caption_band_mad": 0.0,
+        "delta": 6.7049
+      }
+    ]
+  },
+  {
+    "id": "shadow-puppet",
+    "category": "Traditional Crafts",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "sky",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.788,
+          "bytes": 83625
+        },
+        "extra_seconds": 1.356,
+        "extra_cpu": 1.013,
+        "output_bytes": 168237,
+        "source_sha256": "da81c326bfd896923a978573df2983f8d5711158be4b48e9418849b0caad95aa",
+        "output_sha256": "6a01be4e011d053f0c6c3b836af13d66540b97185a9251dcf93a8d860c3bc3a0",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.2119,
+        "caption_band_mad": 0.0,
+        "delta": 7.266
+      }
+    ]
+  },
+  {
+    "id": "ukiyoe",
+    "category": "Traditional Crafts",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "wave",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 8.983,
+          "bytes": 132391
+        },
+        "extra_seconds": 0.836,
+        "extra_cpu": 0.977,
+        "output_bytes": 240523,
+        "source_sha256": "2b4e2aa6e5898a69b88895c4c3b00753fe1458c511733cc543987e31ad379175",
+        "output_sha256": "df84f60150dea38b7967f9055125a6e3bba3cabf0d37804e37d11254b04d30e7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 9.4766,
+        "caption_band_mad": 0.0,
+        "delta": 6.4967
+      }
+    ]
+  },
+  {
+    "id": "papercut-red",
+    "category": "Traditional Crafts",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "wedge",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 6.907,
+          "bytes": 58059
+        },
+        "extra_seconds": 1.198,
+        "extra_cpu": 1.161,
+        "output_bytes": 139517,
+        "source_sha256": "94e3bd26a083b3cc5b0c62dd28038283eaef30699b2be0caa5b9f6b96c0e7f33",
+        "output_sha256": "cd0ed2f9d97eeb82c12b7fc524f21bf547617a513c9f86ea77931ba028b40b60",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.4834,
+        "caption_band_mad": 0.0,
+        "delta": 6.0493
+      }
+    ]
+  },
+  {
+    "id": "paper-lantern",
+    "category": "Traditional Crafts",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "wash",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 13.83,
+          "bytes": 125243
+        },
+        "extra_seconds": 1.071,
+        "extra_cpu": 1.036,
+        "output_bytes": 199270,
+        "source_sha256": "5069f5e247043eb4e01c31c8daad9151ea49c8a20c8c8d05a29df38ac2e8813a",
+        "output_sha256": "96d27173cd85181516e7a9234bf0876f36c8f05db06772c1079233e8f72565a5",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 8.0259,
+        "caption_band_mad": 0.0,
+        "delta": 6.7681
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 22.088,
+          "bytes": 254633
+        },
+        "extra_seconds": 1.972,
+        "extra_cpu": 3.677,
+        "output_bytes": 433887,
+        "source_sha256": "b991c210cb1c2338b112bbbebef47ed867d9f5d212d03b69a0190116251cf990",
+        "output_sha256": "4908c113e19f294f9c3034bb18bca051a09c56b1c5e103fd4a94db3cfa12d896",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 3.3297,
+        "caption_band_mad": 0.0,
+        "delta": 6.822
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 24.195,
+          "bytes": 254633
+        },
+        "extra_seconds": 1.697,
+        "extra_cpu": 2.549,
+        "output_bytes": 433887,
+        "source_sha256": "b991c210cb1c2338b112bbbebef47ed867d9f5d212d03b69a0190116251cf990",
+        "output_sha256": "4908c113e19f294f9c3034bb18bca051a09c56b1c5e103fd4a94db3cfa12d896",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 3.3297,
+        "caption_band_mad": 0.0,
+        "delta": 6.822
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 23.691,
+          "bytes": 254633
+        },
+        "extra_seconds": 1.082,
+        "extra_cpu": 1.802,
+        "output_bytes": 433887,
+        "source_sha256": "b991c210cb1c2338b112bbbebef47ed867d9f5d212d03b69a0190116251cf990",
+        "output_sha256": "4908c113e19f294f9c3034bb18bca051a09c56b1c5e103fd4a94db3cfa12d896",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 3.3297,
+        "caption_band_mad": 0.0,
+        "delta": 6.822
+      }
+    ]
+  },
+  {
+    "id": "stained-glass",
+    "category": "Traditional Crafts",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "tiles",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.85,
+          "bytes": 82442
+        },
+        "extra_seconds": 1.383,
+        "extra_cpu": 1.73,
+        "output_bytes": 175958,
+        "source_sha256": "88ba18c8480a001729ecf88230a928482958b23dd3bc366b804f67a0f93412bb",
+        "output_sha256": "53f423a9ac6ea524ec26ad56bcc8dbdc68003825ceb78a1b70ede48e62f4cca0",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.2386,
+        "caption_band_mad": 0.0,
+        "delta": 7.0483
+      }
+    ]
+  },
+  {
+    "id": "gilded-illumination",
+    "category": "Traditional Crafts",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "dial",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.601,
+          "bytes": 98851
+        },
+        "extra_seconds": 0.769,
+        "extra_cpu": 0.945,
+        "output_bytes": 192599,
+        "source_sha256": "5c0f9f9af32cab7a3ce2ac257c116b97ab9048f44b8993d572f136a660d7f9cb",
+        "output_sha256": "a8e0efb4a8512a0b472fd4398e4317c1e525c5ba9ebeae75eca2d36ddf7dc6dd",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.1486,
+        "caption_band_mad": 0.0,
+        "delta": 7.2353
+      }
+    ]
+  },
+  {
+    "id": "risograph",
+    "category": "Print & Printmaking",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "dots",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 11.861,
+          "bytes": 137322
+        },
+        "extra_seconds": 1.674,
+        "extra_cpu": 1.503,
+        "output_bytes": 136355,
+        "source_sha256": "b50f493e4ce4d04faffc030dbb8d439493e0c0b815d95d9f9c40def4cd6c15f3",
+        "output_sha256": "c3671e08a78ae5fa0d4bcdb1db62a69ee0245eafd38b6ec406b110045e216e69",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.1736,
+        "caption_band_mad": 0.0,
+        "delta": 0.4842
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 17.899,
+          "bytes": 281035
+        },
+        "extra_seconds": 1.497,
+        "extra_cpu": 1.887,
+        "output_bytes": 238558,
+        "source_sha256": "80dced0e9462eb57aaf96b816224e2b6dfacea284aef7ff630f60796505de3c7",
+        "output_sha256": "59e9fdf01e35441dde995202349d5103dc3eb2b29447c9b15b6236246ebbd6df",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.4806,
+        "caption_band_mad": 0.0,
+        "delta": 0.4957
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 17.19,
+          "bytes": 281035
+        },
+        "extra_seconds": 1.084,
+        "extra_cpu": 1.564,
+        "output_bytes": 238558,
+        "source_sha256": "80dced0e9462eb57aaf96b816224e2b6dfacea284aef7ff630f60796505de3c7",
+        "output_sha256": "59e9fdf01e35441dde995202349d5103dc3eb2b29447c9b15b6236246ebbd6df",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.4806,
+        "caption_band_mad": 0.0,
+        "delta": 0.4957
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 17.216,
+          "bytes": 281035
+        },
+        "extra_seconds": 1.092,
+        "extra_cpu": 1.639,
+        "output_bytes": 238558,
+        "source_sha256": "80dced0e9462eb57aaf96b816224e2b6dfacea284aef7ff630f60796505de3c7",
+        "output_sha256": "59e9fdf01e35441dde995202349d5103dc3eb2b29447c9b15b6236246ebbd6df",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.4806,
+        "caption_band_mad": 0.0,
+        "delta": 0.4957
+      }
+    ]
+  },
+  {
+    "id": "halftone-dossier",
+    "category": "Print & Printmaking",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "dots",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 10.725,
+          "bytes": 130721
+        },
+        "extra_seconds": 1.275,
+        "extra_cpu": 1.334,
+        "output_bytes": 134406,
+        "source_sha256": "5ebbb417a194075ab634732f4a4944d23f8b870776d82c2a0e77de4c15182ce1",
+        "output_sha256": "c649e7a33178e75d5da09d7d3d834f09be0405fa138593f173b37706ee3b5c90",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.6647,
+        "caption_band_mad": 0.0,
+        "delta": 0.4853
+      }
+    ]
+  },
+  {
+    "id": "woodcut",
+    "category": "Print & Printmaking",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "hatch",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 12.721,
+          "bytes": 190261
+        },
+        "extra_seconds": 0.8,
+        "extra_cpu": 0.894,
+        "output_bytes": 195654,
+        "source_sha256": "ec448140bacce5bb1149af6f8181a5a0843fc997ea6c76ddafd07590e430a925",
+        "output_sha256": "b04e061edce214fecc6f393e99fd0343138ae8f7f3a37cb301b1c30ad7191bee",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.0459,
+        "caption_band_mad": 0.0,
+        "delta": 0.5686
+      }
+    ]
+  },
+  {
+    "id": "engraving",
+    "category": "Print & Printmaking",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "hatch",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.699,
+          "bytes": 165633
+        },
+        "extra_seconds": 1.157,
+        "extra_cpu": 1.216,
+        "output_bytes": 166566,
+        "source_sha256": "4520a5130631174fdb5f75cfdb6d772e00939794d0f7f10ef881ea8abdee882f",
+        "output_sha256": "37c877c78bf13453ef0755de6388a765c73377dc80b8e38e46a6f411e354d515",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.3422,
+        "caption_band_mad": 0.0,
+        "delta": 0.5436
+      }
+    ]
+  },
+  {
+    "id": "silkscreen-poster",
+    "category": "Print & Printmaking",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "wedge",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 7.926,
+          "bytes": 66057
+        },
+        "extra_seconds": 0.913,
+        "extra_cpu": 0.957,
+        "output_bytes": 70579,
+        "source_sha256": "f778bad5a4cc316f162835baa78c468e83b3063d4b9ff1c10e4ef8a3c1ab1820",
+        "output_sha256": "f168141f8548b10f0261387996cadaad40e375ecf184f061f01d9629b7548459",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.6772,
+        "caption_band_mad": 0.0,
+        "delta": 0.3721
+      }
+    ]
+  },
+  {
+    "id": "printed-long-take",
+    "category": "Print & Printmaking",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "hatch",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 8.791,
+          "bytes": 184041
+        },
+        "extra_seconds": 1.277,
+        "extra_cpu": 1.201,
+        "output_bytes": 191811,
+        "source_sha256": "5a46a12d5eac1a3444b8cd9c2f2c5183a9a9756ccf5dbff08f74712e2d39416e",
+        "output_sha256": "459e07e882f8fa0fe2eea252ab72cbc9cde2c1cd29439e2a5485f1426fe0eb5b",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.176,
+        "caption_band_mad": 0.0,
+        "delta": 0.5107
+      }
+    ]
+  },
+  {
+    "id": "pop-art",
+    "category": "Print & Printmaking",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "dots",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.056,
+          "bytes": 162570
+        },
+        "extra_seconds": 0.834,
+        "extra_cpu": 0.952,
+        "output_bytes": 159462,
+        "source_sha256": "96bb0df13c1ff7a4abb4098b0543f0b80c22deae0aa8b98a08acb80adf131391",
+        "output_sha256": "99cc1731ddf797c12d10e922a8631e4c9f1dd14e5b9ca97357b7f821f3287a31",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.8896,
+        "caption_band_mad": 0.0,
+        "delta": 0.4766
+      }
+    ]
+  },
+  {
+    "id": "vintage-collage",
+    "category": "Print & Printmaking",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "tiles",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.533,
+          "bytes": 72315
+        },
+        "extra_seconds": 0.778,
+        "extra_cpu": 0.865,
+        "output_bytes": 79425,
+        "source_sha256": "61018aa953ab808755452bd41bce4fb586c5e8f13f8038cc40550890e8c0d268",
+        "output_sha256": "46e0a6883b830550df0a61c55405b635bbfaa6041ca7fea6a73fb3888c4cff9e",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.1117,
+        "caption_band_mad": 0.0,
+        "delta": 0.3731
+      }
+    ]
+  },
+  {
+    "id": "swiss-motion",
+    "category": "Graphic & Type",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "ribbon",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 7.345,
+          "bytes": 36894
+        },
+        "extra_seconds": 0.681,
+        "extra_cpu": 0.741,
+        "output_bytes": 40954,
+        "source_sha256": "6315bb707a2550823888c986c8fccaaf4449671a8c7f7985c52fc60d656d4d3d",
+        "output_sha256": "4d8e158e6f8e554b5378eae0c717a4ed2f9eccdf4a0fb35d446449a9f1083f8c",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.1196,
+        "caption_band_mad": 0.0,
+        "delta": 0.4741
+      }
+    ]
+  },
+  {
+    "id": "spy-titles",
+    "category": "Graphic & Type",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "rings",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 11.907,
+          "bytes": 82282
+        },
+        "extra_seconds": 0.989,
+        "extra_cpu": 1.151,
+        "output_bytes": 86823,
+        "source_sha256": "e0a2a57412aa56da83792ca4a2f01fccbbbb85641fff3f45687ff44e004facfc",
+        "output_sha256": "9b201ddafa6a748e3a4629d3b7c165f8ea6d6c8e6f46165e6f1d0248e38c40ca",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.2978,
+        "caption_band_mad": 0.0,
+        "delta": 0.5768
+      }
+    ]
+  },
+  {
+    "id": "art-deco",
+    "category": "Graphic & Type",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "dial",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 10.652,
+          "bytes": 97569
+        },
+        "extra_seconds": 0.828,
+        "extra_cpu": 0.867,
+        "output_bytes": 115503,
+        "source_sha256": "aa5d5e726bcac17fc20facbcba667243a71cdecbe12baf56bed242ad37a8a682",
+        "output_sha256": "b2a08782caa9ee7f3427602af55e0bfae9366d5a7c9c68ed54e45ec4bb402b6d",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.564,
+        "caption_band_mad": 0.0,
+        "delta": 0.5755
+      }
+    ]
+  },
+  {
+    "id": "pictogram-motion",
+    "category": "Graphic & Type",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "dots",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 10.454,
+          "bytes": 136591
+        },
+        "extra_seconds": 1.333,
+        "extra_cpu": 1.387,
+        "output_bytes": 138926,
+        "source_sha256": "fbd3b2cf52cb0f55b766bfeb51eea73fd072fe28e02909adad370002376e2f20",
+        "output_sha256": "4ef2f610e6115db1ad5abe3f1b8fee800fbbc59edb5e5a3cdfcfbe9252ee8890",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.2465,
+        "caption_band_mad": 0.0,
+        "delta": 0.5821
+      }
+    ]
+  },
+  {
+    "id": "bauhaus-shapes",
+    "category": "Graphic & Type",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "tiles",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 11.977,
+          "bytes": 83149
+        },
+        "extra_seconds": 0.873,
+        "extra_cpu": 0.962,
+        "output_bytes": 84792,
+        "source_sha256": "8f8b65a7d2119312bb3bf51092c8b1af6d58eb3d80c1c87bd6b3d0066b59c2e7",
+        "output_sha256": "50edda451c2a6b2eda64523d09558c41e1000ad95dd8c26f54ff1a9309cbc8cf",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.3131,
+        "caption_band_mad": 0.0,
+        "delta": 0.5179
+      }
+    ]
+  },
+  {
+    "id": "flat-space-explainer",
+    "category": "Graphic & Type",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "rings",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 10.357,
+          "bytes": 78323
+        },
+        "extra_seconds": 0.962,
+        "extra_cpu": 0.967,
+        "output_bytes": 85182,
+        "source_sha256": "0269df83af254110c2fba07f66834655c2bbc879b6232ef5af843a2d4730aeb2",
+        "output_sha256": "00360593bcf56ffb6628e2476718fae1d4fea5b8ab54f06ab775bdd2e92c9689",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 8.1527,
+        "caption_band_mad": 0.0,
+        "delta": 0.5426
+      }
+    ]
+  },
+  {
+    "id": "text-flash-cuts",
+    "category": "Graphic & Type",
+    "mode": "adapted",
+    "effect": "data",
+    "motif": "ribbon",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 19.204,
+          "bytes": 36606
+        },
+        "extra_seconds": 1.382,
+        "extra_cpu": 1.061,
+        "output_bytes": 40143,
+        "source_sha256": "9860918c21ee7c71945b7bfd4df54a8a7c6210b9339fd706ded1a1b8f5c3a766",
+        "output_sha256": "9f67ac3ebfa76fb571561e1d1e285e0f5275ca16491d94978667c2e399fe4128",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.376,
+        "caption_band_mad": 0.0,
+        "delta": 0.5165
+      }
+    ]
+  },
+  {
+    "id": "silhouette-rhythm",
+    "category": "Graphic & Type",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "sky",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.373,
+          "bytes": 86299
+        },
+        "extra_seconds": 1.036,
+        "extra_cpu": 1.11,
+        "output_bytes": 89571,
+        "source_sha256": "ca2bae18882f922a24ff366d59fdb6a8c96a3fd82e457c234b0f387e9e5508e0",
+        "output_sha256": "b6b08e7423336def4f1d52a0d51b7ec10967428aa8df730aee0e5d35c01bf83b",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.7549,
+        "caption_band_mad": 0.0,
+        "delta": 0.5475
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 19.561,
+          "bytes": 161898
+        },
+        "extra_seconds": 1.512,
+        "extra_cpu": 1.758,
+        "output_bytes": 158239,
+        "source_sha256": "c4fbaf11e8325a779dbcfd7c15566026abd2dddd72909fcb801667beafd22168",
+        "output_sha256": "28010d0c35eadca0ae50cdbac5a4b9b4c92045896551b923cff5d8ab5a88b813",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.7122,
+        "caption_band_mad": 0.0,
+        "delta": 0.5483
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 15.56,
+          "bytes": 161898
+        },
+        "extra_seconds": 1.689,
+        "extra_cpu": 1.742,
+        "output_bytes": 158239,
+        "source_sha256": "c4fbaf11e8325a779dbcfd7c15566026abd2dddd72909fcb801667beafd22168",
+        "output_sha256": "28010d0c35eadca0ae50cdbac5a4b9b4c92045896551b923cff5d8ab5a88b813",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.7122,
+        "caption_band_mad": 0.0,
+        "delta": 0.5483
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 15.68,
+          "bytes": 161898
+        },
+        "extra_seconds": 2.273,
+        "extra_cpu": 1.756,
+        "output_bytes": 158239,
+        "source_sha256": "c4fbaf11e8325a779dbcfd7c15566026abd2dddd72909fcb801667beafd22168",
+        "output_sha256": "28010d0c35eadca0ae50cdbac5a4b9b4c92045896551b923cff5d8ab5a88b813",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.7122,
+        "caption_band_mad": 0.0,
+        "delta": 0.5483
+      }
+    ]
+  },
+  {
+    "id": "blueprint",
+    "category": "Line Diagrams",
+    "mode": "adapted",
+    "effect": "data",
+    "motif": "grid",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.63,
+          "bytes": 101539
+        },
+        "extra_seconds": 1.379,
+        "extra_cpu": 1.005,
+        "output_bytes": 112060,
+        "source_sha256": "923cef0ab7f21bc68ed8cc7923ad86ed17860cfde1477a7a37c001ee135d25a0",
+        "output_sha256": "6f73f0d54f6575df12f0bf2b7943d3021ade8635294dedb399cdaaf347f34dc0",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.5205,
+        "caption_band_mad": 0.0,
+        "delta": 0.5806
+      }
+    ]
+  },
+  {
+    "id": "iso-infographic",
+    "category": "Line Diagrams",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 10.842,
+          "bytes": 56906
+        },
+        "extra_seconds": 0.939,
+        "extra_cpu": 0.944,
+        "output_bytes": 60786,
+        "source_sha256": "a4b2f546671261385133383ff6c556d1039c944cf37d596a8e6e3f977baba23f",
+        "output_sha256": "0eb68362155702e6e2161d5a73a5e2e7f7caff7088c69f0888ef498be6205e37",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.2737,
+        "caption_band_mad": 0.0,
+        "delta": 0.4455
+      }
+    ]
+  },
+  {
+    "id": "teardown",
+    "category": "Line Diagrams",
+    "mode": "adapted",
+    "effect": "data",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 8.532,
+          "bytes": 70321
+        },
+        "extra_seconds": 1.462,
+        "extra_cpu": 0.971,
+        "output_bytes": 73646,
+        "source_sha256": "8b680098d863d00616dd8d43c2114b18d7b2371734cd44dc4b025cbad972c1c8",
+        "output_sha256": "e35f65a1bd12a9d4059718589224926a705ea5c0d52c350b6eb0e378f24ac36a",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.0045,
+        "caption_band_mad": 0.0,
+        "delta": 0.5093
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 14.77,
+          "bytes": 121985
+        },
+        "extra_seconds": 1.712,
+        "extra_cpu": 1.635,
+        "output_bytes": 117726,
+        "source_sha256": "88761d0fc5b1dcbe3e6268efbff5fe9f3b44739b64c00f11d0d91437710a65bc",
+        "output_sha256": "329ff5af33303fb412c6f530c94a6acb247a597f5643e40b6bf0b7825d6a97a1",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.716,
+        "caption_band_mad": 0.0,
+        "delta": 0.504
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 13.738,
+          "bytes": 121985
+        },
+        "extra_seconds": 1.867,
+        "extra_cpu": 1.547,
+        "output_bytes": 117726,
+        "source_sha256": "88761d0fc5b1dcbe3e6268efbff5fe9f3b44739b64c00f11d0d91437710a65bc",
+        "output_sha256": "329ff5af33303fb412c6f530c94a6acb247a597f5643e40b6bf0b7825d6a97a1",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.716,
+        "caption_band_mad": 0.0,
+        "delta": 0.504
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 16.163,
+          "bytes": 121985
+        },
+        "extra_seconds": 2.344,
+        "extra_cpu": 1.833,
+        "output_bytes": 117726,
+        "source_sha256": "88761d0fc5b1dcbe3e6268efbff5fe9f3b44739b64c00f11d0d91437710a65bc",
+        "output_sha256": "329ff5af33303fb412c6f530c94a6acb247a597f5643e40b6bf0b7825d6a97a1",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.716,
+        "caption_band_mad": 0.0,
+        "delta": 0.504
+      }
+    ]
+  },
+  {
+    "id": "hardcore-info",
+    "category": "Line Diagrams",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "grid",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.384,
+          "bytes": 83635
+        },
+        "extra_seconds": 1.612,
+        "extra_cpu": 1.009,
+        "output_bytes": 93436,
+        "source_sha256": "4a6c1e4c0ca6c4fc574b44b0989ca316b3f69033af01748a5713da9ed0e6f070",
+        "output_sha256": "c18df9747b50bd9bc7a924b78b8f32702143a6d2410b5d0f4b6d57bb29c8376a",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.0517,
+        "caption_band_mad": 0.0,
+        "delta": 0.6263
+      }
+    ]
+  },
+  {
+    "id": "precise-mechanism",
+    "category": "Line Diagrams",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "dial",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 11.725,
+          "bytes": 101128
+        },
+        "extra_seconds": 1.138,
+        "extra_cpu": 1.073,
+        "output_bytes": 114305,
+        "source_sha256": "ebff6013c79b3d29b629f4d0cb29f0b3bf732a17e23c11937ba5e1c6ad6a9c1c",
+        "output_sha256": "9b8ccac02e683960b232cc027a36c243224b5d4f6eeba485e5d7b235f0007be8",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.1791,
+        "caption_band_mad": 0.0,
+        "delta": 0.5406
+      }
+    ]
+  },
+  {
+    "id": "instruction-manual",
+    "category": "Line Diagrams",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "links",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 11.663,
+          "bytes": 51074
+        },
+        "extra_seconds": 1.192,
+        "extra_cpu": 0.898,
+        "output_bytes": 55090,
+        "source_sha256": "e288d0eacc8aeb1a5914dcbfa576a9845cad2bd2e705c3b121182f89a86f6583",
+        "output_sha256": "f05807fab6c3b5583c1876fd1cf7f4a2ae901e513fd3f2256950e10c21404514",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.684,
+        "caption_band_mad": 0.0,
+        "delta": 0.5041
+      }
+    ]
+  },
+  {
+    "id": "pen-plotter",
+    "category": "Line Diagrams",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "wave",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.31,
+          "bytes": 132405
+        },
+        "extra_seconds": 1.674,
+        "extra_cpu": 1.082,
+        "output_bytes": 142912,
+        "source_sha256": "f9e1321275caef570c82d21e17ca59eb3e297c3397d16c7dff20480b6553e2e2",
+        "output_sha256": "79de51c2bee77dd05bfbd996cf007941c86d029a2b5318495e23d01a44326562",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 11.344,
+        "caption_band_mad": 0.0,
+        "delta": 0.6066
+      }
+    ]
+  },
+  {
+    "id": "assembly-line-diagram",
+    "category": "Line Diagrams",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "links",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 8.797,
+          "bytes": 56176
+        },
+        "extra_seconds": 1.095,
+        "extra_cpu": 0.809,
+        "output_bytes": 59114,
+        "source_sha256": "7de6ffb2dbad8cb33bcb165372318edae2fcc24be955b8f4eac31afc66430cad",
+        "output_sha256": "746a8ed80f035e8dc46b2cf4dbe9415bbd5ca513a2c30d736af13b5cb5ccc047",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.4133,
+        "caption_band_mad": 0.0,
+        "delta": 0.4783
+      }
+    ]
+  },
+  {
+    "id": "rubber-hose",
+    "category": "Cartoons",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "rings",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 10.09,
+          "bytes": 86781
+        },
+        "extra_seconds": 1.184,
+        "extra_cpu": 0.95,
+        "output_bytes": 96373,
+        "source_sha256": "e623dc678a99a8b7be2a867baba4c214a54e3b71bc25d47d824b3abaebc3597c",
+        "output_sha256": "b44ced271df7fe8ab10011c373fd32f1b39a4469c0d232f8f9df35c20dcb40c6",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.9179,
+        "caption_band_mad": 0.0,
+        "delta": 0.4259
+      }
+    ]
+  },
+  {
+    "id": "cel-anime-80s",
+    "category": "Cartoons",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "rays",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 8.517,
+          "bytes": 122964
+        },
+        "extra_seconds": 1.409,
+        "extra_cpu": 1.002,
+        "output_bytes": 135959,
+        "source_sha256": "79f75d259db7938842e99fc98210ba883ce819f165b07f09a1978b5624537630",
+        "output_sha256": "0d0ef754f1bc7cb7ba71cc3aef80e7894f47fedc848e852420275c169468d4e6",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 11.0285,
+        "caption_band_mad": 0.0,
+        "delta": 0.4479
+      }
+    ]
+  },
+  {
+    "id": "scifi-toon",
+    "category": "Cartoons",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "rings",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 8.46,
+          "bytes": 89133
+        },
+        "extra_seconds": 1.437,
+        "extra_cpu": 0.958,
+        "output_bytes": 98688,
+        "source_sha256": "b3155037c13081057be87e739993e648c8d6f577f138a777108876c1d32dfb56",
+        "output_sha256": "617b6a048eabe7b0dfd2983b3ce02c7db0eadf311ee344e20262752c8c044370",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 8.5182,
+        "caption_band_mad": 0.0,
+        "delta": 0.4483
+      }
+    ]
+  },
+  {
+    "id": "midcentury-toon",
+    "category": "Cartoons",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "wedge",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 11.132,
+          "bytes": 54514
+        },
+        "extra_seconds": 0.789,
+        "extra_cpu": 0.765,
+        "output_bytes": 59638,
+        "source_sha256": "31bd0fb8b45819af8d14d671a2e5c3c50e7b8df86b679ce019cdefac407ba115",
+        "output_sha256": "cc6a8b7e1e596d07cbf9702fdce720f96d2de39db456f566c96ef8615c94485e",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 4.9212,
+        "caption_band_mad": 0.0,
+        "delta": 0.3363
+      }
+    ]
+  },
+  {
+    "id": "comic-history",
+    "category": "Cartoons",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "tiles",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 7.093,
+          "bytes": 81453
+        },
+        "extra_seconds": 0.741,
+        "extra_cpu": 0.861,
+        "output_bytes": 88213,
+        "source_sha256": "67b0a5e35f846ea280d245560ee91334ae1486b9d477f74d9b7fceb63dc5b823",
+        "output_sha256": "97a029ad08f76c094d3bf3f57394714984fb5a31dab47ea3e8140fa3c50feabd",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.2999,
+        "caption_band_mad": 0.0,
+        "delta": 0.4032
+      }
+    ]
+  },
+  {
+    "id": "manga-panels",
+    "category": "Cartoons",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "rays",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 6.782,
+          "bytes": 127814
+        },
+        "extra_seconds": 0.72,
+        "extra_cpu": 0.843,
+        "output_bytes": 141201,
+        "source_sha256": "65ab86b7e25b35b2bfbb4ede26ea7e202b964c3d618fc2a9072cd37a675fb815",
+        "output_sha256": "74f7cb556a43ea2713a8a25cd8f1e0cc8a21e78b8b76b1fa9668ecd80d119f4e",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 13.5424,
+        "caption_band_mad": 0.0,
+        "delta": 0.4046
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 15.343,
+          "bytes": 253653
+        },
+        "extra_seconds": 1.014,
+        "extra_cpu": 1.51,
+        "output_bytes": 302925,
+        "source_sha256": "9187d550c0365ee8682a256c28ddff5d3501e6b15be3d3a07c72d7bfbff41bc7",
+        "output_sha256": "b23be908466b8523ff3440fcc237dd625c8eb90b121d0132cb17033dde3f7ee7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.7768,
+        "caption_band_mad": 0.0,
+        "delta": 0.4038
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 12.694,
+          "bytes": 253653
+        },
+        "extra_seconds": 1.145,
+        "extra_cpu": 1.549,
+        "output_bytes": 302925,
+        "source_sha256": "9187d550c0365ee8682a256c28ddff5d3501e6b15be3d3a07c72d7bfbff41bc7",
+        "output_sha256": "b23be908466b8523ff3440fcc237dd625c8eb90b121d0132cb17033dde3f7ee7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.7768,
+        "caption_band_mad": 0.0,
+        "delta": 0.4038
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 11.594,
+          "bytes": 253653
+        },
+        "extra_seconds": 2.054,
+        "extra_cpu": 2.492,
+        "output_bytes": 302925,
+        "source_sha256": "9187d550c0365ee8682a256c28ddff5d3501e6b15be3d3a07c72d7bfbff41bc7",
+        "output_sha256": "b23be908466b8523ff3440fcc237dd625c8eb90b121d0132cb17033dde3f7ee7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.7768,
+        "caption_band_mad": 0.0,
+        "delta": 0.4038
+      }
+    ]
+  },
+  {
+    "id": "pixel-rpg",
+    "category": "Games",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "pixels",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 8.379,
+          "bytes": 75803
+        },
+        "extra_seconds": 1.171,
+        "extra_cpu": 1.095,
+        "output_bytes": 83107,
+        "source_sha256": "07e2f4b00b00ad37650b58b2ab33f1a4d0ad0ec9fb722ae626eed7188babf4e1",
+        "output_sha256": "a9ed4c17e7759ce2eb5806c7dfa2cab88e03857bb23c531cf0633c93f750bfec",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.0488,
+        "caption_band_mad": 0.0,
+        "delta": 0.4245
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 14.701,
+          "bytes": 146877
+        },
+        "extra_seconds": 1.243,
+        "extra_cpu": 1.595,
+        "output_bytes": 156036,
+        "source_sha256": "513adc59dc34a9138e833852f30190f6a8e26f7c0b176153674dd3fa97a5fb42",
+        "output_sha256": "fa2b6de676cfd58519d32bbc7b1f85160f17e88431f79f03867342678a03a25f",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.3647,
+        "caption_band_mad": 0.0,
+        "delta": 0.4248
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 18.758,
+          "bytes": 146877
+        },
+        "extra_seconds": 1.401,
+        "extra_cpu": 1.592,
+        "output_bytes": 156036,
+        "source_sha256": "513adc59dc34a9138e833852f30190f6a8e26f7c0b176153674dd3fa97a5fb42",
+        "output_sha256": "fa2b6de676cfd58519d32bbc7b1f85160f17e88431f79f03867342678a03a25f",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.3647,
+        "caption_band_mad": 0.0,
+        "delta": 0.4248
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 16.511,
+          "bytes": 146877
+        },
+        "extra_seconds": 1.611,
+        "extra_cpu": 1.87,
+        "output_bytes": 156036,
+        "source_sha256": "513adc59dc34a9138e833852f30190f6a8e26f7c0b176153674dd3fa97a5fb42",
+        "output_sha256": "fa2b6de676cfd58519d32bbc7b1f85160f17e88431f79f03867342678a03a25f",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.3647,
+        "caption_band_mad": 0.0,
+        "delta": 0.4248
+      }
+    ]
+  },
+  {
+    "id": "hd-2d",
+    "category": "Games",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "pixels",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 7.526,
+          "bytes": 79436
+        },
+        "extra_seconds": 1.149,
+        "extra_cpu": 0.986,
+        "output_bytes": 87787,
+        "source_sha256": "c6bf8bb005e6cee1c46012be00e4f92ca7be1c1bb62be3d78c96ac81259eb3ee",
+        "output_sha256": "02532258d6096d8c5a007aee713c8c93315adefde2bbecd6c59970370256b6cc",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.3982,
+        "caption_band_mad": 0.0,
+        "delta": 0.4342
+      }
+    ]
+  },
+  {
+    "id": "microgame",
+    "category": "Games",
+    "mode": "adapted",
+    "effect": "focus",
+    "motif": "pixels",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 7.383,
+          "bytes": 70648
+        },
+        "extra_seconds": 1.306,
+        "extra_cpu": 1.077,
+        "output_bytes": 77286,
+        "source_sha256": "e45b424908033f78d8ed91902357607f0209ebd10d1fac9c95f10563edc1151a",
+        "output_sha256": "3305029abcb813a662d306213e60e62ac6deb0e433945034683f4c5e243ca957",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.499,
+        "caption_band_mad": 0.0,
+        "delta": 0.3697
+      }
+    ]
+  },
+  {
+    "id": "game-show",
+    "category": "Games",
+    "mode": "canvas2d",
+    "effect": "focus",
+    "motif": "dots",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 6.835,
+          "bytes": 149197
+        },
+        "extra_seconds": 1.549,
+        "extra_cpu": 1.328,
+        "output_bytes": 146470,
+        "source_sha256": "487ca4bf6814ecebcc4e2560017674ef56d1d1859b4fdde37d0ec1e3b7aa663c",
+        "output_sha256": "6d5c0cca97e4d5349845b8502634fc1daca136303316b47432c60104acbb4ac2",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.8024,
+        "caption_band_mad": 0.0,
+        "delta": 0.4824
+      }
+    ]
+  },
+  {
+    "id": "ascii-crt",
+    "category": "Film & Tape",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "grid",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 6.159,
+          "bytes": 371670
+        },
+        "extra_seconds": 1.458,
+        "extra_cpu": 1.385,
+        "output_bytes": 474692,
+        "source_sha256": "360ed0f0967b71d41fa3b78a8dcb5cd5c065e64fd8dcf1e9f99f5243e328da20",
+        "output_sha256": "53ce4eb3dc039ca0fdb11a20492b0802d79f582686be8f28e0d021b48c52d1a6",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.7023,
+        "caption_band_mad": 0.0,
+        "delta": 7.6115
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 11.532,
+          "bytes": 763101
+        },
+        "extra_seconds": 2.098,
+        "extra_cpu": 2.337,
+        "output_bytes": 1006118,
+        "source_sha256": "febacc3ce9f70ea64b05d6d8251d59066f29e063f1a4ea5fe79d58a76f62f09f",
+        "output_sha256": "6f267ab32bcbc72ce5f01776b5df8d26c3dcb6e3365ab3806cd7ad9a6b921392",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.5761,
+        "caption_band_mad": 0.0,
+        "delta": 7.6506
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 9.187,
+          "bytes": 763101
+        },
+        "extra_seconds": 1.629,
+        "extra_cpu": 2.188,
+        "output_bytes": 1006118,
+        "source_sha256": "febacc3ce9f70ea64b05d6d8251d59066f29e063f1a4ea5fe79d58a76f62f09f",
+        "output_sha256": "6f267ab32bcbc72ce5f01776b5df8d26c3dcb6e3365ab3806cd7ad9a6b921392",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.5761,
+        "caption_band_mad": 0.0,
+        "delta": 7.6506
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 8.427,
+          "bytes": 763101
+        },
+        "extra_seconds": 2.112,
+        "extra_cpu": 2.44,
+        "output_bytes": 1006118,
+        "source_sha256": "febacc3ce9f70ea64b05d6d8251d59066f29e063f1a4ea5fe79d58a76f62f09f",
+        "output_sha256": "6f267ab32bcbc72ce5f01776b5df8d26c3dcb6e3365ab3806cd7ad9a6b921392",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.5761,
+        "caption_band_mad": 0.0,
+        "delta": 7.6506
+      }
+    ]
+  },
+  {
+    "id": "silent-film",
+    "category": "Film & Tape",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "film",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.276,
+          "bytes": 69900
+        },
+        "extra_seconds": 1.435,
+        "extra_cpu": 1.191,
+        "output_bytes": 153831,
+        "source_sha256": "529e420db026ab55a76c000f3133101e95fea49c9631fb147efb903441717c55",
+        "output_sha256": "9a0f2a565216f6bacbc0ce1006b4c4892ed04a955d19be88c65a5f6dd4134786",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.2776,
+        "caption_band_mad": 0.0,
+        "delta": 7.1058
+      }
+    ]
+  },
+  {
+    "id": "backrooms",
+    "category": "Film & Tape",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "sky",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 3.849,
+          "bytes": 64479
+        },
+        "extra_seconds": 1.184,
+        "extra_cpu": 1.025,
+        "output_bytes": 140818,
+        "source_sha256": "dc844e8dc002ebb3e2bf83b9233fa46d0164277172795e9471cd05c37fcc0c8c",
+        "output_sha256": "ea0a6609dd14e46413f974c25686b8337fb4908c8daed383bf763e599a0c312e",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.4674,
+        "caption_band_mad": 0.0,
+        "delta": 6.5839
+      }
+    ]
+  },
+  {
+    "id": "scratch-film",
+    "category": "Film & Tape",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "hatch",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.301,
+          "bytes": 169958
+        },
+        "extra_seconds": 1.862,
+        "extra_cpu": 1.402,
+        "output_bytes": 290832,
+        "source_sha256": "1c69c69d018738fa406ef131a670213c9e082c511042811a347fbe8d92fb0191",
+        "output_sha256": "52728d25816c500ed7c3cfa6d028cd9f1cce98943295ef489d7073b410e43029",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.7387,
+        "caption_band_mad": 0.0,
+        "delta": 7.0316
+      }
+    ]
+  },
+  {
+    "id": "double-exposure",
+    "category": "Film & Tape",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "wash",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.829,
+          "bytes": 92742
+        },
+        "extra_seconds": 1.184,
+        "extra_cpu": 1.139,
+        "output_bytes": 171716,
+        "source_sha256": "de8bf14c012c96b1eb3e6aac5b50dc7e28bccc2049e3e58d936126275826c88c",
+        "output_sha256": "215de987c06d166a687150099a4cf8ae7f091322238377c96246af784af039fa",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.2484,
+        "caption_band_mad": 0.0,
+        "delta": 6.5287
+      }
+    ]
+  },
+  {
+    "id": "dark-keynote",
+    "category": "Screens & Interfaces",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "wash",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 9.076,
+          "bytes": 69738
+        },
+        "extra_seconds": 1.165,
+        "extra_cpu": 1.046,
+        "output_bytes": 69463,
+        "source_sha256": "98449699ea4d0c7482a0082e015b74851996f1b189d12367fb42992344f08209",
+        "output_sha256": "bdc3e1919f2e4f1668468774be3992c3190daeea2baa7208c3dac4f668be9026",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.7617,
+        "caption_band_mad": 0.0,
+        "delta": 0.569
+      }
+    ]
+  },
+  {
+    "id": "living-screencast",
+    "category": "Screens & Interfaces",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "grid",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 6.818,
+          "bytes": 89076
+        },
+        "extra_seconds": 1.962,
+        "extra_cpu": 1.115,
+        "output_bytes": 98910,
+        "source_sha256": "8616889cd80cad27c1fb67fb6b8cac143b4b5327c71ff5e2aa31791dbe43f7f3",
+        "output_sha256": "5eb6a07d2347e351c98cc58e3baa0c33342f1905dd3f538f4705894d68874bb4",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.7876,
+        "caption_band_mad": 0.0,
+        "delta": 0.6185
+      }
+    ]
+  },
+  {
+    "id": "hologram-hud",
+    "category": "Screens & Interfaces",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "dial",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.562,
+          "bytes": 101757
+        },
+        "extra_seconds": 1.648,
+        "extra_cpu": 1.114,
+        "output_bytes": 114535,
+        "source_sha256": "34430dc65afa5d4096b94fb54e605dfd8ffd3045493f892491cb009116a67a4c",
+        "output_sha256": "4ef7b260fc3e883823720a666a3cea4ac7955e202c890e8d1951cef080de1dc6",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.6584,
+        "caption_band_mad": 0.0,
+        "delta": 0.5514
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 8.783,
+          "bytes": 170894
+        },
+        "extra_seconds": 1.506,
+        "extra_cpu": 1.8,
+        "output_bytes": 199602,
+        "source_sha256": "ff3f4cc996dea768ea9df4e90f50665f1fd39f7d32d45dcf59cff3de1c618e34",
+        "output_sha256": "72521ef2fcc0bff485e3f435f0ea83927be2f8247485f7885d43834be485bb02",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.9077,
+        "caption_band_mad": 0.0,
+        "delta": 0.5422
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 9.984,
+          "bytes": 170894
+        },
+        "extra_seconds": 1.475,
+        "extra_cpu": 1.77,
+        "output_bytes": 199602,
+        "source_sha256": "ff3f4cc996dea768ea9df4e90f50665f1fd39f7d32d45dcf59cff3de1c618e34",
+        "output_sha256": "72521ef2fcc0bff485e3f435f0ea83927be2f8247485f7885d43834be485bb02",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.9077,
+        "caption_band_mad": 0.0,
+        "delta": 0.5422
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 10.501,
+          "bytes": 170894
+        },
+        "extra_seconds": 1.379,
+        "extra_cpu": 1.651,
+        "output_bytes": 199602,
+        "source_sha256": "ff3f4cc996dea768ea9df4e90f50665f1fd39f7d32d45dcf59cff3de1c618e34",
+        "output_sha256": "72521ef2fcc0bff485e3f435f0ea83927be2f8247485f7885d43834be485bb02",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.9077,
+        "caption_band_mad": 0.0,
+        "delta": 0.5422
+      }
+    ]
+  },
+  {
+    "id": "desktop-flythrough",
+    "category": "Screens & Interfaces",
+    "mode": "adapted",
+    "effect": "data",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.3,
+          "bytes": 62909
+        },
+        "extra_seconds": 0.841,
+        "extra_cpu": 0.862,
+        "output_bytes": 67113,
+        "source_sha256": "f5b2e5a3d4bbcfa02a6f663a857140a8f339311962ac85b9d408c12c65c2e5cc",
+        "output_sha256": "100f9a01062f936252c0868394a5c5a36b88917992d3304e7196194cec1fab28",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.9336,
+        "caption_band_mad": 0.0,
+        "delta": 0.4627
+      }
+    ]
+  },
+  {
+    "id": "spreadsheet",
+    "category": "Screens & Interfaces",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "grid",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.517,
+          "bytes": 87144
+        },
+        "extra_seconds": 0.824,
+        "extra_cpu": 0.854,
+        "output_bytes": 97504,
+        "source_sha256": "95d274cca71d36091ef520b02494ecf706b1bbacdd4221e01deac1ff3076490a",
+        "output_sha256": "9e987f6afab42eab5775580b2d1e69270e46efaa99cdde24cff439bd39a1c4c2",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.9803,
+        "caption_band_mad": 0.0,
+        "delta": 0.6108
+      }
+    ]
+  },
+  {
+    "id": "one-bit-dither",
+    "category": "Screens & Interfaces",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "dots",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.528,
+          "bytes": 132909
+        },
+        "extra_seconds": 0.844,
+        "extra_cpu": 0.903,
+        "output_bytes": 141049,
+        "source_sha256": "5b7de6ca04fabc3b228283bbcc4c76d7a343da30fd25bd4567f7ad1b000dcf47",
+        "output_sha256": "3cfd912b879a6943371184a239896ef906bb3245b68f3fcc246aa061171cfbc5",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.3116,
+        "caption_band_mad": 0.0,
+        "delta": 0.5761
+      }
+    ]
+  },
+  {
+    "id": "circuit-board",
+    "category": "Light & Lines",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "links",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.115,
+          "bytes": 54397
+        },
+        "extra_seconds": 1.336,
+        "extra_cpu": 1.09,
+        "output_bytes": 138332,
+        "source_sha256": "38d6198bfb81047608de36e941eda32fb4167af8acfb6ed383354132baccb0dd",
+        "output_sha256": "19afdbe81e1f3cbd3a0295d73f9d7f605e1227dd49ef4d8634a095e827208193",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.2069,
+        "caption_band_mad": 0.0,
+        "delta": 7.2443
+      }
+    ]
+  },
+  {
+    "id": "firefly-pointillism",
+    "category": "Light & Lines",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "dots",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.889,
+          "bytes": 153916
+        },
+        "extra_seconds": 1.107,
+        "extra_cpu": 1.177,
+        "output_bytes": 250273,
+        "source_sha256": "93de93b171667a70c7ad139db24ef437a68d10825658b1c0def254d16c23dac9",
+        "output_sha256": "3258006da26cd0f2cd20901987f265b7e434a4fd494bf06e8510230fb133a014",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.2718,
+        "caption_band_mad": 0.0,
+        "delta": 7.2093
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 9.595,
+          "bytes": 319144
+        },
+        "extra_seconds": 1.505,
+        "extra_cpu": 2.094,
+        "output_bytes": 508980,
+        "source_sha256": "d742b9f5d823f38fd0c4882c9d6448fa66f75f9ccf6a7a200a193fc3ca50b331",
+        "output_sha256": "66bee295af5ab364dc2374112196650b5430de1f60f04aca4518b1ed724c7f53",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.9181,
+        "caption_band_mad": 0.0,
+        "delta": 7.2953
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 13.633,
+          "bytes": 319144
+        },
+        "extra_seconds": 1.902,
+        "extra_cpu": 2.403,
+        "output_bytes": 508980,
+        "source_sha256": "d742b9f5d823f38fd0c4882c9d6448fa66f75f9ccf6a7a200a193fc3ca50b331",
+        "output_sha256": "66bee295af5ab364dc2374112196650b5430de1f60f04aca4518b1ed724c7f53",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.9181,
+        "caption_band_mad": 0.0,
+        "delta": 7.2953
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 10.216,
+          "bytes": 319144
+        },
+        "extra_seconds": 1.606,
+        "extra_cpu": 2.012,
+        "output_bytes": 508980,
+        "source_sha256": "d742b9f5d823f38fd0c4882c9d6448fa66f75f9ccf6a7a200a193fc3ca50b331",
+        "output_sha256": "66bee295af5ab364dc2374112196650b5430de1f60f04aca4518b1ed724c7f53",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.9181,
+        "caption_band_mad": 0.0,
+        "delta": 7.2953
+      }
+    ]
+  },
+  {
+    "id": "flow-field",
+    "category": "Light & Lines",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "wave",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.074,
+          "bytes": 151425
+        },
+        "extra_seconds": 1.283,
+        "extra_cpu": 1.405,
+        "output_bytes": 265309,
+        "source_sha256": "f8b38eb574a4554df27ca2c56405cc89f5bfae15887987e3a37a82d83b3efd1b",
+        "output_sha256": "a11dd525ae44f1f746b75ad72a5bc51b67b94ba41aa8a09d4fe35673fe4e78c0",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 10.8736,
+        "caption_band_mad": 0.0,
+        "delta": 6.9318
+      }
+    ]
+  },
+  {
+    "id": "oscilloscope-math",
+    "category": "Light & Lines",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "wave",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.456,
+          "bytes": 154974
+        },
+        "extra_seconds": 1.537,
+        "extra_cpu": 2.22,
+        "output_bytes": 275300,
+        "source_sha256": "5feac421be14373f25e9529d5b7ea1130aa9caedd786459d8f1bdb02604cb1df",
+        "output_sha256": "dd071c853985c75fe3b83fd1d94350d32a5db47c3ff0cb83e97e5696ef210242",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 11.7203,
+        "caption_band_mad": 0.0,
+        "delta": 7.7541
+      }
+    ]
+  },
+  {
+    "id": "neon-tubes",
+    "category": "Light & Lines",
+    "mode": "canvas2d",
+    "effect": "cinematic",
+    "motif": "rings",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.594,
+          "bytes": 82350
+        },
+        "extra_seconds": 0.701,
+        "extra_cpu": 0.892,
+        "output_bytes": 182961,
+        "source_sha256": "6d4d1082172aa904b6703990b60008564942e8329dc782ef9048ea0681dee2ca",
+        "output_sha256": "ae013cf739027ad14d9410c3c3c6e10b361cc569f5e48a43fc5813d2c6dbc5b2",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 9.3069,
+        "caption_band_mad": 0.0,
+        "delta": 7.1839
+      }
+    ]
+  },
+  {
+    "id": "brick-toy",
+    "category": "3D & Miniature",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.205,
+          "bytes": 64749
+        },
+        "extra_seconds": 0.981,
+        "extra_cpu": 1.268,
+        "output_bytes": 155147,
+        "source_sha256": "68d382c9533f6ec1391aa16562a15748f27b555c354d052caf53de1e5c64d588",
+        "output_sha256": "10c67cc22156c32366f78f66319390d14974787ca56fb23be3071d0980300ed1",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.137,
+        "caption_band_mad": 0.0,
+        "delta": 6.3178
+      }
+    ]
+  },
+  {
+    "id": "paper-popup",
+    "category": "3D & Miniature",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.802,
+          "bytes": 65347
+        },
+        "extra_seconds": 0.782,
+        "extra_cpu": 0.976,
+        "output_bytes": 148162,
+        "source_sha256": "a74feefe8beb64dc4f10b361acec3c7b70eac6bed3aee5b395a9ff78e9ac6dba",
+        "output_sha256": "77e4e3bb1b52ddbb5e70662ba6381d5db2b6b42166573e4ccd4303776ffd45bb",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.5376,
+        "caption_band_mad": 0.0,
+        "delta": 6.1081
+      }
+    ]
+  },
+  {
+    "id": "tilt-shift",
+    "category": "3D & Miniature",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "sky",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.784,
+          "bytes": 71991
+        },
+        "extra_seconds": 1.05,
+        "extra_cpu": 1.322,
+        "output_bytes": 154120,
+        "source_sha256": "154cec34fed6e2708389c1b199db8c7dcf2e6a5e160be15f5a126cb5f7b37f77",
+        "output_sha256": "a198bfbecf71e0174934d6b0e233a195483263a8ca854d917a664285a56eb3c3",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.9836,
+        "caption_band_mad": 0.0,
+        "delta": 6.1337
+      }
+    ]
+  },
+  {
+    "id": "lowpoly-island",
+    "category": "3D & Miniature",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "tiles",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.928,
+          "bytes": 85333
+        },
+        "extra_seconds": 0.83,
+        "extra_cpu": 1.028,
+        "output_bytes": 178702,
+        "source_sha256": "85bb87988bbe6265bf0ca48db62274ec3b90525a89ffd0ca12b6c9a27a90fc51",
+        "output_sha256": "6bf7eac79f42e8f0e464ccd50cd9a27e16b1b4407c1fc0569393bb62e4fab3ba",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.4724,
+        "caption_band_mad": 0.0,
+        "delta": 6.2512
+      }
+    ]
+  },
+  {
+    "id": "glass-product",
+    "category": "3D & Miniature",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "wash",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.578,
+          "bytes": 115453
+        },
+        "extra_seconds": 1.069,
+        "extra_cpu": 1.227,
+        "output_bytes": 195876,
+        "source_sha256": "ba5a132d9c6ff8b05f34b0f31690297466de368c6a2ca8033d99f12a07a5fc2e",
+        "output_sha256": "8cb33a9f6e8aba573e9cbe97981739ba40bcbaf883189454f532de498d514b54",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 11.7504,
+        "caption_band_mad": 0.0,
+        "delta": 6.5065
+      }
+    ]
+  },
+  {
+    "id": "memphis-diorama",
+    "category": "3D & Miniature",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.618,
+          "bytes": 56670
+        },
+        "extra_seconds": 0.687,
+        "extra_cpu": 0.862,
+        "output_bytes": 140429,
+        "source_sha256": "b611d930736a1db50297e64ba80e8dbb10218d2d554220fa398b59fc585afa8d",
+        "output_sha256": "6f4907a2ed4e02a5c509c39669e9b20e6bef29b4fd15f3cbdfc49465766ee9b7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.0427,
+        "caption_band_mad": 0.0,
+        "delta": 6.0221
+      }
+    ]
+  },
+  {
+    "id": "isometric-picture-book",
+    "category": "3D & Miniature",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 3.799,
+          "bytes": 71182
+        },
+        "extra_seconds": 0.763,
+        "extra_cpu": 0.916,
+        "output_bytes": 158094,
+        "source_sha256": "6bed5b7a155da2814ead7967c961211cd768e4571b0267020347cbbfa868598b",
+        "output_sha256": "d02d163f65c2bb8e764b1f23c21679d9b52a8a974d5d0e78ec46099ad595acad",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.9277,
+        "caption_band_mad": 0.0,
+        "delta": 6.3908
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 9.224,
+          "bytes": 121954
+        },
+        "extra_seconds": 0.967,
+        "extra_cpu": 1.718,
+        "output_bytes": 315600,
+        "source_sha256": "c4cf19e369b668bc809783f4a19a6ba9260c1bb0134d6edd5e44580b14eafebd",
+        "output_sha256": "14b03bd219344af5c6c7838a425ba839a344657f333f1b1f3f1ef52a0fc359c7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.9717,
+        "caption_band_mad": 0.0,
+        "delta": 6.4606
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 9.529,
+          "bytes": 121954
+        },
+        "extra_seconds": 1.279,
+        "extra_cpu": 2.272,
+        "output_bytes": 315600,
+        "source_sha256": "c4cf19e369b668bc809783f4a19a6ba9260c1bb0134d6edd5e44580b14eafebd",
+        "output_sha256": "14b03bd219344af5c6c7838a425ba839a344657f333f1b1f3f1ef52a0fc359c7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.9717,
+        "caption_band_mad": 0.0,
+        "delta": 6.4606
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 4.528,
+          "bytes": 121954
+        },
+        "extra_seconds": 0.999,
+        "extra_cpu": 1.799,
+        "output_bytes": 315600,
+        "source_sha256": "c4cf19e369b668bc809783f4a19a6ba9260c1bb0134d6edd5e44580b14eafebd",
+        "output_sha256": "14b03bd219344af5c6c7838a425ba839a344657f333f1b1f3f1ef52a0fc359c7",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.9717,
+        "caption_band_mad": 0.0,
+        "delta": 6.4606
+      }
+    ]
+  },
+  {
+    "id": "crayon-world",
+    "category": "3D & Miniature",
+    "mode": "adapted",
+    "effect": "cinematic",
+    "motif": "paint",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.674,
+          "bytes": 264589
+        },
+        "extra_seconds": 0.994,
+        "extra_cpu": 1.185,
+        "output_bytes": 349633,
+        "source_sha256": "52ca466a356e060cb15d504575a3e85b12b250ea29a4b2cac78d839cb6709bd4",
+        "output_sha256": "fd3120b85e89c543477e5b8879a7478d09d9245aabfc418d2da9f71a819324f9",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.7395,
+        "caption_band_mad": 0.0,
+        "delta": 6.2037
+      }
+    ]
+  },
+  {
+    "id": "satellite-briefing",
+    "category": "Instruments & Evidence",
+    "mode": "adapted",
+    "effect": "data",
+    "motif": "grid",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 2.61,
+          "bytes": 98756
+        },
+        "extra_seconds": 0.743,
+        "extra_cpu": 0.883,
+        "output_bytes": 106874,
+        "source_sha256": "89598fae05ddd0d72ff0209097afce0380c5b121f2bb1ae12c83fe30e6fa552c",
+        "output_sha256": "502f29c9c72e8558ea32e11db997939c80689b82245f650a94f09a0c593cc077",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.8117,
+        "caption_band_mad": 0.0,
+        "delta": 0.6145
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 6.41,
+          "bytes": 159838
+        },
+        "extra_seconds": 1.04,
+        "extra_cpu": 1.705,
+        "output_bytes": 187478,
+        "source_sha256": "1a6e67454880f6c195173dbcf8b149f008f6f5bac676f490ed72e6f6f4e5c96d",
+        "output_sha256": "2323e5543493c219e982c8d80eaee5b3b8371d63833367bcdaaf640ee65892aa",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.4709,
+        "caption_band_mad": 0.0,
+        "delta": 0.6091
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 9.158,
+          "bytes": 159838
+        },
+        "extra_seconds": 0.881,
+        "extra_cpu": 1.464,
+        "output_bytes": 187478,
+        "source_sha256": "1a6e67454880f6c195173dbcf8b149f008f6f5bac676f490ed72e6f6f4e5c96d",
+        "output_sha256": "2323e5543493c219e982c8d80eaee5b3b8371d63833367bcdaaf640ee65892aa",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.4709,
+        "caption_band_mad": 0.0,
+        "delta": 0.6091
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 9.384,
+          "bytes": 159838
+        },
+        "extra_seconds": 0.868,
+        "extra_cpu": 1.429,
+        "output_bytes": 187478,
+        "source_sha256": "1a6e67454880f6c195173dbcf8b149f008f6f5bac676f490ed72e6f6f4e5c96d",
+        "output_sha256": "2323e5543493c219e982c8d80eaee5b3b8371d63833367bcdaaf640ee65892aa",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 1.4709,
+        "caption_band_mad": 0.0,
+        "delta": 0.6091
+      }
+    ]
+  },
+  {
+    "id": "briefing-board",
+    "category": "Instruments & Evidence",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "links",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.517,
+          "bytes": 56346
+        },
+        "extra_seconds": 0.555,
+        "extra_cpu": 0.658,
+        "output_bytes": 58403,
+        "source_sha256": "16b690a9987ef1dac48872df8d5c546359bcfd0ed79ca65e79d06068d9771cc1",
+        "output_sha256": "9e6a50479fc4beb7d875c17410955f36131480e8b4f2fe33eaa52aa469718112",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.502,
+        "caption_band_mad": 0.0,
+        "delta": 0.4985
+      }
+    ]
+  },
+  {
+    "id": "lidar-survey",
+    "category": "Instruments & Evidence",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "dots",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.895,
+          "bytes": 137550
+        },
+        "extra_seconds": 0.649,
+        "extra_cpu": 0.798,
+        "output_bytes": 139357,
+        "source_sha256": "1636f5e3608049a4086c2deb8d9cbaadeca8a3072c5cf85d7d1e98c9643246a0",
+        "output_sha256": "4c9e6d80d7bfe57ce05404f44f8bb547e6eecbd95290115f73cb6b1b593729a3",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.9717,
+        "caption_band_mad": 0.0,
+        "delta": 0.6716
+      }
+    ]
+  },
+  {
+    "id": "microscope",
+    "category": "Instruments & Evidence",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "wash",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.394,
+          "bytes": 112073
+        },
+        "extra_seconds": 0.63,
+        "extra_cpu": 0.754,
+        "output_bytes": 116229,
+        "source_sha256": "d8638ff52248bc69fb02dca3583002a3f886e4e5595891672eed257fb34bf654",
+        "output_sha256": "9d286c214bb483df1ccbfb41caaa0a208d157e86f7b86f7fd80dc38ddafc3d75",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 8.1265,
+        "caption_band_mad": 0.0,
+        "delta": 0.5235
+      }
+    ]
+  },
+  {
+    "id": "archive-lighttable",
+    "category": "Instruments & Evidence",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "film",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 3.765,
+          "bytes": 70536
+        },
+        "extra_seconds": 0.713,
+        "extra_cpu": 0.837,
+        "output_bytes": 83428,
+        "source_sha256": "2e68d67d1c56114197b4667c8b543e5504ac2cab3ff87e372eeef2d66ec9497c",
+        "output_sha256": "752ad2aa261269e2540058bfea0eda2dd737efff06f53bb191737bea6df1d281",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.4761,
+        "caption_band_mad": 0.0,
+        "delta": 0.4541
+      }
+    ]
+  },
+  {
+    "id": "security-xray",
+    "category": "Instruments & Evidence",
+    "mode": "adapted",
+    "effect": "data",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 3.63,
+          "bytes": 84060
+        },
+        "extra_seconds": 0.625,
+        "extra_cpu": 0.734,
+        "output_bytes": 94261,
+        "source_sha256": "7f4c6cb3b7ea16bb3c8b9420e73bf4051b1644267d041a931a2fc274dea52bc5",
+        "output_sha256": "def72e0a7917338a37d94784ac7e29612935e17454f7e21c461e13c9344c8f05",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.1271,
+        "caption_band_mad": 0.0,
+        "delta": 0.524
+      }
+    ]
+  },
+  {
+    "id": "dark-documentary",
+    "category": "Instruments & Evidence",
+    "mode": "adapted",
+    "effect": "data",
+    "motif": "dial",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.17,
+          "bytes": 117721
+        },
+        "extra_seconds": 0.695,
+        "extra_cpu": 0.827,
+        "output_bytes": 134835,
+        "source_sha256": "8de866e53fec9689e6eb16d3f59a5a55268c9f66a9b1a95c80be33b347190774",
+        "output_sha256": "75a7fdcabb2535d6217ac91b6f75f4ed801ede56acddcb2f7978002f4ebdebdb",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 8.8284,
+        "caption_band_mad": 0.0,
+        "delta": 0.6029
+      }
+    ]
+  },
+  {
+    "id": "thermal-camera",
+    "category": "Instruments & Evidence",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "wash",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 5.397,
+          "bytes": 82026
+        },
+        "extra_seconds": 0.618,
+        "extra_cpu": 0.751,
+        "output_bytes": 81645,
+        "source_sha256": "8a8c971f8b279dd15c1aaf1106f18ca48488659b82c37053a165b4007936b130",
+        "output_sha256": "7691c745fe184146ab2bca3547afc93a5980b91e4c64d98bf67bd200d3b29d13",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.1908,
+        "caption_band_mad": 0.0,
+        "delta": 0.5754
+      }
+    ]
+  },
+  {
+    "id": "dataviz",
+    "category": "Data & Maps",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "grid",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 3.792,
+          "bytes": 89504
+        },
+        "extra_seconds": 0.612,
+        "extra_cpu": 0.718,
+        "output_bytes": 100617,
+        "source_sha256": "6361f7eaae10ec85d21fcc86c3e2b940e86cb3e103d5ce3191b136c7795083ba",
+        "output_sha256": "a1c0d12786e185cf6fe999c10d743a14833c0bab63724f96d5e9aab855487892",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.8341,
+        "caption_band_mad": 0.0,
+        "delta": 0.6064
+      }
+    ]
+  },
+  {
+    "id": "white-model",
+    "category": "Data & Maps",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.769,
+          "bytes": 53465
+        },
+        "extra_seconds": 0.672,
+        "extra_cpu": 0.741,
+        "output_bytes": 57258,
+        "source_sha256": "0437e112200313ca0ef17a111ad401a42e16c3a5ffae6210639cdb03937370de",
+        "output_sha256": "03f29cee5e502913dc804b09ed04987086a03209d2dee10f116da65a45ddf36d",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 6.1262,
+        "caption_band_mad": 0.0,
+        "delta": 0.3621
+      }
+    ]
+  },
+  {
+    "id": "data-physical",
+    "category": "Data & Maps",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "iso",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 2.995,
+          "bytes": 57817
+        },
+        "extra_seconds": 0.627,
+        "extra_cpu": 0.708,
+        "output_bytes": 60717,
+        "source_sha256": "6b722fc264ef3dd3f5112dafabcbcd56a29e1f4173f27f01c4c7a567d30a281d",
+        "output_sha256": "2315f0b49023118de63fab9c6b3f4cf46537c132dc71860b7084a1af5f96b509",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.7142,
+        "caption_band_mad": 0.0,
+        "delta": 0.4642
+      }
+    ]
+  },
+  {
+    "id": "transit-map",
+    "category": "Data & Maps",
+    "mode": "adapted",
+    "effect": "data",
+    "motif": "links",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 2.754,
+          "bytes": 67432
+        },
+        "extra_seconds": 0.635,
+        "extra_cpu": 0.749,
+        "output_bytes": 70377,
+        "source_sha256": "45d65a83b1963fb088f807eb92f274fd49250e138792190eaef810f9678ca9d7",
+        "output_sha256": "4e83a05e0bc68f7aa39c9c7fbefd2f831dbbc6eed0be07f6d3d5a97fb28d0bb4",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 5.9221,
+        "caption_band_mad": 0.0,
+        "delta": 0.5253
+      }
+    ]
+  },
+  {
+    "id": "map-explainer",
+    "category": "Data & Maps",
+    "mode": "canvas2d",
+    "effect": "data",
+    "motif": "wave",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.622,
+          "bytes": 134274
+        },
+        "extra_seconds": 0.865,
+        "extra_cpu": 0.993,
+        "output_bytes": 139006,
+        "source_sha256": "60c6e8e47fcae10a0af8e6848e56643b75c391dbadde499df426b866a73b3b3e",
+        "output_sha256": "e1c129d65e111d25a01e3dc436c39f2a94111690b92c64372e00e4a3dc225742",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 9.7127,
+        "caption_band_mad": 0.0,
+        "delta": 0.6261
+      }
+    ]
+  },
+  {
+    "id": "pip-simulation",
+    "category": "Data & Maps",
+    "mode": "adapted",
+    "effect": "data",
+    "motif": "wash",
+    "runs": [
+      {
+        "frames": 9,
+        "legacy": {
+          "seconds": 4.16,
+          "bytes": 112230
+        },
+        "extra_seconds": 0.64,
+        "extra_cpu": 0.808,
+        "output_bytes": 115638,
+        "source_sha256": "d0ebe634b3ad34802113e6178754f88121b57376396da5aab4dfd53d8a4983a0",
+        "output_sha256": "04b49eb35a832087a73b8bfc8c9233b611c7419778c9a5cc97ea519937b17075",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 7.837,
+        "caption_band_mad": 0.0,
+        "delta": 0.5297
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 8.961,
+          "bytes": 228465
+        },
+        "extra_seconds": 0.94,
+        "extra_cpu": 1.635,
+        "output_bytes": 227435,
+        "source_sha256": "41925ddb95e89f6438e4b76fc3c2f506839c7495acdffcdaae6e199a3b2dd921",
+        "output_sha256": "f593f37e58244957d2ec4452b482b55516bb52bb6db89619c4fda6740b838251",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 3.3023,
+        "caption_band_mad": 0.0,
+        "delta": 0.5434
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 7.413,
+          "bytes": 228465
+        },
+        "extra_seconds": 0.843,
+        "extra_cpu": 1.388,
+        "output_bytes": 227435,
+        "source_sha256": "41925ddb95e89f6438e4b76fc3c2f506839c7495acdffcdaae6e199a3b2dd921",
+        "output_sha256": "f593f37e58244957d2ec4452b482b55516bb52bb6db89619c4fda6740b838251",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 3.3023,
+        "caption_band_mad": 0.0,
+        "delta": 0.5434
+      },
+      {
+        "frames": 30,
+        "legacy": {
+          "seconds": 5.92,
+          "bytes": 228465
+        },
+        "extra_seconds": 0.853,
+        "extra_cpu": 1.428,
+        "output_bytes": 227435,
+        "source_sha256": "41925ddb95e89f6438e4b76fc3c2f506839c7495acdffcdaae6e199a3b2dd921",
+        "output_sha256": "f593f37e58244957d2ec4452b482b55516bb52bb6db89619c4fda6740b838251",
+        "min_text_ink": 1.0,
+        "min_motion_mad": 3.3023,
+        "caption_band_mad": 0.0,
+        "delta": 0.5434
+      }
+    ]
+  }
+]

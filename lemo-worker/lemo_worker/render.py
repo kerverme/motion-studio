@@ -2,13 +2,13 @@ import hashlib, io, json, os, re, tarfile
 from pathlib import Path
 import requests
 from motion_worker import pipeline, rendering, timeline
-from motion_worker.creative_ledger import digest, cached_call, Ledger
+from motion_worker.creative_ledger import digest, cached_call, Ledger, LEMO_HYBRID_COMPOSE
 from motion_worker.storage import sha256_file
 from .coding import generate_scene
 from .activity import ClaimLost, record_activity
 from .scene_providers import KEYS, scene_brain
 from .catalog import style_spec
-from . import subtitles, typography, transitions
+from . import hf_lemo, subtitles, typography, transitions
 
 
 def executor_tls():
@@ -61,6 +61,7 @@ _RETRYABLE_READINESS = {
 
 def preflight(ctx):
     """Configuration/security checks happen before any paid narration or coding."""
+    hf_lemo.approved_plan(ctx)
     style_spec(ctx.pkg['creative']['selection']['selected']['id'])
     approved=getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote')
     creative=ctx.pkg['creative']
@@ -173,7 +174,9 @@ def artifact_prefix(job_id,identity,call_id,payload):
 
 
 def stage_render(ctx, render=remote_render, code=generate_scene):
+    plan=hf_lemo.approved_plan(ctx)
     T=pipeline.load_timeline(ctx);creative=ctx.pkg['creative']
+    if plan:hf_lemo.check_timeline(ctx,T)
     text_version=creative.get('typography_version',typography.LEGACY_VERSION)
     partial=ctx.r.get('LEMO_RENDER',{'scenes':[]});done={s['seg']:s for s in partial['scenes']};parts=[]
     repair=ctx.r.get('LEMO_REPAIR',{}).get('quote',{})
@@ -256,7 +259,22 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
         ctx.db.status(ctx.job,'RENDERING','RENDERING',.25+.5*(i+1)/len(T['timeline']),f"Lemo rendered {i+1}/{len(T['timeline'])}")
         parts.append(str(Path(folder)/'video.mp4'))
     record_activity(ctx,'composing')
-    return Ledger(ctx).execute('lemo-composition-'+subtitles.VERSION,'infrastructure','ffmpeg','compute',{'scenes':[s['identity'] for s in partial['scenes']],'timeline':T,'captions':subtitles.VERSION},creative['allocations']['compute']/2,lambda _:compose_video(ctx,T,parts))
+    if plan:
+        key=LEMO_HYBRID_COMPOSE
+        payload=hf_lemo.composition_request(ctx,T,parts,plan)
+    else:
+        key='lemo-composition-'+subtitles.VERSION
+        payload={'scenes':[s['identity'] for s in partial['scenes']],'timeline':T,'captions':subtitles.VERSION}
+
+    def compose(_):
+        videos=hf_lemo.enhance(ctx,T,parts,plan,hashes=payload['source_hashes']) if plan else parts
+        result=compose_video(ctx,T,videos)
+        if plan:
+            result['hyperframes']=plan
+        return result
+
+    return Ledger(ctx).execute(key,'infrastructure','ffmpeg','compute',payload,
+                               creative['allocations']['compute']/2,compose)
 
 
 def compose_video(ctx,T,parts):
@@ -281,6 +299,7 @@ def compose_video(ctx,T,parts):
 
 def stage_recompose(ctx):
     """Caption-only repair cannot reach code generation, executor, or audio providers."""
+    plan=hf_lemo.approved_plan(ctx)
     if ctx.r.get('CAPTION_REPAIR',{}).get('version')!=subtitles.VERSION:
         raise RuntimeError('Unsupported caption repair version')
     for stage in ('GENERATING_AUDIO','BUILDING_TIMELINE','LEMO_RENDER'):
@@ -295,13 +314,17 @@ def stage_recompose(ctx):
             raise RuntimeError('Cached scene missing; caption repair will not regenerate it')
         parts.append(ctx.fetch(saved['video_key'],ctx.path('cached-scenes',saved['identity']+'.mp4')))
     record_activity(ctx,'composing')
+    if plan:
+        parts=hf_lemo.enhance(ctx,T,parts,plan,hashes=hf_lemo.source_hashes(ctx,parts))
     result=compose_video(ctx,T,parts)
+    if plan:result['hyperframes']=plan
     ctx.db.event(ctx.job['id'],'Updated captions using saved scene videos and audio; no provider generation',{'caption_version':subtitles.VERSION,**result['usage']},status='RENDERING')
     return result
 
 
 def stage_retype(ctx, render=remote_render):
     """Re-render saved source in the verified sandbox. Never regenerate code or audio."""
+    hf_lemo.approved_plan(ctx)
     repair=ctx.r.get('TYPOGRAPHY_REPAIR',{})
     text_version=repair.get('version')
     if text_version not in typography.REPAIR_VERSIONS:raise RuntimeError('Unsupported scene typography repair')

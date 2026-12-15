@@ -1,0 +1,4 @@
+/vendor/
+/node_modules/
+/bank/*
+!/bank/README.md

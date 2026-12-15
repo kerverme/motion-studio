@@ -1,0 +1,32 @@
+{
+  "ended": true,
+  "duration_s": 5,
+  "elapsed_s": 6.708,
+  "frames": 150,
+  "dropped": 9,
+  "presented_callbacks": 133,
+  "max_callback_media_gap_s": 0.1333,
+  "stalls": 0,
+  "samples_s": [
+    0,
+    0.3,
+    0.567,
+    0.867,
+    1.167,
+    1.4,
+    1.667,
+    1.967,
+    2.233,
+    2.5,
+    2.833,
+    3.067,
+    3.367,
+    3.633,
+    3.9,
+    4.167,
+    4.467,
+    4.733
+  ],
+  "chromium": "156.0.8078.79",
+  "sha256": "6592d9d46fc414ee5b9cd38c81bb97ae70e9f01c379060a8ca429acee139a0eb"
+}

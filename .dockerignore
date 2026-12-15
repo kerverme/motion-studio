@@ -5,3 +5,12 @@
 **/.env
 **/.env.local
 output
+# HyperFrames is compiled in an isolated builder, never on a serving worker.
+worker/hyperframes/*
+!worker/hyperframes/bank
+worker/hyperframes/bank/*
+!worker/hyperframes/bank/README.md
+!worker/hyperframes/bank/manifest.json
+!worker/hyperframes/bank/focus.mov
+!worker/hyperframes/bank/data.mov
+!worker/hyperframes/bank/cinematic.mov

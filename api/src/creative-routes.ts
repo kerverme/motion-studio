@@ -1,4 +1,5 @@
 import {quoteCosts,costsByJob} from './clip-costs.js';
+import {hfReceipt,checkRenderer,hfFlags} from './hyperframes.js';
 import type {Hono,Context,Next} from 'hono';
 import type pg from 'pg';
 import {z} from 'zod';
@@ -18,7 +19,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     const refresh=c.req.query('refresh')==='1';
     return c.json(Object.fromEntries(await Promise.all((['openai','gemini','anthropic'] as const).map(async p=>[p,await sceneCatalog.options(p,refresh)]))));
   });
-  app.get('/app/api/creative/capabilities',g,c=>c.json({...releaseGates(),styles:publicStyles(),defaults:{mode:process.env.LEMO_DEFAULT_STYLE_MODE||'auto',tts_model:process.env.MOTION_DEFAULT_TTS_MODEL||'eleven_v4',sfx_model:process.env.MOTION_DEFAULT_SFX_MODEL||'eleven_text_to_sound_v3'}}));
+  app.get('/app/api/creative/capabilities',g,c=>c.json({...releaseGates(),hyperframes:hfFlags(),styles:publicStyles(),defaults:{mode:process.env.LEMO_DEFAULT_STYLE_MODE||'auto',tts_model:process.env.MOTION_DEFAULT_TTS_MODEL||'eleven_v4',sfx_model:process.env.MOTION_DEFAULT_SFX_MODEL||'eleven_text_to_sound_v3'}}));
   app.get('/app/api/creative/:id/estimate',g,async c=>{
     const r=await rowFor(c.req.param('id'));if(!r?.creative||r.creative.parallax||r.status!=='ready')return c.json({error:'Draft must be ready for review'},409);
     try{
@@ -33,12 +34,21 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       return c.json({...q,costs,quote_hash:hash(q),gates:releaseGates()});
     }catch(e){return c.json({error:String(e)},422);}
   });
+  // Deliberate rollback of an unsubmitted draft. The original artwork and
+  // approval history are immutable. A stale quote cannot approve the new revision.
+  app.post('/app/api/creative/:id/legacy',g,async c=>{
+    const r=await pool.query(`UPDATE drafts SET creative=creative#-'{settings,hf_mode}',updated_at=now()
+      WHERE id=$1 AND status='ready' AND job_id IS NULL AND removed_at IS NULL
+      AND creative#>>'{settings,hf_mode}'='hybrid' RETURNING id`,[c.req.param('id')]);
+    return r.rowCount?c.json({ok:true}):c.json({error:'ร่างนี้เปลี่ยนไปแล้ว กรุณาเปิดร่างใหม่'},409);
+  });
   app.patch('/app/api/creative/:id',g,async c=>{
     const b=await c.req.json(),cl=await pool.connect();
     try{
       await cl.query('BEGIN');const r=(await cl.query(STUDIO_DRAFT_BY_ID + ' FOR UPDATE',[c.req.param('id')])).rows[0];
       if(!r?.creative||r.creative.parallax||r.status!=='ready')throw Error('Only ready drafts can be edited');
       const settings=CreativeSettings.parse({...r.creative.settings,...b.settings});
+      checkRenderer(settings.engine,settings.hf_mode);
       const writer=r.creative.settings.writing_brain??(settings.writing_brain?{
         provider:r.model?.startsWith('claude-')?'anthropic':'openai',model:r.model,reasoning:r.reasoning||(r.model?.startsWith('claude-')?'auto':'medium')
       }:null);
@@ -82,6 +92,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
         if(pending.rowCount)throw Error('กรุณาตรวจผลคำขอของงานต้นทางด้วยปุ่มซ่อมก่อนเริ่มเวอร์ชันใหม่');
       }
       const pkg=deps.prepare(r),q=estimateCreative(r,pkg,rates());
+      if(q.hf_cost?.reason)throw Error(q.hf_cost.reason);
       if(q.revision!==input.revision||hash(q)!==input.quote_hash)throw Error('Story, rates or settings changed; review a new quote');
       if(r.creative.engine==='lemo'&&r.creative.settings.scene_brain){
         const settings=CreativeSettings.parse(r.creative.settings);
@@ -97,6 +108,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
         // unknown-price and style notices. No client-supplied allocations are trusted.
         b={revision:input.revision,quote_hash:input.quote_hash,max_usd:recommendation.max_usd,allocations:recommendation.allocations,unknown_ack:true,style_ack:true};
       }else b=input;
+      if(q.hf_cost&&!(b.allocations.compute>=q.hf_cost.estimate_usd!*(r.creative.engine==='lemo'?2:1)))throw Error('วงเงินไม่พอสำหรับ Hybrid');
       if(q.unknown.length&&!b.unknown_ack)throw Error('Unknown prices require explicit bounded approval');
       if(r.creative.selection.low_confidence&&!b.style_ack)throw Error('Review uncertain style selection first');
       if(b.max_usd>r.creative.settings.max_usd)throw Error('Approval exceeds the project budget');
@@ -106,6 +118,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       const episode=(await cl.query("INSERT INTO episodes(topic,title_th,status) VALUES($1,$2,'NEW') RETURNING id",[r.topic,pkg.title_th])).rows[0];
       const approval=(await cl.query('INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,unknown_ack) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[r.id,q.revision,JSON.stringify(q),JSON.stringify(b.allocations),b.max_usd,b.unknown_ack])).rows[0];
       pkg.creative={...r.creative,approval_id:approval.id,revision:q.revision,allocations:b.allocations,max_usd:b.max_usd,rates:rates(),planning_usage:r.usage,model:r.model,reasoning:r.reasoning};
+      if(q.hyperframes)pkg.creative.settings={...pkg.creative.settings,hyperframes:q.hyperframes};
       if(r.creative.engine==='lemo'){pkg.creative.typography_version=LEMO_TYPOGRAPHY_VERSION;
         pkg.creative.visual_version=q.visual_version;
         pkg.creative.character_notes=r.storyboard.character_notes;
@@ -150,17 +163,19 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     if(recovery?.state==='awaiting_approval')recovery.pricing=repairPricing(recovery.quote);
     c.header('Cache-Control','no-store');
     const summary=r.kind==='lemo' && c.req.query('view')==='tracking';
-    const calls=(await pool.query(summary?'SELECT actual_usd,status FROM creative_calls WHERE job_id=$1':
-      'SELECT call_key,provider,model,category,reserved_usd,actual_usd,status,usage,provider_id FROM creative_calls WHERE job_id=$1 ORDER BY created_at',[r.id])).rows;
+    const hybrid=r.creative.settings?.hf_mode==='hybrid';
+    const calls=(await pool.query(summary&&!hybrid?'SELECT actual_usd,status FROM creative_calls WHERE job_id=$1':
+      'SELECT call_key,provider,model,category,repair_id,reserved_usd,actual_usd,status,usage,provider_id FROM creative_calls WHERE job_id=$1 ORDER BY created_at',[r.id])).rows;
+    const rendering=hybrid?hfReceipt((await pool.query('SELECT quote FROM creative_approvals WHERE job_id=$1',[r.id])).rows[0]?.quote,calls,r.status):undefined;
     const tracking=r.kind==='lemo'?lemoTracking({...r,planned_scenes:r.creative.selection?.plan?.scenes,
       pending_costs:calls.filter(call=>call.actual_usd==null && ['started','uncertain','complete'].includes(call.status)).length}):undefined;
     const records=(await pool.query(summary?"SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1 AND kind='preview' ORDER BY id":
       'SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1',[r.id])).rows;
     const assets=await Promise.all(records.map(async a=>({...a,url:deps.signAsset?await deps.signAsset(a.storage_key):null})));
     const costs=r.status==='READY_TO_POST'?(await costsByJob(pool,[r.id])).get(r.id):undefined;
-    if(summary)return c.json({id:r.id,status:r.status,tracking,costs,stage_results:{LEMO_RECOVERY:recovery},
+    if(summary)return c.json({id:r.id,status:r.status,rendering,tracking,costs,stage_results:{LEMO_RECOVERY:recovery},
       result:r.status==='READY_TO_POST'?r.result:null,assets});
-    return c.json({...r,tracking,calls,assets,costs});
+    return c.json({...r,rendering,tracking,calls,assets,costs});
   });
   app.post('/app/api/creative/jobs/:id/cancel',g,async c=>{
     const r=await pool.query("UPDATE jobs SET status='CANCELLED',updated_at=now() WHERE id=$1 AND package ? 'creative' AND kind<>'lemo_director' AND status NOT IN ('READY_TO_POST','CANCELLED') RETURNING id",[c.req.param('id')]);

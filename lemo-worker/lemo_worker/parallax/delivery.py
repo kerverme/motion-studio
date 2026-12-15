@@ -55,6 +55,8 @@ def deliver(ctx,final,clock,report,paint,sources,clips):
         'provenance':{'model':pkg['creative']['scene_brain'],'writing':board['settings']['writing_brain'],
                       'revision':pkg['creative']['revision'],'renderer':'parallax-v1','upstream':'1d1703239fdd2c8043165a8511d57bc57abcf0e8'}
     }
+    if 'hyperframes' in report:
+        manifests['provenance'].update(renderer='parallax-hybrid-v1',hyperframes=report['hyperframes'])
     files={base+'.mp4':(final,'video/mp4'),base+'.srt':(final+'.srt','application/x-subrip'),
            base+'_thumbnail.png':(clips[0]+'.first.png','image/png'),base+'_source.tar':(_archive(ctx,sources,clips,final),'application/x-tar')}
     for name,value in manifests.items():

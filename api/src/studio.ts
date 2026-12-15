@@ -1,10 +1,11 @@
 import {costsByJob,legacyQuote} from './clip-costs.js';
+import {hfFlags,checkRenderer} from './hyperframes.js';
 import { drainStudioQueue, withStudioPlannerSession, type PlannerDb, type PlannerSession } from './studio-queue.js';
 import { DEFAULT_OPENAI_MODEL, DEFAULT_REASONING as REASONING, REASONING_LEVELS, registerOpenAIBrainCatalog, readModels, type ModelSource } from './openai-models.js';
 import {registerClassicRecovery} from './classic-recovery.js';
 import {savedLemoDraft} from './lemo-recovery.js';
 import {needsFreshPlannerConsent,legacyPlannerReceipt, registerLegacyPlannerResume} from './legacy-planner-resume.js';
-import {CreativeSettings,CreativePlanToolSchema,creativeSourceEvidence,chooseStyle,creativePrompt,releaseGates,lemoStyles} from './creative.js';
+import {CreativeSettings,CreativePlanToolSchema,HybridPlanToolSchema,creativeSourceEvidence,chooseStyle,creativePrompt,releaseGates,lemoStyles} from './creative.js';
 import {registerCreative} from './creative-routes.js';
 import {selectedContext,trendPrompt} from './trends/store.js';
 import {trendSettings} from './trends/routes.js';
@@ -240,9 +241,9 @@ function sceneRepairPrompt(repairs: { seg: string; problem: string }[]) {
   return 'Repair these worker-reported scene errors with draw_scene, one at a time, before submitting again. Keep the saved storyboard, other scenes, cast and shared helpers. Correct the reported rendering/API errors. For frame timeouts, simplify the scene code: fewer drawing operations, small bounded loops, and no repeated expensive effects. Preserve the subjects and meaningful planned movement.\n- ' + repairs.map(repair => repair.problem).join('\n- ');
 }
 // which research tools are usable right now (changes during a draft when Firecrawl runs out of credits or the web search budget is spent)
-type Active = { planner?:'openai'|'anthropic'; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
+type Active = { hybrid?:boolean; planner?:'openai'|'anthropic'; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
 const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' || (a.planner??PROVIDER) !== 'openai').filter(t => ['submit_episode','plan_story','revise_story',...ARTWORK_TOOLS.map(x=>x.name)].includes(t.name) || (t.name === 'read_source_material' ? !!a.source : t.name === 'read_page' ? !!env.OPENAI_API_KEY : t.name === 'openai_search' && !a.drawing && a.ws)).filter(t=>!a.lemo||!ARTWORK_TOOLS.some(x=>x.name===t.name)).map(t => {
-  if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...t.input_schema.properties,creative:CreativePlanToolSchema},required:[...(t.input_schema.required||[]),'creative']}};
+  if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...t.input_schema.properties,creative:a.hybrid?HybridPlanToolSchema:CreativePlanToolSchema},required:[...(t.input_schema.required||[]),'creative']}};
   if (t.name !== 'submit_episode') return t;
   const schema:any = t.input_schema;
   if (a.lemo) {
@@ -1217,7 +1218,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // effort until a storyboard exists. Lemo draws separately in the worker.
     const drawingEffort=row.creative?.engine==='classic' ? row.creative.drawing_reasoning : undefined;
     if(drawingEffort)checkEffort({provider:planner,model:row.model,reasoning:drawingEffort},'drawing');
-    const active: Active = { planner, drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo' };
+    const active: Active = { hybrid:!!row.creative?.settings?.hf_mode,planner, drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo' };
     const researchJob = row.research_job_id || row.id;
     const fcStore = new PgResearchBudget(pool);
     const fc = new BudgetedFirecrawl(fcStore,{apiKey:env.FIRECRAWL_API_KEY || '',baseUrl:FIRECRAWL_URL});
@@ -1837,7 +1838,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const trends = trendSettings();
     const openAI = PROVIDER === 'openai' || trends.enabled ? await openAIBrainOptions() : null;
     const brainOptions = PROVIDER === 'openai' ? openAI : {models:ANTHROPIC_MODELS.map(m=>({...m,...drawingOptions('anthropic',m.id)})), model_catalog:null};
-    return c.json({ ...configured(), parallax:parallaxEnabled(), creative:{...releaseGates(),styles:lemoStyles()}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
+    return c.json({ ...configured(), parallax:parallaxEnabled(), creative:{...releaseGates(),hyperframes:hfFlags(),styles:lemoStyles()}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
       ...brainOptions, reasoning: PROVIDER === 'openai' ? REASONING : null, reasoning_levels: PROVIDER === 'openai' ? REASONING_LEVELS : [], ai_suggestions:!!env.OPENAI_API_KEY, trend_research:{...trends,...openAI}, narration_previews:!!env.OPENAI_API_KEY, narration_styles:NARRATION_STYLES.map(({prompt,...style})=>style), source_text_limit:SOURCE_TEXT_LIMIT, drafts_today: n, daily_limit: DAILY_LIMIT, busy, max_credits: DRAFT_MAX_CREDITS });
   });
 
@@ -2096,6 +2097,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           }
         }
         const settings=CreativeSettings.parse(input);
+        checkRenderer(b.parallax!==undefined?'parallax':settings.engine,settings.hf_mode,b.parallax?.fps);
         if(settings.engine==='lemo'){
           const gates=releaseGates();
           if(!gates.enabled&&!gates.development)return c.json({error:'Lemo is disabled pending release approval'},409);

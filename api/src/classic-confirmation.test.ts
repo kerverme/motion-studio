@@ -193,3 +193,67 @@ test('retry never reopens ambiguous external requests or a worker-held job',asyn
   assert.equal((await retryCreativeJob(pool as any,pollable.job)).ok,true);
   assert.equal((await query("SELECT status FROM creative_calls WHERE job_id=$1 AND call_key='saved-response'",[pollable.job])).rows[0].status,'started','a known OpenAI response resumes GET polling without resetting its request');
 });
+
+test('HyperFrames estimate, explicit rollback, price change, engine flag, duplicate approval and receipt',async()=>{
+  const env={...process.env};
+  const record={version:'0.10.45',source:'local test card',checked_at:'2025-01-01',valid_until:'2099-01-01',usd_per_shot:.01};
+  const setRate=(n:number)=>{process.env.HF_ESTIMATES_JSON=JSON.stringify({
+    classic:{...record,usd_per_shot:n},lemo:{...record,usd_per_shot:n}
+  });};
+  try{
+    process.env.LEMO_STYLE_LIBRARY='cloudbath-original-v1';
+    for(const key of releaseGates().blockers)process.env[key]='true';
+    process.env.LEMO_ENABLED='true';
+    for(const engine of ['classic','lemo'] as const){
+      const flag='HF_'+engine.toUpperCase()+'_ENABLED';
+      process.env[flag]='true';
+      const {id,request,app}=await fixture(engine);
+      const estimate=async()=>await(await request('/estimate')).json() as any;
+      const approve=(q:any)=>request('/approve',{revision:q.revision,quote_hash:q.quote_hash,confirm:true});
+      const optIn=async()=>query(`UPDATE drafts SET creative=jsonb_set(creative,'{settings,hf_mode}','"hybrid"') WHERE id=$1`,[id]);
+      const original=await estimate();
+      assert.equal(original.hyperframes,undefined);
+      await optIn();
+      delete process.env.HF_ESTIMATES_JSON;
+      const missing=await estimate();
+      assert.equal(missing[engine+'_approval'].available,false);
+      assert.equal((await approve(missing)).status,409);
+      setRate(.01);
+      const q=await estimate();
+      assert.equal(q.hf_cost.estimate_usd,.01);
+      assert.equal(q.costs.lines.filter((l:any)=>l.category==='hf'&&l.usd===.01).length,1);
+      assert.equal(q.costs.lines.find((l:any)=>l.category==='storage').usd,null);
+      assert.equal(q.hyperframes.feature,engine);
+      assert.equal(q.hyperframes.segments.length,1);
+      assert.notEqual(q.revision,original.revision);
+      process.env[flag]='false';
+      assert.equal((await approve(q)).status,409);
+      assert.equal((await request('/legacy',{})).status,200);
+      assert.equal((await estimate()).revision,original.revision);
+      process.env[flag]='true';
+      assert.equal((await approve(q)).status,409);
+      await optIn();
+      setRate(1.60);
+      if(engine==='lemo')assert.equal((await estimate()).lemo_approval.available,false);
+      setRate(.02);
+      assert.equal((await approve(q)).status,409);
+      const current=await estimate();
+      const results=await Promise.all([approve(current),approve(current)]);
+      assert.deepEqual(results.map(r=>r.status).sort(),[200,201]);
+      const signed=(await query('SELECT a.quote,a.allocations,j.package,j.id FROM creative_approvals a JOIN jobs j ON j.id=a.job_id WHERE a.draft_id=$1',[id])).rows;
+      assert.equal(signed.length,1);
+      assert.deepEqual(signed[0].quote.hyperframes,signed[0].package.creative.settings.hyperframes);
+      assert.ok(signed[0].allocations.compute>=(engine==='lemo'?.04:.02));
+      assert.equal((await request('/legacy',{})).status,409);
+      const detail=await app.request('/app/api/creative/jobs/'+signed[0].id,{headers:{'x-owner':'yes'}});
+      assert.equal(detail.status,200);
+      const view:any=await detail.json();
+      assert.equal(view.rendering.known_usd,null);
+      assert.equal(view.rendering.qa,'pending');
+      assert.equal(view.calls.length,0);
+    }
+  }finally{
+    for(const key of Object.keys(process.env))if(!(key in env))delete process.env[key];
+    Object.assign(process.env,env);
+  }
+});

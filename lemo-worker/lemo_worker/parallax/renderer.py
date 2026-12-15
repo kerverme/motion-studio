@@ -397,6 +397,21 @@ def _compose(layers, matrices, size, focus, save_fg):
     return frame
 
 
+def hybrid_samples(path, frames, fps, size):
+    """Decode the enhanced clip before caching. Ship previews from the actual final look."""
+    from motion_worker.hyperframes import MEDIA_ENV
+    from .joins import _bgr, _frames
+    w, h = size
+    grabs = ((0, "first"), (frames // 2, "middle"), (frames - 1, "last"))
+    for i, raw in enumerate(_frames(path, frames, fps, w, h, media_env=MEDIA_ENV)):
+        for index, label in grabs:
+            if i == index:
+                frame = _bgr(raw, w, h)
+                if not frame.any():
+                    raise ValueError("black render frame")
+                _write_png(path + "." + label + ".png", frame)
+
+
 def render_scene(
     scene, paths, output, frames, fps, *, size=(1080, 1920), intensity="medium", cue=0.5, seed=0
 ):

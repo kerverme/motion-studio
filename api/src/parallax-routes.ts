@@ -1,4 +1,5 @@
 import {quoteCosts,costsByJob} from './clip-costs.js';
+import {hfReceipt} from './hyperframes.js';
 import {registerParallaxTrial} from './parallax-trial.js';
 import {bodyLimit} from 'hono/body-limit';
 import type {Hono, Context, Next} from 'hono';
@@ -29,7 +30,7 @@ const editable=[...paused,'READY_TO_POST'];
 const idSchema=z.string().uuid();
 const refKey=(sha:string)=>'parallax/references/'+sha;
 const readHistory=async(db:Db,id:string)=>(await db.query<Receipt & {model:string;category:string;usage?:Record<string,unknown>;duration?:number}>(`
-  SELECT c.id,c.call_key,c.status,c.actual_usd,c.reserved_usd,c.model,c.category,c.usage,c.result->'duration' AS duration,c.result IS NOT NULL AS has_result
+  SELECT c.id,c.job_id,c.repair_id,c.call_key,c.status,c.actual_usd,c.reserved_usd,c.model,c.category,c.usage,c.result->'duration' AS duration,c.result IS NOT NULL AS has_result
   FROM creative_calls c JOIN creative_approvals a ON a.job_id=c.job_id WHERE a.draft_id=$1 ORDER BY c.created_at`,[id])).rows;
 const work=async(db:Db,row:any,lock=false)=>{
   if(!row.job_id)return null;
@@ -38,6 +39,7 @@ const work=async(db:Db,row:any,lock=false)=>{
       THEN 'FAILED' ELSE status END AS status,stage,progress,error,
     CASE WHEN status='RATE_LIMITED' THEN locked_until END AS retry_after,stage_results->'PARALLAX' AS stats,
     result->>'folder_url' AS folder_url,package#>'{creative,max_usd}' AS max_usd,
+    CASE WHEN stage_results ? 'HF_PX_COMPOSE' THEN package#>'{production,quote,hf_cost,estimate_usd}' END AS hf_composed,
     package#>>'{creative,revision}' AS revision FROM jobs
     WHERE id=$1 AND kind='lemo_director' AND removed_at IS NULL`+(lock?' FOR UPDATE':''),[row.job_id])).rows[0];
   if(!job)throw new Conflict('ไม่พบงาน Parallax ต้นทาง');
@@ -86,7 +88,7 @@ async function enqueue(db:pg.PoolClient,row:any,board:BoardT,order:ReturnType<ty
   const approval=(await db.query(`INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,unknown_ack)
     VALUES($1,$2,$3,$4,$5,true) RETURNING id`,[row.id,revision,quote,quote.allocations,Math.max(0.000001,quote.estimated_usd!)])).rows[0];
   const script=board.scenes.map(x=>({id:x.id,text:x.text,beat:x.source_beat}));
-  const pkg={topic:row.topic,title_th:source.title_th,script,voice,parallax:board,original_script:row.storyboard.script,
+  const pkg={...(quote.hyperframes?{hyperframes:quote.hyperframes}:{}),topic:row.topic,title_th:source.title_th,script,voice,parallax:board,original_script:row.storyboard.script,
     owner_edited:!!row.creative.parallax.edited_text,captions:row.creative.parallax.edited_text?{}:source.captions,sources:source.sources,claims:source.claims,
     creative:{engine:'parallax_25d',model:row.model,draft_id:row.id,approval_id:approval.id,revision,max_usd:quote.max_usd,scene_brain:board.settings.scene_brain},
     production:{plan,packed,variants,quote}};
@@ -154,11 +156,13 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
     const history=await readHistory(pool,id);
     const {revision,quote}=quoteFor(row,board,history,job?'มีงานผลิตในร่างนี้แล้ว':await ready(board));
     if(job){
+      if(quote.hyperframes)job.rendering=hfReceipt((await pool.query('SELECT quote FROM creative_approvals WHERE job_id=$1',[job.id])).rows[0]?.quote,history.filter((call:any)=>call.job_id===job.id),job.status);
+      if(job.rendering&&job.status==='READY_TO_POST'&&job.hf_composed==null)job.rendering.cache_hit=true;
       const assets=(await pool.query("SELECT id,kind,meta->>'scene_id' AS scene_id FROM assets WHERE job_id=$1 AND kind IN ('px_main','px_composite') ORDER BY id",[job.id])).rows;
       job.assets=assets.map(a=>({scene_id:a.scene_id,kind:a.kind.slice(3),url:base+'/'+id+'/asset/'+a.id}));
       job.counts=job.stats?.counts||{};job.scene_id=job.stats?.scene_id;delete job.stats;
       job.reserved_usd=history.reduce((n,x)=>n+Number(x.reserved_usd),0);
-      job.actual_usd=history.some(x=>x.actual_usd===null)?null:history.reduce((n,x)=>n+Number(x.actual_usd),0);
+      job.actual_usd=!history.length||history.some(x=>x.actual_usd===null)?null:history.reduce((n,x)=>n+Number(x.actual_usd),0);
       if(paused.includes(job.status)&&history.some(x=>['reserved','started','uncertain'].includes(x.status)))
         job.status='RECONCILIATION';
     }
@@ -202,7 +206,7 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
         if(!job||b.job_id!==job.id||!paused.includes(job.status))throw new Conflict('งานนี้เริ่มต่อไม่ได้');
         if(job.retry_after&&new Date(job.retry_after).getTime()>Date.now())throw new Conflict('ยังอยู่ในช่วงพักคำขอ กรุณารอตามเวลาที่แสดง');
         const approved=(await cl.query("SELECT package->'production' AS work FROM jobs WHERE id=$1",[job.id])).rows[0].work;
-        const priceChanged=Object.entries(order.plan).some(([key,u])=>!u.reuse&&
+        const priceChanged=hash([approved.quote?.hyperframes,approved.quote?.hf_cost])!==hash([order.quote.hyperframes,order.quote.hf_cost])||Object.entries(order.plan).some(([key,u])=>!u.reuse&&
           (u.key!==approved.plan[key]?.key||u.cap!==approved.plan[key]?.cap||approved.plan[key].reuse));
         if(order.quote.reason||priceChanged)throw new Conflict('ราคา วงเงิน หรือไฟล์อ้างอิงเปลี่ยน กรุณาขอใบราคาใหม่');
         const reason=await ready(board,cl);if(reason)throw new Conflict(reason);
@@ -242,6 +246,9 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
             await cl.query("UPDATE jobs SET status='CANCELLED',updated_at=now() WHERE id=$1",[job.id]);
             await cl.query("UPDATE episodes SET status='CANCELLED' WHERE id=$1",[row.episode_id]);
           }
+          // Only carry forward once, under the draft lock, as this job is detached.
+          // A resume of the same approval and cache-only deliveries do not incur it again.
+          if(job?.hf_composed>0)state.hf_previous_usd=Number(((state.hf_previous_usd??0)+job.hf_composed).toFixed(6));
           state.version=(state.version||0)+1;
           await cl.query("UPDATE drafts SET creative=$2,job_id=NULL,episode_id=NULL,status='ready',updated_at=now() WHERE id=$1",[id,row.creative]);
         }

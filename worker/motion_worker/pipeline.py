@@ -176,12 +176,15 @@ def stage_timeline(ctx):
 
 
 def load_timeline(ctx):
-    return json.load(open(ctx.fetch(ctx.r['BUILDING_TIMELINE']['timeline_key'], ctx.path('timeline.json'))))
+    local = ctx.fetch(ctx.r['BUILDING_TIMELINE']['timeline_key'], ctx.path('timeline.json'))
+    with open(local, encoding='utf8') as timeline:
+        return json.load(timeline)
 
 
 def write_scene_code(ctx):
     p = ctx.path('scenes.py')
-    open(p, 'w').write(ctx.pkg['scene_code'])
+    with open(p, 'w', encoding='utf8') as source:
+        source.write(ctx.pkg['scene_code'])
     return p
 
 
@@ -202,41 +205,79 @@ def do_mix(ctx, T, gains_scale=None, trim_db=0.0):
 
 
 def stage_render(ctx):
+    from . import hf_classic
+    plan = hf_classic.plan_for(ctx)
     if not ctx.pkg.get('creative'):
         return _stage_render(ctx)
     from .creative_ledger import Ledger, digest
     import time
+    request = {'scene_code': digest(ctx.pkg['scene_code']), 'timeline': ctx.r['BUILDING_TIMELINE']}
+    if plan:
+        request['hyperframes'] = plan  # preserve existing reservations for all legacy jobs
     def render_approved(_reservation):
         started = time.monotonic()
-        result = _stage_render(ctx)
+        result = _stage_render(ctx, plan) if plan else _stage_render(ctx)
         return {**result, 'usage': {'wall_seconds': time.monotonic() - started}, 'asset_keys': [result['final_key'], result['silent_key']]}
-    return Ledger(ctx).execute('classic-render-v1', 'infrastructure', 'classic', 'compute',
-                               {'scene_code': digest(ctx.pkg['scene_code']), 'timeline': ctx.r['BUILDING_TIMELINE']},
+    return Ledger(ctx).execute('classic-render-v1', 'infrastructure', 'classic', 'compute', request,
                                ctx.pkg['creative']['allocations']['compute'], render_approved)
 
 
-def _stage_render(ctx):
+def _mux_video(ctx, silent, wav, frames, plan):
+    """Preserve exact output length in both the first mux and every QA remux."""
+    output = ctx.path('final.mp4')
+    feature = (plan or {}).get('feature')
+    creative = ctx.pkg.get('creative') or {}
+    precise_lemo = (feature == 'lemo' and ctx.job.get('kind') == 'lemo'
+                    and creative.get('engine') == 'lemo' and creative.get('visual_version') == 2)
+    if feature != 'classic' and not precise_lemo:
+        return rendering.mux(silent, wav, output)
+
+    # With stream copy FFmpeg 7.1 can discard the final B-frames at -shortest
+    # even when the PCM mix and picture durations match exactly.
+    from . import hyperframes as hf
+    final = rendering.mux(silent, wav, output, shortest=False)
+    tracks = {s['codec_type']: s for s in hf.streams(final)}
+    video = tracks.get('video', {})
+    # Picture rounds to a full video frame and AAC can pad its final packet.
+    if (video.get('nb_frames') != str(frames) or video.get('avg_frame_rate') != '30/1'
+            or abs(float(video.get('duration', -1)) - frames / 30) > .001
+            or abs(float(tracks.get('audio', {}).get('duration', -1)) - frames / 30) > .05):
+        raise RuntimeError('ตรวจพบเฟรมหายหรือเสียงไม่ตรงกับความยาวหลังประกอบคลิป Hybrid')
+    return final
+
+
+def _stage_render(ctx, plan=None):
     T = load_timeline(ctx)
     code = write_scene_code(ctx)
     lo, hi = PROGRESS['BUILDING_TIMELINE'], PROGRESS['RENDERING']
+    base_share = 0.65 if plan else 0.9
 
     def _prog(f, done, n):
-        ctx.db.q('UPDATE jobs SET progress=%s, updated_at=now() WHERE id=%s', (round(lo + (hi - lo) * 0.9 * f, 3), ctx.job['id']))
-        ctx.db.event(ctx.job['id'], f'เรนเดอร์เสร็จ {done}/{n} ฉาก ({round(f * 100)}% ของเฟรม)', None, 'info', 'RENDERING')
+        ctx.db.q('UPDATE jobs SET progress=%s, updated_at=now() WHERE id=%s', (round(lo + (hi - lo) * base_share * f, 3), ctx.job['id']))
+        label = 'วาดภาพต้นฉบับ Classic เสร็จ' if plan else 'เรนเดอร์เสร็จ'
+        ctx.db.event(ctx.job['id'], f'{label} {done}/{n} ฉาก ({round(f * 100)}% ของเฟรม)', None, 'info', 'RENDERING')
     ctx.db.event(ctx.job['id'], 'เริ่มเรนเดอร์ภาพ (วาดด้วยโค้ด ไม่ใช้ LLM)', None, 'info', 'RENDERING')
     style = ctx.pkg.get('style') or 'classic'
     if style != 'classic':
         ctx.db.event(ctx.job['id'], f'สไตล์ภาพ: {style}', None, 'info', 'RENDERING')
-    files, frames, misses = rendering.render_all(code, T['timeline'], T['end'], ctx.pkg.get('series_tag'), ctx.path('scenes'), config.RENDER_PROCS,
-                                                 on_progress=_prog, style=style)
+    def render_sources():
+        return rendering.render_all(code, T['timeline'], T['end'], ctx.pkg.get('series_tag'), ctx.path('scenes'),
+                                    config.RENDER_PROCS, on_progress=_prog, style=style)
+
+    if plan:
+        from . import hf_classic
+        files, frames, misses, metadata = hf_classic.render(
+            ctx, T, plan, render_sources, lo + (hi - lo) * base_share, lo + (hi - lo) * .9)
+    else:
+        files, frames, misses = render_sources()
     silent = rendering.concat(files, ctx.path('video_silent.mp4'))
     mixwav, stems, cues, _ = do_mix(ctx, T)
-    final = rendering.mux(silent, mixwav, ctx.path('final.mp4'))
+    final = _mux_video(ctx, silent, mixwav, sum(frames.values()), plan)
     ctx.save('video_silent', silent, f'{ctx.prefix}/render/video_silent.mp4', 'video/mp4')
     ctx.save('mix', mixwav, f'{ctx.prefix}/render/mix.wav', 'audio/wav')
     key = ctx.save('video', final, f'{ctx.prefix}/render/final.mp4', 'video/mp4')
     return {'final_key': key, 'silent_key': f'{ctx.prefix}/render/video_silent.mp4', 'missing_words': [list(m) for m in misses],
-            'frames': sum(frames.values())}
+            'frames': sum(frames.values()), **({'hyperframes': metadata} if plan else {})}
 
 
 def stage_qa(ctx):
@@ -249,7 +290,7 @@ def stage_qa(ctx):
     for attempt in range(3):
         ctx.db.event(ctx.job['id'], f'ตรวจคุณภาพ รอบที่ {attempt + 1}/3 (มิกซ์เสียง + ตรวจภาพ/เสียง)', None, 'info', 'QUALITY_CHECK')
         mixwav, stems, cues, sfx_files = do_mix(ctx, T, scale, trim)
-        final = rendering.mux(silent, mixwav, ctx.path('final.mp4'))  # always remux: picks up mastering fixes without re-rendering video
+        final = _mux_video(ctx, silent, mixwav, R.get('frames'), R.get('hyperframes'))
         durs = {k: audio.duration(p) for k, p in sfx_files.items()}
         rep = qa.run(final, T['end'], T['timeline'], stems, cues, durs, R.get('missing_words', []), ctx.pkg, T.get('cue_misses', []))
         bad = [c['name'] for c in rep['checks'] if c['hard'] and not c['ok']]
@@ -553,6 +594,9 @@ PROGRESS = {'GENERATING_AUDIO': 0.15, 'BUILDING_TIMELINE': 0.25, 'RENDERING': 0.
 
 def run_episode(ctx, worker):
     job, db = ctx.job, ctx.db
+    if 'RENDERING' not in ctx.r:
+        from . import hf_classic
+        hf_classic.plan_for(ctx)  # verify opt-in and quote before any audio spend
     start = job['status'] if job['status'] in STAGES else 'GENERATING_AUDIO'
     for st in ORDER[ORDER.index(start):]:
         if st == 'READY_TO_POST':

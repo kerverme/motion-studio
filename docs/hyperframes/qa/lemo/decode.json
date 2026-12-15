@@ -1,0 +1,84 @@
+{
+  "boundaries": [
+    0,
+    42,
+    85,
+    93,
+    136
+  ],
+  "A": {
+    "sha256": "edce492e13b1fa6171c3d7b7f8b02a864888f4940efef2e02187b75a4ddb7042",
+    "frames": 136,
+    "video": {
+      "codec_name": "h264",
+      "codec_type": "video",
+      "width": 1080,
+      "height": 1920,
+      "avg_frame_rate": "30/1",
+      "start_time": "0.000000",
+      "duration": "4.533333",
+      "side_data_list": [
+        {}
+      ]
+    },
+    "audio": {
+      "codec_name": "aac",
+      "codec_type": "audio",
+      "sample_rate": "44100",
+      "channels": 2,
+      "avg_frame_rate": "0/0",
+      "start_time": "0.000000",
+      "duration": "4.540000",
+      "pcm_sha256": "45f299df52d6224c7a098627fbf814da2dd6579166eb1ccc88b19fb31a42517b",
+      "peak": 0.63165283203125,
+      "end_delta_s": 0.006667
+    },
+    "max_pts_error_ms": 0.00033,
+    "low_variance_frames": [],
+    "near_static_pairs": 0,
+    "median_mad": 0.2188,
+    "cut_mad": {
+      "42": 1.3663,
+      "85": 15.3193,
+      "93": 1.0238
+    }
+  },
+  "B": {
+    "sha256": "7a4272ec47260bae8881863d0a6d2e208b6344f06156e314d8a058d4a73f2a76",
+    "frames": 136,
+    "video": {
+      "codec_name": "h264",
+      "codec_type": "video",
+      "width": 1080,
+      "height": 1920,
+      "avg_frame_rate": "30/1",
+      "start_time": "0.000000",
+      "duration": "4.533333",
+      "side_data_list": [
+        {}
+      ]
+    },
+    "audio": {
+      "codec_name": "aac",
+      "codec_type": "audio",
+      "sample_rate": "44100",
+      "channels": 2,
+      "avg_frame_rate": "0/0",
+      "start_time": "0.000000",
+      "duration": "4.540000",
+      "pcm_sha256": "45f299df52d6224c7a098627fbf814da2dd6579166eb1ccc88b19fb31a42517b",
+      "peak": 0.63165283203125,
+      "end_delta_s": 0.006667
+    },
+    "max_pts_error_ms": 0.00033,
+    "low_variance_frames": [],
+    "near_static_pairs": 0,
+    "median_mad": 0.2449,
+    "cut_mad": {
+      "42": 1.3785,
+      "85": 15.3192,
+      "93": 1.0263
+    }
+  },
+  "identical_decoded_audio_and_timing": true
+}
