@@ -5,7 +5,7 @@ import type {BoardT} from './parallax-board.js';
 export const IMAGE_MODEL='gemini-nano-banana-3';
 // Official Standard Developer API, USD per output. See docs/parallax/PROVIDER.md.
 // Input and reasoning are additional. Operator ceilings include that overhead.
-const IMAGE_USD={'1K':0.0336,'2K':0.0504};
+export const IMAGE_USD={'1K':0.0336,'2K':0.0504};
 type Category='images'|'painting'|'narration'|'music'|'sfx';
 type Unit={key:string;provider:string;model:string;category:Category;units:number;cap:number;reuse?:string};
 export type Receipt={id:string;call_key:string;status:string;reserved_usd:string;actual_usd:string|null;has_result:boolean};
@@ -57,10 +57,11 @@ export function quoteFor(row:any,board:BoardT,history:Receipt[],blocked:string,c
     const paint=add('paint:'+id,'painting',brain.model,1,[brain,common,x.prompt,x.visual,x.text,x.location,x.emotion,x.characters,layers,
       x.characters.map(k=>refs.get(k)),row.storyboard.script],'painting',id);
     const main=add('main:'+id,'images',IMAGE_MODEL,1,[common,paint],'main',id);
-    if(packed)add('pack:'+id,'images',IMAGE_MODEL,layers.length,[main,layers],'layers',id);
+    const bundle=packed&&layers.length<=6; // Gemini's native split supports 3–6 images.
+    if(bundle)add('pack:'+id,'images',IMAGE_MODEL,layers.length,[main,layers],'layers',id);
     for(const l of x.layers){
       const name='layer:'+id+':'+l.id;
-      if(!packed||variants[name])add(name,'images',IMAGE_MODEL,1,[main,layers,l.id],variants[name]?'repair':'layers',id);
+      if(!bundle||variants[name])add(name,'images',IMAGE_MODEL,1,[main,layers,l.id],variants[name]?'repair':'layers',id);
     }
     add('audio:'+id,'narration',voice.model_id,[...x.text].length,[voice,x.text,x.beat],'narration',id);
     if(s.sfx)for(const part of ['sfx','ambience'] as const)if(x[part])

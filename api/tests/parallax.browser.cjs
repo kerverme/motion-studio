@@ -7,6 +7,7 @@ const output=process.env.PARALLAX_UI_OUTPUT||'/tmp/parallax-ui';
 fs.mkdirSync(output,{recursive:true});
 require('tsx/cjs');
 const {sampleRow}=require('./parallax-sample.ts');
+const {quoteCosts,completedCosts}=require('../src/clip-costs.ts');
 const {Board,makeBoard,ParallaxSettings,styles,cameras,transitions,effects}=require('../src/parallax-board.ts');
 const caps={enabled:true,production:true,styles,cameras,transitions,effects,fps60:false};
 const levels={'gpt-6.3-astra':['low','medium','high','xhigh','max']};
@@ -49,7 +50,8 @@ async function test(browser,mobile){
     if(p.endsWith('/studio/status'))return response({...status,parallax:feature});
     if(p.endsWith('/studio/drafts')){
       if(!post)return response({drafts:opened?[draft]:[]});
-      opened=true;state={board:board(data.parallax),job:null,revision:'r1',quote};
+      opened=true;state={board:board(data.parallax),job:null,revision:'r1',quote,costs:quoteCosts(sample,{resolution:'2K',items:[
+        ...quote.items.map(l=>({...l,model:'gemini-nano-banana-3'})),{category:'painting',model:sample.model,units:6}]})};
       return response({id});
     }
     if(p.endsWith('/studio/drafts/'+id))return response(draft);
@@ -88,6 +90,10 @@ async function test(browser,mobile){
     assert.equal(await by('สไตล์ภาพ Parallax').locator('option').count(),9);
     assert.equal(await by('ความยาวเป้าหมาย').inputValue(),'60');
     assert.equal(await by('จำนวนเลเยอร์ต่อฉาก').inputValue(),'auto');
+    assert.equal(await by('จำนวนเลเยอร์ต่อฉาก').locator('option').count(),11);
+    await by('จำนวนเลเยอร์ต่อฉาก').selectOption('12');
+    assert.match(await page.locator('.px-metrics').innerText(),/144 เลเยอร์/);
+    await by('จำนวนเลเยอร์ต่อฉาก').selectOption('auto');
     assert.match(await page.locator('.px-metrics').innerText(),/12 ฉาก · 48 เลเยอร์/);
     assert.equal(await by('ระดับการคิดเขียนฉาก').inputValue(),'xhigh');
     await noOverflow();
@@ -106,6 +112,7 @@ async function test(browser,mobile){
     await by('ความยาวเป้าหมาย').selectOption('30');
     assert.deepEqual(await by('จำนวนฉาก').locator('option').evaluateAll(nodes=>nodes.map(n=>n.value)),['auto','5','6','7','8']);
     await by('จำนวนฉาก').selectOption('6');await by('จำนวนเลเยอร์ต่อฉาก').selectOption('4');
+    await by('จำนวนเลเยอร์ต่อฉาก').selectOption('auto');
     await by('หัวข้อเรื่อง').fill(topic);
     await click('เริ่มค้นและวางสตอรีบอร์ด');
     assert.equal(events.length,0);
@@ -130,11 +137,29 @@ async function test(browser,mobile){
     await page.locator('.toast').waitFor({state:'hidden'});
     await page.locator('.drawer').screenshot({path:path.join(output,name+'-review.png')});
     const approve=page.getByRole('button',{name:/^อนุมัติผลิต/});
+    const prices=page.locator('.clip-cost');
+    assert.ok(await prices.isVisible());
+    assert.ok((await prices.innerText()).includes('$0.3024 · ฿10.28'));
+    assert.ok((await prices.innerText()).includes('Text to Image'));
+    assert.ok((await prices.innerText()).includes('LLM'));
+    assert.ok((await prices.innerText()).includes('$1 = ฿34'));
+    await prices.screenshot({path:path.join(output,name+'-cost.png')});
     assert.ok(await approve.isDisabled());
     await by('บทพากย์ s01').fill('จะเป็นอย่างไร ถ้าเก็บแสงดาวไว้ได้');
     assert.equal(await approve.isVisible(),false);
     await page.locator('[data-scene=s01] summary').first().click();
     await by('กล้อง s01').selectOption('hold');
+    const layerSelect=by('จำนวนเลเยอร์ s01'),baseCount=await layerSelect.inputValue();
+    await layerSelect.selectOption('12');
+    assert.ok((await page.locator('[data-scene=s01] .px-data').innerText()).includes('Hero Shot'));
+    await click('บันทึกและขอราคาใหม่');
+    await page.getByText(/ระบุวัตถุอย่างน้อย 3 ตัวอักษร/).waitFor();
+    assert.equal(events.filter(e=>e.p.endsWith('/save')).length,0);
+    await by('เลเยอร์ 11 · โปร่งใส s01').fill('ต้นสน');
+    await layerSelect.selectOption(baseCount);
+    await layerSelect.selectOption('12');
+    assert.equal(await by('เลเยอร์ 11 · โปร่งใส s01').inputValue(),'ต้นสน');
+    await layerSelect.selectOption(baseCount);
     await page.locator('[data-scene=s01] summary').last().click();
     assert.match(await page.locator('[data-scene=s01] .px-data').innerText(),/ตั้งกล้องนิ่ง/);
     await by('รูปแบบข้อความ s01').selectOption('fact');
@@ -184,11 +209,17 @@ async function test(browser,mobile){
     await click('ตรวจสถานะอีกครั้ง');
     await btn('ทำต่อในวงเงินเดิม').waitFor();
     assert.equal(await btn('ยกเลิกงาน').count(),0);
+    state.costs=completedCosts({...sample,engine:'parallax_25d',calls:[
+      {category:'images',call_key:'main:s01:xxx',status:'complete',actual_usd:'0.12',model:'gemini-nano-banana-3',usage:{outputs:1}},
+      {category:'narration',call_key:'audio:s01',status:'complete',actual_usd:null,model:'eleven_v4',usage:{units:670}}]});
     state.job.status='READY_TO_POST';
     state.job.progress=1;
     state.job.folder_url='https://drive.google.com/drive/folders/fixture';
     await click('ตรวจสถานะอีกครั้ง');
     await page.getByRole('link',{name:/เปิดไฟล์ที่ส่งมอบ/}).waitFor();
+    assert.ok((await prices.innerText()).includes('ต้นทุนต่อคลิป'));
+    assert.ok((await prices.innerText()).includes('$0.12 · ฿4.08'));
+    await prices.screenshot({path:path.join(output,name+'-done-cost.png')});
     assert.equal(await btn('ทำต่อในวงเงินเดิม').count(),0);
     assert.equal(await by('ความคืบหน้าการผลิต').getAttribute('value'),'1');
     state.job=null;state.quote={...quote,estimated_usd:null,available:false,reason:'ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย'};

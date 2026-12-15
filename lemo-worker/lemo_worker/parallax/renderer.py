@@ -102,8 +102,8 @@ def _validate_plan(scene, paths):
 
 def _check_contract(scene, paths):
     layers = scene["layers"]
-    if not 3 <= len(paths) == len(layers) <= 6:
-        raise ValueError("expected one file for each of 3–6 layers")
+    if not 3 <= len(paths) == len(layers) <= 12:
+        raise ValueError("expected one file for each of 3–12 layers")
     prev = math.inf
     for i, layer in enumerate(layers, 1):
         z = layer["z"]

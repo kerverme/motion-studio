@@ -64,6 +64,7 @@ class Renderer(unittest.TestCase):
             (4, (1530, 2720), 60),
             (5, (756, 1344), 60),
             (6, (1530, 2720), 30),
+            (12, (756, 1344), 30),
         ):
             with self.subTest(n=n):
                 main, paths, scene = artwork(self.folder, n, size)
@@ -102,6 +103,21 @@ class Renderer(unittest.TestCase):
                 self.assertEqual(
                     cv.imread(self.output + ".fg.png", cv.IMREAD_UNCHANGED).shape, (1920, 1080, 4)
                 )
+
+    def test_hero_requests_one_group_per_layer_even_when_packing_is_enabled(self):
+        from unittest.mock import MagicMock, patch
+        from lemo_worker.parallax import production
+        ctx = MagicMock()
+        ctx.pkg = {'production': {'packed': True, 'plan': {}}}
+        ctx.path.side_effect = lambda *p: '/'.join(p)
+        layers = [{'id': 'l' + str(i)} for i in range(1, 13)]
+        with patch.object(production, '_generate') as generate, patch.object(r, 'composition_map') as analysis:
+            generate.return_value = {'entries': [{'sha256': 'main'}]}
+            analysis.return_value = {'source_sha256': 'main', 'edge_regions_xyxy': []}
+            production._layers(ctx, {'id': 's01', 'layers': layers, 'references': []},
+                               {'direction': 'light', 'groups': [l['id'] for l in layers]}, {}, (0, 0))
+            self.assertEqual([c.args[2] for c in generate.call_args_list], ['main', 'plate'] + ['layer'] * 11)
+            self.assertEqual(generate.call_args_list[-1].args[1], 'layer:s01:l12')
 
     def test_all_cameras_effects_and_independent_motion(self):
         for i, camera in enumerate(r.CAMERAS):

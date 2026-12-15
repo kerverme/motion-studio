@@ -49,6 +49,10 @@ def request(brain, prompt):
     else:
         raise ValueError('Incomplete art direction')
     usage={k:v for k,v in (data.get('usage') or data.get('usageMetadata') or {}).items() if type(v) is int}
+    # The Responses API includes cached reads inside input_tokens.
+    details = (data.get('usage') or {}).get('input_tokens_details') or {}
+    if provider == 'openai' and isinstance(details, dict) and type(details.get('cached_tokens')) is int:
+        usage['cache_read_input_tokens'] = details['cached_tokens']
     return {'art':json.loads(text),'usage':usage,'provider_id':data.get('id') or data.get('responseId')}
 
 

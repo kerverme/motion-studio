@@ -79,6 +79,9 @@ test('approval is revision-bound, gated, budgeted and duplicate-safe under concu
   const app=new Hono();registerCreative(app,pool as any,{guard:async(c,n)=>c.req.header('x-owner')==='yes'?n():c.json({},401),prepare:r=>({title_th:r.topic,script:story.script,storyboard:[],sfx:[{duration:.5}],sources:[],voice:{voice_id:'configured-voice'}})});
   const req=(path:string,body?:any)=>app.request('/app/api/creative/'+path,{method:body?'POST':'GET',headers:{'x-owner':'yes','content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
   const quote=await(await req(id+'/estimate')).json() as any;
+  assert.equal(quote.costs.usd_to_thb,34);
+  assert.ok(quote.costs.lines.some((l:any)=>l.category==='coding'&&l.phase==='next'));
+  assert.ok(quote.costs.lines.some((l:any)=>l.category==='planning'&&l.phase==='recorded'));
   const approve={revision:quote.revision,quote_hash:quote.quote_hash,max_usd:10,allocations:{coding:4,narration:2,sfx:1,compute:1},unknown_ack:true,style_ack:true};
   assert.equal((await req(id+'/approve',approve)).status,409,'license/security gates must block');
   const env=process.env;process.env={...env};for(const gate of releaseGates().blockers)process.env[gate]='true';process.env.LEMO_ENABLED='true';

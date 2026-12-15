@@ -46,7 +46,7 @@ const hash=z.string().regex(/^[a-f0-9]{64}$/);
 export const ParallaxSettings=z.object({
   duration:z.union([z.literal(30),z.literal(60),z.literal(90),z.literal(120),z.literal(180)]).default(60),
   scene_count:z.union([z.literal('auto'),z.number().int().min(5).max(42)]).default('auto'),
-  layer_count:z.union([z.literal('auto'),z.number().int().min(3).max(6)]).default('auto'),
+  layer_count:z.union([z.literal('auto'),z.number().int().min(3).max(12)]).default('auto'),
   resolution:z.enum(['1K','2K']).default('2K'),
   style:style.default('cinematic'),custom_style:z.string().trim().max(1000).default(''),reference:hash.optional(),
   intensity:z.enum(['low','medium','high']).default('medium'),camera:z.union([camera,z.literal('auto')]).default('auto'),
@@ -78,7 +78,7 @@ Read the whole narrative before choosing visual beats. Weave hook, context, curi
 Plan ${count==='auto'?`${min}–${max} distinct shots (aim for ${target})`:`exactly ${count} shots`} within ${chapters===5?'5':`5–${chapters}`} narration chapters in script. Both shots[] and creative.scenes[] must each contain one entry per chapter.
 For more shots than chapters, group related sentences in each chapter and put an actual newline between intended shots within script[].text. Use single spaces within each shot. Do not split names or sentences. Supply a visible action in creative.scenes[].events for each planned shot in sequence. Use one strong spoken keyword per sound cue and an English audible prompt, or explicit silence.
 Use stable character names in shots[].characters. In character_notes use one line per recurring character with fields separated by | in order: name, build, face, hair, clothes, accent color, age from story or unspecified, distinguishing feature.
-Keep the planning catalog metadata compatible. The final visual medium is ${presets[settings.style].name}. Design foreground framing, a complete far plate, the main subject and distinct physical distances for ${settings.layer_count==='auto'?'3–6 (typically 4)':settings.layer_count} planes. List intact elements in creative.scenes[].elements from far to near, each prefixed with its role (background, distant, environment, subject, secondary or foreground) and a colon. Provide location, time of day, angle, atmosphere, emotion, shot direction, the incoming/outgoing state of recurring props and lights and physically motivated sound. Keep the lower caption region clear. Titles and text overlays are added in post. Keep movement achievable with flat layered artwork. No generated video, no drawing calls and no embedded text.
+Keep the planning catalog metadata compatible. The final visual medium is ${presets[settings.style].name}. Design foreground framing, a complete far plate, the main subject and distinct physical distances for ${settings.layer_count==='auto'?'3–12 (3–4 for simple, 5–6 standard, 7–8 cinematic, 9–12 only for a complex opening or payoff hero shot)':settings.layer_count} planes. List intact elements in creative.scenes[].elements from far to near, one per plane, each prefixed with its role (background, distant, environment, subject, secondary or foreground) and a colon. Use background once. Repeat a role on separate lines only for distinct depth groups. For automatic selection use only motivated layers, keep the hero and its attached props together, never split a body. Reserve complex depth for a shot with strong lateral camera travel or a meaningful reveal. Provide location, time of day, angle, atmosphere, emotion, shot direction, the incoming/outgoing state of recurring props and lights and physically motivated sound. Keep the lower caption region clear. Titles and text overlays are added in post. Keep movement achievable with flat layered artwork. No generated video, no drawing calls and no embedded text.
 `;
 }
 
@@ -88,8 +88,8 @@ const sourceBeat=z.enum(['hook','info','rehook','payoff','cta']);
 const narrativeBeat=z.enum(['hook','context','curiosity','development','escalation','reveal','climax','resolution','cta']);
 const coordinate=z.number().min(0).max(1);
 const layer=z.object({
-  id:z.string().regex(/^l[1-6]$/),description:z.string().trim().min(3).max(1200),
-  z:z.number().positive().max(6),order:z.number().int().min(1).max(6),alpha:z.enum(['opaque','rgba']),
+  id:z.string().regex(/^l(?:[1-9]|1[0-2])$/),description:z.string().trim().min(3).max(1200),
+  z:z.number().positive().max(12),order:z.number().int().min(1).max(12),alpha:z.enum(['opaque','rgba']),
   anchor:z.tuple([coordinate,coordinate]),scale:z.literal(1),motion:z.enum(['none','float','sway','drift','breathe']),
   blur:z.number().min(0).max(6),safe_bound:z.number().min(0).max(.2)
 }).strict();
@@ -111,7 +111,7 @@ const scene=z.object({
   duration:time,start:time,end:time,camera,transition,transition_in:transition,effect,
   keyword:z.string().trim().max(100),keyword_occurrence:z.number().int().min(0).max(20).default(0),
   overlay:z.object({kind:z.enum(['title','fact','label']),text:label(64)}).strict().optional(),
-  layers:z.array(layer).min(3).max(6),
+  layers:z.array(layer).min(3).max(12),
   sfx:z.string().trim().max(1200),ambience:z.string().trim().max(1200),music:z.string().trim().max(1200),
   references:z.array(z.union([hash,characterId])).max(9),continuity:label(1500),qa:z.array(label()).min(1).max(8),
   voice_direction:z.object({pace:label(60),pause:label(60),emphasis:label(100),pronunciation:z.array(label(100)).max(16)}).strict()
@@ -265,18 +265,52 @@ function subjectMotion(value:string,character:boolean):z.infer<typeof layer>['mo
   if(/ลอย|บอลลูน|floating|balloon/i.test(value))return 'float';
   return 'none';
 }
-function planes({direction,shot}:Piece,s:ParallaxSettingsT):Scene['layers'] {
+function planes({direction,shot}:Piece,s:ParallaxSettingsT,beat:Scene["beat"]):Scene['layers'] {
+  // Preserve each separately storyboarded plane. Repeated roles can represent
+  // multiple distances, but two descriptions of the same object cannot add depth.
+  const groups=new Map<string,string[]>();
   const roles=new Map<string,string>();
   const rest:string[]=[];
   for(const element of unique(direction.elements)){
     const match=/^(background|distant|environment|subject|secondary|foreground)\s*[:：]\s*(.+)/i.exec(element);
     if(match){
       const role=match[1].toLowerCase();
-      roles.set(role,[roles.get(role),match[2]].filter(Boolean).join(', '));
+      groups.set(role,unique([...(groups.get(role)||[]),match[2].trim()]));
+      roles.set(role,groups.get(role)!.join(', '));
     }else rest.push(element);
   }
-  const count=s.layer_count==='auto'?
-    Math.min(6,Math.max(3,roles.size||Math.min(5,rest.length+1))):s.layer_count;
+  const hero=['hook','climax','reveal'].includes(beat);
+  const cap=hero?12:8;
+  const candidates=unique([...groups.entries()].flatMap(([role,list])=>role==='background'?[list.join(', ')]:list).concat(rest));
+  const count=s.layer_count==='auto'?Math.min(cap,Math.max(3,
+    candidates.length>=7?candidates.length:roles.size||Math.min(5,rest.length+1))):s.layer_count;
+  if(count>6){
+    const plate=roles.get('background')||direction.location;
+    const entries=unique(['distant','environment','subject','secondary','foreground'].flatMap(role=>{
+      const values=groups.get(role)||[];
+      if(role==='environment')return [...values,...rest.slice(0,-1)];
+      if(role==='foreground')return [...values,...rest.slice(-1)];
+      return values;
+    }).filter(v=>v!==plate));
+    // A manually requested high count may exceed the writer's brief. Give
+    // the director distinct depth bands to resolve against the owner prompt.
+    const extra=['far skyline','distant silhouettes','far terrain','back of the set','middle distance',
+      'near scenery','hero silhouette and attached props','independent moving subject','near props',
+      'near framing objects','closest edge silhouette'];
+    const desc=[plate,...entries];
+    while(desc.length<count){
+      const j=1+Math.floor((desc.length-1)*.5);
+      desc.splice(j,0,'Resolve a separate intact group from this shot at '+extra.splice(Math.min(j-1,extra.length-1),1)[0]+'. '+shot.visual);
+    }
+    if(desc.length>count)desc.splice(count-1,Infinity,desc.slice(count-1).join(', '));
+    return desc.map((group,j)=>({
+      id:'l'+(j+1),order:j+1,z:count-j,
+      description:cut((j?'Intact group '+(j+1)+', original coordinates. ':'Complete opaque plate. Inpaint all occluded areas. ')+group,1200),
+      anchor:[.5,.5],scale:1,alpha:j?'rgba':'opaque',
+      motion:j?subjectMotion(group,!!groups.get('subject')?.includes(group)&&shot.characters.length>0):'none',
+      blur:j===count-1?.85:j===1?.35:0,safe_bound:j?.02:0
+    }));
+  }
   const order=['background',...(count>=5?['distant']:[]),...(count>=4?['environment']:[]),
     'subject',...(count>=6?['secondary']:[]),'foreground'];
   const other=roles.get('subject')||rest.shift()||shot.subjects?.[0]?.description||shot.visual;
@@ -357,14 +391,17 @@ function score(beat:Scene['beat'],emotion:string){
   return arc+', original instrumental '+mood+' score, no vocals';
 }
 function artPrompt(b:BoardT['style_bible'],shot:Shot,d:Direction,action:string,layers:Scene['layers']){
-  return [
+  const brief=[
     'Create one vertical 9:16 keyframe. No lettering, logos, digits or captions. Reserve the bottom quarter for native subtitles, keep focal details inside the center 70%, and fill every edge with 15% extra camera travel.',
     b.art,b.color,b.palette.join(', '),b.depth,b.constraint,
     'Lighting '+cut(b.lighting,140),'Location '+cut(d.location,150),'Framing '+cut(d.shot,100),
     'Composition '+cut(d.composition,180),'Visual subject '+cut(shot.visual,250),
     'Freeze the moment '+cut(action,200),'Maintain shot continuity '+cut(shot.continuity?.from||b.props,120),
-    'Compose these separate physical planes, far to near, in one unified image. '+layers.map(l=>cut(l.description,100)).join(' / ')
+    'Compose these separate physical planes, far to near, in one unified image. '
   ].join('\n');
+  const perLayer=Math.min(100,Math.floor((4000-brief.length)/layers.length)-3);
+  // Full descriptions travel separately to the director. Keep every layer visible in the editable brief.
+  return brief+layers.map(l=>cut(l.description,perLayer)).join(' / ');
 }
 
 export function makeBoard(row:any):BoardT{
@@ -399,7 +436,7 @@ export function makeBoard(row:any):BoardT{
       : events.filter(event=>event.at<=momentAt).at(-1)?.action||shot.action;
     const visual=cut(shot.visual+' · '+action,2000);
     const context=visual+' '+text+' '+d.location;
-    const layers=planes(p,settings);
+    const layers=planes(p,settings,beat);
     const cue=d.sound.cues.find(c=>{const a=cueAt(line,c);return a>=from&&a+c.word.length<=to;});
     const word=cue?.word||keyword(text);
     // Worker matches occurrences against the compact per-shot transcript.

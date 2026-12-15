@@ -14,7 +14,7 @@ flowchart TD
     D -->|Owner approves| E["Existing queue and per-call reservations"]
     E --> F["Narration, alignment, ambience and music"]
     F --> G["Art director and Nano Banana 3 references and main image"]
-    G --> H["Source contours, 3–6 registered planes and visual QA"]
+    G --> H["Source contours, 3–12 registered planes and visual QA"]
     H --> I["Perspective projection and cached H.264 scenes"]
     I --> J["Joins, four-track mix, subtitles and final QA"]
     J --> K["Verified private Drive files and Ready to Post"]

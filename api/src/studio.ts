@@ -1,3 +1,4 @@
+import {costsByJob,legacyQuote} from './clip-costs.js';
 import { drainStudioQueue, withStudioPlannerSession, type PlannerDb, type PlannerSession } from './studio-queue.js';
 import { DEFAULT_OPENAI_MODEL, DEFAULT_REASONING as REASONING, REASONING_LEVELS, registerOpenAIBrainCatalog, readModels, type ModelSource } from './openai-models.js';
 import {registerClassicRecovery} from './classic-recovery.js';
@@ -1209,7 +1210,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     const cutoff = Date.now() - 25 * 86400_000;
     for (const r of savedResearchEvidence([...(parent?.research || []), ...(row.research || [])],cutoff)) seen.set(normUrl(r.url),r);
-    const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, firecrawl_calls: 0, web_searches: 0, turns: 0 };
+    const usage:Usage & {firecrawl_calls:number;web_searches:number;turns:number;drawing_usage?:Usage} = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, firecrawl_calls: 0, web_searches: 0, turns: 0 };
     const cfg0 = configured();
     const sourceText = String(row.source_text || '');
     // Classic writes Python in the planner conversation. Keep the saved writer
@@ -1441,7 +1442,13 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         research.push({ kind: 'web', queries: web.queries, at: web.collected_at, results: fresh.map((x) => ({ url: x.url, title: x.title, published: null })) });
         if (usage.web_searches >= MAX_WEB_SEARCH && active.ws) { active.ws = false; await log(id, 'ครบโควตา web search ของร่างนี้แล้ว'); }
       }
-      for (const k of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const) usage[k] += u[k];
+      for (const k of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const) {
+        usage[k] += u[k];
+        if(active.drawing&&!active.lemo&&!localSubmit){
+          const draw=usage.drawing_usage??={input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0};
+          draw[k]=(draw[k]??0)+u[k];
+        }
+      }
       await saveUsage();
       if (!uses.length) {
         if (mustRepair) {
@@ -1926,7 +1933,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       j.status AS job_status, j.progress AS job_progress, e.number AS episode_number FROM drafts d
       LEFT JOIN jobs j ON j.id = d.job_id LEFT JOIN episodes e ON e.id = d.episode_id
       WHERE d.status <> 'discarded' AND ${IS_STUDIO_DRAFT} ORDER BY d.created_at DESC LIMIT 40`);
-    return c.json({ drafts: r.rows.map(summary) });
+    const costs=await costsByJob(pool,r.rows.filter(x=>x.job_status==='READY_TO_POST').map(x=>x.job_id));
+    return c.json({drafts:r.rows.map(x=>{
+      const report=costs.get(x.job_id);
+      return {...summary(x),costs:report&&{usd:report.usd,estimated_usd:report.estimated_usd,partial:report.partial}};
+    })});
   });
 
   app.get('/app/api/studio/drafts/:id', g, async (c) => {
@@ -1937,7 +1948,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (!r) return c.json({ error: 'not found' }, 404);
     const dr = r.draft ? { ...r.draft } : null;
     if (dr) { delete dr.research_seen; if (Array.isArray(dr.cast)) dr.cast = dr.cast.map((x: any) => { const { backdrop, ...rest } = x; return { ...rest, has_backdrop: !!backdrop }; }); }
-    return c.json({ ...summary(r),uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
+    let costs=r.job_status==='READY_TO_POST'?(await costsByJob(pool,[r.job_id])).get(r.job_id):undefined;
+    if(!r.creative&&r.status==='ready'&&r.draft){
+      const parsed=Draft.safeParse(r.draft);
+      if(parsed.success)costs=legacyQuote(r,buildPackage(r.topic,parsed.data,r.draft.research_seen||[]));
+    }
+    return c.json({ ...summary(r),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
   });
 

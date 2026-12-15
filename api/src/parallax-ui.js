@@ -3,8 +3,8 @@
 window.MotionParallax=(()=>{
   const endpoint='/app/api/parallax';
   const number=new Intl.NumberFormat('th-TH',{maximumFractionDigits:2});
-  const money=new Intl.NumberFormat('en-US',{minimumFractionDigits:2,maximumFractionDigits:6});
-  const usd=value=>value==null?'ยังไม่ทราบ':money.format(value)+' USD';
+  const usd=value=>value==null?'ยังไม่ทราบ':clipMoney(value);
+  const layerTier=n=>n<5?'Simple':n<7?'Standard':n<9?'Cinematic':'Hero Shot';
   const bands={30:[5,8],60:[10,14],90:[15,21],120:[20,28],180:[30,42]};
   const cameras={push:'ดันกล้องเข้า',pull:'ถอยเปิดภาพ',pan:'แพนแนวนอน',tilt:'ก้มเงยกล้อง',orbit:'เคลื่อนกล้องเป็นวงเล็ก',truck_left:'เลื่อนซ้าย',truck_right:'เลื่อนขวา',depth:'เคลื่อนผ่านชั้นภาพ',focus:'ย้ายจุดโฟกัส',drift:'เลื่อนช้าสร้างความลุ้น',reveal:'เผยจุดสำคัญ',shake:'สั่นเล็กน้อย',hold:'ตั้งกล้องนิ่ง'};
   const transitions={cut:'ตัดตรง',dissolve:'ละลายภาพ',fade:'เฟดภาพ',match:'เชื่อมรูปทรง',directional:'ต่อทิศทาง',motion:'ต่อการเคลื่อนไหว',depth_wipe:'กวาดตามความลึก',occlusion:'ให้ฉากหน้าบัง',push:'ดันทะลุภาพ',whip:'แพนเร็ว',flash:'แสงวาบ',iris:'เปิดวงกลม',blur:'เบลอโฟกัส',parallax:'เผยชั้นภาพ',time_jump:'ข้ามเวลา',j_cut:'เสียงนำภาพ · J-cut',l_cut:'เสียงต่อเนื่อง · L-cut'};
@@ -33,7 +33,7 @@ window.MotionParallax=(()=>{
     if(!caps?.enabled)throw Error(caps?.reason||'ยังไม่เปิดโหมด Parallax');
     const duration=choices('ความยาวเป้าหมาย',Object.keys(bands).map(n=>option(n,n+' วินาที')),60);
     const sceneCount=choices('จำนวนฉาก',[],'auto');
-    const layers=choices('จำนวนเลเยอร์ต่อฉาก',[option('auto','อัตโนมัติ · 3–6 เลเยอร์'),...[3,4,5,6].map(n=>option(n,n+' เลเยอร์'))],'auto');
+    const layers=choices('จำนวนเลเยอร์ต่อฉาก',[option('auto','อัตโนมัติ · 3–12 เลเยอร์'),...Array.from({length:10},(_,i)=>option(i+3,(i+3)+' เลเยอร์ · '+layerTier(i+3)))],'auto');
     const style=choices('สไตล์ภาพ Parallax',caps.styles.map(s=>option(s.id,s.name)),'cinematic');
     const custom=h('textarea',{class:'field',maxlength:1000,rows:3,'aria-label':'แนวภาพที่ต้องการ',placeholder:'เช่น สีน้ำโทนเย็น มีหมอกบางและแสงอาทิตย์ยามเช้า'});
     const customBox=label('แนวภาพที่ต้องการ',custom);
@@ -78,6 +78,8 @@ window.MotionParallax=(()=>{
       customBox.hidden=style.value!=='custom';
       const n=Number(sceneCount.value)||Number(duration.value)/5,k=Number(layers.value)||4;
       put(metrics,h('strong',{},n+' ฉาก · '+n*k+' เลเยอร์'),
+        layers.value==='auto'?hint('ตัวอย่างที่ 4 ชั้นต่อฉาก · AI เลือกตามความลึกของฉากจริง 3–8 ชั้น และเลือก 9–12 ชั้นสำหรับฉากสำคัญที่ซับซ้อน'):null,
+        k>6?hint('แยกทีละชั้นเมื่อเกิน 6 เลเยอร์ จำนวนคำขอและเวลาผลิตจะเพิ่มขึ้น'):null,
         hint('คาดว่าจะสร้างภาพหลัก '+n+' ภาพ รวมประมาณ '+n*(k+1)+' ภาพก่อนนับภาพอ้างอิงและงานซ่อม'),
         badge('1080 × 1920 · '+fps.value+' fps'),
         caps.imageCaps?.[quality.value]?hint('กันวงเงินเฉพาะภาพประมาณ '+usd(n*(k+1)*caps.imageCaps[quality.value])+' · ยังไม่รวมการกำกับภาพและเสียง'):
@@ -120,22 +122,22 @@ window.MotionParallax=(()=>{
   // Never derive money from an unverified price or count.
   function sceneEstimate(quote,scene){
     const estimate=quote?.estimated_usd==null?null:quote?.scene_usd?.[scene.id];
-    return estimate==null?'ดูใบราคา':'ประมาณ '+usd(estimate);
+    return estimate==null?'ดูใบราคา':'วงเงิน '+usd(estimate);
   }
-  function quoteView(quote,usage){
+  function quoteView(quote,usage,costs){
     const units={painting:'คำขอ',references:'ภาพ',main:'ภาพ',layers:'ภาพ',repair:'ภาพ',narration:'ตัวอักษร',sfx:'วินาที',music:'วินาที',ambience:'วินาที'};
     const u=usage||{};
     const tokens=(u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0);
     return h('section',{class:'px-section px-flow','aria-label':'ใบราคาผลิต'},
       h('div',{class:'px-split'},h('b',{},'ใบราคาผลิต'),badge('เพดาน '+usd(quote.max_usd))),
-      hint('การค้นและเขียนบทคิดแยก · '+usd(quote.planning_usd)+(u.turns?' · '+u.turns+' รอบ · โทเค็นเข้า '+fmtN(tokens)+' ออก '+fmtN(u.output_tokens):'')),
-      hint('ค่าเครื่องเรนเดอร์โดยประมาณ คิดแยก · '+usd(quote.compute_usd)),
+      costs?hint('ค่าเตรียมบทและค่าเครื่องเรนเดอร์อยู่นอกวงเงินอนุมัติด้านล่าง'):hint('การค้นและเขียนบทคิดแยก · '+usd(quote.planning_usd)+(u.turns?' · '+u.turns+' รอบ · โทเค็นเข้า '+fmtN(tokens)+' ออก '+fmtN(u.output_tokens):'')),
+      costs?null:hint('ค่าเครื่องเรนเดอร์โดยประมาณ คิดแยก · '+usd(quote.compute_usd)),
       quote.output_images==null?null:hint('ภาพใหม่ '+quote.output_images+' ภาพ · '+quote.resolution+
-        (quote.unit_image_usd!=null?' · ราคาพื้นฐานต่อภาพ '+usd(quote.unit_image_usd):'')+' · ประมาณการรวมเพดานเผื่อค่าประมวลผล'),
-      h('table',{class:'px-table'},h('thead',{},h('tr',{},['รายการ','จำนวน','ประมาณการ'].map(t=>h('th',{scope:'col'},t)))),
+        (quote.unit_image_usd!=null?' · ราคาพื้นฐานต่อภาพ '+usd(quote.unit_image_usd):'')+' · วงเงินด้านล่างเผื่อค่าประมวลผลแล้ว'),
+      h('table',{class:'px-table'},h('thead',{},h('tr',{},['รายการ','จำนวน','วงเงินสูงสุด'].map(t=>h('th',{scope:'col'},t)))),
         h('tbody',{},quote.items.map(row=>h('tr',{},h('th',{scope:'row'},categories[row.category]||row.category,row.model?hint(row.model):null),
           h('td',{},number.format(row.units),units[row.category]?hint(units[row.category]):null,row.reused?hint('ใช้ซ้ำ '+number.format(row.reused)):null),h('td',{},usd(row.usd))))),
-        h('tfoot',{},h('tr',{},h('th',{colspan:2,scope:'row'},'รอบนี้โดยประมาณ'),h('td',{},usd(quote.estimated_usd))))),
+        h('tfoot',{},h('tr',{},h('th',{colspan:2,scope:'row'},'วงเงินเพิ่มรอบนี้'),h('td',{},usd(quote.estimated_usd))))),
       hint('ยอดที่ใช้หรือจองไว้ก่อนหน้านี้ '+usd(quote.previous_usd)+' นับรวมในเพดานทั้งหมด'),
       quote.reason?h('div',{class:'px-warning'},quote.reason):null);
   }
@@ -219,21 +221,42 @@ window.MotionParallax=(()=>{
       actions.push(h('div',{class:'px-actions'},asset,button('ตรวจราคาซ่อม',()=>repair(scene.id,asset.value))));
     }
     const marked=job?.scene_id===scene.id;
+    const layerBadge=badge(''),layersBox=flow();
+    const planeCount=choices('จำนวนเลเยอร์ '+scene.id,
+      Array.from({length:10},(_,i)=>option(i+3,(i+3)+' เลเยอร์ · '+layerTier(i+3))),scene.layers.length);
+    const renderLayers=()=>{
+      layerBadge.textContent=layerTier(scene.layers.length)+' · '+scene.layers.length+' เลเยอร์';
+      put(layersBox,...scene.layers.map((l,i)=>group(
+        field(l,'description','เลเยอร์ '+(i+1)+(i?' · โปร่งใส':' · ฉากหลังทึบ'),2,1200,imageImpact),
+        i?select(l,'motion','การขยับเลเยอร์ '+(i+1),motion,motionImpact):hint('เรียงจากไกลไปใกล้'))));
+    };
+    renderLayers();
+    // Keep the original plate and foreground. Removed planes remain editable until the owner saves.
+    const spare=[];
+    planeCount.onchange=()=>{
+      const layers=scene.layers,target=Number(planeCount.value);
+      while(layers.length>target)spare.push(...layers.splice(layers.length-2,1));
+      while(layers.length<target)layers.splice(layers.length-1,0,spare.pop()||{
+        description:'',anchor:[.5,.5],scale:1,alpha:'rgba',motion:'none',blur:0,safe_bound:.02});
+      layers.forEach((l,j)=>Object.assign(l,{id:'l'+(j+1),order:j+1,z:target-j}));
+      renderLayers();
+      change('ตรวจคำสั่งภาพและระบุวัตถุของทุกชั้นที่เพิ่ม แยกวัตถุทั้งชิ้นจากไกลไปใกล้ แล้วขอราคาใหม่');
+      ctx.countLayers();
+    };
     const card=h('article',{class:'px-scene'+(marked?' px-current':''),'data-scene':scene.id,'aria-label':'ฉาก '+(index+1)},
       h('div',{class:'px-split'},h('strong',{},'ฉาก '+(index+1)+' · '+(beats[scene.beat]||scene.beat)),
         badge(number.format(scene.start)+'–'+number.format(scene.end)+' วิ · '+number.format(scene.duration)+' วิ')),
       marked?hint(states[job.status]||job.status):null,
       assetStrip(scene,assets),
       field(scene,'text','บทพากย์',2,500,voiceImpact),impact,
-      h('div',{class:'px-data'},badge(scene.layers.length+' เลเยอร์'),cameraLabel,transitionLabel),
+      h('div',{class:'px-data'},layerBadge,cameraLabel,transitionLabel),
       hint('ภาพอ้างอิง · '+(names.join(' · ')||'ไม่มี')+' · '+sceneEstimate(quote,scene)),
       h('details',{'data-detail':'visual'},h('summary',{},'ภาพ กล้อง และเลเยอร์'),
         flow(hint(scene.visual),field(scene,'prompt','คำสั่งสร้างภาพ',5,4000,imageImpact),
           group(select(scene,'camera','กล้อง',cameras,motionImpact),
             settings.transitions&&index<board.scenes.length-1?select(scene,'transition','เปลี่ยนไปฉากถัดไป',transitions,motionImpact):null,
             settings.atmosphere?select(scene,'effect','บรรยากาศ',effects,motionImpact):null),
-          ...scene.layers.map((l,i)=>group(field(l,'description','เลเยอร์ '+(i+1)+(i?' · โปร่งใส':' · ฉากหลังทึบ'),2,1200,imageImpact),
-            i?select(l,'motion','การขยับเลเยอร์ '+(i+1),motion,motionImpact):hint('เรียงจากไกลไปใกล้'))))),
+          editable&&settings.layer_count==='auto'?label('จำนวนเลเยอร์เฉพาะฉากนี้',planeCount):null,layersBox)),
       h('details',{'data-detail':'sound'},h('summary',{},'จังหวะคำ ข้อความ และเสียง'),
         flow(group(field(scene,'keyword','คำสำคัญในบท',1,100,motionImpact),label('ใช้คำนี้ครั้งที่',occurrence)),
           group(label('ข้อความบนภาพ',caption),label('รูปแบบข้อความ',overlay)),...audioRows,
@@ -308,10 +331,13 @@ window.MotionParallax=(()=>{
       const scroll=panel.scrollTop;
       titleEl.textContent='Parallax 2.5D · '+(job?states[job.status]||job.status:'รอตรวจสตอรีบอร์ด');
       const repairControls=[];
+      const layerTotal=badge('');
+      const countLayers=()=>{layerTotal.textContent=board.scenes.reduce((n,s)=>n+s.layers.length,0)+' เลเยอร์';};
+      countLayers();
       const banner=flow(
         h('h2',{class:'d-title'},title),
         h('div',{class:'px-data'},badge(board.style_bible.name),badge(settings.resolution),badge(settings.duration+' วินาที'),
-          badge(board.scenes.length+' ฉาก'),badge(board.scenes.reduce((n,s)=>n+s.layers.length,0)+' เลเยอร์')),
+          badge(board.scenes.length+' ฉาก'),layerTotal),
         h('details',{'data-detail':'direction'},h('summary',{},'สมองที่ใช้ · สไตล์และตัวละคร'),
           flow(h('div',{class:'lemo-summary'},
             h('div',{},h('strong',{},'สมองเขียนบทและสตอรีบอร์ด'),lemoBrainSummary(settings.writing_brain)),
@@ -322,6 +348,7 @@ window.MotionParallax=(()=>{
       const actions=flow();
       if(job){
         actions.append(progress({...job,max_usd:job.max_usd??quote?.max_usd},board));
+        if(job.status==='READY_TO_POST'&&(state.costs||draft.costs))actions.append(clipCostPanel(state.costs||draft.costs));
         const controls=[button('ตรวจสถานะอีกครั้ง',()=>run('refresh'))];
         repairControls.push(controls[0]);
         if(live(job)&&job.stage!=='delivery')controls.push(button('ยกเลิกงาน',()=>run('cancel',{job_id:job.id}),'danger'));
@@ -335,7 +362,18 @@ window.MotionParallax=(()=>{
       }
       const sticky=h('div',{class:'d-sticky px-sticky',hidden:true});
       const impact=h('div',{class:'sub',role:'status'});
-      const save=button('บันทึกและขอราคาใหม่',()=>run('save',{revision,board}),'primary');
+      const save=button('บันทึกและขอราคาใหม่',()=>{
+        for(const [i,sc] of board.scenes.entries()){
+          const j=sc.layers.findIndex(l=>l.description.trim().length<3);
+          if(j===-1)continue;
+          impact.textContent='ระบุวัตถุอย่างน้อย 3 ตัวอักษรในฉาก '+(i+1)+' เลเยอร์ '+(j+1);
+          const detail=content.querySelector('[data-scene="'+sc.id+'"] [data-detail="visual"]');
+          detail.open=true;
+          detail.querySelector('[aria-label^="เลเยอร์ '+(j+1)+' ·"]').focus();
+          return;
+        }
+        run('save',{revision,board});
+      },'primary');
       sticky.append(impact,save);
       const quotePanel=flow();
       if(requestQuote&&quote){
@@ -345,7 +383,8 @@ window.MotionParallax=(()=>{
         },'primary');
         approve.disabled=true;
         ack.onchange=()=>{approve.disabled=!ack.checked||!quote.available||edited;};
-        quotePanel.append(quoteView(quote,state.usage||draft.usage));
+        if(state.costs)quotePanel.append(clipCostPanel(state.costs,true));
+        quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs));
         if(quote.available&&quote.max_usd>0&&quote.estimated_usd!=null){
           quotePanel.append(toggle(ack,'ตรวจบท ภาพ และรายการค่าใช้จ่ายแล้ว รวมถึงข้อเท็จจริงที่แก้ไข ยืนยันวงเงินผลิตไม่เกิน '+usd(quote.max_usd)),approve);
         }else quotePanel.append(hint('ยังอนุมัติการผลิตไม่ได้ ตรวจสอบการตั้งค่าและวงเงินอีกครั้ง'));
@@ -360,7 +399,7 @@ window.MotionParallax=(()=>{
       cap.oninput=()=>{settings.max_usd=Number(cap.value);dirty();};
       const repair=canRepair?(scene_id,asset)=>run('repair',{revision,scene_id,asset}):null;
       const holder=flow(...board.scenes.map((scene,i)=>sceneEditor(scene,i,
-        {board,job,quote,assets:job||state.previous_job,editable,repair,dirty})));
+        {board,job,quote,assets:job||state.previous_job,editable,repair,dirty,countLayers})));
       repairControls.push(...holder.querySelectorAll('button'));
       const jump=button('ดูใบราคาและยืนยัน',()=>quotePanel.scrollIntoView({block:'center'}));
       const intro=h('div',{class:'px-split'},h('h3',{},'สตอรีบอร์ด'),requestQuote&&quote?jump:null);

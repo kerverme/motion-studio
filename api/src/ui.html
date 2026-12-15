@@ -231,6 +231,19 @@ input[type=datetime-local],input[type=password]{width:100%;padding:10px 12px;bor
 .chart .dot{fill:var(--data);stroke:var(--surface);stroke-width:2}
 .tip{position:absolute;pointer-events:none;background:var(--ink);color:var(--page);padding:6px 10px;border-radius:var(--r-sm);font-size:13px;white-space:nowrap;transform:translate(-50%,-110%)}
 table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+.clip-price{display:block;grid-column:1/-1;color:var(--data);font-size:14px;font-weight:600;line-height:1.55;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.clip-cost{background:var(--raised);border:1px solid var(--line);border-radius:var(--r-lg);padding:16px;min-width:0;overflow-wrap:anywhere;text-align:left;font-variant-numeric:tabular-nums}
+.clip-cost header,.clip-cost .cost-row,.cost-sub{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
+.clip-cost header{font-weight:600;font-size:18px}
+.clip-cost header strong{color:var(--data);font-size:20px}
+.clip-cost .cost-row{border-top:1px solid var(--line-2);padding:10px 0;font-size:15px}
+.clip-cost .cost-row>div:first-child{flex:1 1 150px;min-width:0}
+.clip-cost .cost-row>div+div{margin-left:auto;text-align:right}
+.clip-cost small,.clip-cost .cost-rate{display:block;font-size:13px;color:var(--ink-2);line-height:1.55}
+.clip-cost .cost-sub{margin:14px 0 6px;font-size:14px;color:var(--accent);font-weight:600}
+.clip-cost .cost-warning{font-size:14px;margin-top:8px;color:var(--warn)}
+.clip-cost .cost-summary{margin:8px 0 0;font-size:14px}
+.clip-cost .cost-total{border-top:1px solid var(--line);padding-top:10px}
 .classic-costs{table-layout:fixed}
 .classic-costs th,.classic-costs td{white-space:normal;overflow-wrap:anywhere;vertical-align:top}
 th,td{text-align:right;padding:10px 8px;border-bottom:1px solid var(--line-2);font-size:14px;white-space:nowrap}
@@ -783,7 +796,7 @@ function clips(){
     const hasViews = ep.publications.some(p=>p.metrics&&p.metrics.views!=null);
     return h('button',{class:'clip',on:{click:()=>detail(ep)},'aria-label':'เปิด '+displayTitle},
       h('div',{class:'frame'}, ep.thumbnail_url?h('img',{src:ep.thumbnail_url,alt:'',loading:'lazy'}):ep.source_type==='revideo'?h('video',{src:ep.preview_url||ep.video_url,preload:'metadata',muted:true,playsinline:true,'aria-hidden':'true',style:'width:100%;height:100%;object-fit:cover'}):'', ep.number?h('span',{class:'ep'},'EP'+String(ep.number).padStart(3,'0')):''),
-      h('h3',{},displayTitle),
+      h('h3',{},displayTitle),clipCostShort(ep.costs),
       Object.keys(by).length ? h('div',{class:'marks'}, ORDER.filter(s=>by[s]).map(s=>{ const st=postState(by[s]); return h('span',{class:'mark '+st.cls,title:st.text},h('i',{'aria-hidden':'true'}),SVC[s]); }))
         : h('div',{class:'sub'},'ส่งมอบ '+fmtD(ep.delivered_at)),
       ep.produce_seconds>0 ? h('div',{class:'sub'},'ใช้เวลาผลิต '+fmtDur(ep.produce_seconds)) : '',
@@ -843,7 +856,7 @@ function detail(ep){
       h('div',{class:'clip-info'},h('h2',{class:'d-title'}, clipDisplayTitle(ep)),
       h('dl',{class:'facts'}, h('dt',{},'ส่งมอบ'), h('dd',{},fmtD(ep.delivered_at)), h('dt',{},'ขนาด'), h('dd',{}, ep.video_bytes?(ep.video_bytes/1048576).toFixed(1)+' MB':'—'),
         h('dt',{},'Notion'), h('dd',{}, ep.notion.url ? h('a',{href:ep.notion.url,target:'_blank',rel:'noopener'}, used?'บันทึกแล้ว · ติ๊กใช้แล้ว':'บันทึกแล้ว') : ep.notion.error ? h('span',{style:'color:var(--bad)'},'บันทึกไม่สำเร็จ') : 'รอซิงก์')),
-      editor?.node,
+      clipCostPanel(ep.costs),editor?.node,
       h('div',{class:'actions'},
         h('button',{class:'btn primary',on:{click:async()=>{if(!editor || await editor.save())publish(ep, body, close);}}},'โพสต์คลิปนี้'),
         ep.source_type==='revideo'
@@ -1232,7 +1245,7 @@ function draftList(drafts) {
     const [cls,txt]=draftState(d), {box,del}=controls.row('d'+d.id,title(d));
     const open=h('button',{class:'draft',on:{click:()=>openDraft(d.id)}},
       h('b',{},d.parallax?'Parallax 2.5D · ':d.source_type==='community'?'[Community] ':'',title(d)),h('span',{class:'chip '+cls},inProgress(d)?h('i',{class:'pulse','aria-hidden':'true'}):'',txt),
-      h('span',{class:'sub planner-timing'},((inProgress(d)||d.status==='failed')&&plannerTiming(d))||fmtD(d.created_at)+(d.last?' · '+d.last:'')));
+      h('span',{class:'sub planner-timing'},((inProgress(d)||d.status==='failed')&&plannerTiming(d))||fmtD(d.created_at)+(d.last?' · '+d.last:'')),clipCostShort(d.costs));
     return h('div',{class:'draft-row'},box,open,del);
   })) : h('section',{class:'empty',id:'recent-drafts'},h('h2',{},'ยังไม่มีร่าง'),h('p',{},'พิมพ์หัวข้อด้านบน แล้วระบบจะเริ่มค้นข้อมูลให้'));
 }
@@ -1587,9 +1600,50 @@ async function classicDraftView(body,d,refresh){
       const job=await api('/app/api/creative/jobs/'+d.job_id);
       const stages={NEW:'รอคิวผลิต',GENERATING_AUDIO:'กำลังสร้างเสียงพากย์และเสียงประกอบ',BUILDING_TIMELINE:'กำลังจัดจังหวะภาพและเสียง',RENDERING:'กำลังประกอบวิดีโอ',QUALITY_CHECK:'กำลังตรวจคุณภาพคลิป',UPLOADING_DRIVE:'กำลังบันทึกคลิป',READY_TO_POST:'ผลิตเสร็จแล้ว พร้อมให้ตรวจและนำไปใช้',CANCELLED:'ยกเลิกการผลิตแล้ว',FAILED:'ตรวจข้อผิดพลาดแล้วทำต่อจากส่วนที่บันทึกไว้ได้'};
       const action=(label,path)=>h('button',{class:'btn',on:{click:async function(){if(this.disabled)return;this.disabled=true;error.textContent='';try{await api(path,{method:'POST'});await refresh();}catch(e){error.textContent=e.message;this.disabled=false;}}}},label);
-      put(production,h('h3',{},job.status==='READY_TO_POST'?'คลิปพร้อมใช้':job.status==='FAILED'?'ผลิตยังไม่สำเร็จ':job.status==='CANCELLED'?'ยกเลิกการผลิตแล้ว':'กำลังผลิตคลิป'),h('progress',{value:job.progress||0,max:1}),h('p',{},job.error||(['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?stages[job.status]:stages[job.stage]||stages[job.status])||'กำลังดำเนินการ'),job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),job.status==='FAILED'?action('ทำต่อจากส่วนที่บันทึกไว้','/app/api/creative/jobs/'+d.job_id+'/retry'):!['READY_TO_POST','CANCELLED'].includes(job.status)?action('ยกเลิกงาน','/app/api/creative/jobs/'+d.job_id+'/cancel'):'');
+      put(production,h('h3',{},job.status==='READY_TO_POST'?'คลิปพร้อมใช้':job.status==='FAILED'?'ผลิตยังไม่สำเร็จ':job.status==='CANCELLED'?'ยกเลิกการผลิตแล้ว':'กำลังผลิตคลิป'),h('progress',{value:job.progress||0,max:1}),h('p',{},job.error||(['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?stages[job.status]:stages[job.stage]||stages[job.status])||'กำลังดำเนินการ'),clipCostPanel(job.costs||d.costs),job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),job.status==='FAILED'?action('ทำต่อจากส่วนที่บันทึกไว้','/app/api/creative/jobs/'+d.job_id+'/retry'):!['READY_TO_POST','CANCELLED'].includes(job.status)?action('ยกเลิกงาน','/app/api/creative/jobs/'+d.job_id+'/cancel'):'');
     }catch(e){put(production,h('p',{class:'err',role:'alert'},e.message),h('button',{class:'btn',on:{click:refresh}},'โหลดสถานะอีกครั้ง'));}
   }else if(d.status==='ready')await classicCostDialog(production,d.id);
+}
+// Convert the unrounded USD value once. Keep missing receipts distinct from a confirmed zero.
+function clipMoney(value){
+  if(value==null||value===''||!Number.isFinite(Number(value)))return 'รอราคา';
+  const amount=Number(value);
+  const format=(n,places)=>n.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:n>0&&n<.01?8:places});
+  return '$'+format(amount,6)+' · ฿'+format(amount*34,2);
+}
+function clipCostShort(costs){
+  if(!costs)return null;
+  const label=costs.usd==null?'ต้นทุนต่อคลิป · รอราคา':(costs.partial?'ต้นทุนบางส่วน': 'ต้นทุนต่อคลิป')+
+    (costs.estimated_usd!=null?' ≈ ':' ')+clipMoney(costs.usd);
+  return h('span',{class:'clip-price',title:'อัตราคงที่ $1 = ฿34 · เปิดดูต้นทุนแยกรายการ'},label);
+}
+function clipCostPanel(costs,quote=false){
+  if(!costs?.lines?.length)return null;
+  const labels={planning:'LLM · เขียนบทและสตอรีบอร์ด',classic:'LLM · เขียนบทและวาดด้วยโค้ด',drawing:'LLM · วาดด้วยโค้ด',
+    coding:'LLM · เขียนโค้ดฉาก',painting:'LLM · กำกับภาพ',search:'ค้นข้อมูล',main:'Text to Image · ภาพหลัก',
+    references:'ภาพอ้างอิงตัวละคร',layers:'แยกเลเยอร์',repair:'ซ่อมภาพ',images:'สร้างภาพ',narration:'เสียงบรรยาย',
+    music:'ดนตรี',sfx:'เอฟเฟกต์เสียง',ambience:'เสียงบรรยากาศ',compute:'เรนเดอร์และประกอบคลิป',production:'การผลิต',style:'สไตล์',other:'อื่น ๆ'};
+  const title=quote?'ประมาณการต่อคลิป':'ต้นทุนต่อคลิป';
+  const total=costs.usd==null?'รอราคา':(costs.estimated_usd!=null?'≈ ':'')+clipMoney(costs.usd);
+  const group=(phase,name,value)=>{
+    const rows=costs.lines.filter(l=>l.phase===phase);
+    if(!rows.length)return null;
+    return [h('div',{class:'cost-sub'},name,quote&&value!=null?h('span',{},clipMoney(value)):null),
+      ...rows.map(l=>h('div',{class:'cost-row'},
+        h('div',{},h('b',{},labels[l.category]||l.category),
+          h('small',{},[l.model,l.units>0?Number(l.units).toLocaleString('th-TH',{maximumFractionDigits:3})+' '+l.unit:null].filter(Boolean).join(' · ')),
+          l.note?h('small',{},l.note):null),
+        h('div',{},h('b',{},clipMoney(l.usd)),h('small',{},({actual:'ยืนยันแล้ว',estimate:'ประมาณการ',unknown:'ยังไม่รวมในยอด'})[l.basis]))))];
+  };
+  return h('section',{class:'clip-cost','aria-label':title},
+    h('header',{},h('span',{},title,costs.partial&&costs.usd!=null?' · บางส่วน':''),h('strong',{},total)),
+    h('div',{class:'cost-rate'},'อัตราคงที่ $1 = ฿34'),
+    costs.partial?h('div',{class:'cost-warning'},'รวมเฉพาะรายการที่มีราคา ยอดสุดท้ายอาจสูงขึ้นเมื่อได้รับข้อมูลครบ'):null,
+    group('recorded',quote?'เตรียมงานและรอบก่อนหน้า':'รายละเอียดต้นทุน',costs.recorded_usd),
+    group('next','ผลิตเพิ่มรอบนี้',costs.next_usd),
+    costs.actual_usd!=null?h('div',{class:'cost-summary cost-total'},'ยืนยันแล้ว '+clipMoney(costs.actual_usd)):null,
+    costs.estimated_usd!=null?h('div',{class:'cost-summary'},'ส่วนประมาณการ '+clipMoney(costs.estimated_usd)):null,
+    costs.estimated_usd!=null?h('small',{},'คำนวณจากปริมาณใช้งานและอัตราต่อหน่วย ยอดเรียกเก็บจริงอาจต่างออกไป'):null);
 }
 async function classicCostDialog(target,id){
   put(target,h('p',{class:'sub',role:'status'},'กำลังโหลดรายการผลิต…'));
@@ -1598,8 +1652,8 @@ async function classicCostDialog(target,id){
   catch(e){put(target,h('p',{class:'err',role:'alert'},e.message),h('button',{class:'btn',on:{click:()=>classicCostDialog(target,id)}},'โหลดรายการผลิตอีกครั้ง'));return;}
   const approval=q.classic_approval,labels={coding:'เขียนภาพ',narration:'เสียงบรรยาย',sfx:'เสียงประกอบ',music:'ดนตรี',compute:'ประกอบวิดีโอ',other:'อื่น ๆ'};
   const units={narration:'ตัวอักษร',sfx:'วินาที',music:'เพลง',compute:'งาน',coding:'ครั้ง'};
-  const dollars=value=>Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:4})+' USD';
-  const error=h('div',{class:'err',role:'alert'}),rows=q.items.filter(item=>item.quantity>0).map(item=>h('tr',{},h('td',{},labels[item.category]||item.category),h('td',{},item.quantity+' '+(units[item.category]||'')),h('td',{},item.estimated_usd===null?'ยังไม่ทราบราคา':dollars(item.estimated_usd))));
+  const dollars=clipMoney;
+  const error=h('div',{class:'err',role:'alert'}),rows=q.items.filter(item=>item.quantity>0).map(item=>h('tr',{},h('td',{},labels[item.category]||item.category),h('td',{},Number(item.quantity).toLocaleString('th-TH',{maximumFractionDigits:3})+' '+(units[item.category]||'')),h('td',{},item.estimated_usd===null?'ยังไม่ทราบราคา':dollars(item.estimated_usd))));
   let sending=false;
   const confirm=h('button',{class:'btn primary',disabled:!approval?.available,on:{click:async function(){
     if(sending||!approval?.available)return;sending=true;this.disabled=true;this.textContent='กำลังส่งผลิต…';error.textContent='';
@@ -1610,11 +1664,11 @@ async function classicCostDialog(target,id){
     }finally{sending=false;}
   }}},'ยืนยันผลิตคลิป');
   put(target,h('h3',{},'พร้อมผลิตคลิป'),h('p',{},'ภาพและบทเตรียมไว้แล้ว ขั้นตอนนี้จะผลิตเสียงและประกอบวิดีโอ'),
-    h('table',{class:'classic-costs'},h('thead',{},h('tr',{},h('th',{},'รายการ'),h('th',{},'จำนวน'),h('th',{},'ประมาณการ'))),h('tbody',{},rows)),
+    clipCostPanel(q.costs,true)||h('table',{class:'classic-costs'},h('thead',{},h('tr',{},h('th',{},'รายการ'),h('th',{},'จำนวน'),h('th',{},'ประมาณการ'))),h('tbody',{},rows)),
     approval?h('p',{},'วงเงินอนุมัติในระบบ '+dollars(approval.max_usd)+' · ระบบจัดสรรให้แล้ว'):'',
-    (approval?.unknown_ack_required||q.unknown?.length)?h('p',{class:'warn'},'ราคาบางรายการยังไม่ยืนยัน ยอดเรียกเก็บจริงขึ้นกับผู้ให้บริการ วงเงินนี้ไม่ใช่ราคาที่รับประกัน การกดยืนยันคือการอนุมัติรายการเหล่านี้ตามวงเงินที่แสดง'):h('p',{class:'sub'},'ประมาณการรวม '+dollars(q.known_total_usd)),
+    (approval?.unknown_ack_required||q.unknown?.length)?h('p',{class:'warn'},'ราคาบางรายการยังไม่ยืนยัน ยอดเรียกเก็บจริงขึ้นกับผู้ให้บริการ วงเงินนี้ไม่ใช่ราคาที่รับประกัน การกดยืนยันคือการอนุมัติรายการเหล่านี้ตามวงเงินที่แสดง'):h('p',{class:'sub'},'ประมาณการผลิตเพิ่ม '+dollars(q.known_total_usd)),
     approval?.style_ack_required?h('p',{class:'warn'},'AI ยังไม่มั่นใจแนวภาพ กรุณาอ่านรายละเอียดฉากด้านล่างก่อนยืนยัน'): '',
-    h('p',{class:'sub'},'ค่า OpenAI ที่เตรียมบทและภาพใช้ไปแล้วแยกต่างหาก · ยืนยันครั้งเดียวเพื่อผลิต คลิปจะไม่เผยแพร่อัตโนมัติ'),
+    h('p',{class:'sub'},'ค่าเตรียมบทและภาพเกิดขึ้นก่อนวงเงินผลิตนี้ · ยืนยันครั้งเดียวเพื่อผลิต คลิปจะไม่เผยแพร่อัตโนมัติ'),
     !approval?.available?h('p',{class:'err',role:'alert'},approval?.reason||'ยังไม่มีรายการอนุมัติสำหรับ Classic กรุณาโหลดใหม่ภายหลัง'):'',confirm,error);
 }
 
@@ -1889,10 +1943,11 @@ function lemoJobTracker(production,d,close){
     scene.hidden=!sceneText;
     cost.hidden=!t.pending_costs;
     cost.textContent=t.pending_costs?'ยังไม่ทราบยอดเรียกเก็บจริง '+t.pending_costs+' คำขอ':'';
-    const key=JSON.stringify([t.action,job.status,report]);
+    const key=JSON.stringify([t.action,job.status,report,job.costs]);
     if(controlsKey!==key){
       controlsKey=key;
       const recovery=h('div',{class:'lemo-recovery'});
+      if(job.status==='READY_TO_POST'&&(job.costs||d.costs))recovery.append(clipCostPanel(job.costs||d.costs));
       if(report?.draft_id&&report.draft_id!==d.id)recovery.append(h('button',{class:'btn',on:{click:()=>{close();openDraft(report.draft_id);}}},'เปิดงานซ่อมที่อนุมัติไว้'));
       if(report?.call_id)recovery.append(h('p',{class:'sub'},'งานต้นทาง '+report.owner+' · คำขอ '+report.call_id));
       if(report?.render_request)recovery.append(h('details',{},h('summary',{},'ข้อมูลสำหรับตรวจ executor'),h('code',{},JSON.stringify({job_id:report.owner,call_id:report.call_id,request_hash:report.request_hash,render_request:report.render_request}))));
@@ -1915,7 +1970,7 @@ function lemoJobTracker(production,d,close){
     }
   }
   function appendQuote(recovery,report){
-    const q=report.quote,fmt=n=>Number(n).toLocaleString('en-US',{maximumFractionDigits:6})+' USD';
+    const q=report.quote,fmt=clipMoney;
     const confirmRepair=h('button',{class:'btn primary',disabled:!report.pricing?.within_cap,on:{click:()=>{
       if(!confirmRepair.disabled)mutate('approve-repair',{revision:report.revision,price_hash:report.pricing.price_hash,confirm:true});
     }}},'ยืนยันวงเงินและซ่อมงานที่เหลือ');
@@ -2058,7 +2113,7 @@ async function creativeDraftView(body,d,refresh,close){
     const gateOpen=q.gates?.enabled===true;
     const canApprove=gateOpen&&approval?.available===true;
     const submitError=h('p',{class:'err',role:'alert',hidden:true});
-    const usd=value=>Number(value).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:6})+' USD';
+    const usd=clipMoney;
     const labels={coding:'เขียนโค้ดภาพ',narration:'เสียงบรรยาย',sfx:'เสียงประกอบ',music:'ดนตรี',compute:'เรนเดอร์วิดีโอ',other:'อื่น ๆ'};
     const rows=q.items.filter(item=>item.quantity>0).map(item=>h('tr',{},h('td',{},labels[item.category]||item.category),
       h('td',{},item.estimated_usd==null?'รอราคาจริง':usd(item.estimated_usd)),h('td',{},usd(approval?.allocations?.[item.category]||0))));
@@ -2090,7 +2145,7 @@ async function creativeDraftView(body,d,refresh,close){
       approval?.style_ack_required?h('p',{class:'warn'},'กรุณาตรวจสไตล์ที่เลือกในรายละเอียดก่อนยืนยันผลิต'):'',
       !gateOpen?h('p',{class:'err',role:'alert'},'ยังไม่เปิดให้ผลิตด้วย Lemo กรุณาให้ผู้ดูแลตรวจการตั้งค่าการผลิต แล้วเปิดร่างนี้อีกครั้ง'):'',
       !approval?.available?h('p',{class:'err',role:'alert'},approval?.reason||'ยังไม่สามารถส่งผลิตได้'):'',
-      approve,submitError,
+      clipCostPanel(q.costs,true),approve,submitError,
       h('details',{},h('summary',{},'รายละเอียดค่าใช้จ่าย'),h('table',{class:'classic-costs'},
         h('thead',{},h('tr',{},h('th',{},'รายการ'),h('th',{},'ประมาณการ'),h('th',{},'วงเงิน'))),h('tbody',{},rows)),
         h('p',{class:'sub'},'การวางบทใช้โทเค็นไปแล้ว '+fmtN(q.planning_usage?.input_tokens||0)+' เข้า · '+fmtN(q.planning_usage?.output_tokens||0)+' ออก')));
@@ -2305,7 +2360,7 @@ function openDraft(id){
         catch(x){ err.replaceChildren(x.message, x.body&&x.body.problems?h('ul',{class:'probl'},x.body.problems.map(p=>h('li',{},p))):''); save.disabled=false; } }}},'บันทึกการแก้ไข');
       const isComm = d.source_type==='community'; let confirmed=false;
       const produce = h('button',{class:'btn primary',on:{click:async()=>{ err.textContent=''; produce.disabled=true; produce.textContent='กำลังส่ง…';
-        try{ if (dirty){ await api('/app/api/studio/drafts/'+id,{method:'PATCH',body:JSON.stringify(collect())}); dirty=false; }
+        try{ if (dirty){ await api('/app/api/studio/drafts/'+id,{method:'PATCH',body:JSON.stringify(collect())}); dirty=false; await refresh();toast('บันทึกแล้ว ตรวจราคาที่อัปเดตก่อนยืนยันผลิต');return; }
           if (isComm && !confirmed){ confirmed=true; produce.disabled=false; produce.textContent='กดอีกครั้งเพื่อยืนยันอนุมัติ'; return; }
           await api('/app/api/studio/drafts/'+id+'/produce',{method:'POST',body:'{}'}); toast('ส่งเข้าคิวผลิตแล้ว ดูความคืบหน้าที่แท็บ "กำลังทำ"'); close(true); }
         catch(x){ err.replaceChildren(x.message, x.body&&x.body.problems?h('ul',{class:'probl'},x.body.problems.map(p=>h('li',{},p))):''); produce.disabled=false; produce.textContent=isComm?'อนุมัติและส่งผลิต':'ผลิตคลิปนี้'; } }}},isComm?'อนุมัติและส่งผลิต':'ผลิตคลิปนี้');
@@ -2317,7 +2372,7 @@ function openDraft(id){
         h('div',{}, h('button',{class:'btn',on:{click:()=>rewrite(d, noteBox.value,canChangeCharacterPolicy&&useStoryCharacters.checked?{presenter_kind:'context',recurring_character:false}:{})}},'เขียนใหม่'))));
       put(body, head,
         isComm ? h('div',{class:'note'}, h('b',{},'เรื่องจากผู้ชนะโหวต Community'), ' · ร่างนี้เขียนจากเรื่องที่ผู้ชมส่งมา ตรวจว่าไม่มีข้อมูลส่วนตัวหรือเนื้อหาที่ไม่เหมาะ แล้วกด “อนุมัติและส่งผลิต” (ระบบไม่ผลิตและไม่โพสต์เอง)') : '',
-        title, dr.angle?h('p',{class:'sub',style:'margin:0'}, dr.angle):'',
+        title,d.status==='submitted'?clipCostPanel(d.costs):null, dr.angle?h('p',{class:'sub',style:'margin:0'}, dr.angle):'',
         h('dl',{class:'facts'}, h('dt',{},'ความยาว'), h('dd',{},charInfo), h('dt',{},'ค่าเสียงโดยประมาณ'), h('dd',{}, fmtN(d.estimated_credits)+' เครดิต ElevenLabs'),
           h('dt',{},'รูปแบบเรื่อง'), h('dd',{}, (S.formats&&S.formats[dr.format])||dr.format||'—'),
           h('dt',{},'สไตล์ภาพ'), h('dd',{}, styleSel),
@@ -2331,7 +2386,7 @@ function openDraft(id){
         h('details',{}, h('summary',{},'แคปชันแต่ละแพลตฟอร์ม'), capBox),
         h('details',{}, h('summary',{},'การค้นข้อมูล ('+searches.length+')'), h('ol',{class:'logl',style:'margin-top:8px;display:block;padding-left:18px'}, searches), logList(d), usage(d)),
         editable ? rewriteBox : '',
-        err,
+        editable?clipCostPanel(d.costs,true):null,err,
         editable ? h('div',{class:'d-sticky'}, h('button',{class:'btn quiet',on:{click:()=>discard(d)}},'ทิ้ง'), save, produce) : '');
     }
     let rewriting=false;
