@@ -1265,6 +1265,35 @@ async function refreshDraftRows(){
 
 // Keep the optional Parallax client out of the Classic and Lemo startup path.
 let parallaxClient;
+function hfPanel(q,draftId){
+  if(!q?.hyperframes)return '';
+  const plan=q.hyperframes,cost=q.hf_cost;
+  const price=v=>v==null?'รอตรวจยอด':Number(v).toLocaleString('en-US',{maximumFractionDigits:6})+' USD · '+(Number(v)*34).toLocaleString('th-TH',{maximumFractionDigits:5})+' บาท';
+  const effects={data:'เส้นนำสายตา',focus:'เน้นจุดสนใจ',cinematic:'แสงและฝุ่น'};
+  const actual='pending' in q;
+  const labels={planning:'ค้นข้อมูลและเขียนบท',style:'ออกแบบ',coding:'เขียนฉาก',painting:'กำกับภาพ',images:'ภาพและเลเยอร์',
+    narration:'เสียงพากย์',music:'ดนตรี',sfx:'เสียงประกอบ',compute:'เรนเดอร์',other:'อื่น ๆ'};
+  const known=cost.estimate_usd==null&&!q.items?.some(i=>(i.quantity||i.units)>0&&(i.estimated_usd??i.usd)!=null)
+    ?null:(q.known_total_usd??q.estimated_usd);
+  const legacy=draftId?h('button',{class:'btn',type:'button',on:{click:async function(){
+    this.disabled=true;
+    try{await api('/app/api/creative/'+draftId+'/legacy',{method:'POST'});await openDraft(draftId);}
+    catch(e){toast(e.message);this.disabled=false;}
+  }}},'ใช้ Legacy และขอราคาใหม่'):'';
+
+  return h('section',{class:'chars','aria-label':'รายละเอียด Hybrid'},
+    h('strong',{},'Hybrid · HyperFrames '+plan.version),
+    h('p',{},'ฉาก '+plan.segments.join(', ')+' · '+effects[plan.effect]+' · '+plan.reason),
+    h('p',{class:'sub'},'ไลเซนส์โอเพนซอร์ส 0 USD · ค่าเครื่องเพิ่มโดยประมาณ '+price(cost.estimate_usd)+' · รวมในงบผลิตเมื่อยืนยัน'),
+    cost.rate?h('p',{class:'sub'},'อ้างอิง '+cost.rate.source+' · '+new Date(cost.rate.checked_at).toLocaleString('th-TH')):'',
+    actual?h('div',{},h('p',{},'ยอดที่ตรวจสอบแล้ว '+price(q.known_usd)+' · รอตรวจยอด '+q.pending+' รายการ'),
+      h('p',{class:'sub'},'สถานะ QA · '+(q.qa==='passed'?'ผ่านขั้นตรวจคุณภาพของระบบ':'ยังไม่ยืนยัน')+' · คำขอซ่อม '+q.repairs+' รายการ'),
+      h('details',{},h('summary',{},'ต้นทุนตามรายการ'),Object.entries(q.by_category).map(([k,v])=>h('p',{},(labels[k]||k)+' · '+price(v)))))
+      :h('div',{},h('p',{},'ยอดผลิตเฉพาะส่วนที่ประเมินได้ '+price(known)),
+        h('p',{class:'sub'},'ค้นข้อมูลและเขียนบทแยกต่างหาก · '+price(q.planning_usd)+' · ค่าจัดเก็บรอตรวจยอด'),
+        h('p',{class:'sub'},plan.feature==='parallax'?'ค่าภาพหลักและแยกเลเยอร์แสดงในใบราคา':'ใช้ภาพจากขั้นตอนเดิม ไม่มีการสร้างภาพหรือแยกเลเยอร์เพิ่ม')),
+    h('p',{class:'sub'},'1 USD = 34 บาท · ยอดที่รอตรวจยังไม่รวมในยอดยืนยัน'),legacy);
+}
 function parallaxUI(){
   if(!parallaxClient)parallaxClient=new Promise((resolve,reject)=>{
     const script=h('script',{src:'/app/parallax.js'});
@@ -1371,8 +1400,18 @@ function studio(st, drafts){
     productionNotice.textContent=px?'งบนี้ใช้กับขั้นตอนผลิตหลังตรวจสตอรีบอร์ด ต้องอนุมัติใบราคาอีกครั้งก่อนสร้างภาพและเสียง':
       lemo?'วางแผนเสียงให้ทุกฉาก · ตรวจราคาและอนุมัติก่อนผลิต':'Classic จัดรายการผลิตให้แล้ว ตรวจสรุปและกดยืนยันครั้งเดียวเมื่อบทพร้อม';
   });
-  const creativePanel=h('div',{class:'chars'},h('h3',{},'เครื่องมือสร้างภาพ'),engineSel,sceneBrain.node,lemoOptions,parallaxPanel,h('div',{class:'row'},h('label',{},'เสียงบรรยาย',voiceModel),lemoBudget),productionNotice);
-  const creativeInput=()=>({engine:isParallax()?'lemo':engineSel.value,tts_model:voiceModel.value,sfx_model:'eleven_text_to_sound_v3',
+  const renderer=h('select',{class:'field','aria-label':'ตัวเรนเดอร์'},
+    h('option',{value:'legacy'},'Legacy · แบบเดิม'),
+    h('option',{value:'hybrid'},'Hybrid · HyperFrames '+(st.creative?.hyperframes?.version||'')));
+  const rendererOptions=h('details',{},h('summary',{},'ขั้นสูง · ตัวเรนเดอร์'),
+    h('label',{},'ตัวเรนเดอร์',renderer),h('p',{class:'sub'},'Hybrid เพิ่มเอฟเฟกต์ในฉากที่เลือก 1 ฉาก · 30 fps · ตรวจค่าเครื่องก่อนผลิต'));
+  function updateRenderer(){
+    rendererOptions.hidden=!st.creative?.hyperframes?.[isParallax()?'parallax':engineSel.value];
+    renderer.value='legacy';
+  }
+  engineSel.addEventListener('change',updateRenderer);updateRenderer();
+  const creativePanel=h('div',{class:'chars'},h('h3',{},'เครื่องมือสร้างภาพ'),engineSel,rendererOptions,sceneBrain.node,lemoOptions,parallaxPanel,h('div',{class:'row'},h('label',{},'เสียงบรรยาย',voiceModel),lemoBudget),productionNotice);
+  const creativeInput=()=>({...(!rendererOptions.hidden&&renderer.value==='hybrid'?{hf_mode:'hybrid'}:{}),engine:isParallax()?'lemo':engineSel.value,tts_model:voiceModel.value,sfx_model:'eleven_text_to_sound_v3',
     ...(engineSel.value==='classic'?{mode:'auto'}:{...sceneBrain.value(),mode:isParallax()?'auto':creativeMode.value,
       ...(!isParallax()&&creativeMode.value==='manual'?{manual_style:creativeStyle.value}:{}),max_usd:Number(creativeBudget.value)})});
   const {modelSel,effSel,notice:brainNotice,refreshBtn:refreshStoryModels}=brainControls(st.models||[],st.model,st.reasoning_levels||[],st.reasoning,st.model_catalog,'โมเดล','Reasoning');
@@ -1383,6 +1422,7 @@ function studio(st, drafts){
     try{ const creative=creativeInput(),writer=creative.writing_brain;
       if(isParallax()&&!parallaxConfig)throw Error('รอตรวจความพร้อมของ Parallax ก่อนเริ่มงาน');
       const parallax=isParallax()?parallaxConfig.value(creative):undefined;
+      if(creative.hf_mode&&parallax?.fps===60)throw Error('Hybrid รองรับ 30 fps เท่านั้น กรุณาเลือก 30 fps หรือ Legacy');
       const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,drawing_reasoning:creative.engine==='classic'&&!drawingEffort.disabled?drawingEffort.value:undefined,model:writer?.model||modelSel.value,reasoning:writer?.reasoning||(effSel?effSel.value:undefined),characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
       try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
     catch(x){ err.textContent=x.message; go.disabled=false; go.textContent=startLabel(); } }}},'เริ่มค้นและเขียน');
@@ -1600,7 +1640,7 @@ async function classicDraftView(body,d,refresh){
       const job=await api('/app/api/creative/jobs/'+d.job_id);
       const stages={NEW:'รอคิวผลิต',GENERATING_AUDIO:'กำลังสร้างเสียงพากย์และเสียงประกอบ',BUILDING_TIMELINE:'กำลังจัดจังหวะภาพและเสียง',RENDERING:'กำลังประกอบวิดีโอ',QUALITY_CHECK:'กำลังตรวจคุณภาพคลิป',UPLOADING_DRIVE:'กำลังบันทึกคลิป',READY_TO_POST:'ผลิตเสร็จแล้ว พร้อมให้ตรวจและนำไปใช้',CANCELLED:'ยกเลิกการผลิตแล้ว',FAILED:'ตรวจข้อผิดพลาดแล้วทำต่อจากส่วนที่บันทึกไว้ได้'};
       const action=(label,path)=>h('button',{class:'btn',on:{click:async function(){if(this.disabled)return;this.disabled=true;error.textContent='';try{await api(path,{method:'POST'});await refresh();}catch(e){error.textContent=e.message;this.disabled=false;}}}},label);
-      put(production,h('h3',{},job.status==='READY_TO_POST'?'คลิปพร้อมใช้':job.status==='FAILED'?'ผลิตยังไม่สำเร็จ':job.status==='CANCELLED'?'ยกเลิกการผลิตแล้ว':'กำลังผลิตคลิป'),h('progress',{value:job.progress||0,max:1}),h('p',{},job.error||(['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?stages[job.status]:stages[job.stage]||stages[job.status])||'กำลังดำเนินการ'),clipCostPanel(job.costs||d.costs),job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),job.status==='FAILED'?action('ทำต่อจากส่วนที่บันทึกไว้','/app/api/creative/jobs/'+d.job_id+'/retry'):!['READY_TO_POST','CANCELLED'].includes(job.status)?action('ยกเลิกงาน','/app/api/creative/jobs/'+d.job_id+'/cancel'):'');
+      put(production,hfPanel(job.rendering),h('h3',{},job.status==='READY_TO_POST'?'คลิปพร้อมใช้':job.status==='FAILED'?'ผลิตยังไม่สำเร็จ':job.status==='CANCELLED'?'ยกเลิกการผลิตแล้ว':'กำลังผลิตคลิป'),h('progress',{value:job.progress||0,max:1}),h('p',{},job.error||(['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?stages[job.status]:stages[job.stage]||stages[job.status])||'กำลังดำเนินการ'),clipCostPanel(job.costs||d.costs),job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),job.status==='FAILED'?action('ทำต่อจากส่วนที่บันทึกไว้','/app/api/creative/jobs/'+d.job_id+'/retry'):!['READY_TO_POST','CANCELLED'].includes(job.status)?action('ยกเลิกงาน','/app/api/creative/jobs/'+d.job_id+'/cancel'):'');
     }catch(e){put(production,h('p',{class:'err',role:'alert'},e.message),h('button',{class:'btn',on:{click:refresh}},'โหลดสถานะอีกครั้ง'));}
   }else if(d.status==='ready')await classicCostDialog(production,d.id);
 }
@@ -1663,7 +1703,7 @@ async function classicCostDialog(target,id){
       error.textContent=e.status?e.message:'ติดต่อไม่สำเร็จ กดยืนยันอีกครั้งได้ ระบบจะตรวจงานเดิมเพื่อป้องกันการผลิตซ้ำ';this.disabled=false;this.textContent='ยืนยันผลิตคลิป';
     }finally{sending=false;}
   }}},'ยืนยันผลิตคลิป');
-  put(target,h('h3',{},'พร้อมผลิตคลิป'),h('p',{},'ภาพและบทเตรียมไว้แล้ว ขั้นตอนนี้จะผลิตเสียงและประกอบวิดีโอ'),
+  put(target,h('h3',{},'พร้อมผลิตคลิป'),hfPanel(q,id),h('p',{},'ภาพและบทเตรียมไว้แล้ว ขั้นตอนนี้จะผลิตเสียงและประกอบวิดีโอ'),
     clipCostPanel(q.costs,true)||h('table',{class:'classic-costs'},h('thead',{},h('tr',{},h('th',{},'รายการ'),h('th',{},'จำนวน'),h('th',{},'ประมาณการ'))),h('tbody',{},rows)),
     approval?h('p',{},'วงเงินอนุมัติในระบบ '+dollars(approval.max_usd)+' · ระบบจัดสรรให้แล้ว'):'',
     (approval?.unknown_ack_required||q.unknown?.length)?h('p',{class:'warn'},'ราคาบางรายการยังไม่ยืนยัน ยอดเรียกเก็บจริงขึ้นกับผู้ให้บริการ วงเงินนี้ไม่ใช่ราคาที่รับประกัน การกดยืนยันคือการอนุมัติรายการเหล่านี้ตามวงเงินที่แสดง'):h('p',{class:'sub'},'ประมาณการผลิตเพิ่ม '+dollars(q.known_total_usd)),
@@ -1852,7 +1892,8 @@ function lemoJobTracker(production,d,close){
   const controls=h('fieldset',{class:'lemo-actions'}),media=h('div',{class:'lemo-media'});
   const feedback=h('p',{class:'sub',role:'status',hidden:true});
   const check=h('button',{class:'btn',on:{click:checkStatus}},'ตรวจสถานะอีกครั้ง');
-  put(production,status,readError,actionError,check,feedback,controls,media,cost);
+  const hfStatus=h('div',{hidden:true});
+  put(production,status,readError,actionError,check,feedback,controls,media,cost,hfStatus);
   let timer,reading,posting=false,lastTracking,controlsKey,mediaKey;
   let needsRead=true,uncertainPost=false,stopPolling=false,manual=false,cancelled=false,checkingFiles=false;
   function checkLabel(){
@@ -1923,6 +1964,8 @@ function lemoJobTracker(production,d,close){
     }
   }
   function paint(job){
+    hfStatus.hidden=!job.rendering;
+    if(job.rendering)put(hfStatus,hfPanel(job.rendering));
     const t=job.tracking,report=job.stage_results?.LEMO_RECOVERY;
     cancelled=job.status==='CANCELLED';
     checkingFiles=cancelled&&report?.state==='inspect'&&t.action==='wait';
@@ -2138,7 +2181,7 @@ async function creativeDraftView(body,d,refresh,close){
         }
       }finally{busy=false;editor.disabled=false;}
     }}},'ยืนยันผลิตคลิป');
-    put(production,h('div',{class:'lemo-summary'},
+    put(production,hfPanel(q,d.id),h('div',{class:'lemo-summary'},
       h('div',{},h('strong',{},'สมองเขียนบท'),lemoBrainSummary(q.writing_brain||savedWriter)),
       h('div',{},h('strong',{},'สมองวาดฉาก'),lemoBrainSummary(q.scene_brain||savedDrawing,d.reasoning))),h('p',{},approval?'วงเงินผลิตสูงสุด '+usd(approval.max_usd):'ยังไม่มีวงเงินที่อนุมัติได้'),
       approval?.unknown_ack_required?h('p',{class:'sub'},'บางรายการยังไม่ทราบราคาจริง ยืนยันเพื่ออนุมัติรายการเหล่านี้ภายในวงเงินที่แสดง'):'',

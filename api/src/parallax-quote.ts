@@ -1,3 +1,4 @@
+import {hfQuote} from './hyperframes.js';
 // Only server-computed, revision-bound work may reach the existing creative ledger.
 import {hash} from './creative.js';
 import type {BoardT} from './parallax-board.js';
@@ -70,8 +71,10 @@ export function quoteFor(row:any,board:BoardT,history:Receipt[],blocked:string,c
   if(s.music)add('music','music','music_v1',s.duration,scenes.map(x=>x.music||x.beat));
   const used=round(history.reduce((n,x)=>n+Number(x.actual_usd??x.reserved_usd),0));
   const pending=history.some(x=>['started','uncertain','reserved'].includes(x.status));
+  const hf=hfQuote(row,board);
+  if(hf.hf_cost?.estimate_usd)allocations.compute=hf.hf_cost.estimate_usd;
   const total=round(Object.values(allocations).reduce((a,b)=>a+b,0));
-  const reason=blocked||(pending?'มีคำขอเดิมที่ต้องตรวจยอดและผลลัพธ์ก่อนเริ่มใหม่':
+  const reason=blocked||hf.hf_cost?.reason||(pending?'มีคำขอเดิมที่ต้องตรวจยอดและผลลัพธ์ก่อนเริ่มใหม่':
     missing.size?'ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย '+[...missing].join(', '):
     round(used+total)>s.max_usd?'วงเงินคงเหลือไม่เพียงพอ กรุณาปรับงบหรือแผนงาน':'');
   // Writing uses Studio's separate consent and token budget. Show a subtotal only for verified rate cards.
@@ -83,10 +86,10 @@ export function quoteFor(row:any,board:BoardT,history:Receipt[],blocked:string,c
     round(charges.reduce((total,k)=>total+billing[k]*u[k]/(k.endsWith('tokens')?1e6:1),0)):null;
   const infra=caps?.render_per_second?.[s.fps]?.[s.resolution];
   const compute_usd=Number.isFinite(infra)&&infra>0?round(infra*s.duration):null;
-  const quote={planning_usd,compute_usd,items:[...items.values()],max_usd:s.max_usd,estimated_usd:missing.size?null:total,scene_usd,
+  const quote={...hf,planning_usd,compute_usd,items:[...items.values()],max_usd:s.max_usd,estimated_usd:missing.size?null:total,scene_usd,
     previous_usd:used,available:!reason,reason,allocations,packed,unit_image_usd:IMAGE_USD[s.resolution],resolution:s.resolution,
     output_images:Object.values(plan).reduce((n,u)=>n+(u.category==='images'&&!u.reuse?u.units:0),0),
     planning_usage:row.usage||{},currency:'USD'};
-  const revision=hash({draft_id:row.id,board,voice,plan,variants,used,packed,version:state.version||0,script:row.storyboard.script});
+  const revision=hash({...hf,draft_id:row.id,board,voice,plan,variants,used,packed,version:state.version||0,script:row.storyboard.script});
   return {revision,quote,plan,voice,packed,variants};
 }

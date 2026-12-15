@@ -124,12 +124,13 @@ window.MotionParallax=(()=>{
     const estimate=quote?.estimated_usd==null?null:quote?.scene_usd?.[scene.id];
     return estimate==null?'ดูใบราคา':'วงเงิน '+usd(estimate);
   }
-  function quoteView(quote,usage,costs){
+  function quoteView(quote,usage,costs,draftId){
     const units={painting:'คำขอ',references:'ภาพ',main:'ภาพ',layers:'ภาพ',repair:'ภาพ',narration:'ตัวอักษร',sfx:'วินาที',music:'วินาที',ambience:'วินาที'};
     const u=usage||{};
     const tokens=(u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0);
     return h('section',{class:'px-section px-flow','aria-label':'ใบราคาผลิต'},
       h('div',{class:'px-split'},h('b',{},'ใบราคาผลิต'),badge('เพดาน '+usd(quote.max_usd))),
+      quote.hyperframes?hfPanel(quote,draftId):null,
       costs?hint('ค่าเตรียมบทและค่าเครื่องเรนเดอร์อยู่นอกวงเงินอนุมัติด้านล่าง'):hint('การค้นและเขียนบทคิดแยก · '+usd(quote.planning_usd)+(u.turns?' · '+u.turns+' รอบ · โทเค็นเข้า '+fmtN(tokens)+' ออก '+fmtN(u.output_tokens):'')),
       costs?null:hint('ค่าเครื่องเรนเดอร์โดยประมาณ คิดแยก · '+usd(quote.compute_usd)),
       quote.output_images==null?null:hint('ภาพใหม่ '+quote.output_images+' ภาพ · '+quote.resolution+
@@ -347,6 +348,7 @@ window.MotionParallax=(()=>{
             board.characters.map(ch=>h('div',{},h('b',{},ch.name),hint(ch.description))))));
       const actions=flow();
       if(job){
+        if(job.rendering)actions.append(hfPanel(job.rendering));
         actions.append(progress({...job,max_usd:job.max_usd??quote?.max_usd},board));
         if(job.status==='READY_TO_POST'&&(state.costs||draft.costs))actions.append(clipCostPanel(state.costs||draft.costs));
         const controls=[button('ตรวจสถานะอีกครั้ง',()=>run('refresh'))];
@@ -384,7 +386,7 @@ window.MotionParallax=(()=>{
         approve.disabled=true;
         ack.onchange=()=>{approve.disabled=!ack.checked||!quote.available||edited;};
         if(state.costs)quotePanel.append(clipCostPanel(state.costs,true));
-        quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs));
+        quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs,job?null:draft.id));
         if(quote.available&&quote.max_usd>0&&quote.estimated_usd!=null){
           quotePanel.append(toggle(ack,'ตรวจบท ภาพ และรายการค่าใช้จ่ายแล้ว รวมถึงข้อเท็จจริงที่แก้ไข ยืนยันวงเงินผลิตไม่เกิน '+usd(quote.max_usd)),approve);
         }else quotePanel.append(hint('ยังอนุมัติการผลิตไม่ได้ ตรวจสอบการตั้งค่าและวงเงินอีกครั้ง'));
