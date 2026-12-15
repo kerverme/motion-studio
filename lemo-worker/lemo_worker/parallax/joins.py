@@ -122,16 +122,16 @@ def transition(a, b, join, t, foreground=None):
     return cv2.addWeighted(a, 1-u, b, u, 0)
 
 
-def _frames(path, expected, fps, w, h):
+def _frames(path, expected, fps, w, h, *, media_env=None):
     info = json.loads(subprocess.check_output(
         ['ffprobe','-v','error','-select_streams','v:0','-show_entries','stream=width,height,avg_frame_rate,nb_frames',
-         '-of','json',path], timeout=20))['streams'][0]
+         '-of','json',path], env=media_env, timeout=20))['streams'][0]
     if (info['width'], info['height'], int(info['nb_frames']), info['avg_frame_rate']) != (w, h, expected, f'{fps}/1'):
         raise ValueError('Scene frames disagree with narration clock')
     cmd = ['ffmpeg','-nostdin','-v','error','-threads','1','-filter_threads','1','-i',path,'-an',
            '-fps_mode','passthrough','-pix_fmt','yuv420p','-f','rawvideo','-']
     count = w*h*3//2
-    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, env=media_env) as proc:
         try:
             for _ in range(expected):
                 raw = proc.stdout.read(count)

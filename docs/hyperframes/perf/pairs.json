@@ -1,0 +1,74 @@
+{
+  "classic": {
+    "scorecard_sha256": "f637f63c9c8521a88d908b2c93e3b6d43d5a86bc39722118dca0632886798fc5",
+    "split_sha256": "450ade2aff8db538c34df9194a523e7faf8b603e5f86ed27592dcb9902f61000",
+    "labels": {
+      "A": {
+        "mode": "legacy",
+        "frames": 120,
+        "audio_end_error_s": 0.0,
+        "audio_hz": 48000,
+        "pcm_sha256": "c1d516075bb202c04843ad37514b32a057be3c21df956239d53a2adf4a88efef",
+        "bytes": 1053702,
+        "sha256": "40c25368e3f43bf415e5f0a9de9ccc0dc2d77d0718b257845c37ef273445c927"
+      },
+      "B": {
+        "mode": "hybrid",
+        "frames": 120,
+        "audio_end_error_s": 0.0,
+        "audio_hz": 48000,
+        "pcm_sha256": "c1d516075bb202c04843ad37514b32a057be3c21df956239d53a2adf4a88efef",
+        "bytes": 1132320,
+        "sha256": "9efa882b961e4a41cadbb060c49d10bf381ccd61a03cacecf3d0595e8d818f7a"
+      }
+    }
+  },
+  "lemo": {
+    "scorecard_sha256": "b75b757f4a36c8e4c49b19b151e0aa71e3515eed8bd932da4749ffa3730f60e5",
+    "split_sha256": "c4ecb5724c8d790f535aa5f5d828f6dea66bfdf9bf5d6ffef4ffa57bed058747",
+    "labels": {
+      "A": {
+        "mode": "legacy",
+        "frames": 136,
+        "audio_end_error_s": 0.006667,
+        "audio_hz": 44100,
+        "pcm_sha256": "45f299df52d6224c7a098627fbf814da2dd6579166eb1ccc88b19fb31a42517b",
+        "bytes": 821727,
+        "sha256": "edce492e13b1fa6171c3d7b7f8b02a864888f4940efef2e02187b75a4ddb7042"
+      },
+      "B": {
+        "mode": "hybrid",
+        "frames": 136,
+        "audio_end_error_s": 0.006667,
+        "audio_hz": 44100,
+        "pcm_sha256": "45f299df52d6224c7a098627fbf814da2dd6579166eb1ccc88b19fb31a42517b",
+        "bytes": 872873,
+        "sha256": "7a4272ec47260bae8881863d0a6d2e208b6344f06156e314d8a058d4a73f2a76"
+      }
+    }
+  },
+  "parallax": {
+    "scorecard_sha256": "e9f99c0eb6496ec73676e77d648000ef3387fd78bb116e0254eb28bfd1fae6e0",
+    "split_sha256": "ec65010b2020a07642f03fd4911de94849100f95fa87090182a2cefe9130b3bf",
+    "labels": {
+      "A": {
+        "mode": "hybrid",
+        "frames": 150,
+        "audio_end_error_s": 0.0,
+        "audio_hz": 44100,
+        "pcm_sha256": "4937acbfa096310e26bd291941b27c543536e6af8819f4fb2cfb9010e6ae9782",
+        "bytes": 1419378,
+        "sha256": "318b71da394e6781ed5d2d2e6e02ec0a81b3599a9bd221072021f7c10e5e1a07"
+      },
+      "B": {
+        "mode": "legacy",
+        "frames": 150,
+        "audio_end_error_s": 0.0,
+        "audio_hz": 44100,
+        "pcm_sha256": "4937acbfa096310e26bd291941b27c543536e6af8819f4fb2cfb9010e6ae9782",
+        "bytes": 1061730,
+        "sha256": "6592d9d46fc414ee5b9cd38c81bb97ae70e9f01c379060a8ca429acee139a0eb"
+      }
+    }
+  }
+}

@@ -1,0 +1,26 @@
+# Independent security review
+
+## Scope and decision
+
+Local development and fixture testing only. Leave the three flags off in production. This review covers the incremental build, API and worker changes from the initial review at `65cdb17` through the rebase on `0dd9e1b` (#29). The initial Classic worker comparison used `00094d6`. QA used disposable local databases and temporary files. It left deployed infrastructure, cloud data, production secrets and live jobs untouched. No provider generation or distribution was needed.
+
+## Boundaries
+
+| Stage | Controls reviewed | Residual risk or operational gate |
+|---|---|---|
+| Selection and quote | Owner-only routes, server-created selection, feature/version/scene checks, rate expiry and a positive compute reservation. The renderer input uses a fixed set of effect IDs. UI inserts explanatory text through the DOM text helper. | Trust the administrator who supplies dated rate cards. An estimate is not an infrastructure invoice. All unavailable prices must remain pending. |
+| Asset build | The pinned browser bundle and first-party templates run during a separate build. Capture restricts navigation with browser routing, CSP, blocked service workers and startup/capture deadlines. Renderer inputs do not include draft HTML, uploaded templates or credentials. | Perform release builds in a disposable, unprivileged environment with no secrets or private service access. Apply CPU, PID, memory, time and disk quotas there. Do not enable the trusted local test option for releases. Browser routing alone cannot guarantee host isolation. |
+| AI scene creation | Lemo still passes generated HTML through its dedicated executor. The existing readiness path checks the expected immutable image and isolated runtime. It limits input/output, disables networking in the sandbox and checks host cgroup enforcement. The new compositor consumes rendered pixels. | Do not route generated code through the capture tool or the local QA browser. The live private function, TLS, VM identity, kernel limits and bucket origin still need staging verification. |
+| Media composition | Local paths, fixed argument arrays, file-only FFmpeg protocols, MOV demuxer, exact version and plate digest, bounded format and frame count. The shared adapter constrains threads and time, runs the media subprocesses with a minimal environment and commits output by atomic replacement. | A local media decoder remains a native code boundary. Keep OS packages patched, restrict worker privileges and mount the effect bank read-only. A manifest and binary altered together require image provenance to detect. |
+| Recovery | Ledger row locks, persisted approval, positive cap and payload hash prevent duplicate provider reservations. The local Lemo retry key is restricted to the approved FFmpeg composition. The old lease cannot settle a newer reservation. An uncertain provider result stays blocked. | Processor failures and storage errors may require operator action. Do not reset uncertain external calls, wipe caches or enable an automatic provider fallback. |
+| Files and delivery | Use the existing job and storage paths. No new public bucket, upload service, anonymous asset route, publishing action or credential is required. The benchmark uses only synthetic or reviewed local assets. | Check staging object ownership, signed URL expiry and narrowly scoped list/read/write permissions before rollout. An isolated local bucket cannot verify cloud ACLs. |
+
+## Supply chain checks
+
+Independent download of the npm `@hyperframes/core@0.10.45` archive matched the SHA-512 in [runtime.lock.json](../../worker/hyperframes/runtime.lock.json). The single extracted 859,997-byte player matched SHA-256 `df74fc805247ef14597c257309589c5294b409ce62541b3eb5201c6e6eeca893`. The archive includes the project license. The player and its external asset loading paths are excluded from the runtime composition process. See [upstream review](UPSTREAM.md) for source commit, bundled dependency and licensing details.
+
+In a clean temporary copy of the capture package and lockfile, `npm ci --ignore-scripts`, `npm audit --omit=dev` and `npm audit signatures` completed. Playwright Core 1.63.0 was the only package in that lockfile. npm reported zero known advisories and verified one registry signature and one attestation. Public npm advisory and OSV batch queries for both pinned package versions returned no matching advisories in this run. Those checks cover published package reports. They cannot rule out undisclosed issues, OS vulnerabilities or deployment drift. Repeat the checks, inspect the actual worker image SBOM and verify any new dependency, template, font or asset license before release.
+
+## Evidence and exclusions
+
+See [independent QA](QA.md) for the real media and local PostgreSQL commands. The tests inject failures with controlled exceptions and assert file preservation, credential isolation on the shared media calls, claim ownership, approval enforcement, blocked duplicates and zero unexpected provider callbacks. Security scope excludes an audit of unrelated legacy application code, offensive testing, third-party services and live cloud permissions. Review each future component or alternate renderer separately.

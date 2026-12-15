@@ -1,0 +1,67 @@
+{
+  "boundaries": [
+    0,
+    150
+  ],
+  "A": {
+    "sha256": "318b71da394e6781ed5d2d2e6e02ec0a81b3599a9bd221072021f7c10e5e1a07",
+    "frames": 150,
+    "video": {
+      "codec_name": "h264",
+      "codec_type": "video",
+      "width": 1080,
+      "height": 1920,
+      "avg_frame_rate": "30/1",
+      "start_time": "0.000000",
+      "duration": "5.000000"
+    },
+    "audio": {
+      "codec_name": "aac",
+      "codec_type": "audio",
+      "sample_rate": "44100",
+      "channels": 2,
+      "avg_frame_rate": "0/0",
+      "start_time": "0.000000",
+      "duration": "5.000000",
+      "pcm_sha256": "4937acbfa096310e26bd291941b27c543536e6af8819f4fb2cfb9010e6ae9782",
+      "peak": 0.78985595703125,
+      "end_delta_s": 0.0
+    },
+    "max_pts_error_ms": 0.00033,
+    "low_variance_frames": [],
+    "near_static_pairs": 0,
+    "median_mad": 0.2056,
+    "cut_mad": {}
+  },
+  "B": {
+    "sha256": "6592d9d46fc414ee5b9cd38c81bb97ae70e9f01c379060a8ca429acee139a0eb",
+    "frames": 150,
+    "video": {
+      "codec_name": "h264",
+      "codec_type": "video",
+      "width": 1080,
+      "height": 1920,
+      "avg_frame_rate": "30/1",
+      "start_time": "0.000000",
+      "duration": "5.000000"
+    },
+    "audio": {
+      "codec_name": "aac",
+      "codec_type": "audio",
+      "sample_rate": "44100",
+      "channels": 2,
+      "avg_frame_rate": "0/0",
+      "start_time": "0.000000",
+      "duration": "5.000000",
+      "pcm_sha256": "4937acbfa096310e26bd291941b27c543536e6af8819f4fb2cfb9010e6ae9782",
+      "peak": 0.78985595703125,
+      "end_delta_s": 0.0
+    },
+    "max_pts_error_ms": 0.00033,
+    "low_variance_frames": [],
+    "near_static_pairs": 0,
+    "median_mad": 0.1947,
+    "cut_mad": {}
+  },
+  "identical_decoded_audio_and_timing": true
+}

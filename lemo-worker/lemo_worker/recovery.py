@@ -18,6 +18,7 @@ from motion_worker import pipeline
 from motion_worker.creative_ledger import AmbiguousCall, cache_key, digest, inspect_cache
 from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
+from . import hf_lemo
 from .coding import generate_scene
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .scene_providers import scene_brain
@@ -216,6 +217,7 @@ def inspect_job(ctx):
     lineage = [str(ctx.job['id'])]
     if creative.get('reference_job'):lineage.append(str(creative['reference_job']))
     calls_seen = set()
+    verified_parts = []
     for _, scene, duration, identity in scene_specs(ctx, T):
         seg = scene['seg']
         saved = done.get(seg)
@@ -229,6 +231,7 @@ def inspect_job(ctx):
             if manifest and sha256_file(local) != manifest['sha256']:
                 raise ValueError('ไฟล์ฉากที่ผ่านแล้วไม่ตรงกับ checkpoint · ' + seg)
             verify_video(local, duration)
+            verified_parts.append(local)
             quote['reused'].append(seg)
             continue
         previous=prior.get('replaces',{}).get(seg)
@@ -302,10 +305,16 @@ def inspect_job(ctx):
         quote['render'].append(seg)
         quote['render_identities'].append(identity)
     # A changed image, source, parent or cache key must not reinterpret an outstanding call as a fresh scene.
-    outstanding = ctx.db.q("""SELECT c.id,c.provider,c.job_id FROM creative_calls c WHERE c.job_id=ANY(%s::uuid[])
+    outstanding = ctx.db.q("""SELECT c.id,c.provider,c.job_id,c.call_key,c.model,c.category,c.status,
+        c.provider_id,c.request_hash,c.render_request,c.reserved_usd FROM creative_calls c WHERE c.job_id=ANY(%s::uuid[])
         AND c.status IN ('reserved','started','uncertain') AND NOT EXISTS
         (SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)""", (lineage,))
     for call in outstanding:
+        if call['provider'] == 'infrastructure':
+            local = hf_lemo.inspect_local(ctx, call, T, verified_parts)
+            if local:
+                quote['local_composition'] = local
+                continue
         if str(call['id']) not in calls_seen:
             return {'state': 'unknown', 'call_id': str(call['id']), 'owner': str(call['job_id']),
                     'message': 'มีคำขอเดิมที่ยังผูกกับผลลัพธ์ไม่ได้ ตรวจ ledger และไฟล์ของ ' + call['provider']}

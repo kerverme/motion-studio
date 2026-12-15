@@ -36,7 +36,17 @@ export async function retryCreativeJob(pool:pg.Pool,id:string,inspectionOnly=fal
       const ids=[id,job.package.creative.reference_job].filter(Boolean);
       const ambiguous=inspectionOnly?null:await cl.query("SELECT 1 FROM creative_calls WHERE job_id=ANY($1::uuid[]) AND provider='executor' AND status IN ('started','uncertain','reserved') LIMIT 1",[ids]);
       const repair=job.stage_results?.LEMO_REPAIR,approved=job.stage_results?.LEMO_RECOVERY?.state==='approved'&&repair?.approval_id;
-      const currentAmbiguity=approved&&!inspectionOnly?await cl.query("SELECT 1 FROM creative_calls WHERE repair_id=$1 AND status IN ('reserved','started','uncertain') LIMIT 1",[repair.approval_id]):null;
+      // The local post-pass releases its existing reservation after an encoder
+      // error. The worker rechecks the signed plan, request digest, cap and lease.
+      const plan=job.package.creative.settings?.hyperframes;
+      const hybrid=job.kind==='lemo'&&job.package.creative.engine==='lemo'&&plan?.feature==='lemo'&&plan.renderer==='hybrid';
+      const currentAmbiguity=approved&&!inspectionOnly?await cl.query(`SELECT 1 FROM creative_calls
+        WHERE repair_id=$1 AND status IN ('reserved','started','uncertain')
+          AND NOT ($2::boolean AND job_id=$3 AND status='reserved' AND provider_id IS NULL
+            AND provider='infrastructure' AND model='ffmpeg' AND category='compute'
+            AND call_key='lemo-composition-kanit-portrait-v2-hybrid-v1'
+            AND coalesce(render_request->>'local_claim','')<>'') LIMIT 1`,
+        [repair.approval_id,hybrid,id]):null;
       const safeResume=approved&&!currentAmbiguity?.rowCount&&!/AmbiguousCall|Matching paid asset/.test(job.error||'');
       if(inspectionOnly||(!safeResume&&(ambiguous?.rowCount||job.stage_results?.LEMO_RECOVERY||/AmbiguousCall|Matching paid asset/.test(job.error||'')))){
         // The worker now runs storage/receipt inspection only, including a parent cache owner.

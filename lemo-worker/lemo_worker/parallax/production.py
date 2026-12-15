@@ -176,7 +176,7 @@ def _cached_clip(ctx, sid, signature, output, make):
     return output,metrics
 
 
-def _render(ctx, scene, paths, time, size, folder, *, plan=None):
+def _render(ctx, scene, paths, time, size, folder, *, plan=None, on_compose=None):
     from .renderer import render_scene
     sid=scene['id']
     s=ctx.pkg['parallax']['settings']
@@ -211,6 +211,8 @@ def _render(ctx, scene, paths, time, size, folder, *, plan=None):
         ctx.check()
         hybrid_samples(enhanced, frames, fps, size)
         shutil.copyfile(source+'.fg.png', enhanced+'.fg.png')
+        if on_compose:
+            on_compose(key)
         return {**metrics, 'hyperframes': plan}
 
     return _cached_clip(ctx, sid, key, enhanced, hybrid)
@@ -261,7 +263,10 @@ def produce(ctx, *, size=(1080,1920)):
         ctx.save('px_composite',preview,ctx.prefix+'/review/'+sid+'/composite.png','image/png',{'scene_id':sid})
         ctx.progress('visual_qa',sid,i+1)
         ctx.progress('render',sid,i)
-        out,metrics=_render(ctx,scene,paths,t,size,folder,plan=plan)
+        def composed(key):
+            # Preserve this checkpoint on cache hits after restarting the same job.
+            ctx.db.save_stage(ctx.job,'HF_PX_COMPOSE',{'scene':sid,'key':key})
+        out,metrics=_render(ctx,scene,paths,t,size,folder,plan=plan,on_compose=composed)
         clips.append(out)
         checks.append({'id':sid,'source':original['source_sha256'],'composition':original,'qa':qa,'render':metrics})
         ctx.db.save_stage(ctx.job,'PX_SHOTS',checks)

@@ -18,7 +18,15 @@ FEATURES = ('classic', 'lemo', 'parallax')
 EFFECTS = ('focus', 'data', 'cinematic')
 BANK = Path(__file__).resolve().parents[1] / 'hyperframes' / 'bank'
 RUNTIME = 'df74fc805247ef14597c257309589c5294b409ce62541b3eb5201c6e6eeca893'
-TEMPLATE = 'afc81574a14866a473c69560157459169b196022ed9ee0dc1adcc5a63df2a69a'
+TEMPLATE = 'ac753818aac56e30afe0c88d5f6c3b079fc2489043da0490ebf45074e94a82d3'
+
+# Pin the reviewed overlays, too. A rebuild must not silently change the
+# approved visual identity or make two replicas cache different pixels.
+PLATES = {
+    'cinematic': 'd3183b2eed7e65e2aa64ab214e3de81c4d681ec9f3c09220679b9be83248f331',
+    'data': '5084301c34eae8615d28c217a97afebb1a78c7b8f6ffe1b1bb8a47e2cdc66823',
+    'focus': '60ffce4e77ad65e4499ca70227a268cb3a9f03edfa1da526580413859bb9a747'
+}
 
 
 def _plate(plan):
@@ -26,11 +34,23 @@ def _plate(plan):
             plan.get('feature') in FEATURES and plan.get('version') == VERSION and
             plan.get('effect') in EFFECTS):
         raise ValueError('Unsupported HyperFrames plan or version')
+    edit = plan.get('edit')
+    if edit is not None:
+        if not (isinstance(edit, dict) and edit.get('template') == TEMPLATE
+                and edit.get('runtime') == RUNTIME and edit.get('format') == [1080, 1920, 30]
+                and edit.get('scene') and plan.get('segments') == [edit['scene']]
+                and edit.get('source') == 'verified-local-mp4' and edit.get('max_frames') == 45
+                and edit.get('timing') == 'approved-timeline' and edit.get('audio') == 'reuse-mix'
+                and edit.get('captions') == ('embedded' if plan['feature'] == 'classic' else 'studio')):
+            raise ValueError('Incompatible HyperFrames edit contract')
     effect = plan['effect']
     plate = BANK / (effect + '.mov')
-    manifest = json.loads((BANK / 'manifest.json').read_text())
+    index = BANK / 'manifest.json'
+    if BANK.is_symlink() or index.is_symlink() or index.stat().st_size > 4096:
+        raise ValueError('Unsafe HyperFrames bank')
+    manifest = json.loads(index.read_text())
     if (manifest.get('version') != VERSION or manifest.get('runtime') != RUNTIME
-            or manifest.get('template') != TEMPLATE or plate.is_symlink()
+            or manifest.get('template') != TEMPLATE or manifest.get('files') != PLATES or plate.is_symlink()
             or plate.stat().st_size > 64*1024*1024):
         raise ValueError('HyperFrames build mismatch')
     with plate.open('rb') as f:
@@ -94,11 +114,15 @@ class Scene:
     fps: int = 30
 
 
-def _inspect(path):
+def streams(path):
     info = json.loads(sp.check_output(['ffprobe','-v','error','-protocol_whitelist','file',
         '-f','mov','-show_streams','-of','json',path], env=MEDIA_ENV, timeout=20))
-    videos = [s for s in info['streams'] if s['codec_type']=='video']
-    if len(videos) != 1:
+    return info['streams']
+
+
+def _inspect(path):
+    videos = streams(path)
+    if len(videos) != 1 or videos[0].get('codec_type') != 'video':
         raise ValueError('HyperFrames requires one video stream')
     video = videos[0]
     scene = Scene(path, int(video.get('nb_frames',0)))
@@ -112,6 +136,8 @@ def _inspect(path):
 
 def apply(input_path, output_path, plan, *, cache_dir=None, progress=None):
     """Compose a shot atomically. cache_dir is reserved for caller-managed checkpoints."""
+    if Path(input_path).is_symlink() or not Path(input_path).is_file():
+        raise ValueError('Missing or unsafe source scene')
     source, dest = Path(input_path).resolve(strict=True), Path(output_path).absolute()
     if source == dest.resolve() or dest.is_symlink():
         raise ValueError('Refusing to overwrite the source scene')

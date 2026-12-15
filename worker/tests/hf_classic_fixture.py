@@ -53,7 +53,9 @@ def generate(out, hybrid=False):
     visuals_done = time.monotonic()
     silent = rendering.concat(files, str(out / 'video_silent.mp4'))
     wav = sync_tones(out / 'audio.wav')
-    output = rendering.mux(silent, wav, str(out / ('hybrid.mp4' if hybrid else 'final.mp4')))
+    # Both arms have an exact 4s PCM track. Avoid FFmpeg 7.1's intermittent
+    # -shortest truncation when comparing their last two frames.
+    output = rendering.mux(silent, wav, str(out / ('hybrid.mp4' if hybrid else 'final.mp4')), shortest=False)
     return {'output': output, 'frames': sum(frames.values()), 'legacy_seconds': legacy_done - started,
             'enhancement_seconds': visuals_done - legacy_done if hybrid else None,
             'total_seconds': time.monotonic() - started}

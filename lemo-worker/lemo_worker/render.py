@@ -176,6 +176,7 @@ def artifact_prefix(job_id,identity,call_id,payload):
 def stage_render(ctx, render=remote_render, code=generate_scene):
     plan=hf_lemo.approved_plan(ctx)
     T=pipeline.load_timeline(ctx);creative=ctx.pkg['creative']
+    if plan:hf_lemo.check_timeline(ctx,T)
     text_version=creative.get('typography_version',typography.LEGACY_VERSION)
     partial=ctx.r.get('LEMO_RENDER',{'scenes':[]});done={s['seg']:s for s in partial['scenes']};parts=[]
     repair=ctx.r.get('LEMO_REPAIR',{}).get('quote',{})
@@ -258,15 +259,15 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
         ctx.db.status(ctx.job,'RENDERING','RENDERING',.25+.5*(i+1)/len(T['timeline']),f"Lemo rendered {i+1}/{len(T['timeline'])}")
         parts.append(str(Path(folder)/'video.mp4'))
     record_activity(ctx,'composing')
-    key='lemo-composition-'+subtitles.VERSION
-    payload={'scenes':[s['identity'] for s in partial['scenes']],'timeline':T,'captions':subtitles.VERSION}
     if plan:
         key=LEMO_HYBRID_COMPOSE
-        payload.update(hyperframes=plan,audio=ctx.r['GENERATING_AUDIO'],
-                       source_hashes=[sha256_file(part) for part in parts])
+        payload=hf_lemo.composition_request(ctx,T,parts,plan)
+    else:
+        key='lemo-composition-'+subtitles.VERSION
+        payload={'scenes':[s['identity'] for s in partial['scenes']],'timeline':T,'captions':subtitles.VERSION}
 
     def compose(_):
-        videos=hf_lemo.enhance(ctx,T,parts,plan) if plan else parts
+        videos=hf_lemo.enhance(ctx,T,parts,plan,hashes=payload['source_hashes']) if plan else parts
         result=compose_video(ctx,T,videos)
         if plan:
             result['hyperframes']=plan
@@ -313,7 +314,9 @@ def stage_recompose(ctx):
             raise RuntimeError('Cached scene missing; caption repair will not regenerate it')
         parts.append(ctx.fetch(saved['video_key'],ctx.path('cached-scenes',saved['identity']+'.mp4')))
     record_activity(ctx,'composing')
-    result=compose_video(ctx,T,hf_lemo.enhance(ctx,T,parts,plan) if plan else parts)
+    if plan:
+        parts=hf_lemo.enhance(ctx,T,parts,plan,hashes=hf_lemo.source_hashes(ctx,parts))
+    result=compose_video(ctx,T,parts)
     if plan:result['hyperframes']=plan
     ctx.db.event(ctx.job['id'],'Updated captions using saved scene videos and audio; no provider generation',{'caption_version':subtitles.VERSION,**result['usage']},status='RENDERING')
     return result

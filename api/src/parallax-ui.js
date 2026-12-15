@@ -124,22 +124,22 @@ window.MotionParallax=(()=>{
     const estimate=quote?.estimated_usd==null?null:quote?.scene_usd?.[scene.id];
     return estimate==null?'ดูใบราคา':'วงเงิน '+usd(estimate);
   }
-  function quoteView(quote,usage,costs,draftId){
+  function quoteView(quote,usage,costs,draftId,refresh,isDirty){
     const units={painting:'คำขอ',references:'ภาพ',main:'ภาพ',layers:'ภาพ',repair:'ภาพ',narration:'ตัวอักษร',sfx:'วินาที',music:'วินาที',ambience:'วินาที'};
     const u=usage||{};
     const tokens=(u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0);
     return h('section',{class:'px-section px-flow','aria-label':'ใบราคาผลิต'},
       h('div',{class:'px-split'},h('b',{},'ใบราคาผลิต'),badge('เพดาน '+usd(quote.max_usd))),
-      quote.hyperframes?hfPanel(quote,draftId):null,
-      costs?hint('ค่าเตรียมบทและค่าเครื่องเรนเดอร์อยู่นอกวงเงินอนุมัติด้านล่าง'):hint('การค้นและเขียนบทคิดแยก · '+usd(quote.planning_usd)+(u.turns?' · '+u.turns+' รอบ · โทเค็นเข้า '+fmtN(tokens)+' ออก '+fmtN(u.output_tokens):'')),
+      quote.hyperframes?hfPanel(quote,draftId,refresh,isDirty):null,
+      costs?hint(quote.hyperframes?'ค่าเตรียมบทและเรนเดอร์เดิมคิดแยก · ค่าเครื่อง Hybrid อยู่ในวงเงินรอบนี้':'ค่าเตรียมบทและค่าเครื่องเรนเดอร์อยู่นอกวงเงินอนุมัติด้านล่าง'):hint('การค้นและเขียนบทคิดแยก · '+usd(quote.planning_usd)+(u.turns?' · '+u.turns+' รอบ · โทเค็นเข้า '+fmtN(tokens)+' ออก '+fmtN(u.output_tokens):'')),
       costs?null:hint('ค่าเครื่องเรนเดอร์โดยประมาณ คิดแยก · '+usd(quote.compute_usd)),
       quote.output_images==null?null:hint('ภาพใหม่ '+quote.output_images+' ภาพ · '+quote.resolution+
         (quote.unit_image_usd!=null?' · ราคาพื้นฐานต่อภาพ '+usd(quote.unit_image_usd):'')+' · วงเงินด้านล่างเผื่อค่าประมวลผลแล้ว'),
       h('table',{class:'px-table'},h('thead',{},h('tr',{},['รายการ','จำนวน','วงเงินสูงสุด'].map(t=>h('th',{scope:'col'},t)))),
-        h('tbody',{},quote.items.map(row=>h('tr',{},h('th',{scope:'row'},categories[row.category]||row.category,row.model?hint(row.model):null),
+        h('tbody',{},quote.hyperframes?h('tr',{},h('th',{scope:'row'},'ค่าเครื่อง Hybrid'),h('td',{},'1 ฉาก'),h('td',{},usd(quote.hf_cost.estimate_usd))):null,quote.items.map(row=>h('tr',{},h('th',{scope:'row'},categories[row.category]||row.category,row.model?hint(row.model):null),
           h('td',{},number.format(row.units),units[row.category]?hint(units[row.category]):null,row.reused?hint('ใช้ซ้ำ '+number.format(row.reused)):null),h('td',{},usd(row.usd))))),
         h('tfoot',{},h('tr',{},h('th',{colspan:2,scope:'row'},'วงเงินเพิ่มรอบนี้'),h('td',{},usd(quote.estimated_usd))))),
-      hint('ยอดที่ใช้หรือจองไว้ก่อนหน้านี้ '+usd(quote.previous_usd)+' นับรวมในเพดานทั้งหมด'),
+      hint('ยอดที่ใช้หรือจองไว้ก่อนหน้านี้ '+usd(quote.previous_usd)+' นับรวมในเพดานทั้งหมด'+(quote.hf_previous_usd?' · รวมค่าเครื่อง Hybrid รอบก่อนโดยประมาณ '+usd(quote.hf_previous_usd):'')),
       quote.reason?h('div',{class:'px-warning'},quote.reason):null);
   }
   function progress(job,board){
@@ -386,7 +386,7 @@ window.MotionParallax=(()=>{
         approve.disabled=true;
         ack.onchange=()=>{approve.disabled=!ack.checked||!quote.available||edited;};
         if(state.costs)quotePanel.append(clipCostPanel(state.costs,true));
-        quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs,job?null:draft.id));
+        quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs,job?null:draft.id,()=>run('refresh'),()=>edited||busy));
         if(quote.available&&quote.max_usd>0&&quote.estimated_usd!=null){
           quotePanel.append(toggle(ack,'ตรวจบท ภาพ และรายการค่าใช้จ่ายแล้ว รวมถึงข้อเท็จจริงที่แก้ไข ยืนยันวงเงินผลิตไม่เกิน '+usd(quote.max_usd)),approve);
         }else quotePanel.append(hint('ยังอนุมัติการผลิตไม่ได้ ตรวจสอบการตั้งค่าและวงเงินอีกครั้ง'));

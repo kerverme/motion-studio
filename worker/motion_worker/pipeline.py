@@ -222,6 +222,30 @@ def stage_render(ctx):
                                ctx.pkg['creative']['allocations']['compute'], render_approved)
 
 
+def _mux_video(ctx, silent, wav, frames, plan):
+    """Preserve exact output length in both the first mux and every QA remux."""
+    output = ctx.path('final.mp4')
+    feature = (plan or {}).get('feature')
+    creative = ctx.pkg.get('creative') or {}
+    precise_lemo = (feature == 'lemo' and ctx.job.get('kind') == 'lemo'
+                    and creative.get('engine') == 'lemo' and creative.get('visual_version') == 2)
+    if feature != 'classic' and not precise_lemo:
+        return rendering.mux(silent, wav, output)
+
+    # With stream copy FFmpeg 7.1 can discard the final B-frames at -shortest
+    # even when the PCM mix and picture durations match exactly.
+    from . import hyperframes as hf
+    final = rendering.mux(silent, wav, output, shortest=False)
+    tracks = {s['codec_type']: s for s in hf.streams(final)}
+    video = tracks.get('video', {})
+    # Picture rounds to a full video frame and AAC can pad its final packet.
+    if (video.get('nb_frames') != str(frames) or video.get('avg_frame_rate') != '30/1'
+            or abs(float(video.get('duration', -1)) - frames / 30) > .001
+            or abs(float(tracks.get('audio', {}).get('duration', -1)) - frames / 30) > .05):
+        raise RuntimeError('ตรวจพบเฟรมหายหรือเสียงไม่ตรงกับความยาวหลังประกอบคลิป Hybrid')
+    return final
+
+
 def _stage_render(ctx, plan=None):
     T = load_timeline(ctx)
     code = write_scene_code(ctx)
@@ -248,7 +272,7 @@ def _stage_render(ctx, plan=None):
         files, frames, misses = render_sources()
     silent = rendering.concat(files, ctx.path('video_silent.mp4'))
     mixwav, stems, cues, _ = do_mix(ctx, T)
-    final = rendering.mux(silent, mixwav, ctx.path('final.mp4'))
+    final = _mux_video(ctx, silent, mixwav, sum(frames.values()), plan)
     ctx.save('video_silent', silent, f'{ctx.prefix}/render/video_silent.mp4', 'video/mp4')
     ctx.save('mix', mixwav, f'{ctx.prefix}/render/mix.wav', 'audio/wav')
     key = ctx.save('video', final, f'{ctx.prefix}/render/final.mp4', 'video/mp4')
@@ -266,7 +290,7 @@ def stage_qa(ctx):
     for attempt in range(3):
         ctx.db.event(ctx.job['id'], f'ตรวจคุณภาพ รอบที่ {attempt + 1}/3 (มิกซ์เสียง + ตรวจภาพ/เสียง)', None, 'info', 'QUALITY_CHECK')
         mixwav, stems, cues, sfx_files = do_mix(ctx, T, scale, trim)
-        final = rendering.mux(silent, mixwav, ctx.path('final.mp4'))  # always remux: picks up mastering fixes without re-rendering video
+        final = _mux_video(ctx, silent, mixwav, R.get('frames'), R.get('hyperframes'))
         durs = {k: audio.duration(p) for k, p in sfx_files.items()}
         rep = qa.run(final, T['end'], T['timeline'], stems, cues, durs, R.get('missing_words', []), ctx.pkg, T.get('cue_misses', []))
         bad = [c['name'] for c in rep['checks'] if c['hard'] and not c['ok']]

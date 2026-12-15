@@ -2,6 +2,10 @@ import {z} from 'zod';
 
 // No arbitrary templates, CSS or remote assets are accepted by this contract.
 export const HF_VERSION='0.10.45' as const;
+// Bind the visual recipe as well as the upstream version to an approval.
+// The worker independently checks this against its locally built manifest.
+const TEMPLATE='ac753818aac56e30afe0c88d5f6c3b079fc2489043da0490ebf45074e94a82d3';
+const RUNTIME='df74fc805247ef14597c257309589c5294b409ce62541b3eb5201c6e6eeca893';
 export type Feature='classic'|'lemo'|'parallax';
 export const Accent=z.object({
   seg:z.string().regex(/^[a-z0-9_]{1,24}$/),
@@ -16,8 +20,9 @@ In creative.accent supply seg, effect and a short Thai reason. Use focus for a c
 reveal, data for a left-edge reading guide and cinematic for warm light and dust.
 A cue lasts up to 1.5 s. Keep titles, faces and critical marks away from the edge.
 Do not bake the cue into artwork or request any new assets. In Parallax prefer 3–4
-planes for a simple shot or 5–6 for a motivated depth reveal. Never request hero
-layers, native browser scenes, other media providers or extra model calls.`;
+planes for a simple shot or 5–6 for a motivated depth reveal. Reserve extra planes for an explicitly
+justified hero composition within the owner's board, limits and approval. Never
+request native browser scenes, other media providers or extra model calls.`;
 
 export function hfFlags(env=process.env){
   return {classic:env.HF_CLASSIC_ENABLED==='true',lemo:env.HF_LEMO_ENABLED==='true',
@@ -47,7 +52,14 @@ export function hfQuote(row:any,board?:any){
   const effect=chosen&&hint.success?hint.data.effect:atmospheric?'cinematic':'focus';
   const reason=chosen&&hint.success?hint.data.reason:atmospheric?'เสริมแสงตามบรรยากาศเดิมของฉาก':
     reveal?'เน้นจังหวะเปิดเผยในสตอรีบอร์ด':'เน้นภาพแรกตามสตอรีบอร์ดเดิม';
-  const hyperframes={feature,renderer:'hybrid',version:HF_VERSION,effect,segments:[scene.id??scene.seg],reason};
+  const shot=scene.id??scene.seg;
+  const edit={
+    template:TEMPLATE,runtime:RUNTIME,format:[1080,1920,30],max_frames:45,
+    scene:shot,storyboard:scene.source_id??scene.seg,source:'verified-local-mp4',
+    timing:'approved-timeline',audio:'reuse-mix',captions:feature==='classic'?'embedded':'studio',
+    transition:scene.transition??'cut'
+  };
+  const hyperframes={feature,renderer:'hybrid',version:HF_VERSION,effect,segments:[shot],reason,edit};
   const ready=hfFlags()[feature]&&(!board||board.settings.fps===30);
   let rates:any={};
   try{rates=JSON.parse(process.env.HF_ESTIMATES_JSON??'{}');}catch{}
@@ -70,7 +82,9 @@ export function hfReceipt(quote:any,calls:any[],status:string){
     const key=c.category??'other';
     byCategory[key]=c.actual_usd==null||byCategory[key]===null?null:(byCategory[key]??0)+Number(c.actual_usd);
   }
+  const repairs=calls.filter(c=>c.repair_id);
   return {hyperframes:quote.hyperframes,hf_cost:quote.hf_cost,known_usd:known,
+    repair_usd:repairs.length&&repairs.every(c=>c.actual_usd!=null)?repairs.reduce((n,c)=>n+Number(c.actual_usd),0):null,
     pending:calls.length-reconciled.length,by_category:byCategory,
-    repairs:calls.filter(c=>c.repair_id).length,qa:status==='READY_TO_POST'?'passed':'pending'};
+    repairs:repairs.length,qa:status==='READY_TO_POST'?'passed':'pending'};
 }

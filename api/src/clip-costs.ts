@@ -139,11 +139,15 @@ export function quoteCosts(row:any,q:any,history:Call[]=[]):ClipCosts{
   const r=report(),px=q.resolution!=null,classic=!px&&(!row.creative||row.creative.engine==='classic');
   r.planning(row.model||q.writing_brain?.model||'',row.usage||{},classic);
   if(history.length)r.recorded(history);
+  if(q.hf_previous_usd)r.add('hf','HyperFrames',1,'สะสม',q.hf_previous_usd,'ค่าเครื่องรอบก่อนโดยประมาณ');
   for(const item of q.items){
     const cat=item.category,units=n(item.units??item.quantity);
     if(!units)continue;
     const model=item.model||item.rate?.model||(cat==='coding'&&q.scene_brain?.model)||'';
     let value=px?null:amount(item.estimated_usd),note='',unit='ครั้ง';
+    // The authorization reserves the combined amount. Split it only for display.
+    if(!px&&cat==='compute'&&q.hyperframes&&value!=null)value=amount(item.rate?.usd_per_unit);
+
     if(['main','references','layers','repair'].includes(cat)){
       unit='ภาพ';
       const rate=illustrationRate(q.resolution);
@@ -161,6 +165,10 @@ export function quoteCosts(row:any,q:any,history:Call[]=[]):ClipCosts{
     r.add(cat,model,units,unit,value,note,'next');
   }
   if(px)r.add('compute','Parallax',1,'งาน',amount(q.compute_usd),'','next');
+  if(q.hyperframes){
+    r.add('hf','HyperFrames '+q.hyperframes.version,1,'ฉาก',amount(q.hf_cost?.estimate_usd),'ไลเซนส์ $0 · ค่าเครื่องโดยประมาณ','next');
+    r.add('storage','',1,'งาน',null,'รอยืนยันพื้นที่และอัตรา','next');
+  }
   return r.finish();
 }
 // Older owner drafts still use the original audio pipeline with no approval ledger.
@@ -180,6 +188,15 @@ export function completedCosts(row:any):ClipCosts{
   const calls:Call[]=row.calls||[];
   r.recorded(calls,row);
   if(!calls.length)r.add('production','',n(row.used_credits),'เครดิต',null,'งานเดิมไม่มีรายการเรียกเก็บรายบริการ');
+  if(row.hf_previous_usd)r.add('hf','HyperFrames',1,'สะสม',row.hf_previous_usd,'ค่าเครื่องรอบก่อนโดยประมาณ');
+  if(row.hyperframes){
+    const hasInvoice=calls.some(x=>x.category==='compute'&&amount(x.actual_usd)!=null&&
+      (x.call_key==='classic-render-v1'||String(x.call_key??'').endsWith('-hybrid-v1')));
+    // A final local-composition receipt already includes the enhanced pass.
+    if(!hasInvoice&&!row.hf_reused)r.add('hf','HyperFrames '+row.hyperframes.version,1,'ฉาก',amount(row.hf_estimate),
+      'ไลเซนส์ $0 · ค่าเครื่องจากใบประเมิน รอยืนยันยอด');
+    r.add('storage','',1,'งาน',null,'รอยืนยันพื้นที่และอัตรา');
+  }
   if(row.engine==='parallax_25d'&&!calls.some(x=>x.category==='compute'))
     r.add('compute','Parallax',1,'งาน',amount(row.compute_usd));
   return r.finish();
@@ -194,7 +211,9 @@ export async function costsByJob(pool:pg.Pool,ids:(string|undefined)[]){
   const result=await pool.query(`SELECT j.id,j.used_credits,j.package#>>'{creative,engine}' AS engine,
     COALESCE(j.package#>>'{creative,model}',d.model) AS model,
     COALESCE(a.quote->'planning_usage',j.package#>'{creative,planning_usage}',d.usage) AS usage,
-    a.quote->'compute_usd' AS compute_usd,
+    a.quote->'compute_usd' AS compute_usd,a.quote->'hyperframes' AS hyperframes,
+    a.quote#>'{hf_cost,estimate_usd}' AS hf_estimate,a.quote->'hf_previous_usd' AS hf_previous_usd,
+    (j.kind='lemo_director' AND j.status='READY_TO_POST' AND NOT (j.stage_results ? 'HF_PX_COMPOSE')) AS hf_reused,
     j.stage_results#>'{GENERATING_AUDIO,narration_duration}' AS voice_seconds,
     (SELECT SUM(char_length(t->>'text'))::int FROM jsonb_array_elements(
       CASE WHEN jsonb_typeof(j.package->'script')='array' THEN j.package->'script' ELSE '[]'::jsonb END) t) AS chars,

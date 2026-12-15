@@ -1265,7 +1265,7 @@ async function refreshDraftRows(){
 
 // Keep the optional Parallax client out of the Classic and Lemo startup path.
 let parallaxClient;
-function hfPanel(q,draftId){
+function hfPanel(q,draftId,refresh,isDirty){
   if(!q?.hyperframes)return '';
   const plan=q.hyperframes,cost=q.hf_cost;
   const price=v=>v==null?'รอตรวจยอด':Number(v).toLocaleString('en-US',{maximumFractionDigits:6})+' USD · '+(Number(v)*34).toLocaleString('th-TH',{maximumFractionDigits:5})+' บาท';
@@ -1273,26 +1273,27 @@ function hfPanel(q,draftId){
   const actual='pending' in q;
   const labels={planning:'ค้นข้อมูลและเขียนบท',style:'ออกแบบ',coding:'เขียนฉาก',painting:'กำกับภาพ',images:'ภาพและเลเยอร์',
     narration:'เสียงพากย์',music:'ดนตรี',sfx:'เสียงประกอบ',compute:'เรนเดอร์',other:'อื่น ๆ'};
-  const known=cost.estimate_usd==null&&!q.items?.some(i=>(i.quantity||i.units)>0&&(i.estimated_usd??i.usd)!=null)
-    ?null:(q.known_total_usd??q.estimated_usd);
+
   const legacy=draftId?h('button',{class:'btn',type:'button',on:{click:async function(){
     this.disabled=true;
-    try{await api('/app/api/creative/'+draftId+'/legacy',{method:'POST'});await openDraft(draftId);}
+    try{
+      if(isDirty?.())throw Error('กรุณาบันทึกการแก้ไขก่อนเปลี่ยนตัวเรนเดอร์');
+      await api('/app/api/creative/'+draftId+'/legacy',{method:'POST'});
+      await refresh();
+    }
     catch(e){toast(e.message);this.disabled=false;}
   }}},'ใช้ Legacy และขอราคาใหม่'):'';
 
   return h('section',{class:'chars','aria-label':'รายละเอียด Hybrid'},
     h('strong',{},'Hybrid · HyperFrames '+plan.version),
     h('p',{},'ฉาก '+plan.segments.join(', ')+' · '+effects[plan.effect]+' · '+plan.reason),
-    h('p',{class:'sub'},'ไลเซนส์โอเพนซอร์ส 0 USD · ค่าเครื่องเพิ่มโดยประมาณ '+price(cost.estimate_usd)+' · รวมในงบผลิตเมื่อยืนยัน'),
+    h('p',{class:'sub'},q.cache_hit?'ไลเซนส์โอเพนซอร์ส 0 USD · ใช้ผล Hybrid จากแคช ไม่บวกค่าเอฟเฟกต์ซ้ำ':'ไลเซนส์โอเพนซอร์ส 0 USD · ค่าเครื่องเพิ่มโดยประมาณ '+price(cost.estimate_usd)+' · รวมในงบผลิตเมื่อยืนยัน'),
     cost.rate?h('p',{class:'sub'},'อ้างอิง '+cost.rate.source+' · '+new Date(cost.rate.checked_at).toLocaleString('th-TH')):'',
-    actual?h('div',{},h('p',{},'ยอดที่ตรวจสอบแล้ว '+price(q.known_usd)+' · รอตรวจยอด '+q.pending+' รายการ'),
-      h('p',{class:'sub'},'สถานะ QA · '+(q.qa==='passed'?'ผ่านขั้นตรวจคุณภาพของระบบ':'ยังไม่ยืนยัน')+' · คำขอซ่อม '+q.repairs+' รายการ'),
+    actual?h('div',{},h('p',{},'ยอดยืนยันของงานนี้ '+price(q.known_usd)+' · รอตรวจยอด '+q.pending+' รายการ'),
+      h('p',{class:'sub'},'สถานะ QA · '+(q.qa==='passed'?'ผ่านขั้นตรวจคุณภาพของระบบ':'ยังไม่ยืนยัน')+' · คำขอซ่อม '+q.repairs+' รายการ'+(q.repairs?' · ยอดซ่อม '+price(q.repair_usd):'')),
       h('details',{},h('summary',{},'ต้นทุนตามรายการ'),Object.entries(q.by_category).map(([k,v])=>h('p',{},(labels[k]||k)+' · '+price(v)))))
-      :h('div',{},h('p',{},'ยอดผลิตเฉพาะส่วนที่ประเมินได้ '+price(known)),
-        h('p',{class:'sub'},'ค้นข้อมูลและเขียนบทแยกต่างหาก · '+price(q.planning_usd)+' · ค่าจัดเก็บรอตรวจยอด'),
-        h('p',{class:'sub'},plan.feature==='parallax'?'ค่าภาพหลักและแยกเลเยอร์แสดงในใบราคา':'ใช้ภาพจากขั้นตอนเดิม ไม่มีการสร้างภาพหรือแยกเลเยอร์เพิ่ม')),
-    h('p',{class:'sub'},'1 USD = 34 บาท · ยอดที่รอตรวจยังไม่รวมในยอดยืนยัน'),legacy);
+      :cost.reason?h('p',{class:'warn'},cost.reason):'',
+    legacy);
 }
 function parallaxUI(){
   if(!parallaxClient)parallaxClient=new Promise((resolve,reject)=>{
@@ -1659,7 +1660,7 @@ function clipCostShort(costs){
 }
 function clipCostPanel(costs,quote=false){
   if(!costs?.lines?.length)return null;
-  const labels={planning:'LLM · เขียนบทและสตอรีบอร์ด',classic:'LLM · เขียนบทและวาดด้วยโค้ด',drawing:'LLM · วาดด้วยโค้ด',
+  const labels={hf:'ค่าเครื่อง Hybrid',storage:'เก็บไฟล์',planning:'LLM · เขียนบทและสตอรีบอร์ด',classic:'LLM · เขียนบทและวาดด้วยโค้ด',drawing:'LLM · วาดด้วยโค้ด',
     coding:'LLM · เขียนโค้ดฉาก',painting:'LLM · กำกับภาพ',search:'ค้นข้อมูล',main:'Text to Image · ภาพหลัก',
     references:'ภาพอ้างอิงตัวละคร',layers:'แยกเลเยอร์',repair:'ซ่อมภาพ',images:'สร้างภาพ',narration:'เสียงบรรยาย',
     music:'ดนตรี',sfx:'เอฟเฟกต์เสียง',ambience:'เสียงบรรยากาศ',compute:'เรนเดอร์และประกอบคลิป',production:'การผลิต',style:'สไตล์',other:'อื่น ๆ'};
@@ -1703,7 +1704,7 @@ async function classicCostDialog(target,id){
       error.textContent=e.status?e.message:'ติดต่อไม่สำเร็จ กดยืนยันอีกครั้งได้ ระบบจะตรวจงานเดิมเพื่อป้องกันการผลิตซ้ำ';this.disabled=false;this.textContent='ยืนยันผลิตคลิป';
     }finally{sending=false;}
   }}},'ยืนยันผลิตคลิป');
-  put(target,h('h3',{},'พร้อมผลิตคลิป'),hfPanel(q,id),h('p',{},'ภาพและบทเตรียมไว้แล้ว ขั้นตอนนี้จะผลิตเสียงและประกอบวิดีโอ'),
+  put(target,h('h3',{},'พร้อมผลิตคลิป'),hfPanel(q,id,()=>classicCostDialog(target,id)),h('p',{},'ภาพและบทเตรียมไว้แล้ว ขั้นตอนนี้จะผลิตเสียงและประกอบวิดีโอ'),
     clipCostPanel(q.costs,true)||h('table',{class:'classic-costs'},h('thead',{},h('tr',{},h('th',{},'รายการ'),h('th',{},'จำนวน'),h('th',{},'ประมาณการ'))),h('tbody',{},rows)),
     approval?h('p',{},'วงเงินอนุมัติในระบบ '+dollars(approval.max_usd)+' · ระบบจัดสรรให้แล้ว'):'',
     (approval?.unknown_ack_required||q.unknown?.length)?h('p',{class:'warn'},'ราคาบางรายการยังไม่ยืนยัน ยอดเรียกเก็บจริงขึ้นกับผู้ให้บริการ วงเงินนี้ไม่ใช่ราคาที่รับประกัน การกดยืนยันคือการอนุมัติรายการเหล่านี้ตามวงเงินที่แสดง'):h('p',{class:'sub'},'ประมาณการผลิตเพิ่ม '+dollars(q.known_total_usd)),
@@ -2181,7 +2182,7 @@ async function creativeDraftView(body,d,refresh,close){
         }
       }finally{busy=false;editor.disabled=false;}
     }}},'ยืนยันผลิตคลิป');
-    put(production,hfPanel(q,d.id),h('div',{class:'lemo-summary'},
+    put(production,hfPanel(q,d.id,refresh,()=>dirty||busy),h('div',{class:'lemo-summary'},
       h('div',{},h('strong',{},'สมองเขียนบท'),lemoBrainSummary(q.writing_brain||savedWriter)),
       h('div',{},h('strong',{},'สมองวาดฉาก'),lemoBrainSummary(q.scene_brain||savedDrawing,d.reasoning))),h('p',{},approval?'วงเงินผลิตสูงสุด '+usd(approval.max_usd):'ยังไม่มีวงเงินที่อนุมัติได้'),
       approval?.unknown_ack_required?h('p',{class:'sub'},'บางรายการยังไม่ทราบราคาจริง ยืนยันเพื่ออนุมัติรายการเหล่านี้ภายในวงเงินที่แสดง'):'',

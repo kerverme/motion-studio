@@ -39,6 +39,7 @@ const work=async(db:Db,row:any,lock=false)=>{
       THEN 'FAILED' ELSE status END AS status,stage,progress,error,
     CASE WHEN status='RATE_LIMITED' THEN locked_until END AS retry_after,stage_results->'PARALLAX' AS stats,
     result->>'folder_url' AS folder_url,package#>'{creative,max_usd}' AS max_usd,
+    CASE WHEN stage_results ? 'HF_PX_COMPOSE' THEN package#>'{production,quote,hf_cost,estimate_usd}' END AS hf_composed,
     package#>>'{creative,revision}' AS revision FROM jobs
     WHERE id=$1 AND kind='lemo_director' AND removed_at IS NULL`+(lock?' FOR UPDATE':''),[row.job_id])).rows[0];
   if(!job)throw new Conflict('ไม่พบงาน Parallax ต้นทาง');
@@ -156,6 +157,7 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
     const {revision,quote}=quoteFor(row,board,history,job?'มีงานผลิตในร่างนี้แล้ว':await ready(board));
     if(job){
       if(quote.hyperframes)job.rendering=hfReceipt((await pool.query('SELECT quote FROM creative_approvals WHERE job_id=$1',[job.id])).rows[0]?.quote,history.filter((call:any)=>call.job_id===job.id),job.status);
+      if(job.rendering&&job.status==='READY_TO_POST'&&job.hf_composed==null)job.rendering.cache_hit=true;
       const assets=(await pool.query("SELECT id,kind,meta->>'scene_id' AS scene_id FROM assets WHERE job_id=$1 AND kind IN ('px_main','px_composite') ORDER BY id",[job.id])).rows;
       job.assets=assets.map(a=>({scene_id:a.scene_id,kind:a.kind.slice(3),url:base+'/'+id+'/asset/'+a.id}));
       job.counts=job.stats?.counts||{};job.scene_id=job.stats?.scene_id;delete job.stats;
@@ -244,6 +246,9 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
             await cl.query("UPDATE jobs SET status='CANCELLED',updated_at=now() WHERE id=$1",[job.id]);
             await cl.query("UPDATE episodes SET status='CANCELLED' WHERE id=$1",[row.episode_id]);
           }
+          // Only carry forward once, under the draft lock, as this job is detached.
+          // A resume of the same approval and cache-only deliveries do not incur it again.
+          if(job?.hf_composed>0)state.hf_previous_usd=Number(((state.hf_previous_usd??0)+job.hf_composed).toFixed(6));
           state.version=(state.version||0)+1;
           await cl.query("UPDATE drafts SET creative=$2,job_id=NULL,episode_id=NULL,status='ready',updated_at=now() WHERE id=$1",[id,row.creative]);
         }

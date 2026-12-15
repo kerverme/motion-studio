@@ -399,14 +399,14 @@ def _compose(layers, matrices, size, focus, save_fg):
 
 def hybrid_samples(path, frames, fps, size):
     """Decode the enhanced clip before caching. Ship previews from the actual final look."""
-    from .joins import _frames
+    from motion_worker.hyperframes import MEDIA_ENV
+    from .joins import _bgr, _frames
     w, h = size
     grabs = ((0, "first"), (frames // 2, "middle"), (frames - 1, "last"))
-    for i, raw in enumerate(_frames(path, frames, fps, w, h)):
+    for i, raw in enumerate(_frames(path, frames, fps, w, h, media_env=MEDIA_ENV)):
         for index, label in grabs:
             if i == index:
-                yuv = np.frombuffer(raw, np.uint8).reshape((h * 3 // 2, w))
-                frame = cv.cvtColor(yuv, cv.COLOR_YUV2BGR_I420)
+                frame = _bgr(raw, w, h)
                 if not frame.any():
                     raise ValueError("black render frame")
                 _write_png(path + "." + label + ".png", frame)

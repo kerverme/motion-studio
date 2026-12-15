@@ -130,6 +130,41 @@ class ClassicTests(unittest.TestCase):
         hf_classic._sources(self.ctx, self.timeline, draw)
         self.assertEqual(draw.call_count, 3)
 
+    def test_mux_refuses_the_observed_118_frame_truncation_and_audio_drift(self):
+        video = {'codec_type': 'video', 'avg_frame_rate': '30/1', 'nb_frames': '118', 'duration': '3.933333'}
+        sound = {'codec_type': 'audio', 'duration': '4.000000'}
+        with patch.object(pipeline.rendering, 'mux', return_value='out') as mux, \
+                patch('motion_worker.hyperframes.streams', return_value=[video, sound]):
+            with self.assertRaises(RuntimeError):
+                pipeline._mux_video(self.ctx, 'silent', 'mix', 120, PLAN)
+            mux.assert_called_once_with('silent', 'mix', self.ctx.path('final.mp4'), shortest=False)
+            video.update(nb_frames='120', duration='4.000000')
+            sound.update(duration='4.250000')
+            with self.assertRaises(RuntimeError):
+                pipeline._mux_video(self.ctx, 'silent', 'mix', 120, PLAN)
+            sound.update(duration='4.000000')
+            self.assertEqual(pipeline._mux_video(self.ctx, 'silent', 'mix', 120, PLAN), 'out')
+
+    def test_lemo_v2_qa_keeps_precise_mux_only_for_hybrid(self):
+        self.ctx.job['kind'] = 'lemo'
+        self.ctx.pkg['creative'].update(engine='lemo', visual_version=2)
+        self.ctx.r.update(GENERATING_AUDIO={}, RENDERING={'frames': 12, 'final_key': 'v', 'silent_key': 's',
+                                                          'hyperframes': {**PLAN, 'feature': 'lemo'}})
+        tracks = [{'codec_type': 'video', 'avg_frame_rate': '30/1', 'nb_frames': '12', 'duration': '.4'},
+                  {'codec_type': 'audio', 'duration': '.4'}]
+        with patch.object(self.ctx, 'fetch'), patch.object(self.ctx, 'save'), \
+                patch.object(pipeline, 'load_timeline', return_value=self.timeline), \
+                patch.object(pipeline, 'do_mix', return_value=('wav', {}, [], {})), \
+                patch.object(pipeline.rendering, 'mux', return_value='final') as mux, \
+                patch.object(pipeline.qa, 'run', return_value={'ok': True, 'checks': []}), \
+                patch('motion_worker.hyperframes.streams', return_value=tracks) as inspect:
+            self.assertTrue(pipeline.stage_qa(self.ctx)['qa_ok'])
+            self.assertEqual(mux.call_args.kwargs, {'shortest': False})
+            self.ctx.r['RENDERING'].pop('hyperframes')
+            self.assertTrue(pipeline.stage_qa(self.ctx)['qa_ok'])
+            self.assertEqual(mux.call_args.kwargs, {})
+            inspect.assert_called_once_with('final')
+
     def test_overlay_timeout_reuses_inputs_and_real_concat_keeps_frame_and_audio_contract(self):
         wav = str(self.root / 'sync.wav')
         subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=0.4', wav], check=True)
@@ -184,12 +219,14 @@ class ClassicTests(unittest.TestCase):
         marker = audio.decode(wav)
         with patch.dict(os.environ, HF_CLASSIC_ENABLED='true'), patch.object(config, 'RENDER_PROCS', 1), \
                 patch.object(Ledger, 'reserve', return_value={'id': 'local', 'status': 'reserved'}) as reserve, \
+                patch.object(pipeline.rendering, 'mux', wraps=pipeline.rendering.mux) as mux, \
                 patch.object(pipeline, 'do_mix', return_value=(wav, {'vo': marker, 'sfx': marker * 0}, [], {})):
             rendered = pipeline.stage_render(self.ctx)
             self.assertEqual(reserve.call_count, 1)
             self.assertEqual(rendered['hyperframes']['frames'], 60)
             self.ctx.r.update(GENERATING_AUDIO={}, RENDERING=rendered)
             self.assertTrue(pipeline.stage_qa(self.ctx)['qa_ok'])
+            self.assertEqual([c.kwargs.get('shortest') for c in mux.call_args_list], [False, False])
         b = self.ctx.path('final.mp4')
         def sha(file, track, *args):
             return subprocess.check_output(['ffmpeg', '-v', 'error', '-i', file, '-map', track, *args,

@@ -280,3 +280,17 @@ CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Final capture repeatability check
+
+The CLI layout checks above used the earlier capture revision. When repeating clean browser builds, the light and data overlays each produced a different movie digest at least once despite passing the frame-count test. The original light shaft used a pseudo-element. The final [capture script](../../worker/hyperframes/capture.cjs) uses a DOM layer. It requests a single raster thread, avoids threaded animation, asserts every live animation is paused on the exact Core sample time and lets the compositor present before capture. The specific source of the earlier browser variation was not independently isolated.
+
+The final template SHA-256 is `ac753818aac56e30afe0c88d5f6c3b079fc2489043da0490ebf45074e94a82d3`. Five repeat captures of each effect with the timing guard matched the bank used in the blind tests. Two further complete builds with the final template and lockfiles passed [verification](../../worker/hyperframes/verify.py) and matched all three digests byte-for-byte. Each 60-frame verification checks moving frames, a clear tail and three distinct outputs. Build and runtime both enforce the following output pins.
+
+| Transparent MOV | SHA-256 |
+|---|---|
+| focus | `60ffce4e77ad65e4499ca70227a268cb3a9f03edfa1da526580413859bb9a747` |
+| data | `5084301c34eae8615d28c217a97afebb1a78c7b8f6ffe1b1bb8a47e2cdc66823` |
+| cinematic | `d3183b2eed7e65e2aa64ab214e3de81c4d681ec9f3c09220679b9be83248f331` |
+
+System Chromium, graphics and FFmpeg versions can change encoded bytes. Keep the verified artifact and check the signed build context before release. See [staging steps](STAGING.md).

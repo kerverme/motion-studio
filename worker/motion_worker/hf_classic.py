@@ -2,7 +2,7 @@
 import time
 from pathlib import Path
 
-from . import audio
+from . import hyperframes as hf
 from .storage import sha256_file
 
 
@@ -18,7 +18,6 @@ def _selected(segments, approved):
 
 def plan_for(ctx):
     """Called before audio and before reserving compute, including on render-only retries."""
-    from . import hyperframes as hf
     plan = hf.plan_for(ctx, 'classic')
     if plan is not None:
         if ctx.job.get('kind') != 'episode' or (ctx.pkg.get('creative') or {}).get('engine') != 'classic':
@@ -50,7 +49,7 @@ def _sources(ctx, timeline, render):
 def _check_clip(path, count):
     # rendering.concat uses stream copy. Mismatched time bases can change the
     # playback speed and break Thai subtitles even with identical frame counts.
-    streams = audio.ffprobe(path)['streams']
+    streams = hf.streams(path)
     video = streams[0] if streams else {}
     expected = {'codec_name': 'h264', 'profile': 'High', 'width': 1080, 'height': 1920,
                 'pix_fmt': 'yuv420p', 'r_frame_rate': '30/1', 'avg_frame_rate': '30/1',
@@ -62,7 +61,6 @@ def _check_clip(path, count):
 
 def enhance(files, frames, timeline, plan, workdir, progress=None):
     """Only the selected scenes cross the adapter. Inputs always remain intact."""
-    from . import hyperframes as hf
     if len(files) != len(timeline) or set(frames) != set(range(len(files))):
         raise ValueError('ข้อมูลเฟรมไม่ครบตามไทม์ไลน์ Classic')
     selected = _selected([seg['id'] for seg in timeline], plan.get('segments'))

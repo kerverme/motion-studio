@@ -6,7 +6,7 @@ import subprocess
 from PIL import ImageFont
 
 from motion_worker import hyperframes as hf
-from motion_worker.creative_ledger import digest
+from motion_worker.creative_ledger import digest, local_lemo_render
 from motion_worker.storage import sha256_file
 from . import subtitles, transitions
 
@@ -34,6 +34,20 @@ def approved_plan(ctx):
         raise ValueError('เปลี่ยนตัวอักษรของฉาก Hybrid ต้องขออนุมัติเรนเดอร์ใหม่ก่อน')
     ImageFont.truetype(str(subtitles.FONT), subtitles.TEXT_SIZE)
     return plan
+
+
+def check_timeline(ctx, timing):
+    """Reject a bad join, overlong shot or overflowing caption before scene authoring."""
+    scenes = ctx.pkg['creative']['selection']['plan']['scenes']
+    timeline = timing['timeline']
+    transitions.joins(scenes, timing)
+    for i, scene in enumerate(scenes):
+        seg = scene['seg']
+        start = timeline[i]['s'] if i else 0
+        end = timeline[i+1]['s'] if i+1 < len(timeline) else timing['end']
+        if timeline[i].get('id', seg) != seg or not 0 < end - start <= 40:
+            raise ValueError(f'ไทม์ไลน์ Lemo ไม่ตรงกับฉากหรือยาวเกิน 40 วินาที · {seg}')
+    subtitles.ass(timing)
 
 
 def check_clip(path, needed):
@@ -72,7 +86,54 @@ def check_clip(path, needed):
     return frames
 
 
-def enhance(ctx, timing, parts, plan):
+def source_hashes(ctx, parts):
+    """Bind every source to the composition, including saves without asset rows."""
+    scenes = ctx.pkg['creative']['selection']['plan']['scenes']
+    keys = {s['seg']: s['video_key'] for s in ctx.r['LEMO_RENDER']['scenes']}
+    hashes = []
+    manifests = ctx.db.q('SELECT storage_key,sha256 FROM assets WHERE storage_key=ANY(%s) AND sha256 IS NOT NULL',
+                         (list(keys.values()),))
+    expected = {}
+    for row in manifests:
+        expected.setdefault(row['storage_key'], set()).add(row['sha256'])
+    for scene, source in zip(scenes, parts, strict=True):
+        seg = scene['seg']
+        path = Path(source)
+        if path.is_symlink() or not path.is_file() or not 0 < path.stat().st_size <= MAX_BYTES:
+            raise ValueError(f'ไม่พบไฟล์ต้นฉบับ Lemo ที่ใช้ได้ · ฉาก {seg}')
+        checksum = sha256_file(path)
+        recorded = expected.get(keys[seg])
+        if recorded and recorded != {checksum}:
+            raise ValueError(f'ไฟล์ต้นฉบับ Lemo ไม่ตรงกับ SHA-256 ที่บันทึก · ฉาก {seg}')
+        hashes.append(checksum)
+    return hashes
+
+
+def composition_request(ctx, timing, parts, plan):
+    return {'scenes': [s['identity'] for s in ctx.r['LEMO_RENDER']['scenes']],
+            'timeline': timing, 'captions': subtitles.VERSION, 'audio': ctx.r['GENERATING_AUDIO'],
+            'hyperframes': plan, 'source_hashes': source_hashes(ctx, parts)}
+
+
+def inspect_local(ctx, call, timing, verified_parts):
+    """Identify a prior, local-only pass. Never release or settle it during inspection."""
+    claim = (call.get('render_request') or {}).get('local_claim')
+    current = ctx.r.get('LEMO_ACTIVITY', {}).get('claimed_at')
+    if (str(call['job_id']) != str(ctx.job['id']) or not current or not claim or current == claim
+            or call.get('status') not in ('started', 'reserved') or call.get('provider_id') is not None
+            or not local_lemo_render(ctx.job, call.get('call_key'), call['provider'],
+                                     call.get('model'), call.get('category'))
+            or len(verified_parts) != len(timing['timeline'])):
+        return None
+    plan = approved_plan(ctx)
+    if not plan or digest(composition_request(ctx, timing, verified_parts, plan)) != call['request_hash']:
+        return None
+    if ctx.pkg['creative']['allocations']['compute']/2 > float(call['reserved_usd']) + 1e-8:
+        return None
+    return {'call_id': str(call['id']), 'request_hash': call['request_hash'], 'prior_claim': claim}
+
+
+def enhance(ctx, timing, parts, plan, *, hashes=None):
     """Keep the paid LEMO_RENDER checkpoint untouched, including on partial failure."""
     scenes = ctx.pkg['creative']['selection']['plan']['scenes']
     cuts, _ = transitions.joins(scenes, timing)
@@ -102,7 +163,10 @@ def enhance(ctx, timing, parts, plan):
         try:
             source = parts[i]
             frames = check_clip(source, cuts[i + 1] - cuts[i])
-            signature = digest({'source': sha256_file(source), 'seg': seg, 'plan': plan})
+            checksum = sha256_file(source)
+            if hashes is not None and checksum != hashes[i]:
+                raise ValueError('ไฟล์ฉากเปลี่ยนระหว่างตรวจสอบ')
+            signature = digest({'source': checksum, 'seg': seg, 'plan': plan})
             key = f"jobs/{ctx.job['id']}/hyperframes/{signature}.mp4"
             dest = ctx.path('hyperframes', signature + '.mp4')
             previous = saved.get(seg)

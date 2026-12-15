@@ -27,7 +27,10 @@ const phases={
 const projection=()=>({phase,...phases[phase],total_scenes:8,completed_scenes:['complete','composing'].includes(phase)?8:phase==='rendering'?3:phase==='recovered'?1:0,pending_costs:21});
 
 let removed=false;
-const quote=()=>({
+const hybrid=process.env.HF_SMOKE==='1';
+const extra=hybrid?{hyperframes:{renderer:'hybrid',feature:'lemo',version:'0.10.45',effect:'data',segments:['s1'],reason:'นำสายตาสู่ข้อมูล'},
+  hf_cost:{license_usd:0,estimate_usd:.002,fx:34}}:{};
+const quote=()=>({...extra,
   writing_brain:d.creative.settings.writing_brain,scene_brain:d.creative.settings.scene_brain,
   revision:'mock-revision-'+revision,quote_hash:'mock-quote-'+revision,
   items:['planning','style','coding','narration','sfx','music','compute','other'].map((category,i)=>({
@@ -57,7 +60,7 @@ if(path.endsWith('/scene-models')){
     anthropic:{status:'ready',models:['claude-sonnet-4-6'],levels:{'claude-sonnet-4-6':['low','medium','high','max']}}};
 }
 else if(path.endsWith('/me'))data={ui_enabled:true,authed:true};
-else if(path.endsWith('/studio/status'))data={llm:true,web_search:true,models:[{id:'gpt-6.1-sol',label:'GPT-6.1 Sol'}],model:'gpt-6.1-sol',reasoning_levels:['medium'],reasoning:'medium',formats:{},daily_limit:100,drafts_today:0,max_credits:6000,creative:{enabled:true,development:false,styles}};
+else if(path.endsWith('/studio/status'))data={llm:true,web_search:true,models:[{id:'gpt-6.1-sol',label:'GPT-6.1 Sol'}],model:'gpt-6.1-sol',reasoning_levels:['medium'],reasoning:'medium',formats:{},daily_limit:100,drafts_today:0,max_credits:6000,creative:{enabled:true,development:false,styles,...(hybrid?{hyperframes:{lemo:true,version:'0.10.45'}}:{})}};
 else if(path==='/app/api/studio/drafts'&&req.method()==='POST'){const {model,reasoning,creative}=req.postDataJSON();
   Object.assign(d,{model,reasoning});Object.assign(d.creative.settings,creative);data={id:d.id};}
 else if(path==='/app/api/studio/drafts')data={drafts:[]};
@@ -81,6 +84,7 @@ else if(path==='/app/api/creative/jobs/'+jobId){
   if(failNextRead){failNextRead=false;return route.fulfill({status:503,json:{error:'บริการสถานะยังไม่พร้อม'}});}
   data={id:jobId,tracking:projection(),status:jobStatus,stage_results:repairReview?{LEMO_RECOVERY:{state:'awaiting_approval',revision:'mock-repair',pricing:{within_cap:true,price_hash:'mock-rate',items:[]},message:'ตรวจงานเดิมแล้ว',quote:{
     allocations:{compute:.3,coding:0},max_usd:.3,brain:{provider:'openai',model:'gpt-6.1-sol'},reused:[],render:['cover'],write:['cover'],replaces:{cover:'old'},sources:{},rewrite_sources:{cover:{source_key:'saved'}}}}}:{},stage:'RENDERING',progress:.25,assets:[],calls:[],error:jobStatus==='FAILED'?'AmbiguousCall at cover':null};
+  if(hybrid)data.rendering={...extra,pending:1,known_usd:null,repairs:0,by_category:{compute:null},qa:'pending'};
   if(phase==='checking')data.stage_results={LEMO_RECOVERY:{state:'inspect',cancellation_id:'cancelled-fixture'}};
   if(phase==='recovered'){
     const report=data.stage_results.LEMO_RECOVERY;
@@ -102,6 +106,10 @@ else if(path.startsWith('/app/api/creative/'))data={ok:true};
 await route.fulfill({json:data});});
 await page.goto('http://127.0.0.1:'+server.address().port+'/app/');await page.getByLabel('Rendering engine').waitFor();assert.equal(await page.getByLabel('โมเดลเสียง',{exact:true}).inputValue(),'eleven_v4');
 await page.getByLabel('Rendering engine').selectOption('lemo');
+if(hybrid){
+  await page.getByText('ขั้นสูง · ตัวเรนเดอร์',{exact:true}).click();
+  await page.getByLabel('ตัวเรนเดอร์',{exact:true}).selectOption('hybrid');
+}
 const createBrain=page.getByLabel('ผู้ให้บริการเขียนฉาก',{exact:true});
 await createBrain.locator('option[value=gemini]:disabled').waitFor({state:'attached'});
 const pair=page.locator('.composer .lemo-pair');
@@ -155,7 +163,11 @@ assert.ok(await confirm.isEnabled());
 assert.equal(await production.locator('input:visible,select:visible,textarea:visible').count(),0);
 const narration=page.getByLabel('บทฉาก s1',{exact:true});
 assert.equal(await narration.isVisible(),false);
-assert.match(await production.innerText(),/10(?:\.0+)?\s*USD/);
+assert.match(await production.innerText(),/\$10\.00 · ฿340\.00/);
+if(hybrid){
+  assert.equal(calls[0].body.creative.hf_mode,'hybrid');
+  assert.match(await production.innerText(),/HyperFrames 0\.10\.45/);
+}
 assert.equal(calls.length,1);
 assert.deepEqual(calls[0].body.characters,[]);assert.deepEqual(calls[0].body.creative.scene_brain,{provider:'anthropic',model:'claude-sonnet-4-6',reasoning:'max'});
 assert.deepEqual(calls[0].body.creative.writing_brain,{provider:'openai',model:'gpt-6.3-astra',reasoning:'medium'});
@@ -223,8 +235,8 @@ await Promise.all([
 assert.equal(calls.filter(c=>c.method==='PATCH').length,1);
 assert.equal(calls.find(c=>c.method==='PATCH').body.settings.max_usd,8);
 assert.equal(d.storyboard.script[0].text,edited);assert.equal(d.creative.selection.plan.scenes[0].transition,'dissolve');
-await production.getByText('วงเงินผลิตสูงสุด 8.00 USD',{exact:true}).waitFor();
-assert.match(await production.innerText(),/วงเงินผลิตสูงสุด 8\.00 USD/);
+await production.getByText('วงเงินผลิตสูงสุด $8.00 · ฿272.00',{exact:true}).waitFor();
+assert.match(await production.innerText(),/วงเงินผลิตสูงสุด \$8\.00 · ฿272\.00/);
 assert.ok(await confirm.isEnabled());
 await page.locator('summary').filter({hasText:'รายละเอียดค่าใช้จ่าย'}).click();
 assert.ok(await production.getByRole('table').isVisible());
@@ -238,6 +250,7 @@ assert.deepEqual(calls.filter(c=>c.path===approvePath),[{
   method:'POST',path:approvePath,body:{confirm:true,revision:'mock-revision-2',quote_hash:'mock-quote-2'}
 }]);
 const tracker=page.getByLabel('ติดตามงาน Lemo',{exact:true});
+if(hybrid)await tracker.getByText('Hybrid · HyperFrames 0.10.45',{exact:true}).waitFor();
 const heading=tracker.locator('.lemo-status h3'),meter=tracker.getByRole('progressbar');
 assert.equal(await heading.textContent(),phases.failed.title);
 assert.equal(await page.getByText('ส่งเข้าคิวผลิตแล้ว',{exact:true}).count(),0);

@@ -69,7 +69,9 @@ export function quoteFor(row:any,board:BoardT,history:Receipt[],blocked:string,c
       add(part+':'+id,'sfx','eleven_text_to_sound_v3',part==='sfx'?2:5,x[part],part,id);
   }
   if(s.music)add('music','music','music_v1',s.duration,scenes.map(x=>x.music||x.beat));
-  const used=round(history.reduce((n,x)=>n+Number(x.actual_usd??x.reserved_usd),0));
+  // The draft carries completed local estimates separately from provider invoices.
+  const previousHF=round(state.hf_previous_usd??0);
+  const used=round(history.reduce((n,x)=>n+Number(x.actual_usd??x.reserved_usd),previousHF));
   const pending=history.some(x=>['started','uncertain','reserved'].includes(x.status));
   const hf=hfQuote(row,board);
   if(hf.hf_cost?.estimate_usd)allocations.compute=hf.hf_cost.estimate_usd;
@@ -86,7 +88,7 @@ export function quoteFor(row:any,board:BoardT,history:Receipt[],blocked:string,c
     round(charges.reduce((total,k)=>total+billing[k]*u[k]/(k.endsWith('tokens')?1e6:1),0)):null;
   const infra=caps?.render_per_second?.[s.fps]?.[s.resolution];
   const compute_usd=Number.isFinite(infra)&&infra>0?round(infra*s.duration):null;
-  const quote={...hf,planning_usd,compute_usd,items:[...items.values()],max_usd:s.max_usd,estimated_usd:missing.size?null:total,scene_usd,
+  const quote={...hf,...(previousHF?{hf_previous_usd:previousHF}:{}),planning_usd,compute_usd,items:[...items.values()],max_usd:s.max_usd,estimated_usd:missing.size?null:total,scene_usd,
     previous_usd:used,available:!reason,reason,allocations,packed,unit_image_usd:IMAGE_USD[s.resolution],resolution:s.resolution,
     output_images:Object.values(plan).reduce((n,u)=>n+(u.category==='images'&&!u.reuse?u.units:0),0),
     planning_usage:row.usage||{},currency:'USD'};

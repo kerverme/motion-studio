@@ -33,7 +33,7 @@ main,div,i { position:absolute; }
 @keyframes trace {0%{transform:scaleY(.01)} 70%,100%{transform:scaleY(1)}}
 .cinematic {inset:0;background:radial-gradient(ellipse at 8% 0%,#ffe6a73d,transparent 55%);
   mask-image:linear-gradient(black 40%,transparent 74%);overflow:hidden}
-.cinematic:before {content:'';position:absolute;inset:-300px;
+.cinematic .shaft {position:absolute;inset:-300px;
   background:linear-gradient(118deg,transparent 32%,#ffda9821 39%,transparent 41%,#ffdfae26 44%,transparent 53%);
   animation:shaft 1.5s ease-out both}
 @keyframes shaft {from{transform:translateX(-240px)} to{transform:translateX(90px)}}
@@ -43,7 +43,7 @@ main,div,i { position:absolute; }
 `;
 const layers = {
   focus: '<i></i>'.repeat(4), data: '<i></i>',
-  cinematic: Array.from({length:36}, (_,i)=>{
+  cinematic: '<div class="shaft"></div>'+Array.from({length:36}, (_,i)=>{
     const size=1+i%4;
     return `<i style="top:${(i*83)%720}px;left:${(i*211)%530}px;width:${size}px;height:${size}px;--x:${24+i%7*9}px;--y:-${32+i%11*9}px"></i>`;
   }).join('')
@@ -52,7 +52,8 @@ async function capture(effect) {
   if (!Object.hasOwn(layers,effect)) throw Error('Unsupported effect');
   const browser = await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,
     chromiumSandbox:process.env.HF_TRUSTED_LOCAL_TEST !== 'true',timeout:15000,
-    args:['--disable-background-networking','--disable-extensions','--disable-gpu','--disable-sync',
+    args:['--num-raster-threads=1','--disable-threaded-animation','--run-all-compositor-stages-before-draw',
+      '--disable-background-networking','--disable-extensions','--disable-gpu','--disable-sync',
       '--disable-component-update','--no-first-run','--host-resolver-rules=MAP * ~NOTFOUND']});
   try {
     const page = await browser.newPage({viewport:{width,height},deviceScaleFactor:1,serviceWorkers:'block'});
@@ -70,6 +71,12 @@ async function capture(effect) {
     for(let i=0;i<n;i++){
       const x = await page.evaluate(async t=>{
         await window.__player.renderSeek(t,{exact:true});
+        // Exact positioning must complete before the compositor captures the frame.
+        for (const a of document.getAnimations()) {
+          if (a.playState !== 'paused' || !Number.isFinite(a.currentTime) || Math.abs(a.currentTime-t*1000) > 0.25)
+            throw new Error('Unsynchronized animation '+a.animationName+' '+a.playState+' at '+t+' observed '+a.currentTime);
+        }
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
         return parseFloat(getComputedStyle(document.querySelector('#clock')).left);
       }, i/30);
       if (errors.length || !Number.isFinite(x) || Math.abs(x-i*10)>0.25)
