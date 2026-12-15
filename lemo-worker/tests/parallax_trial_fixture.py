@@ -1,7 +1,8 @@
 """Offline end-to-end private trial. Only disposable local Postgres is allowed."""
+import base64
 import hashlib
+import json
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,8 @@ base = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(base / 'worker'), str(base / 'lemo-worker')]
 with tempfile.TemporaryDirectory() as tmp:
     os.environ.update(DATABASE_URL=url, PARALLAX_ENABLED='true', PARALLAX_PRODUCTION='false',
-                      MOTION_DEFAULT_VOICE_ID='fixture', MOTION_WORKDIR=tmp, BUCKET='local', ELEVENLABS_API_KEY='fixture')
+                      MOTION_DEFAULT_VOICE_ID='fixture', MOTION_WORKDIR=tmp, BUCKET='local', ELEVENLABS_API_KEY='fixture',
+                      GEMINI_API_KEY='fixture')
     import requests
     from motion_worker.db import DB
     from motion_worker.storage import LocalStorage
@@ -27,23 +29,33 @@ with tempfile.TemporaryDirectory() as tmp:
     def fail(*args, **kwargs):
         raise AssertionError('No external calls')
 
-    requests.Session.request = trial.images._request = fail
-    trial.images.probe = lambda: {'available': True}
+    requests.Session.request = fail
     work = Path(tmp) / 'art'
     artwork(trial._scene(), work)
     events = []
     mode = sys.argv[1]
     bucket = Path(sys.argv[2]) if len(sys.argv) > 2 else Path(tmp) / 'store'
 
-    def images(prompt, refs, tier, mode, paths):
-        events.append(mode)
-        if mode == 'main' and sys.argv[1] == 'payment':
+    def google(key, body=None, max_bytes=None):
+        # Exercise the real adapter up to its TLS boundary. No network fallback.
+        assert key == 'fixture'
+        if body is None:
+            return {'name': 'models/' + trial.images.MODEL, 'supportedGenerationMethods': ['generateContent']}
+        payload = json.loads(body)
+        split = len(payload['input']) == 2
+        events.append('decompose' if split else 'main')
+        assert payload['generation_config'] == {'thinking_level': 'high' if split else 'medium'}
+        if not split and mode == 'payment':
             raise trial.images.ImageProviderError('http_402', uncertain=True)
-        if mode == 'decompose' and sys.argv[1] == 'timeout':
+        if not split and mode == 'rejected':
+            raise trial.images.ImageProviderError('http_400')
+        if split and mode == 'timeout':
             raise trial.images.ImageProviderError('timeout', uncertain=True)
-        for dest in paths:
-            shutil.copyfile(work / Path(dest).name, dest)
-        return {'outputs': len(paths)}
+        files = ['l1.png', 'l2.png', 'l3.png', 'l4.png'] if split else ['main.png']
+        blocks = [{'type': 'image', 'mime_type': 'image/png',
+                   'data': base64.b64encode((work / f).read_bytes()).decode()} for f in files]
+        return {'model': trial.images.MODEL, 'status': 'completed',
+                'steps': [{'type': 'model_output', 'content': blocks}]}
 
     def voice(text, voice_id, model, language):
         events.append('voice')
@@ -54,7 +66,7 @@ with tempfile.TemporaryDirectory() as tmp:
         return data, {'characters': list(text), 'character_start_times_seconds': [i*tick for i in range(len(text))],
                       'character_end_times_seconds': [(i+1)*tick for i in range(len(text))]}, {'character_cost': len(text)}
 
-    trial.images.generate = images
+    trial.images._request = google
     trial.eleven.tts_with_timestamps = voice
     db = DB()
     assert production.claim(db, 'full') is None
@@ -66,12 +78,19 @@ with tempfile.TemporaryDirectory() as tmp:
             f.write_bytes(b'bad checksum')
     main.run_claimed_job(db, LocalStorage(str(bucket)), job)
     result = db.one('SELECT status,result,error FROM jobs WHERE id=%s', (job['id'],))
-    expected = {'payment': ['voice', 'main'], 'recover': ['main', 'decompose'], 'damaged': []}
+    expected = {'payment': ['voice', 'main'], 'recover': ['main', 'decompose'], 'damaged': [],
+                'rejected': ['main'], 'changed': []}
     assert events == expected.get(mode, ['voice', 'main', 'decompose']), (result, events)
     assert trial.claim(db, 'trial3') is None
     if mode == 'payment':
         assert result['result']['errors'] == {'main': 'http_402'}, result
-    elif mode == 'damaged':
+    elif mode == 'rejected':
+        assert result['result']['errors'] == {'main': 'http_400'}, result
+        # Restore the fingerprint of the pre-v2 request in this disposable test ledger.
+        old = trial.digest({'prompt': trial.PROMPT, 'resolution': '1K', 'mode': 'main',
+                            'revision': '2026-05-20', 'source': []})
+        db.q("UPDATE creative_calls SET request_hash=%s WHERE job_id=%s AND call_key='main'", (old, job['id']))
+    elif mode in ('damaged', 'changed'):
         assert result['result']['errors'] == {'restore': 'ValueError'}, result
     elif mode == 'timeout':
         assert result['result']['errors'] == {'decompose': 'timeout'}, result

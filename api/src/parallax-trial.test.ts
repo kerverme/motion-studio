@@ -19,7 +19,7 @@ test('Private qualification uses one approval, never publishes or retries an unc
     t.after(()=>db.end());
     process.env.PARALLAX_ENABLED='true';
     const app=new Hono(),base='/app/api/parallax-trial';
-    const probe={version:1,storage:true,voice:true,voiceHash:createHash('sha256').update('fixture').digest('hex'),
+    const probe={version:1,imageRequestVersion:2,storage:true,voice:true,voiceHash:createHash('sha256').update('fixture').digest('hex'),
       image:{model:'gemini-nano-banana-3',available:true,reason:''}};
     registerParallaxTrial(app,db,{guard:(c,next)=>c.req.header('x-fixture')?next():Promise.resolve(c.json({},401)),
       probe:async()=>probe,signAsset:async()=> 'https://example.test/private'});
@@ -28,7 +28,7 @@ test('Private qualification uses one approval, never publishes or retries an unc
     const post=(revision:string,extra={})=>app.request(base,{headers,method:'POST',body:JSON.stringify({confirm:true,revision,...extra})});
     assert.equal((await app.request(base)).status,401);
     assert.equal((await app.request(base+'/media/main')).status,401);
-    const modes=process.env.PARALLAX_FIXTURE_PYTHON?['recover','damaged','done','timeout']:['done'];
+    const modes=process.env.PARALLAX_FIXTURE_PYTHON?['fixed','changed','recover','damaged','done','timeout']:['done'];
     for(const mode of modes){
       const {revision,quote}=await get();
       assert.equal(quote.outputs,5);
@@ -52,13 +52,15 @@ test('Private qualification uses one approval, never publishes or retries an unc
           assert.equal(out.status,0,out.stderr+out.stdout);
           console.log(arg,out.stdout);
         };
-        const payment=['recover','damaged'].includes(mode);
+        const corrective=['fixed','changed'].includes(mode);
+        const payment=corrective||['recover','damaged'].includes(mode);
         run(payment?'payment':mode);
         const r=await get();
         if(payment){
           const original=(await db.query('SELECT * FROM creative_calls WHERE job_id=$1 ORDER BY id',[job.id])).rows;
           assert.equal(r.calls.length,2);
           assert.equal(r.retry?.maxUsd,1.46);
+          assert.equal(r.retry.resume,'images-402');
           const resume=(version:string)=>post(version,{resume:'images-402'});
           assert.equal((await resume(revision)).status,409);
           await db.query("UPDATE jobs SET result=jsonb_set(result,'{errors,main}',to_jsonb('timeout'::text)) WHERE id=$1",[job.id]);
@@ -68,14 +70,55 @@ test('Private qualification uses one approval, never publishes or retries an unc
           const ids=await Promise.all(Array.from({length:3},async()=>(await (await resume(r.retry.revision)).json() as any).id));
           assert.ok(ids[0]&&ids[0]!==job.id&&ids.every(i=>i===ids[0]));
           assert.equal((await get()).job.quote.allocations.narration,0);
-          run(mode);
+          run(corrective?'rejected':mode);
           const after=await get();
           assert.equal(after.retry,null);
           assert.equal(after.job.id,ids[0]);
           assert.equal(after.media.includes('video'),mode==='recover');
-          assert.equal(after.calls.length,mode==='recover'?3:1);
+          assert.equal(after.calls.length,corrective?2:mode==='recover'?3:1);
           assert.equal(after.calls.filter((c:any)=>c.call_key==='voice').length,1);
           assert.equal((await (await resume(r.retry.revision)).json() as any).id,ids[0]);
+          if(corrective){
+            // Reproduce the exact pre-upgrade offer shape, keeping the original voice and refusals.
+            const prev=ids[0];
+            assert.equal(after.job.result.errors.main,'http_400');
+            await db.query("UPDATE jobs SET package=package#-'{trial,imageRequestVersion}' WHERE id=$1",[prev]);
+            await db.query("UPDATE creative_approvals SET quote=quote-'imageRequestVersion' WHERE job_id=$1",[prev]);
+            probe.imageRequestVersion=1;
+            assert.equal((await get()).retry,null);
+            probe.imageRequestVersion=2;
+            const before=await get();
+            assert.equal(before.retry?.resume,'images-400');
+            assert.equal(before.retry.maxUsd,1.46);
+            const correct=()=>post(before.retry.revision,{resume:'images-400'});
+            assert.equal((await post(r.retry.revision,{resume:'images-400'})).status,409);
+            assert.equal((await resume(before.retry.revision)).status,409);
+            for(const update of ["status='uncertain'","provider_id='existing'","actual_usd=.01","usage='{\"outputs\":1}'","result='{}'"]){
+              await db.query('UPDATE creative_calls SET '+update+' WHERE job_id=$1',[prev]);
+              assert.equal((await get()).retry,null,update);
+              assert.equal((await correct()).status,409);
+              await db.query("UPDATE creative_calls SET status='reconciled',provider_id=NULL,actual_usd=0,usage='{}',result=NULL WHERE job_id=$1",[prev]);
+            }
+            const old=(await db.query('SELECT * FROM creative_calls WHERE job_id=$1',[prev])).rows;
+            const posted=await Promise.all(Array.from({length:4},async()=>(await (await correct()).json() as any).id));
+            const fixed=posted[0];
+            assert.ok(fixed&&fixed!==prev&&posted.every(id=>id===fixed));
+            assert.equal((await get()).job.quote.voiceModel,null);
+            if(mode==='changed')await db.query("UPDATE creative_calls SET provider_id='late' WHERE job_id=$1",[prev]);
+            run(mode==='changed'?'changed':'recover');
+            const final=await get();
+            assert.equal(final.job.id,fixed);
+            assert.equal(final.retry,null);
+            assert.equal(final.media.includes('video'),mode==='fixed');
+            assert.equal(final.calls.filter((c:any)=>c.call_key==='voice').length,1);
+            assert.equal(final.calls.length,mode==='fixed'?3:1);
+            assert.equal((await app.request(base+'/media/video',{headers})).status,mode==='fixed'?302:404);
+            assert.equal((await (await correct()).json() as any).id,fixed);
+            if(mode==='fixed')assert.deepEqual((await db.query('SELECT * FROM creative_calls WHERE job_id=$1',[prev])).rows,old);
+            await db.query('DELETE FROM creative_calls WHERE job_id=$1',[fixed]);
+            await db.query('DELETE FROM creative_approvals WHERE job_id=$1',[fixed]);
+            await db.query('DELETE FROM jobs WHERE id=$1',[fixed]);
+          }
           assert.deepEqual((await db.query('SELECT * FROM creative_calls WHERE job_id=$1 ORDER BY id',[job.id])).rows,original);
           await db.query('DELETE FROM creative_calls WHERE job_id=$1',[ids[0]]);
           await db.query('DELETE FROM creative_approvals WHERE job_id=$1',[ids[0]]);

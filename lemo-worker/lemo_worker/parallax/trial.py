@@ -8,13 +8,14 @@ from pathlib import Path
 
 from psycopg.types.json import Jsonb
 from motion_worker import config, eleven, timeline
-from motion_worker.creative_ledger import Ledger
+from motion_worker.creative_ledger import Ledger, digest
 from motion_worker.db import ClaimLost, lemo_claim_guard
 from motion_worker.storage import sha256_file
 from . import images
 
 KEY = 'parallax-trial-v1'
 RETRY_KEY = KEY + '-images-after-402'
+FIXED_KEY = KEY + '-images-v2'
 TEXT = 'แสงเล็ก ๆ จากเรือกระดาษ กำลังล่องไปตามสายน้ำยามค่ำคืน'
 PROMPT = """A portrait storybook gouache illustration, serene Thai river at blue hour. Bold distinct
 silhouettes, textured paper grain, painterly ultramarine and jade, one luminous amber focal point.
@@ -38,7 +39,7 @@ def capabilities():
     voice = bool(config.ELEVENLABS_API_KEY and config.DEFAULT_VOICE_ID
                  and config.ELEVENLABS_BASE == 'https://api.elevenlabs.io'
                  and os.getenv('MOTION_FAKE_ELEVEN') != '1')
-    return {'version': 1, 'storage': bool(config.BUCKET), 'voice': voice,
+    return {'version': 1, 'imageRequestVersion': images.REQUEST_VERSION, 'storage': bool(config.BUCKET), 'voice': voice,
             'voiceHash': hashlib.sha256(config.DEFAULT_VOICE_ID.encode()).hexdigest(), 'image': images.probe()}
 
 
@@ -47,9 +48,10 @@ def claim(db, worker_id):
     return db.one("""UPDATE jobs SET locked_by=%s,locked_until=now()+interval '10 minutes',
       attempts=1,status='RUNNING',updated_at=now(),
       stage_results=jsonb_set(stage_results,'{LEMO_ACTIVITY}',jsonb_build_object('claimed_at',clock_timestamp()))
-      WHERE id=(SELECT id FROM jobs WHERE idempotency_key IN (%s,%s) AND kind='lemo_director'
+      WHERE id=(SELECT id FROM jobs WHERE idempotency_key IN (%s,%s,%s) AND kind='lemo_director'
         AND package#>>'{creative,engine}'='parallax_trial' AND status='NEW' AND attempts=0
-        AND removed_at IS NULL AND episode_id IS NULL FOR UPDATE SKIP LOCKED) RETURNING *""", (worker_id, KEY, RETRY_KEY))
+        AND removed_at IS NULL AND episode_id IS NULL FOR UPDATE SKIP LOCKED) RETURNING *""",
+        (worker_id, KEY, RETRY_KEY, FIXED_KEY))
 
 
 def _save(ctx, part, path, mime):
@@ -69,10 +71,36 @@ def _voice(ctx):
                                {'voice_hash': ctx.pkg['trial']['voiceHash'], 'text': TEXT, 'language': 'th'}, .01, generate)
 
 
+def _verify_rejection(ctx, quote):
+    """Recheck the paid ledger at execution time, including the exact old main-image request."""
+    previous = quote['correction']
+    old_hash = digest({'prompt': PROMPT, 'resolution': '1K', 'mode': 'main',
+                       'revision': '2026-05-20', 'source': []})
+    rejected = ctx.db.one("""SELECT j.id FROM jobs j JOIN creative_calls m ON m.job_id=j.id
+        JOIN creative_approvals p ON p.job_id=j.id AND p.quote=j.package->'trial'
+        WHERE j.id=%s AND j.idempotency_key=%s AND j.kind='lemo_director' AND j.status='FAILED'
+          AND j.removed_at IS NULL AND j.episode_id IS NULL AND j.locked_by IS NULL
+          AND j.package#>>'{creative,engine}'='parallax_trial' AND j.package#>>'{creative,draft_id}'=%s
+          AND j.package#>'{trial,reuse}'=%s AND NOT (j.package->'trial' ? 'imageRequestVersion')
+          AND j.result->'errors'='{"main":"http_400"}'::jsonb
+          AND m.id=%s AND m.call_key='main' AND m.category='images' AND m.request_hash=%s
+          AND m.provider='gemini' AND m.model=%s AND m.status='reconciled' AND m.actual_usd=0
+          AND m.error='http_400' AND m.provider_id IS NULL AND m.result IS NULL AND coalesce(m.usage,'{}')='{}'
+          AND (SELECT count(*) FROM creative_calls WHERE job_id=j.id)=1
+          AND NOT EXISTS(SELECT 1 FROM assets WHERE job_id=j.id AND kind='px_trial'
+                         AND meta->>'part' IS DISTINCT FROM 'probe')""",
+        (previous['id'], RETRY_KEY, ctx.pkg['creative']['draft_id'], Jsonb(quote['reuse']),
+         previous['refusal'], old_hash, images.MODEL))
+    if not rejected:
+        raise ValueError('Unverified prior rejection')
+
+
 def _restore_voice(ctx, quote):
     # Never synthesize a replacement. Verify the original reservation, asset and
     # alignment before this owner-authorized retry can spend on even one image.
     source = quote['reuse']
+    if ctx.job['idempotency_key'] == FIXED_KEY:
+        _verify_rejection(ctx, quote)
     voice = ctx.db.one("""SELECT v.result FROM jobs j JOIN creative_calls v ON j.id=v.job_id
         JOIN creative_calls m ON j.id=m.job_id JOIN assets a ON a.job_id=j.id
         WHERE j.id=%s AND j.idempotency_key=%s AND j.removed_at IS NULL AND j.status='FAILED'
@@ -114,6 +142,7 @@ def _picture(ctx, mode, prompt, refs, paths):
         return {'asset_keys': keys, 'usage': usage, 'provider_id': usage.get('provider_id')}
     return Ledger(ctx).execute(mode, 'gemini', images.MODEL, 'images', {
         'prompt': prompt, 'resolution': '1K', 'mode': mode, 'revision': images.API_REVISION,
+        'imageRequestVersion': images.REQUEST_VERSION,
         'source': [sha256_file(p) for p in refs]}, .292 * len(paths), generate)
 
 
@@ -167,7 +196,11 @@ def _execute(ctx):
             or quote['imageModel'] not in (images.MODEL, None) or quote['voiceModel'] not in ('eleven_v4', None)
             or quote['outputs'] != (5 if quote['imageModel'] else 0)):
         raise ValueError('Invalid trial approval')
-    retry = ctx.job.get('idempotency_key') == RETRY_KEY
+    job_key = ctx.job['idempotency_key']
+    if (quote.get('imageRequestVersion') != images.REQUEST_VERSION
+            or (job_key == FIXED_KEY) != bool(quote.get('correction'))):
+        raise ValueError('Unexpected image contract')
+    retry = job_key in (RETRY_KEY, FIXED_KEY)
     if retry != bool(quote.get('reuse')) or retry and (quote['voiceModel'] is not None
             or quote['imageModel'] != images.MODEL or quote['allocations'] != {'images': 1.46, 'narration': 0}
             or quote['maxUsd'] != 1.46):

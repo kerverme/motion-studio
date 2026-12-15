@@ -26,7 +26,8 @@ For the chosen Developer API contract, see [model details](https://aistudio.goog
 
 | Probe or generation code | Action |
 |---|---|
-| `missing_key`, `auth`, `http_400` | Check key restrictions, project permissions, API revision and request compatibility. |
+| `missing_key`, `auth` | Check key restrictions and project permissions. |
+| `http_400`, `http_400_invalid_argument`, `http_400_token_limit` | Check the rejected request against the current image API contract. The adapter records a local reason only. An unknown result requires inspection. |
 | `model_unavailable` | Check exact model visibility and allowed generation methods on this Developer API project. |
 | `rate_limited` | Wait for quota recovery and check the original reservation. Respect numeric Retry-After when present. |
 | `timeout`, `network`, 5xx, `invalid_response`, `invalid_output`, `response_too_large` after submission | Treat charging as unresolved. Inspect the original receipt and provider billing before authorizing a replacement. No automatic second POST. |
@@ -49,7 +50,8 @@ A separate proposed account qualification uses one 1K main image and a native fo
 
 - Main and reference images request one opaque scene. Plate repair requests one inpainted opaque background. Individual foreground repair requests one transparent registered subject. Decomposition omits the background argument and names all 3–6 groups in far-to-near order. The first returned image must be opaque.
 - Up to 14 local reference files, 18 MiB per input, five megapixels, 4096 pixels per side and 32 MiB combined after re-encoding. The user prompt limit is 24 KiB. References are decoded and re-encoded to strip unrelated metadata. Worker paths must remain inside the configured work directory. Never pass user-controlled filenames into this interface.
-- One generation at a time per worker process, minimum one second between starts. Multiple replicas need a shared cap before scaling. Only HTTPS to a fixed origin, no redirects, no remote assets, no automatic generation retries. The response timeout is 360 seconds per socket read. The decoded JSON body limit is 1 MiB plus 24 MiB per expected image. The response token request is the tier's image allocation plus 2,048 tokens for overhead. This limits the request. It does not enforce an invoice-level USD cap at Google.
+- One generation at a time per worker process, minimum one second between starts. Multiple replicas need a shared cap before scaling. Only HTTPS to a fixed origin, no redirects, no remote assets, no automatic generation retries. The response timeout is 360 seconds per socket read. The decoded JSON body limit is 1 MiB plus 24 MiB per expected image.
+- Request version 2 uses `generation_config.thinking_level` and `response_format.image_size`. [Google's image guide](https://aistudio.google.com/docs/image-generation#thinking-levels) excludes `max_output_tokens` from image requests. Studio reservations authorize the work internally. Google determines the final invoice.
 - Require 8-bit RGB/RGBA PNG, correct registered canvas, valid CRCs and a decoded raster. Reject blank main images, opaque or empty cutouts, duplicate layers, and partial or unexpected responses. All outputs pass local validation before publication. Compare the composite against the source separately in the renderer. Character identity, plausible inpainting and fidelity still require visual review.
 - The worker uses Pillow 13.0.0 for the image boundary. See the [PNG EXIF advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-g4qv-2jxx-769h) and [IFD memory advisory](https://github.com/python-pillow/Pillow/security/advisories/GHSA-wqgw-9xfh-qf2g). Restrict decoding to PNG and JPEG. The adapter avoids running EXIF transpose on older Pillow installations.
 

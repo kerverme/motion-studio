@@ -214,15 +214,17 @@ async function trial(browser){
     if(p.endsWith('/me'))return route.fulfill({json:{ui_enabled:true,authed:true}});
     if(p.endsWith('/parallax-trial')){
       if(req.method()==='POST'){
-        assert.deepEqual(req.postDataJSON(),paidRefusal?{confirm:true,revision:'recover',resume:'images-402'}:{confirm:true,revision:'trial'});
+        const submissions=[{confirm:true,revision:'trial'},{confirm:true,revision:'recover',resume:'images-402'},
+          {confirm:true,revision:'corrected',resume:'images-400'}];
+        assert.deepEqual(req.postDataJSON(),submissions[requests]);
         requests++;
         return route.fulfill({json:{id}});
       }
       if(paidRefusal){
-        const done=requests===2;
-        return route.fulfill({json:{job:{quote:done?{...quote,reuse:true,maxUsd:1.46}:quote,status:done?'TRIAL_DONE':'FAILED',
-          result:done?{video:{ok:true,size:[1080,1920],duration:4.7,frames:141,fps:30,integrated_lufs:-14}}:{errors:{main:'http_402'}}},
-          calls:[],media:[],retry:done?null:{revision:'recover',maxUsd:1.46}}});
+        const done=requests===3,legacy=requests===2;
+        return route.fulfill({json:{job:{quote:requests>1?{...quote,reuse:true,correction:done,maxUsd:1.46}:quote,status:done?'TRIAL_DONE':'FAILED',
+          result:done?{video:{ok:true,size:[1080,1920],duration:4.7,frames:141,fps:30,integrated_lufs:-14}}:{errors:{main:legacy?'http_400':'http_402'}}},
+          calls:[],media:[],retry:done?null:legacy?{revision:'corrected',resume:'images-400',maxUsd:1.46}:{revision:'recover',resume:'images-402',maxUsd:1.46}}});
       }
       return route.fulfill({json:requests?{job:{quote,status:'FAILED',result:{errors:{decompose:'timeout'}}},calls:[],media:[]}:{revision:'trial',quote}});
     }
@@ -249,11 +251,19 @@ async function trial(browser){
   await page.getByRole('checkbox',{name:'ยืนยันการลองใหม่เฉพาะภาพ'}).check();
   assert.equal(requests,1);
   await recover.click();
+  await page.getByText(/แก้รูปแบบคำขอภาพแล้ว/).waitFor();
+  await page.reload();
+  await page.getByText(/Google ไม่รับคำขอภาพ/).waitFor();
+  assert.equal(requests,2);
+  assert.ok(await recover.isDisabled());
+  assert.equal(await send.count(),0);
+  await page.getByRole('checkbox',{name:'ยืนยันการลองใหม่เฉพาะภาพ'}).check();
+  await recover.click();
   await page.getByText('ประกอบและตรวจคลิปแล้ว').waitFor();
   await page.reload();
   await page.getByText(/ไม่มีคำขอพากย์ใหม่/).waitFor();
   assert.equal(await recover.count(),0);
-  assert.equal(requests,2);
+  assert.equal(requests,3);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.close();
   console.log('Private trial on mobile: approval, refresh, failure and reload passed');

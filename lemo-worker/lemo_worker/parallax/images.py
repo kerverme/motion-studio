@@ -24,7 +24,7 @@ API_REVISION = "2026-05-20"
 HOST = "generativelanguage.googleapis.com"
 MODEL_PATH = f"/v1beta/models/{MODEL}"
 SIZES = {"1K": (756, 1344), "2K": (1530, 2720)}
-IMAGE_TOKENS = {"1K": 1120, "2K": 1680}
+REQUEST_VERSION = 2  # Nano Banana image requests must omit max_output_tokens.
 MAX_REFS = 14
 MIB = 1024 ** 2
 MAX_IMAGE_BYTES = 18 * MIB
@@ -52,6 +52,29 @@ def _key():
     return key
 
 
+def _bad_request(response):
+    """Expose only known local reasons. Never store provider text, inputs or credentials."""
+    try:
+        raw = response.read(16385)
+        if len(raw) > 16384:
+            raise ValueError()
+        data = json.loads(raw)
+        if not isinstance(data, dict) or any(k in data for k in ('id', 'usage', 'steps', 'outputs')):
+            raise ValueError()
+        error = data.get('error')
+        if not isinstance(error, dict):
+            raise ValueError()
+        status = error.get('status') or error.get('code')
+        message = str(error.get('message', '')).lower()
+        if 'max_output_tokens' in message or 'maxoutputtokens' in message:
+            return ImageProviderError('http_400_token_limit')
+        if status in ('INVALID_ARGUMENT', 'invalid_argument'):
+            return ImageProviderError('http_400_invalid_argument')
+        return ImageProviderError('http_400')
+    except (ValueError, RecursionError, OSError, http.client.HTTPException):
+        return ImageProviderError('http_400', uncertain=True)
+
+
 def _request(key, body=None, max_bytes=MIB):
     """One TLS request to a constant origin. No redirects, retries or logged response bodies."""
     paid = body is not None
@@ -73,8 +96,10 @@ def _request(key, body=None, max_bytes=MIB):
             raise ImageProviderError("auth")
         if response.status == 404:
             raise ImageProviderError("model_unavailable")
+        if paid and response.status == 400:
+            raise _bad_request(response)
         if response.status != 200:
-            raise ImageProviderError(f"http_{response.status}", uncertain=paid and response.status != 400)
+            raise ImageProviderError(f"http_{response.status}", uncertain=paid)
         if response.length is not None and response.length > max_bytes:
             raise ImageProviderError("response_too_large", uncertain=paid)
         # Bound chunked responses too. Never fetch a file URI supplied in a result.
@@ -204,8 +229,7 @@ def _payload(prompt, references, resolution, mode, count):
         fmt["background"] = "transparent" if mode == "layer" else "opaque"
     return json.dumps({
         "model": MODEL, "store": False, "input": parts, "response_format": fmt,
-        "generation_config": {"thinking_level": "high" if registered else "medium",
-                              "max_output_tokens": count * IMAGE_TOKENS[resolution] + 2048},
+        "generation_config": {"thinking_level": "high" if registered else "medium"},
     }, ensure_ascii=False, separators=(",", ":")).encode()
 
 
