@@ -126,6 +126,7 @@ class ImageAdapterTests(unittest.TestCase):
             self.assertNotIn(b"dev-fake-key", kw["body"])
             payload = json.loads(kw["body"])
             self.assertEqual(payload["model"], im.MODEL)
+            self.assertEqual(payload["generation_config"], {"thinking_level": "medium"})
             self.assertFalse(payload["store"])
             self.assertNotIn("tools", payload)
             self.assertEqual(payload["response_format"], dict(type="image", image_size=tier,
@@ -145,7 +146,7 @@ class ImageAdapterTests(unittest.TestCase):
             self.assertEqual([p.read_bytes() for p in paths], layers[:count])
             payload = json.loads(self.conn.request.call_args.kwargs["body"])
             self.assertNotIn("background", payload["response_format"])
-            self.assertEqual(payload["generation_config"]["max_output_tokens"], 2048 + count * 1120)
+            self.assertEqual(payload["generation_config"], {"thinking_level": "high"})
             self.assertIn(str(count), payload["input"][-1]["text"])
         self.assertEqual(self.conn.request.call_count, 5)
 
@@ -156,6 +157,25 @@ class ImageAdapterTests(unittest.TestCase):
             self.submit(mode, refs=[self.source])
             payload = json.loads(self.conn.request.call_args.kwargs["body"])
             self.assertEqual(payload["response_format"]["background"], alpha)
+            self.assertEqual(payload["generation_config"], {"thinking_level": "high"})
+
+    def test_bad_request_is_sanitized_and_never_reposted(self):
+        for body, code, uncertain in (
+            ({"error": {"status": "INVALID_ARGUMENT", "message": "max_output_tokens private"}},
+             "http_400_token_limit", False),
+            ({"error": {"status": "INVALID_ARGUMENT", "message": "private"}}, "http_400_invalid_argument", False),
+            ({"error": {"code": 400, "message": "private"}}, "http_400", False),
+            ({"id": "private", "error": {}}, "http_400", True),
+            ({"usage": {}, "error": {}}, "http_400", True),
+            ({"error": {"message": "private" * 3000}}, "http_400", True),
+        ):
+            self.conn.getresponse.return_value = MockResponse(body, status=400)
+            self.conn.request.reset_mock()
+            with self.assertRaises(im.ImageProviderError) as error:
+                im._request("dev-fake-key", b"{}")
+            self.assertEqual((error.exception.code, error.exception.uncertain), (code, uncertain))
+            self.assertNotIn("private", str(error.exception))
+            self.conn.request.assert_called_once()
 
     def test_post_errors_never_retry_or_include_provider_text(self):
         self.conn.getresponse.side_effect = [self.visible, TimeoutError("private"), OSError("private"),
