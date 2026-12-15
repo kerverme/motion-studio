@@ -1,3 +1,4 @@
+import {costsByJob} from './clip-costs.js';
 import {workforceAuthorized} from "./workforce-access.js";
 // Personal web UI: password login (signed session cookie), clip list with ready/used tabs, publish to Buffer.
 import type { Hono, Context, Next } from 'hono';
@@ -141,7 +142,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   // A deduplicated render can be linked to later drafts. Its original idempotency key identifies the creator.
   // Chat imports stored an author in model; their import marker must not be presented as model provenance.
   const CLIP_SQL = `
-    SELECT CASE WHEN j.kind='lemo_director' THEN j.id END AS parallax_job, e.id, e.number, e.title_th, e.topic, e.ui_status, e.used_at, e.created_at, e.notion_page_id, e.notion_synced_at, e.notion_error,
+    SELECT j.id AS cost_job_id, CASE WHEN j.kind='lemo_director' THEN j.id END AS parallax_job, e.id, e.number, e.title_th, e.topic, e.ui_status, e.used_at, e.created_at, e.notion_page_id, e.notion_synced_at, e.notion_error,
            h.files, h.created_at AS delivered_at, j.package->'captions' AS captions, sc.captions AS social_captions,
            (SELECT CASE WHEN state IN ('submitting','pending') OR (state='done' AND editorial IS NOT NULL AND reviewed_at IS NULL) THEN id END
               FROM episode_caption_requests WHERE episode_id=e.id ORDER BY created_at DESC LIMIT 1) AS caption_request_id,
@@ -192,7 +193,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     const cnt = (await pool.query(`SELECT e.ui_status, count(*)::int AS n FROM episodes e WHERE EXISTS (SELECT 1 FROM publication_handoffs h WHERE h.episode_id = e.id) GROUP BY 1`)).rows;
     const working = (await pool.query("SELECT count(*)::int AS n FROM jobs WHERE kind IN ('episode','text_video','lemo','lemo_director') AND package#>>'{creative,engine}' IS DISTINCT FROM 'parallax_trial' AND NOT COALESCE(package ? 'ugc',false) AND status NOT IN ('READY_TO_POST','CANCELLED')")).rows[0].n;
     const counts = { ready: cnt.find((x) => x.ui_status === 'ready')?.n ?? 0, used: cnt.find((x) => x.ui_status === 'used')?.n ?? 0, working };
-    return c.json({ episodes: r.rows.map(shape).filter((e) => e.video_url), counts });
+    const costs=await costsByJob(pool,r.rows.filter(x=>x.source_type!=='revideo').map(x=>x.cost_job_id));
+    return c.json({episodes:r.rows.map(x=>({...shape(x),costs:costs.get(x.cost_job_id)})).filter(e=>e.video_url),counts});
   });
 
   app.post('/app/api/episodes/:id/used', requireUi, async (c) => {

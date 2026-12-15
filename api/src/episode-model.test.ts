@@ -85,3 +85,19 @@ test('Lemo jobs appear in production progress and retain their immutable brain l
  await db.query("UPDATE jobs SET status='READY_TO_POST' WHERE id=$1",[jobId]);await handoff(id,jobId);
  const clip=(await list()).find((e:any)=>e.id===id);assert.equal(clip.generation_model,'gpt-6.1-sol');assert.equal(clip.captions.facebook,'ข้อความเดิม');
 });
+
+test('Completed costs use the producing handoff, exact receipts, usage and no unrelated or future retry',async()=>{
+ const id=await episode(),src=await draft('gpt-6.3-astra'),first=await job(id,null),current=await job(id,null),future=await job(id,null);
+ for(const [index,jid] of [first,current,future].entries()){
+   await db.query("UPDATE jobs SET kind='lemo_director',package=$2 WHERE id=$1",[jid,JSON.stringify({creative:{engine:'parallax_25d',model:'gpt-6.3-astra'}})]);
+   await db.query("INSERT INTO creative_approvals(draft_id,revision,job_id,quote,allocations,max_usd,created_at) VALUES($1,$2,$3,$4,'{}',99,$5)",
+     [src,'rev'+index,jid,JSON.stringify({compute_usd:.03,planning_usage:{input_tokens:1000,output_tokens:100}}),'2026-01-0'+(index+1)]);
+   await db.query("INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,actual_usd,status,usage) VALUES($1,$2,'google','gemini-nano-banana-3','images','proof',55,$3,'complete',$4)",
+     [jid,'main:s01:'+index,[.12,null,10][index],JSON.stringify({outputs:1,resolution:'1K',private_note:'hidden'})]);
+ }
+ await handoff(id,current);
+ const {costs}=(await list()).find((e:any)=>e.id===id);
+ assert.equal(costs.usd,.1956);assert.equal(costs.actual_usd,.12);assert.equal(costs.estimated_usd,.0756);
+ assert.equal(costs.lines.filter((l:any)=>l.category==='main').length,2);
+ assert.ok(!JSON.stringify(costs).includes('hidden'));
+});

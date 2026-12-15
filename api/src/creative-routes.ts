@@ -1,3 +1,4 @@
+import {quoteCosts,costsByJob} from './clip-costs.js';
 import type {Hono,Context,Next} from 'hono';
 import type pg from 'pg';
 import {z} from 'zod';
@@ -13,7 +14,6 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
   const g=deps.guard;
   const rowFor=async(id:string)=>(await pool.query(STUDIO_DRAFT_BY_ID,[id])).rows[0];
   const rates=()=>{try{return JSON.parse(process.env.MOTION_CREATIVE_RATES_JSON||'{}');}catch{return {};}};
-  const quote=(r:any)=>estimateCreative(r,deps.prepare(r),rates());
   app.get('/app/api/creative/scene-models',g,async c=>{
     const refresh=c.req.query('refresh')==='1';
     return c.json(Object.fromEntries(await Promise.all((['openai','gemini','anthropic'] as const).map(async p=>[p,await sceneCatalog.options(p,refresh)]))));
@@ -21,7 +21,17 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
   app.get('/app/api/creative/capabilities',g,c=>c.json({...releaseGates(),styles:publicStyles(),defaults:{mode:process.env.LEMO_DEFAULT_STYLE_MODE||'auto',tts_model:process.env.MOTION_DEFAULT_TTS_MODEL||'eleven_v4',sfx_model:process.env.MOTION_DEFAULT_SFX_MODEL||'eleven_text_to_sound_v3'}}));
   app.get('/app/api/creative/:id/estimate',g,async c=>{
     const r=await rowFor(c.req.param('id'));if(!r?.creative||r.creative.parallax||r.status!=='ready')return c.json({error:'Draft must be ready for review'},409);
-    try{const q=quote(r);return c.json({...q,quote_hash:hash(q),gates:releaseGates()});}catch(e){return c.json({error:String(e)},422);}
+    try{
+      const pkg=deps.prepare(r),q=estimateCreative(r,pkg,rates());
+      const models:Record<string,string|undefined>={
+        coding:'scene_brain' in q?q.scene_brain?.model:undefined,narration:pkg.voice?.model_id,
+        sfx:pkg.sfx?.[0]?.model_id||'eleven_text_to_sound_v3',music:pkg.music?.model_id||'music_v1',
+        compute:r.creative.engine==='lemo'?'Canvas2D':'Classic'
+      };
+      // Derived reporting data is never part of an approval or its signature.
+      const costs=quoteCosts(r,{...q,items:q.items.map(i=>({...i,model:models[i.category]}))});
+      return c.json({...q,costs,quote_hash:hash(q),gates:releaseGates()});
+    }catch(e){return c.json({error:String(e)},422);}
   });
   app.patch('/app/api/creative/:id',g,async c=>{
     const b=await c.req.json(),cl=await pool.connect();
@@ -147,9 +157,10 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     const records=(await pool.query(summary?"SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1 AND kind='preview' ORDER BY id":
       'SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1',[r.id])).rows;
     const assets=await Promise.all(records.map(async a=>({...a,url:deps.signAsset?await deps.signAsset(a.storage_key):null})));
-    if(summary)return c.json({id:r.id,status:r.status,tracking,stage_results:{LEMO_RECOVERY:recovery},
+    const costs=r.status==='READY_TO_POST'?(await costsByJob(pool,[r.id])).get(r.id):undefined;
+    if(summary)return c.json({id:r.id,status:r.status,tracking,costs,stage_results:{LEMO_RECOVERY:recovery},
       result:r.status==='READY_TO_POST'?r.result:null,assets});
-    return c.json({...r,tracking,calls,assets});
+    return c.json({...r,tracking,calls,assets,costs});
   });
   app.post('/app/api/creative/jobs/:id/cancel',g,async c=>{
     const r=await pool.query("UPDATE jobs SET status='CANCELLED',updated_at=now() WHERE id=$1 AND package ? 'creative' AND kind<>'lemo_director' AND status NOT IN ('READY_TO_POST','CANCELLED') RETURNING id",[c.req.param('id')]);

@@ -127,7 +127,8 @@ def _layers(ctx, scene, art, refs, done):
             'Preserve continuous surfaces. The following normalized contour bounds [left,top,right,bottom] '
             'are alignment hints only. Do not cut along rectangles or split objects. '+
             json.dumps(composition['edge_regions_xyxy']))
-    packed=ctx.pkg['production']['packed']
+    # Never send a native decomposition outside Google's 3–6 output range.
+    packed=ctx.pkg['production']['packed'] and len(paths)<=6
     ctx.progress('layers',sid,done[1])
     if packed:
         original=[ctx.path('bundle',sid,l['id']+'.png') for l in scene['layers']]
@@ -257,7 +258,10 @@ def run(ctx):
         cap=capabilities()
         if not (cap['ready'] and cap['image']['available'] and os.environ.get(KEYS[s['scene_brain']['provider']])):
             raise RuntimeError('Provider unavailable')
-        if any(not re.fullmatch('s[0-9]{2}',sc['id']) or any(not re.fullmatch('l[1-6]',l['id']) for l in sc['layers'])
+        from .renderer import _validate_plan
+        for scene in pkg['parallax']['scenes']:
+            _validate_plan(scene, scene['layers'])
+        if any(not re.fullmatch('s[0-9]{2}',sc['id']) or any(not re.fullmatch('l(?:[1-9]|1[0-2])',l['id']) for l in sc['layers'])
                for sc in pkg['parallax']['scenes']) or any(not re.fullmatch('c[0-9]{2,3}',ch['id']) for ch in pkg['parallax']['characters']):
             raise ValueError('Invalid scene id')
         if ctx.db.one("SELECT 1 FROM creative_calls WHERE job_id=%s AND status IN ('reserved','started','uncertain')",
@@ -291,7 +295,7 @@ def run(ctx):
         message=stage+' · '+type(e).__name__
         delay=0
         if isinstance(e,ValueError) and stage in ('visual_qa','render','painting') and re.fullmatch(
-                r'(?:l[1-6]: |main: |composite misalignment|invalid |unsafe |excessive |black render|Depth groups|Invalid art)[a-zA-Z0-9 :.,%–-]{1,130}',str(e)):
+                r'(?:l(?:[1-9]|1[0-2]): |main: |composite misalignment|invalid |unsafe |excessive |black render|Depth groups|Invalid art)[a-zA-Z0-9 :.,%–-]{1,130}',str(e)):
             message+=' · '+str(e)
         if isinstance(e,images.ImageProviderError):
             message+=' · '+e.code

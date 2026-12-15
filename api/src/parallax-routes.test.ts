@@ -58,6 +58,9 @@ test('Postgres Parallax approval, cancellation, retry, billing lock and isolated
       const body:any=await r.json();assert.equal(r.status,code,JSON.stringify([action,body.error,body.problems]));return body;
     };
     const original=await get();
+    assert.equal(original.costs.usd_to_thb,34);
+    assert.equal(original.costs.lines.find((l:any)=>l.category==='main').usd,.2016);
+    assert.equal(original.costs.lines.find((l:any)=>l.category==='layers').usd,.6048);
     await post('approve',{revision:original.revision},409);
     const board=original.board;board.scenes[0].camera='shake';
     const {revision}=await post('save',{board,revision:original.revision});
@@ -96,6 +99,8 @@ test('Postgres Parallax approval, cancellation, retry, billing lock and isolated
       const episodes=(await list.json() as any).episodes;
       assert.ok(episodes.some((e:any)=>e.preview_url==='/app/api/parallax-media/'+job_id+'/video'&&e.thumbnail_url&&e.video_bytes));
       const fix=await post('repair',{revision:finished.revision,asset:'l2',scene_id:'s01'});
+      assert.deepEqual(episodes.find((e:any)=>e.preview_url==='/app/api/parallax-media/'+job_id+'/video').costs,finished.costs);
+      assert.equal(fix.costs.lines.find((l:any)=>l.phase==='next'&&l.category==='repair').usd,.0336);
       assert.equal(fix.quote.output_images,1);assert.equal(fix.quote.estimated_usd,.3);
       await post('approve',{revision:fix.revision,confirm:true});
       run('repair');
@@ -115,3 +120,15 @@ test('Postgres Parallax approval, cancellation, retry, billing lock and isolated
       await post('resume',{job_id},409);
     }
   });
+
+test('A 12-layer hero never uses native packing and its quote accounts for every new image',()=>{
+  const row:any=sampleRow();
+  row.parallax.settings.layer_count=12;
+  row.creative.parallax.packed=true;
+  const board=makeBoard(row),q=quoteFor(row,board,[],'',caps);
+  assert.equal(q.quote.output_images,6*13);
+  assert.equal(q.plan['pack:s01'],undefined);
+  assert.equal(q.plan['layer:s01:l12'].units,1);
+  assert.equal(q.quote.items.find(i=>i.category==='layers')?.units,72);
+  assert.ok(!q.quote.available); // the fixture budget must still be enforced
+});

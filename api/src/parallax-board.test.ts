@@ -112,7 +112,7 @@ test('Recurring characters, project references and location IDs persist. One-off
 });
 
 test('Manual and auto depth, all supported cameras, effects and transitions work with both resolutions and rates',()=>{
-  for(const layer_count of [3,4,5,6]){
+  for(const layer_count of [3,4,5,6,7,8,9,10,11,12]){
     const board=makeBoard(draft(12,{layer_count,resolution:layer_count%2?'1K':'2K',fps:layer_count>4?60:30}));
     assert.equal(board.scenes[0].layers.length,layer_count);
     assert.equal(board.scenes[0].layers[0].alpha,'opaque');
@@ -157,7 +157,7 @@ test('Disabled effects, character consistency, music and SFX cannot be injected 
 });
 
 test('Reject unverified options, invalid keys, depth order, source IDs, alpha and path injections',()=>{
-  for(const options of [{reference:'../file'},{style:'custom'},{camera:'360'},{resolution:'4K'},{scene_count:9},{layer_count:7},
+  for(const options of [{reference:'../file'},{style:'custom'},{camera:'360'},{resolution:'4K'},{scene_count:9},{layer_count:13},
     {max_usd:Infinity},{max_usd:0},{voice_id:'../../exploit'},{scene_brain:{provider:'gemini',model:'gemini-4-hydrogen',reasoning:'max'}},
     {writing_brain:{provider:'gemini',model:'gemini-4-hydrogen',reasoning:'high'}}])
     assert.equal(ParallaxSettings.safeParse({...brains,...options}).success,false);
@@ -194,4 +194,18 @@ test('30-second production fixture retains natural voice estimates and keeps non
   assert.equal(board.scenes.filter(x=>x.ambience).length,2);
   assert.equal(board.characters.length,0);
   assert.deepEqual(board.warnings,[]);
+});
+
+test('Auto gives complex openings and reveals up to twelve real planes without padding simple shots',()=>{
+  const row=draft(12);
+  const depth=['background: sky','distant: hills','distant: lake','environment: trees','environment: hut',
+    'environment: fence','subject: traveller','secondary: dog','secondary: goat','foreground: shrubs',
+    'foreground: leaves','foreground: flowers'];
+  for(const i of [0,1,10])row.storyboard.creative.scenes[i].elements=depth;
+  const b=makeBoard(row);
+  assert.deepEqual([0,1,2,10].map(i=>b.scenes[i].layers.length),[12,8,4,12]);
+  assert.equal(b.scenes[0].layers.at(-1)?.id,'l12');
+  assert.match(b.scenes[0].layers.at(-1)!.description,/flowers/);
+  assert.match(b.scenes[1].layers.at(-1)!.description,/flowers/);
+  assert.deepEqual(b.scenes[0].layers.map(l=>l.z),Array.from({length:12},(_,i)=>12-i));
 });

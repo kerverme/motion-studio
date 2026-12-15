@@ -1,3 +1,4 @@
+import {quoteCosts,costsByJob} from './clip-costs.js';
 import {registerParallaxTrial} from './parallax-trial.js';
 import {bodyLimit} from 'hono/body-limit';
 import type {Hono, Context, Next} from 'hono';
@@ -27,8 +28,8 @@ const paused=['FAILED','CANCELLED','RATE_LIMITED'];
 const editable=[...paused,'READY_TO_POST'];
 const idSchema=z.string().uuid();
 const refKey=(sha:string)=>'parallax/references/'+sha;
-const readHistory=async(db:Db,id:string)=>(await db.query<Receipt>(`
-  SELECT c.id,c.call_key,c.status,c.actual_usd,c.reserved_usd,c.result IS NOT NULL AS has_result
+const readHistory=async(db:Db,id:string)=>(await db.query<Receipt & {model:string;category:string;usage?:Record<string,unknown>;duration?:number}>(`
+  SELECT c.id,c.call_key,c.status,c.actual_usd,c.reserved_usd,c.model,c.category,c.usage,c.result->'duration' AS duration,c.result IS NOT NULL AS has_result
   FROM creative_calls c JOIN creative_approvals a ON a.job_id=c.job_id WHERE a.draft_id=$1 ORDER BY c.created_at`,[id])).rows;
 const work=async(db:Db,row:any,lock=false)=>{
   if(!row.job_id)return null;
@@ -161,7 +162,8 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
       if(paused.includes(job.status)&&history.some(x=>['reserved','started','uncertain'].includes(x.status)))
         job.status='RECONCILIATION';
     }
-    return {board,revision,quote,job,usage:row.usage};
+    const costs=!job?quoteCosts(row,quote,history):job.status==='READY_TO_POST'?(await costsByJob(pool,[job.id])).get(job.id):undefined;
+    return {board,revision,quote,job,usage:row.usage,costs};
   }
   function reject(c:Context,e:unknown){
     if(e instanceof Conflict)return c.json({error:e.message},409);
