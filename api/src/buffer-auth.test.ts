@@ -9,7 +9,7 @@ import type pg from 'pg';
 
 Object.assign(process.env, { BUFFER_API_KEY: 'mock-buffer', MOTION_UI_PASSWORD: 'test-password' });
 const buffer = await import('./buffer.js');
-const { syncPosts } = await import('./metrics.js');
+const { syncPosts, resetSyncForTests } = await import('./metrics.js');
 const { registerUi } = await import('./ui.js');
 
 const BUFFER_URL = process.env.BUFFER_API_URL || 'https://api.buffer.com';
@@ -64,7 +64,8 @@ async function start(t: TestContext, at: string) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at) });
   const logs = { error: t.mock.method(console, 'error', () => {}), log: t.mock.method(console, 'log', () => {}) };
   reply = accepting;
-  await buffer.channels(true);
+  buffer.resetForTests();
+  resetSyncForTests();
   await query('DELETE FROM publish_log'); // rows from earlier tests must not be picked up by this test's rounds
   calls = [];
   logs.error.mock.resetCalls();
@@ -72,7 +73,8 @@ async function start(t: TestContext, at: string) {
   return logs;
 }
 const MIN = 60_000;
-const status = () => buffer.authStatus() as any;
+const status = () => buffer.status() as any;
+const authPart = (st: any) => ({ state: st.state, http: st.http, since: st.since, next_check_at: st.next_check_at });
 
 before(async () => {
   const dir = new URL('../migrations/', import.meta.url);
@@ -99,7 +101,7 @@ test('a 401 during the per-post round stops at the first rejected call and leave
   assert.equal(r.checked, 0);
   assert.equal(r.failed, 0, 'a rejected key is not a per-post failure');
   assert.deepEqual(await rowsOf(ep), Array(3).fill({ post_status: 'scheduled', checked_at: OLD_CHECK }), 'no checked_at refresh, never "deleted"');
-  assert.deepEqual(r.buffer_status, { ok: false, code: 'auth_rejected', http: 401, since: '2026-12-04T06:20:00.000Z', next_check_at: '2026-12-04T06:30:00.000Z' });
+  assert.deepEqual(authPart(r.buffer_status), { state: 'auth_expired', http: 401, since: '2026-12-04T06:20:00.000Z', next_check_at: '2026-12-04T06:30:00.000Z' });
   assert.equal(logs.error.mock.callCount(), 1, 'one line when the breaker opens');
   assert.match(String(logs.error.mock.calls[0].arguments[0]), /HTTP 401.*next attempt 2026-12-04T06:30:00\.000Z/);
 });
@@ -148,7 +150,7 @@ test('a manual refresh still tries once while backing off, without moving the sc
   calls = [];
   const r: any = await syncPosts(pool, { force: true });
   assert.ok(calls.length >= 1 && calls.length <= 2);
-  assert.equal(r.buffer_status.code, 'auth_rejected');
+  assert.equal(r.buffer_status.state, 'permission_denied');
   assert.equal(r.buffer_status.http, 403);
   assert.equal(status().next_check_at, planned);
   assert.deepEqual(await rowsOf(ep), [{ post_status: 'scheduled', checked_at: OLD_CHECK }]);
@@ -159,12 +161,13 @@ test('an accepted call closes the breaker, logs the recovery once and the next r
   const ep = await followedPosts(2);
   reply = () => rejected(401);
   await syncPosts(pool);
-  assert.equal(status().ok, false);
+  assert.equal(status().state, 'auth_expired');
   t.mock.timers.setTime(Date.parse(status().next_check_at));
   reply = accepting;
   calls = [];
   const r: any = await syncPosts(pool);
-  assert.deepEqual(r.buffer_status, { ok: true });
+  assert.equal(r.buffer_status.state, 'connected');
+  assert.equal(r.buffer_status.http, undefined);
   assert.equal(r.checked, 2);
   assert.equal(calls.filter((q) => q.includes('post(input')).length, 2);
   assert.ok((await rowsOf(ep)).every((x) => x.post_status === 'sent' && x.checked_at !== OLD_CHECK));
@@ -218,27 +221,28 @@ test('publishing stays fail-closed: a rejected key is never resent, and the owne
   assert.equal(again.status, 502);
   const err: any = await again.json();
   assert.match(err.error, /^Buffer ไม่รับ API key \(HTTP 401\).*BUFFER_API_KEY.*ยังไม่ได้โพสต์/);
-  assert.equal(err.buffer_status.code, 'auth_rejected');
+  assert.equal(err.buffer_status.state, 'auth_expired');
   assert.equal(creates(), 1);
   assert.equal((await query('SELECT count(*)::int AS n FROM publish_log WHERE episode_id=$1', [ep])).rows[0].n, 1);
 
   // the badge reads the same status instead of "connected"
   const integ: any = await (await app.request('/app/api/integrations', { headers })).json();
   assert.equal(integ.buffer.configured, true);
-  assert.deepEqual(integ.buffer.status, { ok: false, code: 'auth_rejected', http: 401, since: '2026-12-09T11:00:00.000Z', next_check_at: '2026-12-09T11:10:00.000Z' });
+  assert.deepEqual(authPart(integ.buffer.status), { state: 'auth_expired', http: 401, since: '2026-12-09T11:00:00.000Z', next_check_at: '2026-12-09T11:10:00.000Z' });
   const ch: any = await (await app.request('/app/api/channels?refresh=1', { headers })).json();
-  assert.equal(ch.buffer_status.code, 'auth_rejected');
+  assert.equal(ch.buffer_status.state, 'auth_expired');
 });
 
 test('the UI shows the rejected key in Thai in place of "connected" and in the publish dialog', () => {
   const html = readFileSync(new URL('./ui.html', import.meta.url), 'utf8');
-  const fn = html.match(/const bufferKeyNote = (st => [^\n]+);/)![1];
   const fmtD = (d: string) => new Date(d).toLocaleString('th-TH', { day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' });
-  const note = new Function('fmtD', 'return ' + fn)(fmtD);
-  const text = note({ ok: false, code: 'auth_rejected', http: 401, since: '2026-12-04T06:28:52Z', next_check_at: '2026-12-04T06:38:52Z' });
-  assert.equal(text, 'Buffer ไม่รับ API key (HTTP 401) ตั้งแต่ ' + fmtD('2026-12-04T06:28:52Z')
-    + ' — สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่มีการโพสต์ซ้ำ');
-  assert.equal(note({ ok: true }), '');
-  assert.match(html, /keyNote \? h\('span',\{class:'bad',role:'alert'\},keyNote\) : h\('span',\{class:'ok'\},'เชื่อมแล้ว'\)/);
-  assert.match(html, /const note = [^\n]*keyNote \|\|/);
+  const src = ['BUFFER_CHIP', 'bufferChip', 'bufferNote'].map((n) => html.match(new RegExp('const ' + n + ' = [\\s\\S]*?;\\n(?=const |\\n)'))![0]).join('');
+  const { bufferNote, bufferChip } = new Function('fmtD', src + 'return { bufferNote, bufferChip };')(fmtD);
+  const st = { state: 'auth_expired', http: 401, since: '2026-12-04T06:28:52Z', next_check_at: '2026-12-04T06:38:52Z' };
+  assert.equal(bufferNote(st), 'Buffer ไม่รับ API key (HTTP 401) ตั้งแต่ ' + fmtD('2026-12-04T06:28:52Z')
+    + ' — key หมดอายุหรือถูกยกเลิก สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่มีการโพสต์ซ้ำ');
+  assert.deepEqual(bufferChip(st), ['bad', 'Key หมดอายุ']);
+  assert.equal(bufferNote({ state: 'connected' }), '');
+  assert.match(html, /keyNote \? h\('div',\{class:urgent\?'bad':'sub',role:urgent\?'alert':null\},keyNote\)/);
+  assert.match(html, /const note = keyNote \|\|/);
 });

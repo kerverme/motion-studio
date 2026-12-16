@@ -538,8 +538,19 @@ const nf = new Intl.NumberFormat('th-TH');
 const fmtN = v => v==null ? '—' : nf.format(Math.round(v));
 const fmtD = d => d ? new Date(d).toLocaleString('th-TH',{day:'numeric',month:'short',year:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
 const fmtDay = d => new Date(d+'T00:00:00').toLocaleDateString('th-TH',{day:'numeric',month:'short'});
-// Buffer refused the API key itself (HTTP 401/403): the fix, in place of "connected" or a raw error
-const bufferKeyNote = st => st && st.code==='auth_rejected' ? 'Buffer ไม่รับ API key (HTTP '+st.http+') ตั้งแต่ '+fmtD(st.since)+' — สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่มีการโพสต์ซ้ำ' : '';
+// Buffer connection state (buffer_status from the server): a short label for the chip and, when something needs the
+// owner, the explanation and the fix in place of "connected" or a raw error. Historical posts and analytics stay either way.
+const BUFFER_CHIP = {disabled:['sub','ปิดใช้งาน'], not_configured:['bad','ยังไม่ได้ตั้งค่า'], unchecked:['wait','ตั้งค่าแล้ว · ยังไม่ได้ตรวจสอบ'], connected:['ok','เชื่อมแล้ว'], auth_expired:['bad','Key หมดอายุ'], permission_denied:['bad','ไม่มีสิทธิ์'], rate_limited:['wait','ถูกจำกัดคำขอ']};
+const bufferChip = st => BUFFER_CHIP[st && st.state] || ['sub','—'];
+const bufferNote = st => !st ? '' : ({
+  disabled: () => 'ปิดการเชื่อมต่อ Buffer อยู่ (BUFFER_ENABLED) — ไม่มีการเรียก Buffer เลย · ประวัติการโพสต์และสถิติเดิมยังอยู่ครบ',
+  not_configured: () => 'ยังไม่ได้ตั้งค่า BUFFER_API_KEY บนเซิร์ฟเวอร์',
+  auth_expired: () => 'Buffer ไม่รับ API key (HTTP '+st.http+') ตั้งแต่ '+fmtD(st.since)+' — key หมดอายุหรือถูกยกเลิก สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่มีการโพสต์ซ้ำ',
+  permission_denied: () => 'Buffer ไม่อนุญาตให้ API key นี้ (HTTP '+st.http+') ตั้งแต่ '+fmtD(st.since)+' — ตรวจสิทธิ์ของ key และแพ็กเกจ Buffer · ยังไม่มีการโพสต์ซ้ำ',
+  rate_limited: () => 'Buffer จำกัดจำนวนคำขออยู่ — หยุดเรียกชั่วคราวถึง '+fmtD(st.next_check_at)+' แล้วจะลองเองอีกครั้ง · ยังไม่มีการโพสต์ซ้ำ',
+}[st.state] || (() => ''))();
+const bufferQuota = st => !st || !st.enabled ? '' : [st.quota ? 'โควตา Buffer เหลือ '+fmtN(st.quota.remaining)+(st.quota.limit!=null?'/'+fmtN(st.quota.limit):'')+(st.quota.reset_at?' · รีเซ็ต '+fmtD(st.quota.reset_at):'') : '',
+  'ซิงก์เบื้องหลังใช้ '+fmtN(st.background_requests_24h)+'/'+fmtN(st.background_budget_24h)+' คำขอใน 24 ชม. · ไม่ดึงเมื่อไม่มีโพสต์ค้าง'].filter(Boolean).join(' · ');
 
 function h(tag, attrs, ...kids){
   const e = document.createElement(tag);
@@ -897,8 +908,8 @@ async function publish(ep, body, close){
       f ? h('div',{class:'sub',style:'margin-top:4px;color:var(--bad)'},'ครั้งก่อนไม่สำเร็จ: '+(f.error||'')+' — โพสต์ใหม่ได้ แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก') : '', edit);
   });
   const missing = (C.not_connected||[]).map(s=>h('div',{class:'ch off'}, h('b',{},SVC[s]), h('div',{class:'sub'},'ยังไม่ได้เชื่อมใน Buffer')));
-  const keyNote = bufferKeyNote(C.buffer_status);
-  const note = !C.configured ? 'ยังไม่ได้ตั้งค่า BUFFER_API_KEY บนเซิร์ฟเวอร์' : keyNote || (C.error ? 'โหลดช่องจาก Buffer ไม่ได้: '+C.error : '');
+  const keyNote = bufferNote(C.buffer_status);
+  const note = keyNote || C.note || (!C.configured ? 'ยังไม่ได้ตั้งค่า BUFFER_API_KEY บนเซิร์ฟเวอร์' : C.error ? 'โหลดช่องจาก Buffer ไม่ได้: '+C.error : '');
   const modes = [['addToQueue','เข้าคิวของ Buffer','โพสต์ตามช่วงเวลาที่ตั้งไว้ใน Buffer'],['shareNow','โพสต์ทันที',''],['customScheduled','ตั้งเวลาเอง','']];
   let mode = 'addToQueue';
   const due = h('input',{type:'datetime-local',hidden:true,'aria-label':'เวลาโพสต์'});
@@ -914,7 +925,7 @@ async function publish(ep, body, close){
     }
     put(body, h('h2',{class:'d-title'},'โพสต์ “'+ep.title+'”'), h('p',{class:'sub',style:'margin:-10px 0 0'}, 'เลือกช่องและแก้ข้อความได้'+(C.organization?' · Buffer: '+C.organization:'')),
       note?h('div',{class:'note',role:keyNote?'alert':null,style:keyNote?'color:var(--bad)':null},note):'', h('div',{},chans,missing), h('h4',{},'เวลา'), modeBox, err,
-      h('div',{class:'actions'}, h('button',{class:'btn quiet',on:{click:()=>{ close(); detail(ep); }}},'ยกเลิก'), h('button',{class:'btn primary',on:{click:review}},'ตรวจทานก่อนโพสต์')));
+      h('div',{class:'actions'}, h('button',{class:'btn quiet',on:{click:()=>{ close(); detail(ep); }}},'ยกเลิก'), h('button',{class:'btn primary',disabled:C.enabled===false,on:{click:review}},'ตรวจทานก่อนโพสต์')));
   }
   async function review(){
     err.textContent='';
@@ -946,7 +957,7 @@ async function publish(ep, body, close){
   function result(res){
     put(body, h('h2',{class:'d-title'}, res.ok?'ส่งไป Buffer แล้ว':'บางช่องส่งไม่สำเร็จ'),
       h('div',{class:'plat'}, res.results.map(r=>h('div',{class:'plat-row'}, h('b',{},SVC[r.service]||r.service),
-        h('span',{class:'st '+(r.status==='sent'?'ok':r.status==='skipped'?'wait':'bad')}, r.status==='sent'?'ส่งแล้ว':r.status==='skipped'?(/in Buffer/.test(r.error||'')?'ข้าม เพราะคลิปนี้อยู่ในช่องนี้ใน Buffer แล้ว':'ข้าม เพราะโพสต์ช่องนี้ไปแล้ว'):'ไม่สำเร็จ', r.error&&r.status!=='skipped'?h('div',{class:'sub'},r.error):''), h('span',{})))),
+        h('span',{class:'st '+(r.status==='sent'?'ok':r.status==='skipped'||r.status==='not_sent'?'wait':'bad')}, r.status==='sent'?'ส่งแล้ว':r.status==='skipped'?(/in Buffer/.test(r.error||'')?'ข้าม เพราะคลิปนี้อยู่ในช่องนี้ใน Buffer แล้ว':'ข้าม เพราะโพสต์ช่องนี้ไปแล้ว'):r.status==='uncertain'?'ไม่แน่ใจว่าส่งแล้วหรือยัง':r.status==='not_sent'?'ยังไม่ได้ส่ง':'ไม่สำเร็จ', r.error&&r.status!=='skipped'?h('div',{class:'sub'},r.error):''), h('span',{})))),
       res.moved_to_used ? h('p',{class:'sub'},'ย้ายคลิปไปแท็บเสร็จแล้ว และกำลังบันทึกลง Notion') : '',
       h('div',{class:'actions'}, h('button',{class:'btn primary',on:{click:()=>close(true)}},'เสร็จ')));
   }
@@ -2563,7 +2574,7 @@ function analytics(a, integ){
   const tot = k => { const v=a.platforms.map(p=>p.totals[k]).filter(x=>x!=null); return v.length? v.reduce((x,y)=>x+y,0) : null; };
   const posts = a.platforms.reduce((n,p)=>n+p.posts,0), published = a.platforms.reduce((n,p)=>n+p.published,0);
   const range = h('div',{class:'seg',role:'group','aria-label':'ช่วงเวลา'}, [7,30,90].map(d=>h('button',{'aria-pressed':String(S.days===d),on:{click:()=>{ S.days=d; load(); }}}, d+' วัน')));
-  const refresh = h('button',{class:'btn',on:{click:async()=>{ refresh.disabled=true; refresh.textContent='กำลังอัปเดต…'; try{ const r=await api('/app/api/analytics/refresh',{method:'POST'}); toast(bufferKeyNote(r.buffer_status) ? 'Buffer ไม่รับ API key — ดูวิธีแก้ที่หัวข้อการเชื่อมต่อ' : 'ตรวจแล้ว '+r.checked+' โพสต์'); load(); }catch(x){ toast(x.message); refresh.disabled=false; refresh.textContent='อัปเดตตอนนี้'; } }}},'อัปเดตตอนนี้');
+  const refresh = h('button',{class:'btn',on:{click:async()=>{ refresh.disabled=true; refresh.textContent='กำลังอัปเดต…'; try{ const r=await api('/app/api/analytics/refresh',{method:'POST'}); const st=r.buffer_status; toast(bufferNote(st) ? 'Buffer: '+bufferChip(st)[1]+' — ดูรายละเอียดที่หัวข้อการเชื่อมต่อ' : 'ตรวจแล้ว '+r.checked+' โพสต์'); load(); }catch(x){ toast(x.message); refresh.disabled=false; refresh.textContent='อัปเดตตอนนี้'; } }}},'อัปเดตตอนนี้');
   const head = h('div',{class:'head'}, h('div',{}, h('h1',{},'สถิติ'), h('p',{}, a.last_checked_at ? 'ตรวจกับ Buffer ล่าสุด '+fmtD(a.last_checked_at) : 'ยังไม่เคยดึงสถิติ')), h('div',{class:'actions'}, range, refresh));
 
   const views = tot('views');
@@ -2603,11 +2614,13 @@ function analytics(a, integ){
         h('td',{},fmtN(c.totals.reactions)), h('td',{},fmtN(c.totals.comments))); }))))) : '';
 
   // connections
-  const b=integ.buffer, n=integ.notion, keyNote=bufferKeyNote(b.status);
+  const b=integ.buffer, n=integ.notion, keyNote=bufferNote(b.status), chip=bufferChip(b.status), quotaLine=bufferQuota(b.status);
+  const urgent = b.status && ['not_configured','auth_expired','permission_denied'].includes(b.status.state);
   const notionBtn = h('button',{class:'btn quiet',on:{click:async()=>{ notionBtn.disabled=true; try{ const r=await api('/app/api/notion/sync',{method:'POST'}); toast(r.skipped?'ยังไม่ได้ตั้งค่า NOTION_TOKEN':r.ok?'ซิงก์ Notion แล้ว '+r.synced+' คลิป':'ซิงก์ไม่สำเร็จ: '+(r.errors||[]).join(', ')); load(); }catch(x){ toast(x.message); notionBtn.disabled=false; } }}},'ซิงก์ Notion ตอนนี้');
   const conn = h('section',{class:'panel'}, h('h2',{},'การเชื่อมต่อ'), h('div',{class:'conn',style:'margin-top:12px'},
-    h('div',{}, h('b',{},'Buffer'), !b.configured ? h('span',{class:'bad'},'ยังไม่ได้ตั้งค่า BUFFER_API_KEY') : keyNote ? h('span',{class:'bad',role:'alert'},keyNote) : h('span',{class:'ok'},'เชื่อมแล้ว')),
-    h('div',{}, h('b',{},'สถิติจากแพลตฟอร์ม'), !b.configured || keyNote ? h('span',{class:'sub'},'—') : b.metrics_available ? h('span',{class:'ok'},'อ่านได้ · อัปเดตวันละครั้ง') : h('span',{class:'wait'},'API key ยังไม่มีสิทธิ์อ่านสถิติ (insights) — ยังติดตามสถานะโพสต์ได้')),
+    h('div',{'data-buffer-state':b.status&&b.status.state}, h('b',{},'Buffer'), h('span',{class:chip[0]},chip[1]),
+      keyNote ? h('div',{class:urgent?'bad':'sub',role:urgent?'alert':null},keyNote) : '', quotaLine ? h('div',{class:'sub'},quotaLine) : ''),
+    h('div',{}, h('b',{},'สถิติจากแพลตฟอร์ม'), !b.enabled || urgent ? h('span',{class:'sub'},'— · ตัวเลขเดิมยังแสดงครบ') : b.metrics_available ? h('span',{class:'ok'},'อ่านได้ · อัปเดตวันละครั้ง') : h('span',{class:'wait'},'แพ็กเกจหรือ API key นี้อ่านสถิติไม่ได้ (เช่น Buffer Free) — ยังติดตามสถานะโพสต์ได้ และจะลองอ่านสถิติใหม่วันละครั้ง')),
     h('div',{}, h('b',{},'Notion'), !n.configured ? h('span',{class:'wait'},'ยังไม่ได้ตั้งค่า NOTION_TOKEN') : n.errors ? h('span',{class:'bad'},'มีปัญหา: '+(n.error||'')) : h('span',{class:'ok'},'บันทึกแล้ว '+n.linked+' คลิป'+(n.last_synced_at?' · ล่าสุด '+fmtD(n.last_synced_at):'')), n.configured?h('div',{},notionBtn):'')));
 
   put(mainEl, head, lede, chartPanel, ledger, clipPanel, conn);
