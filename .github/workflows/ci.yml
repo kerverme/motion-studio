@@ -67,6 +67,15 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -yq --no-install-recommends ffmpeg fonts-noto-core libraqm0 libcairo2
+      # Reverse prompt and speech-character tests cross-check the Python compiler
+      # against api/src via `node --import tsx`, so the API dependencies are needed.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: api
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
