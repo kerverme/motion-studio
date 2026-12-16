@@ -1,4 +1,5 @@
 import pg from 'pg';
+import {logIdleClientErrors} from '../pg-errors.js';
 import {createServer} from 'node:http';
 import {readFile,readdir} from 'node:fs/promises';
 import {Alexandria,verifyResearchModel} from './alexandria.js';
@@ -7,7 +8,7 @@ import {processResearchQueue} from './run-job.js';
 import {syncNotion} from './notion.js';
 import {reconcileUsage} from './provider.js';
 
-const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,max:5});
+const pool=logIdleClientErrors(new pg.Pool({connectionString:process.env.DATABASE_URL,max:5}),'alexandria-trend-research');
 const log=(event:string,data:any={})=>console.log(JSON.stringify({event,at:new Date().toISOString(),...data}));
 let ready=false,busy=false;const workerId=randomUUID();let health:any={adapter:'firecrawl-alexandria',stage:'ready',busy:false};
 createServer((req,res)=>{res.writeHead(req.url==='/health'?(ready?200:503):404,{'Content-Type':'application/json'}).end(JSON.stringify({ok:ready,...health}));}).listen(Number(process.env.PORT)||8080,'0.0.0.0');
