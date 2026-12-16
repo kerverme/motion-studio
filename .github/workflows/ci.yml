@@ -236,6 +236,12 @@ jobs:
       - name: Video intelligence panel (Firefox)
         working-directory: api
         run: node tests/video-intelligence.browser.cjs
+      # Added by the Buffer Free-plan change (#36); skipped until that file is on the branch.
+      - name: Buffer connection states and publish lock (desktop and mobile)
+        working-directory: api
+        run: |
+          if [ -f tests/buffer-status.browser.cjs ]; then BUFFER_SCREENSHOT_DIR="$SHOTS" node tests/buffer-status.browser.cjs
+          else echo "tests/buffer-status.browser.cjs is not on this branch yet"; fi
       - name: Lemo production flow, desktop
         working-directory: lemo-worker
         run: LEMO_UI_OUTPUT="$SHOTS" node tests/ui_smoke.cjs
