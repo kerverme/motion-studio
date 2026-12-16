@@ -136,14 +136,21 @@ def main():
     db=None;store=None;queue_ready=False
     while not STOP.is_set():
         if not enabled():STOP.wait(5);continue
-        if db is None:db=DB();store=get_storage(signed_writes=True)
-        job=claim_job(db,'lemo:'+config.WORKER_ID)
-        if not job and os.getenv('PARALLAX_ENABLED')=='true':
-            from .parallax.production import claim
-            job=claim(db,'lemo:'+config.WORKER_ID)
-            if not job:
-                from .parallax.trial import claim as claim_trial
-                job=claim_trial(db,'lemo:'+config.WORKER_ID)
+        try:
+            if db is None:db=DB();store=get_storage(signed_writes=True)
+            job=claim_job(db,'lemo:'+config.WORKER_ID)
+            if not job and os.getenv('PARALLAX_ENABLED')=='true':
+                from .parallax.production import claim
+                job=claim(db,'lemo:'+config.WORKER_ID)
+                if not job:
+                    from .parallax.trial import claim as claim_trial
+                    job=claim_trial(db,'lemo:'+config.WORKER_ID)
+        except Exception as error:
+            # A database restart or DNS blip must not end the process: Railway
+            # restarts this service at most three times. Claiming changes nothing
+            # until it succeeds, so waiting and polling again is safe.
+            print('Lemo claim error',type(error).__name__,str(error)[:300],flush=True)
+            STOP.wait(10);continue
         if not queue_ready:
             print('Lemo queue poll succeeded',flush=True)
             queue_ready=True
