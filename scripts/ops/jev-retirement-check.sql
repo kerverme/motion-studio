@@ -10,7 +10,7 @@
 -- and 033 (trend_research_runs has no "engine" column: Alexandria stores it in
 -- details->>'engine').
 --
--- How runs are told apart (api/src/trends/routes.ts, trend-worker/src/index.ts):
+-- How runs are told apart (api/src/trends/routes.ts; trend-worker/src/index.ts at commit 8d54428):
 --   * Alexandria runs always have a trend_alexandria_jobs row; request_key 'alexandria:...'.
 --   * Jev-only runs have no trend_alexandria_jobs row; request_key 'manual:...' (old UI),
 --     'schedule:...' (Jev scheduler) or a bootstrap key. Only Jev ever processed them.
@@ -51,7 +51,7 @@ WHERE r.status IN ('queued', 'running')
 ORDER BY r.created_at;
 
 -- 3. Runs marked 'running' whose heartbeat is older than 12 minutes (the Jev reaper's rule,
---    trend-worker/src/index.ts line 28). Jev would mark ALL of these 'failed', including
+--    trend-worker/src/index.ts:28 at 8d54428). Jev would mark ALL of these 'failed', including
 --    Alexandria runs parked while waiting for an OpenAI response.
 --    Safe to retire: no 'jev_only' rows. 'alexandria' rows here are exactly what a restarted
 --    Jev would wrongly fail; they are another reason not to restart it.

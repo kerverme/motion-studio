@@ -6,7 +6,7 @@ Base: production `ebbab0eb19bdf3c3c33865817178951f92259acf`, including the lates
 2. Add a separate durable queue, evidence, checkpoints, and the existing PostgreSQL Firecrawl ledger. Every research job is capped at 25 credits; unknown/ambiguous charges stop execution. OpenAI Web Search precedes paid social calls.
 3. Validate source identity, publication date, independent corroboration, and observed metrics. GPT interprets evidence; deterministic scoring records missing dimensions and confidence. Extend the existing Notion database, topic UI, and script context.
 4. Run mocked regressions and one bounded production research → Notion → topic → draft workflow; preserve media and publishing settings.
-5. Only after the replacement is operational, remove the Jev package/runtime/config and Railway service. Preserve historical evidence and reports. If a provider blocks access, retain the old service and report the blocker.
+5. Only after the replacement is operational, remove the Jev package/runtime/config and Railway service. Preserve historical evidence and reports. If a provider blocks access, retain the old service and report the blocker. (2026-12-16: the Jev package is removed from the production base; removing the Railway service is the owner step in [JEV-RETIREMENT.md](JEV-RETIREMENT.md).)
 
 Official sources inspected:
 - https://docs.firecrawl.dev/features/alexandria
