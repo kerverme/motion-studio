@@ -34,6 +34,46 @@ export class BufferError extends Error {
   }
 }
 
+// HTTP 401/403: Buffer refused the API key itself (revoked, expired or replaced). It says nothing about any post.
+export class BufferAuthError extends BufferError {
+  constructor(status: number) {
+    super(`Buffer rejected the API key (HTTP ${status})`, status, false);
+  }
+}
+
+// Circuit breaker for a rejected key. The background sync skips its rounds while the key is known to be rejected:
+// the first rejection waits 10 minutes, every further rejected attempt doubles the wait up to 6 hours, and any
+// accepted call closes the breaker. Kept in memory only: after a restart the first call simply probes again.
+const AUTH_BACKOFF_MIN_MS = 10 * 60_000;
+const AUTH_BACKOFF_MAX_MS = 6 * 3600_000;
+const AUTH_EARLY_MS = 60_000; // a 10-minute tick that lands a little before the planned time still counts as the retry
+let authBlock: { http: number; since: number; attempts: number; nextCheckAt: number } | null = null;
+
+export function authPaused(now = Date.now()) {
+  return !!authBlock && now < authBlock.nextCheckAt - AUTH_EARLY_MS;
+}
+
+export function authStatus() {
+  if (!authBlock) return { ok: true as const };
+  return { ok: false as const, code: 'auth_rejected' as const, http: authBlock.http,
+    since: new Date(authBlock.since).toISOString(), next_check_at: new Date(authBlock.nextCheckAt).toISOString() };
+}
+
+function noteRejected(http: number, now = Date.now()) {
+  if (authBlock && authPaused(now)) { authBlock.http = http; return; } // another call inside the same wait: schedule unchanged
+  const attempts = (authBlock?.attempts ?? 0) + 1;
+  const wait = Math.min(AUTH_BACKOFF_MAX_MS, AUTH_BACKOFF_MIN_MS * 2 ** (attempts - 1));
+  const entering = !authBlock;
+  authBlock = { http, since: authBlock?.since ?? now, attempts, nextCheckAt: now + wait };
+  if (entering) console.error(`Buffer rejected the API key (HTTP ${http}); background sync paused, next attempt ${new Date(authBlock.nextCheckAt).toISOString()}`);
+}
+
+function noteAccepted() {
+  if (!authBlock) return;
+  console.log(`Buffer accepted the API key again (was HTTP ${authBlock.http} since ${new Date(authBlock.since).toISOString()}); background sync resumed`);
+  authBlock = null;
+}
+
 async function gql<T>(query: string, tries = 1): Promise<T> {
   if (!env.BUFFER_API_KEY) throw new BufferError('BUFFER_API_KEY is not set on motion-api');
   let last: unknown;
@@ -47,7 +87,8 @@ async function gql<T>(query: string, tries = 1): Promise<T> {
       });
       const text = await r.text();
       if (r.status === 429) throw new BufferError('Buffer rate limit reached; try again later', 429, true);
-      if (r.status === 401 || r.status === 403) throw new BufferError('Buffer rejected the API key', r.status);
+      if (r.status === 401 || r.status === 403) { noteRejected(r.status); throw new BufferAuthError(r.status); }
+      if (r.ok) noteAccepted();
       let body: { data?: T; errors?: { message: string }[] };
       try { body = JSON.parse(text); } catch { throw new BufferError(`Buffer returned HTTP ${r.status} (not JSON)`, r.status, r.status >= 500); }
       if (body.errors?.length) throw new BufferError(body.errors.map((e) => e.message).join('; ').slice(0, 500), r.status);
@@ -130,6 +171,8 @@ let metricsDeniedUntil = 0;
 export function metricsAvailable() {
   return Date.now() >= metricsDeniedUntil;
 }
+// post is null only when Buffer accepted the key and answered that the post does not exist (it is then marked deleted).
+// A rejected key (HTTP 401/403) or any GraphQL error always throws instead.
 export async function getPost(id: string): Promise<{ post: PostInfo | null; metrics: boolean }> {
   const base = 'id status text sentAt dueAt externalLink error { message }';
   const q = (withM: boolean) => `query { post(input: {id: ${JSON.stringify(id)}}) { ${base}${withM ? ' metrics { type value unit } metricsUpdatedAt' : ''} } }`;
@@ -138,6 +181,7 @@ export async function getPost(id: string): Promise<{ post: PostInfo | null; metr
       const d = await gql<{ post: PostInfo | null }>(q(true), 2);
       return { post: d.post, metrics: true };
     } catch (e) {
+      if (e instanceof BufferAuthError) throw e; // the whole key is rejected: never retry or read it as a missing scope
       const msg = e instanceof Error ? e.message : String(e);
       if (!/scope|insight|permission|forbidden|not authori[sz]ed/i.test(msg)) throw e;
       metricsDeniedUntil = Date.now() + 3600_000;

@@ -8,6 +8,9 @@ export const KEY_METRICS = ['views', 'reach', 'impressions', 'reactions', 'comme
 let running = false;
 export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: boolean } = {}) {
   if (!buffer.configured() || running) return { checked: 0, changed: [] as string[], skipped: true };
+  // Rejected API key: the background rounds wait for the breaker's next attempt (buffer.authPaused).
+  // A manual refresh (force) still tries once; it stops at the first rejection like any other round.
+  if (!opts.force && buffer.authPaused()) return { checked: 0, failed: 0, changed: [] as string[], skipped: true, buffer_status: buffer.authStatus() };
   running = true;
   const changed = new Set<string>();
   let checked = 0, failed = 0;
@@ -15,6 +18,8 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
     try {
       for (const id of await reconcile(pool)) changed.add(id);
     } catch (e) {
+      // the key itself is rejected: every post would fail the same way, so skip the per-post round entirely
+      if (e instanceof buffer.BufferAuthError) return { checked, failed, changed: [...changed], buffer_status: buffer.authStatus() };
       console.error('reconcile', e instanceof Error ? e.message : e);
     }
     const rows = (await pool.query(`
@@ -60,6 +65,9 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
         }
         if (status !== r.post_status || hasMetrics) changed.add(r.episode_id);
       } catch (e) {
+        // Rejected key: stop the round and leave checked_at alone, so "last checked" keeps showing the last real answer.
+        // A rejection is never read as "post deleted" (getPost throws instead of returning null).
+        if (e instanceof buffer.BufferAuthError) break;
         failed++;
         await pool.query('UPDATE publish_log SET checked_at=now() WHERE id=$1', [r.id]);
         console.error('post sync', r.buffer_post_id, e instanceof Error ? e.message : e);
@@ -70,7 +78,7 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
   } finally {
     running = false;
   }
-  return { checked, failed, changed: [...changed], metrics_available: buffer.metricsAvailable() };
+  return { checked, failed, changed: [...changed], metrics_available: buffer.metricsAvailable(), buffer_status: buffer.authStatus() };
 }
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);

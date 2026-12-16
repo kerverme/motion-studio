@@ -43,6 +43,11 @@ for (const endpoint of [env.UGC_R2_ENDPOINT || env.R2_ENDPOINT, env.BUCKET_ENDPO
 }
 const MEDIA_SOURCES = ["'self'", ...MEDIA_ORIGINS].join(' ');
 const AI_DISCLOSURE = (env.MOTION_AI_DISCLOSURE || 'true') !== 'false'; // narration is synthetic (ElevenLabs): label it where the platform supports it
+// A Buffer failure before anything was posted. A rejected key gets the owner-facing fix in Thai instead of the raw error.
+function bufferFailure(e: unknown, what: string) {
+  if (e instanceof buffer.BufferAuthError) return { error: `Buffer ไม่รับ API key (HTTP ${e.status}) — สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่ได้โพสต์`, buffer_status: buffer.authStatus() };
+  return { error: `${what}: ${e instanceof Error ? e.message : e}` };
+}
 
 function safeEq(a: string, b: string) {
   const x = createHash('sha256').update(a).digest(), y = createHash('sha256').update(b).digest();
@@ -287,7 +292,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       const missing = buffer.SERVICES.filter((s) => !supported.some((ch) => ch.service === s));
       return c.json({ configured: true, organization: org.name, channels: supported, not_connected: missing });
     } catch (e) {
-      return c.json({ configured: true, channels: [], error: e instanceof Error ? e.message : String(e) }, 502);
+      return c.json({ configured: true, channels: [], error: e instanceof Error ? e.message : String(e), buffer_status: buffer.authStatus() }, 502);
     }
   });
 
@@ -322,7 +327,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       return c.json({ error: 'video is not on the permanent public media domain', video_url: ep.video_url }, 422);
     }
     let live: buffer.Channel[];
-    try { live = await buffer.channels(true); } catch (e) { return c.json({ error: `cannot load Buffer channels: ${e instanceof Error ? e.message : e}` }, 502); }
+    try { live = await buffer.channels(true); } catch (e) { return c.json(bufferFailure(e, 'cannot load Buffer channels'), 502); }
 
     const seen = new Set<string>();
     const rules=await readRules(pool);
@@ -345,7 +350,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       existing = (await buffer.recentPosts({ channelIds: plan.map((x) => x.ch.id), statuses: ['needs_approval', 'scheduled', 'sending', 'sent'] }))
         .filter((p) => buffer.postUsesVideo(p, ep.video_url!));
     } catch (e) {
-      return c.json({ error: `cannot check Buffer for existing posts, nothing was posted: ${e instanceof Error ? e.message : e}` }, 502);
+      return c.json(bufferFailure(e, 'cannot check Buffer for existing posts, nothing was posted'), 502);
     }
     if (existing.length) await reconcile(pool, id).catch(() => []);
 
@@ -397,7 +402,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     const n = (await pool.query(`SELECT count(*) FILTER (WHERE notion_page_id IS NOT NULL)::int AS linked, count(*) FILTER (WHERE notion_error IS NOT NULL)::int AS errors,
       max(notion_synced_at) AS last, (array_agg(notion_error) FILTER (WHERE notion_error IS NOT NULL))[1] AS error FROM episodes`)).rows[0];
     return c.json({
-      buffer: { configured: buffer.configured(), metrics_available: buffer.metricsAvailable() },
+      buffer: { configured: buffer.configured(), metrics_available: buffer.metricsAvailable(), status: buffer.authStatus() },
       notion: { configured: notion.configured(), linked: n.linked, errors: n.errors, last_synced_at: n.last, error: n.error },
       alerts: { configured: !!env.MOTION_ALERT_WEBHOOK_URL },
     });
