@@ -8,17 +8,58 @@ class ElevenError(RuntimeError):
     pass
 
 
+class ElevenNotSent(ElevenError):
+    """Nothing reached ElevenLabs (bad local input, missing key, or the connection never opened), so nothing was charged."""
+
+
+class ElevenRejected(ElevenError):
+    """ElevenLabs answered HTTP 4xx (429 included): the request was refused and nothing was generated or charged."""
+
+    def __init__(self, message, status):
+        super().__init__(message)
+        self.status = status
+
+
+class ElevenUnknownOutcome(ElevenError):
+    """The paid POST may have reached ElevenLabs (timeout, dropped connection, HTTP 5xx/408, unreadable 2xx body).
+    It may have been charged, so it must never be sent again automatically."""
+
+
+class ElevenResendBlocked(ElevenError):
+    """Final for the job: a paid request may already have been charged. Only the owner may decide to send it again."""
+
+
 def _headers():
     if not config.ELEVENLABS_API_KEY:
-        raise ElevenError('ELEVENLABS_API_KEY is not set on motion-worker')
+        raise ElevenNotSent('ELEVENLABS_API_KEY is not set on motion-worker')
     return {'xi-api-key': config.ELEVENLABS_API_KEY, 'content-type': 'application/json'}
 
 
-def _post(path, body, params=None, expect_json=True, timeout=300, attempts=4):
+def _never_connected(error):
+    """True only when the TCP connection was never opened, so no request bytes were sent."""
+    if isinstance(error, requests.exceptions.ConnectTimeout):
+        return True
+    from urllib3.exceptions import NewConnectionError
+    reason = getattr(error.args[0], 'reason', None) if error.args else None
+    return isinstance(reason, NewConnectionError)
+
+
+def _post(path, body, params=None, expect_json=True, timeout=300, attempts=1):
+    """One paid POST. ElevenLabs POSTs have no idempotency key, so only HTTP 429 (refused, not charged) is ever
+    re-sent here, and only when a caller asks for attempts > 1. A timeout, dropped connection or HTTP 5xx/408 may
+    already have been charged: it raises ElevenUnknownOutcome and is never re-sent."""
     url = config.ELEVENLABS_BASE + path
+    headers = _headers()
     for attempt in range(attempts):
-        r = requests.post(url, headers=_headers(), json=body, params=params or {}, timeout=timeout)
-        if r.status_code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
+        try:
+            r = requests.post(url, headers=headers, json=body, params=params or {}, timeout=timeout)
+        except requests.exceptions.ConnectionError as e:
+            if _never_connected(e):
+                raise ElevenNotSent(f'{path} -> could not connect ({type(e).__name__}); nothing was sent') from e
+            raise ElevenUnknownOutcome(f'{path} -> {type(e).__name__}: outcome unknown, may have been charged') from e
+        except requests.exceptions.RequestException as e:
+            raise ElevenUnknownOutcome(f'{path} -> {type(e).__name__}: outcome unknown, may have been charged') from e
+        if r.status_code == 429 and attempt < attempts - 1:
             time.sleep(2 ** attempt * 3)
             continue
         if r.status_code >= 400:
@@ -26,11 +67,17 @@ def _post(path, body, params=None, expect_json=True, timeout=300, attempts=4):
                 detail = r.json()
             except Exception:
                 detail = r.text[:400]
-            raise ElevenError(f'{path} -> HTTP {r.status_code}: {json.dumps(detail)[:600]}')
+            message = f'{path} -> HTTP {r.status_code}: {json.dumps(detail)[:600]}'
+            if r.status_code >= 500 or r.status_code == 408:
+                raise ElevenUnknownOutcome(message)
+            raise ElevenRejected(message, r.status_code)
         cost = r.headers.get('character-cost') or r.headers.get('x-character-count')
         meta = {'request_id': r.headers.get('request-id'), 'character_cost': float(cost) if cost else None}
-        return (r.json() if expect_json else r.content), meta
-    raise ElevenError(f'{path} failed after retries')
+        try:
+            return (r.json() if expect_json else r.content), meta
+        except ValueError as e:
+            raise ElevenUnknownOutcome(f'{path} -> HTTP {r.status_code} with an unreadable body; may have been charged') from e
+    raise ElevenNotSent(f'{path} was not sent (attempts={attempts})')
 
 
 def cache_key(kind, payload):
@@ -74,10 +121,10 @@ def validate_dialogue_segments(data, voice_id, align):
 def tts_with_timestamps(text, voice_id, model_id='eleven_v4', language_code='th', stability=0.4, similarity_boost=0.75,
                         previous_text=None, next_text=None, speed=None):
     if not voice_id:
-        raise ElevenError('A configured voice_id is required')
+        raise ElevenNotSent('A configured voice_id is required')
     if model_id == 'eleven_v4':
         if len(text) > 2000:
-            raise ElevenError('Split v4 dialogue into requests of at most 2000 characters')
+            raise ElevenNotSent('Split v4 dialogue into requests of at most 2000 characters')
         body = {'inputs': [{'text': text, 'voice_id': voice_id}], 'model_id': model_id,
                 'language_code': language_code, 'settings': {'stability': stability, 'similarity': similarity_boost}}
         path = '/v1/text-to-dialogue/with-timestamps'
@@ -107,11 +154,11 @@ def tts_with_timestamps(text, voice_id, model_id='eleven_v4', language_code='th'
 
 def sound_effect(prompt, duration, prompt_influence=0.5, model_id='eleven_text_to_sound_v2', loop=False):
     if model_id not in ('eleven_text_to_sound_v3', 'eleven_text_to_sound_v2'):
-        raise ElevenError('Unsupported SFX model')
+        raise ElevenNotSent('Unsupported SFX model')
     if loop and model_id != 'eleven_text_to_sound_v2':
-        raise ElevenError('SFX v3 does not support loop')
+        raise ElevenNotSent('SFX v3 does not support loop')
     if not .5 <= float(duration) <= 30:
-        raise ElevenError('SFX duration must be 0.5–30 seconds')
+        raise ElevenNotSent('SFX duration must be 0.5–30 seconds')
     body = {'text': prompt, 'duration_seconds': duration, 'prompt_influence': prompt_influence, 'model_id': model_id, 'loop': loop}
     audio, meta = _post('/v1/sound-generation', body, {'output_format': 'mp3_44100_128'}, expect_json=False, attempts=1)
     if not audio:

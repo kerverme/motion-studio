@@ -15,20 +15,37 @@ def _sig(*_):
 
 
 def run_test_tts(ctx):
-    a, al, meta = eleven.tts_with_timestamps(testpkg.TTS_TEXT, config.DEFAULT_VOICE_ID)
-    mp3 = ctx.path('test_tts.mp3'); open(mp3, 'wb').write(a)
-    alp = ctx.path('test_tts_alignment.json'); json.dump(al, open(alp, 'w'), ensure_ascii=False)
+    # The test must reach ElevenLabs, so it skips the shared audio cache, but its one paid request is saved for
+    # this job before anything else runs and is never re-sent automatically (see pipeline.paid_once).
+    saved = ctx.r.get('TEST_TTS')
+    if not (saved and ctx.store.exists(saved['mp3_key']) and ctx.store.exists(saved['alignment_key'])):
+        text, voice_id = testpkg.TTS_TEXT, config.DEFAULT_VOICE_ID
+
+        def keep(response):
+            a, al, meta = response
+            mp3 = ctx.path('test_tts.mp3')
+            with open(mp3, 'wb') as f:
+                f.write(a)
+            alp = ctx.path('test_tts_alignment.json')
+            with open(alp, 'w', encoding='utf-8') as f:
+                json.dump(al, f, ensure_ascii=False)
+            k1 = ctx.save('narration', mp3, f'{ctx.prefix}/test_tts.mp3', 'audio/mpeg')
+            k2 = ctx.save('alignment', alp, f'{ctx.prefix}/test_tts_alignment.json', 'application/json')
+            ctx.db.add_credits(ctx.job, meta.get('character_cost') or len(text))
+            result = {'mp3_key': k1, 'alignment_key': k2, 'chars_aligned': len(al['characters']), 'model_id': meta.get('model_id')}
+            ctx.db.save_stage(ctx.job, 'TEST_TTS', result)
+            return result
+        key = eleven.cache_key('test_tts', {'job': str(ctx.job['id']), 'text': text, 'voice_id': voice_id})
+        saved = pipeline.paid_once(ctx, key, 'เสียงทดสอบ', lambda: eleven.tts_with_timestamps(text, voice_id), keep)
+    mp3 = ctx.fetch(saved['mp3_key'], ctx.path('test_tts.mp3'))
     info = audio.ffprobe(mp3)
     x = audio.decode(mp3)  # proves ffmpeg can read and process it
     wav = audio.write_wav(ctx.path('test_tts.wav'), x)
-    k1 = ctx.save('narration', mp3, f'{ctx.prefix}/test_tts.mp3', 'audio/mpeg')
-    k2 = ctx.save('alignment', alp, f'{ctx.prefix}/test_tts_alignment.json', 'application/json')
-    ctx.db.add_credits(ctx.job, meta.get('character_cost') or len(testpkg.TTS_TEXT))
     # read back from storage to prove durability
-    back = ctx.store.get_file(k1, ctx.path('readback.mp3'))
-    return {'mp3_key': k1, 'alignment_key': k2, 'duration': float(info['format']['duration']), 'codec': info['streams'][0]['codec_name'],
-            'samples_decoded': int(len(x)), 'chars_aligned': len(al['characters']), 'model_id': meta.get('model_id'),
-            'storage_readback_bytes': os.path.getsize(back)}
+    back = ctx.store.get_file(saved['mp3_key'], ctx.path('readback.mp3'))
+    return {'mp3_key': saved['mp3_key'], 'alignment_key': saved['alignment_key'], 'duration': float(info['format']['duration']),
+            'codec': info['streams'][0]['codec_name'], 'samples_decoded': int(len(x)), 'chars_aligned': saved['chars_aligned'],
+            'model_id': saved['model_id'], 'storage_readback_bytes': os.path.getsize(back)}
 
 
 def run_test_drive(ctx):
@@ -81,6 +98,13 @@ def handle(db, store, job):
     return res
 
 
+def final_failure(job, e):
+    """True when the job must not be retried automatically. ElevenResendBlocked: a paid ElevenLabs request may
+    already have been charged, so only the owner may send it again (Retry), after checking ElevenLabs usage."""
+    return (isinstance(e, (text_video.ApprovalRequired, eleven.ElevenResendBlocked)) or job['attempts'] >= job['max_attempts']
+            or isinstance(e, eleven.ElevenError) and 'HTTP 4' in str(e) and '429' not in str(e))
+
+
 def main():
     signal.signal(signal.SIGTERM, _sig)
     signal.signal(signal.SIGINT, _sig)
@@ -119,8 +143,7 @@ def main():
         except Exception as e:
             tb = traceback.format_exc()
             print(tb, flush=True)
-            final = isinstance(e, text_video.ApprovalRequired) or job['attempts'] >= job['max_attempts'] or isinstance(e, (eleven.ElevenError,)) and 'HTTP 4' in str(e) and '429' not in str(e)
-            db.fail(job, f'{type(e).__name__}: {e}', final=final)
+            db.fail(job, f'{type(e).__name__}: {e}', final=final_failure(job, e))
         finally:
             hb.stop.set()
 
