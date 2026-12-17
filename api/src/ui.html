@@ -1592,11 +1592,8 @@ async function classicDraftView(body,d,refresh){
       h('div',{},h('strong',{},'สมองเขียนบท'),brains?brainText(brains.writing):whoWrote(d.model,d.reasoning)),
       h('div',{},h('strong',{},'สมองวาดฉาก'),brains?brainText(brains.drawing):whoWrote(d.model,d.creative.drawing_reasoning??d.reasoning)),
       classicStageUsage(d.usage),classicSpend(d.spend)),
-    production,details,d.status==='ready'?edit:'',
-    d.status==='ready'&&!d.job_id?classicBrainChange(d,async pair=>{
-      const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{note:d.note||'',auto_produce:false,classic_brains:pair,confirm_brain_change:true});
-      openDraft(r.id);
-    }):'',error);
+    // No brain change here: a ready draft has no remaining work, and a rewrite of it would redo every stage.
+    production,details,d.status==='ready'?edit:'',error);
   if(d.job_id){
     try{
       const job=await api('/app/api/creative/jobs/'+d.job_id);
