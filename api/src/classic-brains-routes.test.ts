@@ -246,3 +246,14 @@ test('draft view shows the cap, spend, reservations and a block reason of the li
   const legacy = {...draft, creative: {...draft.creative, classic_brains: undefined}};
   assert.equal((await view(spend, legacy)).spend, null, 'drafts without saved brains have no cap');
 });
+
+test('draft view names the saved brains and every stage model without a catalog load', async () => {
+  const draft = {id: '50000000-0000-0000-0000-000000000011', status: 'ready', topic: 'x', model: 'gpt-6.2-sol', reasoning: 'high', log: [], problems: [], research: [],
+    usage: {stages: [{stage: 'research', provider: 'openai', model: 'gpt-6.2-sol'}, {stage: 'drawing', provider: 'anthropic', model: 'claude-sonnet-5-5'},
+      {stage: 'drawing', provider: 'gemini', model: 'gemini-3.1-pro-preview'}]},
+    creative: {engine: 'classic', settings: CreativeSettings.parse({engine: 'classic'}), classic_brains: {version: 1, mode: 'separate',
+      writing: {provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'high'}, drawing: {provider: 'anthropic', model: 'claude-sonnet-5-5', reasoning: 'high'}}}};
+  const view = async (row: any) => (await app({OPENAI_API_KEY: 'x', ANTHROPIC_API_KEY: 'y'}, row).hono.request(`/app/api/studio/drafts/${row.id}`)).json();
+  assert.deepEqual((await view(draft)).brain_labels, {'gpt-6.2-sol': 'GPT-6.2 Sol', 'claude-sonnet-5-5': 'Claude Sonnet 5.5', 'gemini-3.1-pro-preview': 'Gemini 3.1 Pro Preview'});
+  assert.equal((await view({...draft, creative: {...draft.creative, classic_brains: undefined}})).brain_labels, null, 'drafts without saved brains have no labels');
+});
