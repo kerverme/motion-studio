@@ -1,0 +1,461 @@
+// Local Chromium only (set CHROME_BIN). Every /app/api request is answered by a mock below:
+// no provider, production or paid request is made. CLASSIC_BRAINS_OUTPUT=<dir> also saves screenshots.
+const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const {chromium}=require('playwright-core');
+const read=name=>fs.readFileSync(path.resolve(__dirname,'../src',name),'utf8');
+const origin='https://studio.test',draftId='00000000-0000-4000-8000-0000000000c1';
+const output=process.env.CLASSIC_BRAINS_OUTPUT;
+const full=['low','medium','high','xhigh','max'];
+const scripts={'/app/text-video.js':'text-video-ui.js','/app/ugc.js':'ugc-ui.js','/app/social-captions.js':'social-caption-ui.js',
+  '/app/trend-search.js':'trend-search-ui.js','/app/parallax.js':'parallax-ui.js'};
+const status={llm:true,web_search:true,provider:'openai',model:'gpt-6.3-astra',reasoning:'high',reasoning_levels:['low','medium','high'],
+  models:[{id:'gpt-6.3-astra',label:'GPT-6.3 Astra',drawing_default:'xhigh',drawing_levels:full},{id:'gpt-6.2-sol',label:'GPT-6.2 Sol',drawing_default:'high',drawing_levels:['low','medium','high']}],
+  model_catalog:{source:'openai',checked_at:'2026-12-17T08:00:00Z'},formats:{},daily_limit:20,drafts_today:0,max_credits:4500,
+  creative:{enabled:true,styles:[]}};
+function provider(models,{drawingLevels,writingLevels,defaults,key}){
+  return {status:'ready',models,checked_at:'2026-12-17T08:00:00Z',levels:drawingLevels,drawing_defaults:defaults,
+    writing:{status:'ready',levels:writingLevels},key_name:key,message:''};
+}
+function catalog(){
+  return {providers:{
+    openai:provider(['gpt-6.3-astra','gpt-6.2-sol'],{key:'OPENAI_API_KEY',
+      drawingLevels:{'gpt-6.3-astra':full,'gpt-6.2-sol':['low','medium','high']},defaults:{'gpt-6.3-astra':'xhigh','gpt-6.2-sol':'high'},
+      writingLevels:{'gpt-6.3-astra':full,'gpt-6.2-sol':['low','medium','high']}}),
+    anthropic:provider(['claude-opus-5-5'],{key:'ANTHROPIC_API_KEY',
+      drawingLevels:{'claude-opus-5-5':[...full,'auto']},defaults:{'claude-opus-5-5':'max'},writingLevels:{'claude-opus-5-5':[...full,'auto']}}),
+    gemini:provider(['gemini-3.1-pro-preview'],{key:'GEMINI_API_KEY',
+      drawingLevels:{'gemini-3.1-pro-preview':['low','high','auto']},defaults:{'gemini-3.1-pro-preview':'high'},
+      writingLevels:{'gemini-3.1-pro-preview':['low','high']}})},
+   labels:{'gpt-6.3-astra':'GPT-6.3 Astra','gpt-6.2-sol':'GPT-6.2 Sol','claude-opus-5-5':'Claude Opus 5.5','gemini-3.1-pro-preview':'Gemini 3.1 Pro Preview'},
+   pricing:{'gpt-6.3-astra':{input:2.5,output:15,cache_read:.25},'gpt-6.2-sol':{input:1.25,output:10,cache_read:.125},
+     'claude-opus-5-5':{input:4,output:20,cache_read:.2,cache_write:5}},
+   limits:{max_input_tokens:1200000,max_turns:48,max_output_tokens:{openai:{writing:24000,drawing:16000},anthropic:{writing:20000,drawing:20000},gemini:{writing:24000,drawing:32000}}},
+   usd_to_thb:34,research:{provider:'openai',web_search:true,firecrawl_credit_limit:25}};
+}
+const sceneModels={openai:{status:'ready',levels:{'gpt-6.3-astra':full},drawing_defaults:{'gpt-6.3-astra':'xhigh'},writing:{status:'ready',levels:{'gpt-6.3-astra':full}}}};
+const savedDraft={id:draftId,status:'ready',topic:'คนชื่อกร ใครจ่ายบิล?',model:'claude-opus-5-5',reasoning:'high',note:'',
+  draft:{title_th:'คนชื่อกร ใครจ่ายบิล?'},storyboard:{script:[{id:'one',text:'คนชื่อกร กินข้าวด้วยกัน'}]},
+  creative:{engine:'classic',drawing_reasoning:'max',settings:{mode:'auto',locked:false,max_usd:3},
+    classic_brains:{version:1,mode:'separate',writing:{provider:'anthropic',model:'claude-opus-5-5',reasoning:'high'},drawing:{provider:'openai',model:'gpt-6.3-astra',reasoning:'max'}},
+    selection:{selected:{id:'rubber-hose',score:.9,reasons:['เหมาะกับเรื่อง'],confidence:.9},alternatives:[],low_confidence:false,
+      plan:{identity:{palette:['#123456'],direction:'การ์ตูน'},scenes:[{seg:'one',objective:'เปิดเรื่อง',sound:{decision:'effects',cues:[]}}]}}},
+  // The server's StageUsage list (classic-brains.ts addStage): one entry per stage and brain, in the order first used.
+  usage:{stages:[
+    stage('writing','anthropic','claude-opus-5-5','high',{input_tokens:30000,output_tokens:5000,cache_read_input_tokens:1000,cache_creation_input_tokens:2000,turns:4}),
+    stage('research','openai','gpt-6.3-astra','medium',{input_tokens:12000,output_tokens:900,cache_read_input_tokens:4000,turns:3}),
+    stage('drawing','openai','gpt-6.2-sol','high',{input_tokens:8000,output_tokens:3000,turns:1}),
+    stage('drawing','openai','gpt-6.3-astra','max',{input_tokens:52000,output_tokens:21000,turns:6})]}};
+function stage(name,provider,model,reasoning,tokens){
+  return {stage:name,provider,model,reasoning,input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0,
+    turns:0,receipts:[],usd_estimate:0,unpriced_turns:0,...tokens};
+}
+const quote={revision:'r1',quote_hash:'q1',known_total_usd:0,unknown:['narration'],items:[],
+  classic_approval:{available:true,max_usd:3,allocations:{narration:3},unknown_ack_required:true,style_ack_required:false},
+  costs:{usd:.1,estimated_usd:.1,actual_usd:0,recorded_usd:.1,next_usd:0,partial:true,lines:[
+    {phase:'recorded',category:'research',model:'gpt-6.3-astra',basis:'estimate',usd:.04,units:16900,unit:'โทเค็น'},
+    {phase:'recorded',category:'writing',model:'claude-opus-5-5',basis:'estimate',usd:.06,units:38000,unit:'โทเค็น'},
+    {phase:'recorded',category:'drawing',model:'gpt-6.3-astra',basis:'unknown',usd:null,units:73000,unit:'โทเค็น'},
+    {phase:'recorded',category:'repair',model:'gpt-6.3-astra',basis:'actual',usd:0,units:10,unit:'โทเค็น'}]}};
+
+async function open(browser,{width=1440,height=1000,state}){
+  const context=await browser.newContext({viewport:{width,height},deviceScaleFactor:output?2:1,reducedMotion:'reduce'});
+  state.contexts.push(context);
+  const page=await context.newPage();
+  page.setDefaultTimeout(5000);
+  page.on('pageerror',e=>state.errors.push(e.message));
+  page.on('dialog',d=>d.accept());
+  await context.route('**/*',async route=>{
+    const req=route.request(),url=new URL(req.url()),p=url.pathname,method=req.method();
+    if(url.origin!==origin)return route.abort();
+    if(p==='/app')return route.fulfill({contentType:'text/html',body:state.html||read('ui.html')});
+    if(scripts[p])return route.fulfill({contentType:'application/javascript',body:read(scripts[p])});
+    if(!p.startsWith('/app/api/'))return route.abort();
+    const body=req.postData()?JSON.parse(req.postData()):undefined;
+    state.requests.push({method,path:p,search:url.search,body,key:req.headers()['idempotency-key']});
+    const reply=(json,code=200)=>route.fulfill({status:code,json});
+    if(p==='/app/api/me')return reply({ui_enabled:true,authed:true});
+    if(p==='/app/api/studio/status')return reply(state.status||status);
+    if(p==='/app/api/studio/brain-models')return reply(state.catalog(url.searchParams.get('refresh')==='1'));
+    if(p==='/app/api/creative/scene-models')return reply(sceneModels);
+    if(p==='/app/api/studio/drafts')return method==='POST'?reply({id:draftId},201):reply({drafts:[]});
+    if(p==='/app/api/studio/drafts/'+draftId+'/rewrite')return reply({id:draftId},201);
+    if(p==='/app/api/studio/drafts/'+draftId)return reply(state.draft||{id:draftId,status:'queued',topic:'ทดสอบ',log:[],usage:{},creative:{engine:'classic'}});
+    if(p==='/app/api/creative/'+draftId+'/estimate')return reply(quote);
+    if(p==='/app/api/episodes')return reply({counts:{},episodes:[]});
+    if(p==='/app/api/studio/characters')return reply({characters:[]});
+    return reply({});
+  });
+  await page.goto(origin+'/app');
+  return {page,context};
+}
+const tests=[];
+const test=(name,fn)=>tests.push({name,fn});
+function newState(extra={}){return {requests:[],errors:[],contexts:[],catalog:()=>catalog(),...extra};}
+async function until(check,message){
+  for(let i=0;i<100;i++){if(check())return;await new Promise(r=>setTimeout(r,50));}
+  throw Error('Timed out: '+message);
+}
+function controls(page){
+  const box=page.locator('.classic-brains');
+  const by=name=>box.getByLabel(name,{exact:true});
+  return {box,mode:by('การใช้โมเดล Classic'),
+    writer:{provider:by('ผู้ให้บริการสมองเขียนบท'),model:by('โมเดลสมองเขียนบท'),level:by('ระดับการคิดสมองเขียนบท')},
+    drawer:{provider:by('ผู้ให้บริการสมองวาดฉาก'),model:by('โมเดลสมองวาดฉาก'),level:by('ระดับการคิดสมองวาดฉาก')},
+    refresh:box.getByRole('button',{name:'อัปเดตรายชื่อโมเดล',exact:true}),
+    summary:page.locator('.composer > .brain-summary'),start:page.getByRole('button',{name:'เริ่มค้นและเขียน',exact:true})};
+}
+async function ready(page){
+  const c=controls(page);
+  await c.writer.model.locator('option:enabled').first().waitFor({state:'attached'});
+  await page.waitForFunction(()=>!document.querySelector('.classic-brains select')?.disabled);
+  return c;
+}
+// Playwright reports an <option> inside a <label> as enabled, so read the DOM property.
+const off=option=>option.evaluate(n=>n.disabled);
+const values=select=>select.locator('option').evaluateAll(nodes=>nodes.map(n=>n.value));
+const texts=select=>select.locator('option').evaluateAll(nodes=>nodes.map(n=>n.textContent));
+const drafts=state=>state.requests.filter(r=>r.method==='POST'&&r.path==='/app/api/studio/drafts');
+async function start(page,state,topic='คนชื่อกร ใครจ่ายบิล'){
+  await page.getByLabel('หัวข้อเรื่อง',{exact:true}).fill(topic);
+  await controls(page).start.click();
+  await page.waitForFunction(()=>document.querySelector('.drawer'));
+  const sent=drafts(state);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].key,/^[0-9a-f-]{36}$/);
+  return sent[0].body;
+}
+async function noOverflow(page){
+  const result=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.classic-brains,.classic-brains .lemo-brain,.brain-summary,.spend-cap,.brain-spend,.composer')]
+    .filter(n=>n.getClientRects().length).map(n=>({name:n.className||n.tagName,scroll:n.scrollWidth,client:n.clientWidth})));
+  for(const n of result)assert.ok(n.scroll<=n.client+1,JSON.stringify(n));
+}
+// The panel and the summary sit far apart in the composer; save them stacked in one image.
+async function capture(page,browser,file){
+  // A viewport as tall as the page keeps the fixed mobile navigation off both elements.
+  const size=page.viewportSize(),shots=[];
+  await page.setViewportSize({width:size.width,height:await page.evaluate(()=>document.documentElement.scrollHeight+200)});
+  for(const selector of ['.composer > .brain-panel','.composer > .brain-summary','.composer > .spend-cap']){
+    const node=page.locator(selector);
+    await node.scrollIntoViewIfNeeded();
+    const box=await node.boundingBox();
+    shots.push({width:box.width,data:(await node.screenshot({animations:'disabled'})).toString('base64')});
+  }
+  const width=Math.ceil(Math.max(...shots.map(s=>s.width)))+24;
+  const sheet=await browser.newPage({viewport:{width,height:400},deviceScaleFactor:2});
+  await sheet.setContent('<body style="margin:0;padding:12px;background:#E9EBE6;display:grid;gap:12px">'+
+    shots.map(s=>'<img style="width:'+s.width+'px;display:block" src="data:image/png;base64,'+s.data+'">').join('')+'</body>');
+  await sheet.locator('body').screenshot({path:path.join(output,file)});
+  await sheet.close();
+  await page.setViewportSize(size);
+}
+
+test('Linked default mirrors the writer, keeps each reasoning level independent and summarises a ceiling',async({browser,state})=>{
+  const {page}=await open(browser,{state});
+  const c=await ready(page);
+  assert.equal(await c.mode.inputValue(),'linked');
+  assert.deepEqual(await values(c.writer.provider),['openai','anthropic','gemini']);
+  assert.equal(await off(c.writer.provider.locator('option[value=gemini]')),false);
+  assert.deepEqual([await c.writer.provider.inputValue(),await c.writer.model.inputValue(),await c.writer.level.inputValue()],['openai','gpt-6.3-astra','high']);
+  assert.deepEqual(await texts(c.writer.model),['GPT-6.3 Astra','GPT-6.2 Sol']);
+  assert.equal(await c.drawer.provider.isVisible(),false);
+  assert.equal(await c.box.locator('.lemo-picked:visible').innerText(),'OpenAI · GPT-6.3 Astra');
+  assert.deepEqual(await values(c.drawer.level),full);
+  assert.deepEqual(await texts(c.drawer.level),['Low','Medium','High','XHigh','Max']);
+  assert.equal(await c.drawer.level.inputValue(),'xhigh');
+  await c.writer.level.selectOption('medium');
+  assert.equal(await c.drawer.level.inputValue(),'xhigh');
+  await c.drawer.level.selectOption('max');
+  assert.equal(await c.writer.level.inputValue(),'medium');
+  assert.equal(await c.summary.locator('.brain-line').innerText(),'สมองเขียนบท OpenAI · GPT-6.3 Astra · Medium / สมองวาดฉาก OpenAI · GPT-6.3 Astra · Max');
+  const summary=await c.summary.innerText();
+  // 1.2M input at $2.50/1M + 48 × 24k writing and 48 × 16k drawing output at $15/1M.
+  assert.match(summary,/เพดานค่า LLM ของสมองเขียนบทและสมองวาดฉาก ตามงบโทเค็นของร่างนี้ \$31\.80 · ฿1,081\.20/);
+  assert.match(summary,/ไม่ใช่ประมาณการค่าใช้จริง/);
+  assert.match(summary,/ไม่รวมคำขอค้นข้อมูลและตรวจแหล่งที่มาด้วย OpenAI/);
+  assert.doesNotMatch(summary,/โปรโมชัน/);
+  assert.match(await c.box.innerText(),/ค้นข้อมูลด้วย OpenAI Web Search แล้วสรุปหลักฐาน เขียนบทพากย์ไทย และวางสตอรีบอร์ด/);
+  assert.match(await c.box.innerText(),/Firecrawl ไม่เกิน 25 เครดิต/);
+  assert.match(await c.box.innerText(),/เขียนโค้ดวาดตัวละคร ฉาก และแอนิเมชัน รวมถึงซ่อมฉากที่ไม่ผ่าน/);
+  assert.deepEqual(await c.box.locator('.lemo-brain > strong').evaluateAll(n=>n.map(x=>[x.textContent,getComputedStyle(x).color])),
+    [['สมองเขียนบท','rgb(168, 67, 47)'],['สมองวาดฉาก','rgb(168, 67, 47)']]);
+  assert.match(await page.locator('.composer').innerText(),/ตัวอย่างใช้ OpenAI · GPT-6.3 Astra · Medium/);
+  // An explicit drawing level is kept, not replaced, when the linked model cannot use it.
+  await c.writer.model.selectOption('gpt-6.2-sol');
+  assert.equal(await c.drawer.level.inputValue(),'max');
+  assert.equal(await c.drawer.level.locator('option[value=max]').innerText(),'Max · ใช้ไม่ได้');
+  assert.match(await c.summary.innerText(),/ยังเริ่มไม่ได้: สมองวาดฉาก ไม่รองรับระดับ Max กรุณาเลือกใหม่/);
+  await page.getByLabel('หัวข้อเรื่อง',{exact:true}).fill('คนชื่อกร ใครจ่ายบิล');
+  await c.start.click();
+  await page.locator('.composer > .err').getByText(/ไม่รองรับระดับ Max/).waitFor();
+  assert.equal(drafts(state).length,0);
+  assert.deepEqual(await values(c.drawer.level),['max','low','medium','high']);
+  await c.drawer.level.selectOption('high');
+  assert.equal(await c.summary.locator('.err').isVisible(),false);
+  const body=await start(page,state);
+  assert.deepEqual(body.classic_brains,{mode:'linked',writing:{provider:'openai',model:'gpt-6.2-sol',reasoning:'medium'},drawing:{provider:'openai',model:'gpt-6.2-sol',reasoning:'high'}});
+  assert.equal(body.model,'gpt-6.2-sol');assert.equal(body.reasoning,'medium');assert.equal(body.drawing_reasoning,'high');
+  assert.deepEqual(body.creative,{engine:'classic',tts_model:'eleven_v4',sfx_model:'eleven_text_to_sound_v3',mode:'auto'});
+});
+
+test('Separate mode sends a Claude writer and Gemini drawer exactly, with prices or a missing-price notice',async({browser,state})=>{
+  const {page}=await open(browser,{state});
+  const c=await ready(page);
+  await c.mode.selectOption('separate');
+  await c.writer.provider.selectOption('anthropic');
+  assert.equal(await c.writer.model.inputValue(),'claude-opus-5-5');
+  assert.equal(await c.writer.level.inputValue(),'medium');
+  assert.deepEqual(await values(c.writer.level),[...full,'auto']);
+  await c.writer.level.selectOption('high');
+  await c.drawer.provider.selectOption('anthropic');
+  assert.equal(await c.drawer.level.inputValue(),'max');
+  let summary=await c.summary.innerText();
+  // 1.2M input at the $5/1M cache-write rate + 2 × 48 × 20k output at $20/1M.
+  assert.match(summary,/เพดานค่า LLM ของสมองเขียนบทและสมองวาดฉาก ตามงบโทเค็นของร่างนี้ \$44\.40 · ฿1,509\.60/);
+  assert.match(summary,/ไม่หักเครดิตโปรโมชันของ Claude/);
+  await c.drawer.provider.selectOption('gemini');
+  assert.equal(await c.drawer.model.inputValue(),'gemini-3.1-pro-preview');
+  assert.deepEqual(await values(c.drawer.level),['low','high','auto']);
+  assert.deepEqual(await texts(c.drawer.level),['Low','High','Auto · ค่าเริ่มต้นของผู้ให้บริการ']);
+  assert.equal(await c.drawer.level.inputValue(),'high');
+  await c.drawer.level.selectOption('auto');
+  assert.equal(await c.writer.level.inputValue(),'high');
+  assert.equal(await c.summary.locator('.brain-line').innerText(),'สมองเขียนบท Claude · Opus 5.5 · High / สมองวาดฉาก Gemini · Gemini 3.1 Pro Preview · Auto');
+  summary=await c.summary.innerText();
+  assert.match(summary,/ยังไม่มีราคาอ้างอิงของ Gemini 3\.1 Pro Preview/);
+  assert.doesNotMatch(summary,/\$/);
+  assert.match(await page.locator('.composer').innerText(),/ตัวอย่างใช้ OpenAI · GPT-6.3 Astra · High \(ตัวอย่างการเล่ารองรับเฉพาะ OpenAI\)/);
+  const body=await start(page,state);
+  assert.deepEqual(body.classic_brains,{mode:'separate',writing:{provider:'anthropic',model:'claude-opus-5-5',reasoning:'high'},
+    drawing:{provider:'gemini',model:'gemini-3.1-pro-preview',reasoning:'auto'}});
+  assert.equal(body.model,'claude-opus-5-5');assert.equal(body.reasoning,'high');assert.equal(body.drawing_reasoning,'auto');
+});
+
+test('The ceiling uses the dearer long-request rates of a tiered price, and a null price is shown as missing',async({browser,state})=>{
+  // The server's price card for a tiered model (modelPricing in clip-costs.ts) carries the rates above 200k tokens.
+  state.catalog=()=>{const data=catalog();
+    data.pricing['gemini-3.1-pro-preview']={input:2,output:12,cache_read:.2,cache_write:null,above_tokens:200000,above:{input:4,output:18,cache_read:.4}};
+    data.pricing['gpt-6.2-sol']=null;return data;};
+  const {page}=await open(browser,{state});
+  const c=await ready(page);
+  await c.writer.provider.selectOption('gemini');
+  assert.equal(await c.drawer.model.inputValue(),'gemini-3.1-pro-preview');
+  let summary=await c.summary.innerText();
+  // 1.2M input at $4/1M + 48 × 24k writing and 48 × 32k drawing output at $18/1M, not the lower $2/$12.
+  assert.match(summary,/เพดานค่า LLM ของสมองเขียนบทและสมองวาดฉาก ตามงบโทเค็นของร่างนี้ \$53\.184 · ฿1,808\.26/);
+  assert.match(summary,/\(\$4\/1M\).*\(\$18\/1M\).*\(\$18\/1M\)/s);
+  await c.writer.provider.selectOption('openai');
+  await c.writer.model.selectOption('gpt-6.2-sol');
+  summary=await c.summary.innerText();
+  assert.match(summary,/ยังไม่มีราคาอ้างอิงของ GPT-6\.2 Sol/);
+  assert.doesNotMatch(summary,/\$/);
+});
+
+test('Unset and unavailable providers are disabled with Thai reasons and the update button refreshes without resetting choices',async({browser,state})=>{
+  let refreshed=false;
+  state.catalog=refresh=>{
+    if(refresh)refreshed=true;
+    const data=catalog();
+    data.providers.gemini={status:'unset',models:[],levels:{},key_name:'GEMINI_API_KEY',message:'ยังไม่ได้ตั้งค่า GEMINI_API_KEY บน motion-api'};
+    if(!refreshed)data.providers.anthropic={status:'unavailable',models:[],levels:{},key_name:'ANTHROPIC_API_KEY',checked_at:null,message:'ตรวจรายชื่อโมเดลของ Anthropic ไม่สำเร็จ'};
+    return data;
+  };
+  const {page}=await open(browser,{state});
+  const c=await ready(page);
+  await c.mode.selectOption('separate');
+  for(const select of [c.writer.provider,c.drawer.provider]){
+    assert.equal(await off(select.locator('option[value=anthropic]')),true);
+    assert.equal(await select.locator('option[value=anthropic]').innerText(),'Claude · ใช้ไม่ได้ชั่วคราว');
+    assert.equal(await off(select.locator('option[value=gemini]')),true);
+    assert.equal(await select.locator('option[value=gemini]').innerText(),'Gemini · ยังไม่ได้ตั้งค่า');
+  }
+  const notes=await c.box.locator('.brain-status').innerText();
+  assert.match(notes,/Gemini: ยังไม่ได้ตั้งค่า GEMINI_API_KEY บน motion-api/);
+  assert.match(notes,/Claude: ตรวจรายชื่อโมเดลของ Anthropic ไม่สำเร็จ · กด “อัปเดตรายชื่อโมเดล” เพื่อตรวจอีกครั้ง/);
+  assert.doesNotMatch(notes.split('\n').find(x=>x.startsWith('Gemini')),/อัปเดตรายชื่อโมเดล/);
+  await c.writer.level.selectOption('low');
+  await c.drawer.level.selectOption('max');
+  const before=state.requests.filter(r=>r.path==='/app/api/studio/brain-models').length;
+  await c.refresh.click();
+  await c.writer.provider.locator('option[value=anthropic]:enabled').waitFor({state:'attached'});
+  const catalogs=state.requests.filter(r=>r.path==='/app/api/studio/brain-models');
+  assert.equal(catalogs.length,before+1);assert.equal(catalogs.at(-1).search,'?refresh=1');
+  assert.deepEqual([await c.writer.level.inputValue(),await c.drawer.level.inputValue()],['low','max']);
+  assert.doesNotMatch(await c.box.locator('.brain-status').innerText(),/Claude:/);
+  assert.equal(drafts(state).length,0);
+});
+
+test('Choices persist across reload, are never replaced by defaults and an unavailable saved model blocks the start',async({browser,state})=>{
+  const {page}=await open(browser,{state});
+  let c=await ready(page);
+  await page.evaluate(()=>localStorage.setItem('ms.ai',JSON.stringify({version:2,model:'gpt-6.2-sol',reasoning:'low'})));
+  await c.mode.selectOption('separate');
+  await c.writer.provider.selectOption('anthropic');await c.writer.level.selectOption('xhigh');
+  await c.drawer.provider.selectOption('gemini');await c.drawer.level.selectOption('low');
+  const expected={version:1,mode:'separate',writing:{provider:'anthropic',model:'claude-opus-5-5',reasoning:'xhigh'},drawing:{provider:'gemini',model:'gemini-3.1-pro-preview',reasoning:'low'}};
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('ms.classic.brains'))),expected);
+  // A different server default must not replace the saved pair.
+  state.status={...status,model:'gpt-6.2-sol',reasoning:'low'};
+  await page.reload();
+  c=await ready(page);
+  assert.equal(await c.mode.inputValue(),'separate');
+  assert.deepEqual(await Promise.all([c.writer.provider,c.writer.model,c.writer.level,c.drawer.provider,c.drawer.model,c.drawer.level].map(x=>x.inputValue())),
+    ['anthropic','claude-opus-5-5','xhigh','gemini','gemini-3.1-pro-preview','low']);
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('ms.ai'))),{version:2,model:'gpt-6.2-sol',reasoning:'low'});
+  // The saved Gemini drawer becomes unavailable: keep it visible and block the start.
+  state.catalog=()=>{const data=catalog();data.providers.gemini={status:'unavailable',models:[],levels:{},message:'ตรวจรายชื่อโมเดลของ Gemini ไม่สำเร็จ'};return data;};
+  await page.reload();
+  c=controls(page);
+  await page.getByText(/ยังเริ่มไม่ได้: สมองวาดฉาก · Gemini 3\.1 Pro Preview ใช้ไม่ได้ กรุณาเลือกใหม่/).waitFor();
+  assert.equal(await c.drawer.provider.inputValue(),'gemini');
+  assert.equal(await c.drawer.model.inputValue(),'gemini-3.1-pro-preview');
+  assert.equal(await c.drawer.model.locator('option:checked').innerText(),'Gemini 3.1 Pro Preview · ใช้ไม่ได้');
+  assert.equal(await c.drawer.model.isDisabled(),true);
+  await page.getByLabel('หัวข้อเรื่อง',{exact:true}).fill('คนชื่อกร ใครจ่ายบิล');
+  await c.start.click();
+  await page.locator('.composer > .err').getByText(/Gemini 3\.1 Pro Preview ใช้ไม่ได้/).waitFor();
+  assert.equal(drafts(state).length,0);
+  assert.deepEqual(await page.evaluate(()=>JSON.parse(localStorage.getItem('ms.classic.brains'))),expected);
+});
+
+test('Lemo keeps its own brain picker and the same request body without Classic fields',async({browser,state})=>{
+  const {page}=await open(browser,{state});
+  await ready(page);
+  await page.getByLabel('Rendering engine',{exact:true}).selectOption('lemo');
+  assert.equal(await page.locator('.classic-brains').isVisible(),false);
+  assert.equal(await page.locator('.composer > .brain-summary').isVisible(),false);
+  const lemo=page.locator('.composer .lemo-pair');
+  await lemo.getByLabel('โมเดลเขียนบท',{exact:true}).locator('option[value="gpt-6.3-astra"]').waitFor({state:'attached'});
+  await page.waitForFunction(()=>!document.querySelector('.composer .lemo-pair select').disabled);
+  assert.equal(await lemo.getByRole('button',{name:'อัปเดตโมเดล',exact:true}).count(),1);
+  await lemo.getByLabel('ระดับการคิดเขียนฉาก',{exact:true}).selectOption('max');
+  const body=await start(page,state);
+  assert.deepEqual(Object.keys(body),['topic','topic_selection','creative','story_mode','source_text','narration_style','narration_custom',
+    'recurring_character','presenter_kind','note','auto_produce','model','reasoning','characters','style','music_mode']);
+  assert.deepEqual(body.creative,{engine:'lemo',tts_model:'eleven_v4',sfx_model:'eleven_text_to_sound_v3',brain_mode:'linked',
+    writing_brain:{provider:'openai',model:'gpt-6.3-astra',reasoning:'high'},scene_brain:{provider:'openai',model:'gpt-6.3-astra',reasoning:'max'},mode:'auto',max_usd:10});
+  assert.equal(body.model,'gpt-6.3-astra');assert.equal(body.reasoning,'high');
+  assert.equal(state.requests.filter(r=>r.path==='/app/api/creative/scene-models').length,1);
+});
+
+test('A saved Classic draft shows both brains, stage usage, distinct estimate and unpriced lines; only a failed draft offers a brain change, after confirmation',async({browser,state})=>{
+  state.draft=savedDraft;
+  const {page}=await open(browser,{width:390,height:844,state});
+  await ready(page);
+  await page.evaluate(id=>openDraft(id),draftId);
+  const drawer=page.locator('.drawer');
+  await drawer.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).waitFor();
+  const summary=drawer.locator('.lemo-summary');
+  assert.match(await summary.innerText(),/สมองเขียนบท\s*Claude · Opus 5\.5 · High\s*สมองวาดฉาก\s*OpenAI · GPT-6\.3 Astra · Max/);
+  await summary.getByText('การใช้โทเค็นแยกตามขั้นตอน').click();
+  const usage=await summary.locator('.brain-usage').innerText();
+  assert.match(usage,/สรุปหลักฐานค้นคว้า · OpenAI · GPT-6\.3 Astra · Medium · โทเค็นเข้า 12,000 \(อ่านแคช 4,000 · เขียนแคช 0\) · ออก 900 · 3 รอบ/);
+  assert.match(usage,/วาดฉากด้วยโค้ด · OpenAI · GPT-6\.3 Astra · Max/);
+  // Pipeline order, and a stage run by two brains lists both.
+  assert.deepEqual((await summary.locator('.brain-usage li b').allInnerTexts()),
+    ['สรุปหลักฐานค้นคว้า','เขียนบทและสตอรีบอร์ด','วาดฉากด้วยโค้ด','วาดฉากด้วยโค้ด']);
+  assert.match(usage,/วาดฉากด้วยโค้ด · OpenAI · GPT-6\.2 Sol · High · โทเค็นเข้า 8,000 \(อ่านแคช 0 · เขียนแคช 0\) · ออก 3,000 · 1 รอบ/);
+  const costs=await drawer.locator('.clip-cost').innerText();
+  for(const label of ['LLM · สรุปหลักฐานค้นคว้า','LLM · เขียนบทและสตอรีบอร์ด','LLM · วาดด้วยโค้ด','LLM · ซ่อมฉาก'])assert.ok(costs.includes(label),label);
+  assert.match(costs,/≈ \$0\.04 · ฿1\.36\s*ประมาณการ/);
+  assert.match(costs,/ยังยืนยันราคาไม่ได้\s*ยังไม่รวมในยอด/);
+  assert.match(costs,/\$0\.00 · ฿0\.00\s*ยืนยันแล้ว/);
+  // A ready draft has no remaining work, so it offers no brain change (a change would rerun the whole draft).
+  assert.equal(await drawer.locator('details.brain-change').count(),0);
+  // A failed draft with saved work offers it for the remaining work.
+  state.draft={...savedDraft,status:'failed',job_id:null};
+  await page.reload();
+  await ready(page);
+  await page.evaluate(id=>openDraft(id),draftId);
+  const change=drawer.locator('details.brain-change');
+  await change.waitFor();
+  await change.locator('summary').click();
+  const box=change.locator('.classic-brains');
+  await box.getByLabel('ระดับการคิดสมองวาดฉาก',{exact:true}).locator('option[value=max]:enabled').waitFor({state:'attached'});
+  assert.equal(await box.getByLabel('การใช้โมเดล Classic',{exact:true}).inputValue(),'separate');
+  assert.equal(await box.getByLabel('ผู้ให้บริการสมองเขียนบท',{exact:true}).inputValue(),'anthropic');
+  await change.getByRole('button',{name:'ตรวจสมองใหม่',exact:true}).click();
+  await change.getByText('สมองที่เลือกเหมือนเดิม ไม่ต้องเปลี่ยน').waitFor();
+  await box.getByLabel('ระดับการคิดสมองวาดฉาก',{exact:true}).selectOption('high');
+  assert.equal(state.requests.filter(r=>r.path.endsWith('/rewrite')).length,0);
+  await change.getByRole('button',{name:'ตรวจสมองใหม่',exact:true}).click();
+  assert.match(await change.locator('.brain-summary[role=status]').innerText(),/เดิม สมองเขียนบท Claude · Opus 5\.5 · High \/ สมองวาดฉาก OpenAI · GPT-6\.3 Astra · Max\s*ใหม่ สมองเขียนบท Claude · Opus 5\.5 · High \/ สมองวาดฉาก OpenAI · GPT-6\.3 Astra · High/);
+  assert.equal(state.requests.filter(r=>r.path.endsWith('/rewrite')).length,0);
+  await noOverflow(page);
+  assert.ok(await drawer.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  await change.getByRole('button',{name:'ยืนยันเปลี่ยนสมอง',exact:true}).click();
+  await until(()=>state.requests.some(r=>r.path.endsWith('/rewrite')),'rewrite request');
+  const rewrites=state.requests.filter(r=>r.path.endsWith('/rewrite'));
+  assert.equal(rewrites.length,1);
+  assert.deepEqual(rewrites[0].body,{note:'',confirm_brain_change:true,
+    classic_brains:{mode:'separate',writing:{provider:'anthropic',model:'claude-opus-5-5',reasoning:'high'},drawing:{provider:'openai',model:'gpt-6.3-astra',reasoning:'high'}}});
+});
+
+test('An optional spend cap is sent as typed with its baht amount; a blank cap sends none',async({browser,state})=>{
+  const {page}=await open(browser,{width:390,height:844,state});
+  await ready(page);
+  const cap=page.getByLabel('เพดานค่าใช้จ่ายของร่างนี้ (USD)',{exact:true});
+  assert.match(await page.locator('.spend-cap').innerText(),/ไม่บังคับ · รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ของร่างนี้/);
+  await cap.fill('5');
+  await page.locator('.spend-cap').getByText('≈ ฿170',{exact:true}).waitFor();
+  await noOverflow(page);
+  const body=await start(page,state);
+  assert.equal(body.spend_cap_usd,'5');
+  assert.equal(body.auto_produce,false);
+  const blank=newState();
+  const other=await open(browser,{state:blank});
+  await ready(other.page);
+  assert.equal('spend_cap_usd' in await start(other.page,blank),false);
+  for(const context of blank.contexts)await context.close();
+});
+
+test('A capped draft shows the cap, spend, reservations, remaining amount and a block reason',async({browser,state})=>{
+  state.draft={...savedDraft,spend:{lineage_id:'00000000-0000-4000-8000-0000000000d1',cap_usd:5,committed_usd:1.75,settled_usd:1.25,reserved_usd:.5,remaining_usd:3.25,
+    blocked_reason:'คำขอ claude-sonnet-5-5 ถูกคิด $0.60 (฿20) เกินยอดที่จองไว้ $0.50 (฿17)',requests:4,usd_to_thb:34}};
+  const {page}=await open(browser,{width:390,height:844,state});
+  await ready(page);
+  await page.evaluate(id=>openDraft(id),draftId);
+  const drawer=page.locator('.drawer');
+  await drawer.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).waitFor();
+  const text=await drawer.locator('.brain-spend').innerText();
+  assert.match(text,/เพดานค่าใช้จ่าย\s*\$5\.00 \(฿170\) · ใช้แล้ว \$1\.25 \(฿43\) · จองไว้ \$0\.50 \(฿17\) · เหลือ \$3\.25 \(฿111\) · 4 คำขอ/);
+  assert.match(text,/หยุดส่งคำขอ: คำขอ claude-sonnet-5-5 ถูกคิด/);
+  await noOverflow(page);
+  assert.ok(await drawer.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  if(output)await drawer.locator('.lemo-summary').screenshot({path:path.join(output,'mobile-draft-spend.png'),animations:'disabled'});
+});
+
+test('Desktop, tablet and mobile layouts do not overflow in linked or separate mode',async({browser,state})=>{
+  for(const [name,width,height] of [['desktop',1440,1000],['tablet',820,1180],['mobile',390,844]]){
+    const run=newState();
+    const {page}=await open(browser,{width,height,state:run});
+    const c=await ready(page);
+    const tops=async()=>c.box.locator('.lemo-brain').evaluateAll(n=>n.map(x=>Math.round(x.getBoundingClientRect().top)));
+    await noOverflow(page);
+    if(output)await capture(page,browser,name+'-linked.png');
+    await c.mode.selectOption('separate');
+    await c.writer.provider.selectOption('anthropic');await c.writer.level.selectOption('high');
+    await c.drawer.provider.selectOption('gemini');
+    await noOverflow(page);
+    const [first,second]=await tops();
+    if(name!=='tablet')assert.equal(first===second,name==='desktop',name+' panel rows '+first+'/'+second);
+    if(output)await capture(page,browser,name+'-separate.png');
+    assert.deepEqual(run.errors,[]);
+    for(const context of run.contexts)await context.close();
+  }
+});
+
+(async()=>{
+  if(output)fs.mkdirSync(output,{recursive:true});
+  const browser=await chromium.launch({executablePath:process.env.CHROME_BIN,headless:true,args:['--no-sandbox']});
+  let failed=0;
+  try{
+    for(const {name,fn} of tests){
+      const state=newState();
+      try{await fn({browser,state});assert.deepEqual(state.errors,[]);console.log('PASS '+name);}
+      catch(e){failed++;console.error('FAIL '+name+'\n',e);}
+      finally{for(const context of state.contexts)await context.close();}
+    }
+  }finally{await browser.close();}
+  console.log((tests.length-failed)+'/'+tests.length+' passed');
+  if(failed)process.exit(1);
+})();

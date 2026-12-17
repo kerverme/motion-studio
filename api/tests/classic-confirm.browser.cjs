@@ -32,43 +32,6 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.ok(result[1].includes('ต้นทุนบางส่วน ≈ $0.0336 · ฿1.14'));
   assert.ok(result[2]);assert.equal(result[3],'$0.005 · ฿0.17');assert.equal(result[4],'รอราคา');
  });
- await test('Classic sends all supported drawing choices independently and restores a per-model choice',async p=>{
-  await p.setViewportSize({width:390,height:844});
-  await p.evaluate(()=>{
-   frame();STYLE_LIST=[];MUSIC_LIST=[];
-   const old=api;
-   api=async(path,opts)=>path.endsWith('/drafts')&&opts?.method==='POST'?
-     (window.created=JSON.parse(opts.body),{id:'created'}):old(path,opts);
-   studio({llm:true,web_search:true,model:'gpt-6.3-astra',models:[
-    {id:'gpt-6.3-astra',label:'Astra',drawing_default:'xhigh',drawing_levels:['low','medium','high','xhigh','max']},
-    {id:'gpt-5.1',label:'Other',drawing_default:'high',drawing_levels:['none','low','medium','high']},
-    {id:'unknown',label:'Not verified'}],
-    reasoning:'low',reasoning_levels:['low','medium','high'],formats:{},daily_limit:20,drafts_today:0,max_credits:4500},[]);
-  });
-  const panel=p.locator('.brain-panel:visible'),model=panel.getByLabel('โมเดล',{exact:true});
-  const drawing=panel.getByLabel('ระดับการคิดวาดฉาก Classic'),writer=panel.getByLabel('Reasoning');
-  assert.deepEqual(await drawing.locator('option').allTextContents(),['low','medium','high','xhigh','max']);
-  assert.equal(await drawing.inputValue(),'xhigh');
-  await drawing.selectOption('max');
-  await model.dispatchEvent('catalogchange');
-  assert.equal(await drawing.inputValue(),'max');
-  assert.equal(await writer.inputValue(),'low');
-  await model.selectOption('gpt-5.1');
-  assert.equal(await drawing.inputValue(),'high');
-  assert.equal(await drawing.locator('option[value=max]').count(),0);
-  await drawing.selectOption('none');
-  await model.selectOption('unknown');
-  assert.equal(await drawing.isDisabled(),true);
-  await model.selectOption('gpt-6.3-astra');
-  assert.equal(await drawing.inputValue(),'max');
-  assert.ok(await panel.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
-  await p.getByLabel('หัวข้อเรื่อง',{exact:true}).fill('ทดสอบวาดฉาก');
-  await p.getByRole('button',{name:'เริ่มค้นและเขียน',exact:true}).click();
-  await p.waitForFunction(()=>window.created);
-  const result=await p.evaluate(()=>created);
-  assert.equal(result.drawing_reasoning,'max');assert.equal(result.reasoning,'low');
-  assert.equal(result.model,'gpt-6.3-astra');
- });
  await test('Classic review distinguishes chosen max from writer and keeps legacy defaults',async p=>{
   await p.evaluate(()=>{fixture.creative.drawing_reasoning='max';return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});});
   const summary=p.locator('#test-target .lemo-summary');
@@ -177,7 +140,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.equal(await p.locator('.drawer').getByRole('button',{name:'ดูความคืบหน้า'}).count(),0);
  });
  await test('Composer keeps voice and engine choices but does not carry Lemo budget/style into Classic',async p=>{
-  await p.evaluate(()=>{frame();STYLE_LIST=[];MUSIC_LIST=[];const old=api;api=async(path,opts)=>path.endsWith('/drafts')&&opts?.method==='POST'?(window.created=JSON.parse(opts.body),{id:'created'}):old(path,opts);const st={llm:true,web_search:true,creative:{enabled:true,styles:[{id:'rubber-hose',name:'Rubber Hose'}]},models:[{id:'gpt-6.1-sol',label:'Sol'}],model:'gpt-6.1-sol',reasoning_levels:[],formats:{},daily_limit:20,drafts_today:1,max_credits:4500};studio(st,[]);});
+  await p.evaluate(()=>{frame();STYLE_LIST=[];MUSIC_LIST=[];const old=api,levels={'gpt-6.1-sol':['low','medium','high']};api=async(path,opts)=>path.endsWith('/drafts')&&opts?.method==='POST'?(window.created=JSON.parse(opts.body),{id:'created'}):path.startsWith('/app/api/studio/brain-models')?{providers:{openai:{status:'ready',models:['gpt-6.1-sol'],levels,drawing_defaults:{'gpt-6.1-sol':'high'},writing:{status:'ready',levels}}}}:old(path,opts);const st={llm:true,web_search:true,creative:{enabled:true,styles:[{id:'rubber-hose',name:'Rubber Hose'}]},models:[{id:'gpt-6.1-sol',label:'Sol'}],model:'gpt-6.1-sol',reasoning_levels:[],formats:{},daily_limit:20,drafts_today:1,max_credits:4500};studio(st,[]);});
   assert.equal(await p.getByLabel('งบสูงสุด USD',{exact:true}).isVisible(),false);await p.getByLabel('Rendering engine').selectOption('lemo');assert.equal(await p.getByLabel('งบสูงสุด USD',{exact:true}).isVisible(),true);await p.getByLabel('งบสูงสุด USD',{exact:true}).fill('0');await p.getByLabel('การเลือกสไตล์',{exact:true}).selectOption('manual');await p.getByLabel('โมเดลเสียง',{exact:true}).selectOption('eleven_v3');await p.getByLabel('Rendering engine').selectOption('classic');assert.equal(await p.getByLabel('งบสูงสุด USD',{exact:true}).isVisible(),false);await p.getByLabel('หัวข้อเรื่อง',{exact:true}).fill('คนชื่อกร ใครจ่ายบิล');await p.getByRole('button',{name:'เริ่มค้นและเขียน',exact:true}).click();await p.waitForFunction(()=>window.created);assert.deepEqual(await p.evaluate(()=>created.creative),{engine:'classic',tts_model:'eleven_v3',sfx_model:'eleven_text_to_sound_v3',mode:'auto'});
  });
  await test('New and returning owners see 6.2 Sol high, explicit choices persist, unavailable defaults require selection',async p=>{
@@ -203,7 +166,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   });
   assert.deepEqual(result,{topic:'เรื่องที่ยังเขียนไม่จบ',model:'gpt-6.1-terra',ids:['gpt-6.2-sol','gpt-6.1-terra','gpt-7.1-nova'],calls:['/app/api/studio/openai-models']});
  });
- await test('Trend search uses its own OpenAI picker, refreshes both lists and submits the selected model once',async p=>{
+ await test('Trend search uses its own OpenAI picker, refreshes its list and submits the selected model once',async p=>{
   await p.setViewportSize({width:390,height:844});
   await p.evaluate(()=>{
    frame();STYLE_LIST=[];MUSIC_LIST=[];
@@ -222,14 +185,13 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
    };
    reopenTrendScreen();
   });
-  const writing=p.locator('select[aria-label="โมเดล"]'),research=p.getByRole('form',{name:'ค้นหาเทรนด์',exact:true});
+  const research=p.getByRole('form',{name:'ค้นหาเทรนด์',exact:true});
   const model=research.getByLabel('สมองค้นหาเทรนด์',{exact:true}),query=research.getByLabel('เรื่องที่อยากค้นหา',{exact:true});
-  assert.equal(await writing.inputValue(),'gpt-6.2-sol');assert.equal(await model.inputValue(),'gpt-6.1-terra');
-  await writing.selectOption('gpt-6.2-astra');await query.fill('แมวไทย');await model.selectOption('gpt-6.2-sol');
+  assert.equal(await model.inputValue(),'gpt-6.1-terra');
+  await query.fill('แมวไทย');await model.selectOption('gpt-6.2-sol');
   await p.evaluate(()=>refreshVisibleBrains(true));
   await p.waitForFunction(()=>document.querySelector('[aria-label="สมองค้นหาเทรนด์"] option[value="gpt-7-sol"]'));
-  assert.equal(await writing.locator('option[value="gpt-7-sol"]').count(),1);
-  assert.equal(await writing.inputValue(),'gpt-6.2-astra');assert.equal(await model.inputValue(),'gpt-6.2-sol');assert.equal(await query.inputValue(),'แมวไทย');
+  assert.equal(await model.inputValue(),'gpt-6.2-sol');assert.equal(await query.inputValue(),'แมวไทย');
   const button=research.getByRole('button',{name:'ค้นหาเทรนด์',exact:true});
   await button.evaluate(b=>{b.click();b.click();});
   await p.waitForFunction(()=>searchPosts.length===1);
@@ -239,7 +201,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.equal(await p.evaluate(()=>modelRefreshes),1);
   const sizes=await research.evaluate(e=>({width:e.clientWidth,content:e.scrollWidth}));assert.ok(sizes.content<=sizes.width+1,JSON.stringify(sizes));
   await p.evaluate(()=>reopenTrendScreen());
-  assert.equal(await writing.inputValue(),'gpt-6.2-astra');assert.equal(await model.inputValue(),'gpt-6.2-sol');
+  assert.equal(await model.inputValue(),'gpt-6.2-sol');
   await p.evaluate(()=>localStorage.setItem('ms.trend_brain',JSON.stringify({version:2,model:'gpt-retired'})));
   await p.evaluate(()=>reopenTrendScreen());assert.equal(await model.inputValue(),'');assert.equal(await button.isDisabled(),true);
  });
