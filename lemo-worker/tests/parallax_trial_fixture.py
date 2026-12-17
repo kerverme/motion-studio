@@ -63,8 +63,12 @@ with tempfile.TemporaryDirectory() as tmp:
         data = subprocess.check_output(['ffmpeg', '-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i',
                                         'sine=frequency=330:duration=4', '-q:a', '4', '-f', 'mp3', '-'])
         tick = 3.8 / len(text)
+        # As ElevenLabs does, the last character ends at the end of the encoded MP3 stream,
+        # which runs past the decoded audio by up to about 0.1 s (encoder padding).
+        ends = [(i+1)*tick for i in range(len(text))]
+        ends[-1] = 4.12
         return data, {'characters': list(text), 'character_start_times_seconds': [i*tick for i in range(len(text))],
-                      'character_end_times_seconds': [(i+1)*tick for i in range(len(text))]}, {'character_cost': len(text)}
+                      'character_end_times_seconds': ends}, {'character_cost': len(text)}
 
     trial.images._request = google
     trial.eleven.tts_with_timestamps = voice

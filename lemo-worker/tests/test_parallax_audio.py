@@ -215,6 +215,50 @@ class AudioTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError,'lease cancelled'):
             joins.encode([clip,clip],[18,18],edits,60,(90,160),master,ctx.path('test.mp4'),None,folder,check=check)
 
+    def test_alignment_within_mp3_padding_is_fitted_and_a_real_overrun_is_named(self):
+        # ElevenLabs times the last character to the end of the MP3 stream it encoded;
+        # decoding drops the encoder padding, so the end can pass the decoded audio slightly.
+        starts, ends = audio.fit_alignment([0, 1, 2], [1, 2, 3.04], 3.0)
+        self.assertEqual((starts, ends), ([0, 1, 2], [1, 2, 3.0]))
+        self.assertEqual(audio.fit_alignment([0, 1], [1, 2], 3.0), ([0, 1], [1, 2]))
+        with self.assertRaisesRegex(ValueError, r'overruns decoded narration by 0\.500s'):
+            audio.fit_alignment([0, 1], [1, 3.5], 3.0)
+        # The timeline names the check that failed instead of a bare 'Invalid narration alignment'.
+        al = self.fixture()
+        al['end'][-1] = 30.5
+        Path(self.ctx.r['GENERATING_AUDIO']['alignment_key']).write_text(json.dumps(al))
+        with self.assertRaisesRegex(ValueError, r'Invalid narration alignment: ends at 30\.500s after 30\.000s of audio'):
+            audio.timeline(self.ctx)
+        al['end'][-1] = 30
+        for key in ('start', 'end'):
+            al[key][3], al[key][5] = al[key][5], al[key][3]
+        Path(self.ctx.r['GENERATING_AUDIO']['alignment_key']).write_text(json.dumps(al))
+        with self.assertRaisesRegex(ValueError, r'Invalid narration alignment: character times are out of order'):
+            audio.timeline(self.ctx)
+
+    def test_each_scene_narration_ending_in_mp3_padding_still_aligns(self):
+        ctx = self.ctx
+        ctx.pkg['production'] = {'plan':{}}
+        raw = tone(5.95)
+        def say(text,*args,**kwargs):
+            st = [.04 + i*5.85/len(text) for i in range(len(text)+1)]
+            ends = st[1:]
+            ends[-1] = 5.99
+            return raw,{'characters':list(text),'character_start_times_seconds':st[:-1],
+                        'character_end_times_seconds':ends},{}
+        def paid(ctx,name,provider,model,category,payload,units,call):
+            return call()
+        with patch.dict(sys.modules,{'lemo_worker.parallax.billing':SimpleNamespace(paid=paid)}), \
+             patch.dict(os.environ,PARALLAX_MUSIC_LICENSE_ID='fixture-only'), \
+             patch.object(audio.eleven,'tts_with_timestamps',say), \
+             patch.object(audio.eleven,'sound_effect',lambda prompt,duration,model_id:(tone(duration,150),{})), \
+             patch.object(audio.eleven,'music',lambda prompt,ms,model:(tone(ms/1000,520),{})):
+            ctx.r['GENERATING_AUDIO'] = audio.prepare_audio(ctx)
+        clock = audio.timeline(ctx)
+        self.assertEqual(len(clock), len(ctx.scenes))
+        for a, b in zip(clock, clock[1:]):
+            self.assertLessEqual(a['words'][-1]['end'], b['start'] + 1e-9)
+
     def test_end_to_end_paid_units_alignment_music_sfx_ambience_mix_and_encode(self):
         ctx = self.ctx
         ctx.pkg['production'] = {'plan':{}}
