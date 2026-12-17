@@ -155,6 +155,46 @@ unchanged from that table.
   `409 needs_confirmation: 'brain_change'` until the owner confirms. Budgets and approvals are not
   raised automatically.
 
+### Spending cap (optional, server-side)
+
+A Classic draft with separate brains can carry a hard USD cap set when the draft is created
+("เพดานค่าใช้จ่ายของร่างนี้ (USD)"; API field `spend_cap_usd`, 0.01–100, at most 2 decimals).
+The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration 053), not by the UI.
+
+- **Scope (lineage).** The draft, its retries and every rewrite of it share one lineage
+  (`creative.spend_lineage`, a new UUID per created draft). Drafts made from the same trend topic
+  do not share a lineage. A rewrite keeps the cap and lineage; it cannot raise, lower or add a cap
+  (422). Drafts without `spend_cap_usd` are not affected and write no ledger rows.
+- **What counts.** Every planner request the draft sends: OpenAI research and source checks
+  (including Web Search calls at $0.01 each), writing, drawing, scene repair, approval turns, retries
+  and rewrites, and the Firecrawl scrapes it starts (credits × `FIRECRAWL_USD_PER_CREDIT`, default
+  $0.02). Narration, music, SFX and rendering are not planner spend and happen only after the owner
+  produces the draft.
+- **Reserve before send.** Before each request the server computes an upper bound from the request
+  itself: input = request bytes + image tokens (from the image header) + 4,000 overhead + the
+  largest previous turn of the same conversation + 64,000 tokens per allowed Web Search call;
+  output = the request's own output limit; priced at the highest input/cache-write and output rate
+  of any tier (`reserveRates`). The row `planner_spend_requests(draft, turn, call_key)` is written
+  with that bound under `SELECT … FOR UPDATE` on the lineage's cap row, and only then is the request
+  sent. If spent + reserved + this bound would exceed the cap, the request is not sent and the draft
+  stops with "ถึงเพดานค่าใช้จ่ายของงานนี้แล้ว … จึงไม่ได้ส่งคำขอนี้ · เก็บบทและภาพที่ทำเสร็จไว้แล้ว".
+- **Unbounded requests are refused, not estimated.** An unpriced model, a missing output limit,
+  OpenAI Web Search without `max_tool_calls`, or a provider-side tool the bound does not model stops
+  the draft before sending.
+- **Settle.** A response replaces the reservation with its billed usage. A timeout or unknown
+  outcome keeps the full reservation counted (no resend, as before). An OpenAI request rejected
+  with 4xx before it ran (`OpenAICreateRejected`) is released at $0. A response billed above its
+  reservation settles at the billed amount, and one whose usage cannot be priced settles at the full
+  reservation; both **block the lineage**: no further request is sent for it, including rewrites,
+  until the owner reviews.
+- **No resend of a settled request.** A request key that is already settled is never sent again
+  for the same turn. Each Firecrawl attempt gets its own key, so a scrape run again after a restart
+  is reserved and counted again, and an attempt that never settled stays counted at its maximum.
+- **Where to read it.** `GET /app/api/studio/drafts/:id` returns `spend` (cap, settled, reserved,
+  remaining, request count, blocked reason); the draft view shows
+  "เพดานค่าใช้จ่าย $5.00 (฿170) · ใช้แล้ว … · จองไว้ … · เหลือ … · N คำขอ". The ledger amounts are
+  list-price estimates from reported usage; the provider invoice remains the source of truth.
+
 ## 4. Checkpoints and recovery
 
 - Writer and drawer requests use separate receipts (`main`, `draw-main`) in the existing
@@ -170,9 +210,15 @@ unchanged from that table.
 
 ## 5. Rollout
 
-1. Deploy `motion-api` only. No migration, no worker change, no flag.
+1. Deploy `motion-api` only. It applies migration `053_planner_spend_cap.sql` at boot (two new
+   tables, `IF NOT EXISTS`; no change to `jobs` or other tables the workers read, so no worker
+   restart is needed). Check the boot log for `migration applied: 053_planner_spend_cap.sql`.
+   No worker change, no flag.
 2. `GEMINI_API_KEY` is optional. Without it Gemini is shown disabled with a Thai message.
-3. Rollback: redeploy the previous `motion-api`. The previous code ignores `classic_brains`:
+   `FIRECRAWL_USD_PER_CREDIT` is optional (default 0.02) and only affects capped drafts.
+3. Rollback: redeploy the previous `motion-api`. Keep the 053 tables. The previous code ignores
+   `spend_cap_usd`: before rolling back, make sure no capped draft is queued or running, because the
+   previous code would run it without the cap. The previous code ignores `classic_brains`:
    a queued draft whose writer uses the global provider then runs as one brain with the writer
    model and the stored drawing level; a draft whose writer uses another provider stops at the
    level check (`checkEffort`) before any provider request. Before rolling back, let drafts that
@@ -184,6 +230,11 @@ unchanged from that table.
 - Rendering QA in this branch used hand-written drawing code (mocked model output) and fake audio;
   it shows the Classic pipeline renders this code, not how well a given model draws.
 - Planner token prices are list-price estimates; there is no provider invoice reconciliation.
+- Spending cap: Web Search content above 64,000 tokens per call, and Web Search calls beyond
+  `max_tool_calls` (if the provider ever returned them), are only caught after the response, by
+  blocking the lineage. Firecrawl's USD per credit is a configured value, not read from Firecrawl.
+  A provider-side spend limit (OpenAI project budget, Anthropic workspace limit) is the recommended
+  backstop for any paid test.
 - Firefox was not available in the test container; browser checks ran on Chromium only.
 
 ## 7. Pre-existing issues seen during this work (not changed here)

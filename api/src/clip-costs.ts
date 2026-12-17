@@ -46,6 +46,16 @@ export function modelPricing(model:string){
   return {input:rate[0],output:rate[1],cache_read:rate[2],cache_write:rate[3]??null,
     ...(model==='gemini-3.1-pro-preview'?{above_tokens:200_000,above:{input:4,output:18,cache_read:.4}}:{})};
 }
+// The dearest rates a single request to this model can be billed at: every input token at the
+// higher of the input and cache-write rates, long-request tiers included. Used to reserve a
+// request's maximum cost before it is sent (planner-spend.ts). Null when the model has no rate.
+export function reserveRates(model:string):{input:number;output:number}|null{
+  const tier=tiers[model];
+  const rows:[number,number,number,number?][]=tier?[tier.low,tier.high]:rates[model]?[rates[model]]:[];
+  if(model==='gemini-3.1-pro-preview'&&rows.length)rows.push([4,18,.4]);
+  if(!rows.length)return null;
+  return {input:Math.max(...rows.map(r=>Math.max(r[0],r[3]??0))),output:Math.max(...rows.map(r=>r[1]))};
+}
 // USD estimate for one planner request from its uncached/cached/written input and output.
 export function turnCost(model:string,u:{input_tokens:number;output_tokens:number;cache_read_input_tokens:number;cache_creation_input_tokens:number}){
   const prompt=n(u.input_tokens)+n(u.cache_read_input_tokens)+n(u.cache_creation_input_tokens);
