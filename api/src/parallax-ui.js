@@ -463,7 +463,16 @@ window.MotionParallax=(()=>{
         const running=live(job);
         const summary=running?(stages[job.stage]||'รอคิวทดสอบ'):v?.ok?'ประกอบและตรวจคลิปแล้ว':job.status==='RECONCILIATION'?'ต้องตรวจคำขอเดิมก่อนทำต่อ':'ทดสอบได้ไม่ครบ';
         let recovery;
-        if(r.retry){
+        if(r.retry?.resume==='render'){
+          const send=button('ประกอบคลิปอีกครั้ง',()=>{
+            if(busy)return;
+            send.disabled=true;
+            load(r.retry.revision,'render');
+          },'primary');
+          recovery=h('section',{class:'px-section px-flow'},
+            h('strong',{},'ประกอบคลิปใหม่จากเสียงและภาพเดิม'),
+            hint('ใช้เสียง ElevenLabs และภาพทั้ง 5 ภาพที่บันทึกไว้ ไม่ส่งคำขอใหม่ไปยัง Google หรือ ElevenLabs จึงไม่มีค่าใช้จ่ายผู้ให้บริการ'),send);
+        }else if(r.retry){
           const ack=check('ยืนยันการลองใหม่เฉพาะภาพ',false);
           const corrected=r.retry.resume==='images-400';
           const send=button('ลองสร้างภาพอีกครั้ง ใช้เสียงเดิม',()=>{
@@ -500,12 +509,13 @@ window.MotionParallax=(()=>{
           media.includes('video')?h('video',{controls:true,playsinline:true,preload:'metadata',src:src('video'),style:'display:block;max-height:62vh;width:100%;border-radius:12px;background:#111'}):null,
           media.includes('voice')&&!running?flow(hint(job.quote.text),h('audio',{controls:true,preload:'metadata',src:src('voice'),style:'width:100%'})):null),
           recovery,
+          job.quote.render?hint('ประกอบใหม่ครั้งที่ '+job.quote.render.attempt+' จากเสียงและภาพที่บันทึกไว้ ไม่มีคำขอใหม่ไปยังผู้ให้บริการ'):null,
           job.quote.reuse?hint('ใช้เสียงที่บันทึกไว้จากรอบก่อน ไม่มีคำขอพากย์ใหม่ · เก็บประวัติ '+(job.quote.correction?'402 และ 400':'402')+' ไว้แล้ว'):null,
           calls.map(c=>flow(h('b',{},(c.call_key==='voice'&&job.quote.reuse?'ใช้เสียงเดิม':stages[c.call_key]||c.call_key)+' · '+c.model),
             hint(({complete:'ได้รับผลแล้ว',started:'กำลังรอ',uncertain:'ยังยืนยันผลไม่ได้',reconciled:'ตรวจสอบแล้ว'})[c.status]||c.status),
             hint([c.outputs!=null?c.outputs+' ภาพ':null,c.inputs!=null?'โทเค็นเข้า '+c.inputs:null,c.output_tokens!=null?'ออก '+c.output_tokens:null,c.thoughts!=null?'คิด '+c.thoughts:null,
               c.character_cost!=null?'หน่วยเสียงที่รายงาน '+c.character_cost:null,c.actual_usd==null?'รอยืนยันยอดจริง':usd(c.actual_usd)].filter(Boolean).join(' · ')))),
-          hint((job.quote.reuse?'วงเงินที่อนุมัติเฉพาะภาพ ':'วงเงินที่อนุมัติ ')+usd(job.quote.maxUsd)+' · เปิดหน้านี้อีกครั้งจะไม่ส่งคำขอซ้ำ'),
+          job.quote.render?null:hint((job.quote.reuse?'วงเงินที่อนุมัติเฉพาะภาพ ':'วงเงินที่อนุมัติ ')+usd(job.quote.maxUsd)+' · เปิดหน้านี้อีกครั้งจะไม่ส่งคำขอซ้ำ'),
           group(item('main',parts.main),item('composite',parts.composite)),
           media.includes('l1')?h('details',{},h('summary',{},'ดูภาพแยกชั้น'),group(['l1','l2','l3','l4'].map(k=>item(k,parts[k])))):null);
         if(running)timer=setTimeout(()=>load(),5000);
