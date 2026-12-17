@@ -68,18 +68,26 @@ with tempfile.TemporaryDirectory() as tmp:
 
     trial.images._request = google
     trial.eleven.tts_with_timestamps = voice
+    if mode == 'renderfail':
+        # Composition fails after every paid input was saved.
+        def broken(*args, **kwargs):
+            raise ValueError('Scene is outside narration boundaries boat')
+        trial._finish = broken
     db = DB()
     assert production.claim(db, 'full') is None
     job = trial.claim(db, 'trial')
     assert job and trial.claim(db, 'trial2') is None
-    assert job['package']['trial']['voiceHash'] == hashlib.sha256(b'fixture').hexdigest()
+    if mode == 'rerender':
+        assert job['idempotency_key'].startswith(trial.RENDER_PREFIX) and job['package']['trial']['maxUsd'] == 0
+    else:
+        assert job['package']['trial']['voiceHash'] == hashlib.sha256(b'fixture').hexdigest()
     if mode == 'damaged':
         for f in bucket.rglob('*.mp3'):
             f.write_bytes(b'bad checksum')
     main.run_claimed_job(db, LocalStorage(str(bucket)), job)
     result = db.one('SELECT status,result,error FROM jobs WHERE id=%s', (job['id'],))
     expected = {'payment': ['voice', 'main'], 'recover': ['main', 'decompose'], 'damaged': [],
-                'rejected': ['main'], 'changed': []}
+                'rejected': ['main'], 'changed': [], 'rerender': []}
     assert events == expected.get(mode, ['voice', 'main', 'decompose']), (result, events)
     assert trial.claim(db, 'trial3') is None
     if mode == 'payment':
@@ -90,8 +98,14 @@ with tempfile.TemporaryDirectory() as tmp:
         old = trial.digest({'prompt': trial.PROMPT, 'resolution': '1K', 'mode': 'main',
                             'revision': '2026-05-20', 'source': []})
         db.q("UPDATE creative_calls SET request_hash=%s WHERE job_id=%s AND call_key='main'", (old, job['id']))
-    elif mode in ('damaged', 'changed'):
-        assert result['result']['errors'] == {'restore': 'ValueError'}, result
+    elif mode == 'damaged':
+        assert result['result']['errors'] == {'restore': 'ValueError: Voice integrity error'}, result
+    elif mode == 'changed':
+        assert result['result']['errors'] == {'restore': 'ValueError: Unverified prior rejection'}, result
+    elif mode == 'renderfail':
+        assert result['status'] == 'FAILED', result
+        assert result['result']['errors'] == {'render': 'ValueError: Scene is outside narration boundaries boat'}, result
+        assert 'composite' in [r['part'] for r in db.q("SELECT meta->>'part' AS part FROM assets WHERE job_id=%s", (job['id'],))]
     elif mode == 'timeout':
         assert result['result']['errors'] == {'decompose': 'timeout'}, result
     else:
