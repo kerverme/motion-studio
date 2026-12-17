@@ -546,3 +546,24 @@ test('a request the provider rejects before processing (HTTP 400) releases its r
   assert.equal(rows.length, 1);
   assert.deepEqual([rows[0].state, rows[0].actual_usd], ['settled', 0]);
 });
+
+test('a plan_story cut off at the output limit, or sent without creative, gets a clear correction and the draft still finishes', async () => {
+  const writing: Brain = {provider: 'anthropic', model: 'claude-opus-5-5', reasoning: 'medium'};
+  const drawing: Brain = {provider: 'anthropic', model: 'claude-sonnet-5-5', reasoning: 'high'};
+  let planCalls = 0;
+  const run = await runDraft({story: STORIES.fathers, writing, drawing, respond: (sent, decide) => {
+    const [name, args]: any = decide();
+    if (sent.role !== 'writer' || name !== 'plan_story' || ++planCalls > 2) return undefined;
+    const {creative: _c, ...withoutCreative} = args;
+    const body: any = reply('anthropic', name, withoutCreative, 'WRITER-PRIVATE-cut');
+    if (planCalls === 1) body.stop_reason = 'max_tokens';
+    return Response.json(body);
+  }});
+  assert.equal(run.failure, '');
+  assert.equal(run.status, 'ready');
+  const writes = run.sent.filter(s => s.role === 'writer');
+  assert.match(writes[2].text, /plan_story call was cut off at the output limit/, 'the cut-off call is not run as a plan');
+  assert.match(writes[3].text, /creative: Required\. Include the complete creative object/, 'a missing creative object is named');
+  assert.equal(writes.some(s => s.text.includes('arguments: Required')), false);
+  for (const s of writes) assert.ok(s.body.max_tokens >= 32000);
+});
