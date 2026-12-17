@@ -2339,6 +2339,15 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     })});
   });
 
+  // Display names of a Classic draft's brains and stage models. The draft view shows them even
+  // before, or without, a brain catalog load (a link opened at page load, an unreachable provider).
+  const draftBrainLabels = (r: any) => {
+    const saved = r.creative?.engine === 'classic' ? r.creative.classic_brains : null;
+    if (!saved) return null;
+    const stages = Array.isArray(r.usage?.stages) ? r.usage.stages : [];
+    const ids = [saved.writing?.model, saved.drawing?.model, ...stages.map((s: any) => s?.model)].filter((id): id is string => typeof id === 'string' && !!id);
+    return Object.fromEntries([...new Set(ids)].map(id => [id, modelLabel(id)]));
+  };
   // The lineage's spend cap ledger for the draft view (planned research, writing, drawing and repairs).
   const spendView = async (r: any) => {
     if (r.creative?.engine !== 'classic' || !r.creative.classic_brains) return null;
@@ -2364,6 +2373,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if(parsed.success)costs=legacyQuote(r,buildPackage(r.topic,parsed.data,r.draft.research_seen||[]));
     }
     return c.json({ ...summary(r),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
+      brain_labels: draftBrainLabels(r),
       research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r), research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
   });
 

@@ -2454,6 +2454,8 @@ function openDraft(id){
         return;
       }
       if (!body.isConnected) return;
+      // Labels from the brain catalog win; the draft's own fill the gap before the catalog loads.
+      if(d.brain_labels&&typeof d.brain_labels==='object')BRAIN_LABELS={...d.brain_labels,...BRAIN_LABELS};
       if(d.parallax){
         trackingHash='#parallax-job='+id;
         if(location.hash!==trackingHash)history.replaceState(null,'',trackingHash);

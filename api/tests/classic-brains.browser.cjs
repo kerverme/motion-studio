@@ -75,7 +75,7 @@ async function open(browser,{width=1440,height=1000,state}){
     const reply=(json,code=200)=>route.fulfill({status:code,json});
     if(p==='/app/api/me')return reply({ui_enabled:true,authed:true});
     if(p==='/app/api/studio/status')return reply(state.status||status);
-    if(p==='/app/api/studio/brain-models')return reply(state.catalog(url.searchParams.get('refresh')==='1'));
+    if(p==='/app/api/studio/brain-models')return state.catalogDown?reply({error:'ตรวจรายชื่อโมเดลไม่สำเร็จ'},503):reply(state.catalog(url.searchParams.get('refresh')==='1'));
     if(p==='/app/api/creative/scene-models')return reply(sceneModels);
     if(p==='/app/api/studio/drafts')return method==='POST'?reply({id:draftId},201):reply({drafts:[]});
     if(p==='/app/api/studio/drafts/'+draftId+'/rewrite')return reply({id:draftId},201);
@@ -335,6 +335,20 @@ test('Lemo keeps its own brain picker and the same request body without Classic 
     writing_brain:{provider:'openai',model:'gpt-6.3-astra',reasoning:'high'},scene_brain:{provider:'openai',model:'gpt-6.3-astra',reasoning:'max'},mode:'auto',max_usd:10});
   assert.equal(body.model,'gpt-6.3-astra');assert.equal(body.reasoning,'high');
   assert.equal(state.requests.filter(r=>r.path==='/app/api/creative/scene-models').length,1);
+});
+
+test('A saved Classic draft opened without a brain catalog shows model names from the draft, not raw ids',async({browser,state})=>{
+  // Production opened the smoke-test draft before the catalog answered: "Claude · claude-sonnet-5-5 · High".
+  state.catalogDown=true;
+  state.draft={...savedDraft,brain_labels:{'claude-opus-5-5':'Claude Opus 5.5','gpt-6.3-astra':'GPT-6.3 Astra','gpt-6.2-sol':'GPT-6.2 Sol'}};
+  const {page}=await open(browser,{width:390,height:844,state});
+  await until(()=>state.requests.some(r=>r.path==='/app/api/studio/brain-models'),'catalog request');
+  await page.evaluate(id=>openDraft(id),draftId);
+  const summary=page.locator('.drawer .lemo-summary');
+  await summary.waitFor();
+  assert.match(await summary.innerText(),/สมองเขียนบท\s*Claude · Opus 5\.5 · High\s*สมองวาดฉาก\s*OpenAI · GPT-6\.3 Astra · Max/);
+  await summary.getByText('การใช้โทเค็นแยกตามขั้นตอน').click();
+  assert.match(await summary.locator('.brain-usage').innerText(),/วาดฉากด้วยโค้ด · OpenAI · GPT-6\.2 Sol · High/);
 });
 
 test('A saved Classic draft shows both brains, stage usage, distinct estimate and unpriced lines; only a failed draft offers a brain change, after confirmation',async({browser,state})=>{
