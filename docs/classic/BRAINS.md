@@ -209,6 +209,8 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   the draft stops for review. Claude's existing 429 retry is unchanged.
 - A retry of the same draft keeps its `classic_brains`. A rewrite with a different pair needs
   confirmation and reuses the storyboard and saved artwork; only remaining work uses the new pair.
+  The draft view offers this brain change on failed drafts only: a ready draft has no remaining work,
+  and a rewrite of a ready draft starts every stage again.
 - Scene repair goes to the drawing brain as a focused request built from saved state (no previous
   turns, `draw_scene` required). Completed characters and other scenes are kept.
 
@@ -239,6 +241,10 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   blocking the lineage. Firecrawl's USD per credit is a configured value, not read from Firecrawl.
   A provider-side spend limit (OpenAI project budget, Anthropic workspace limit) is the recommended
   backstop for any paid test.
+- A rewrite replaces its parent draft as soon as it is queued and shares the parent's cap. Rewriting a
+  ready capped draft whose lineage has little left can therefore end with a failed child at the cap
+  while the ready parent is already marked discarded (its storyboard and artwork stay in the
+  database).
 - Firefox was not available in the test container; browser checks ran on Chromium only.
 
 ## 7. Pre-existing issues seen during this work (not changed here)

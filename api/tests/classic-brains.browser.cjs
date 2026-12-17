@@ -337,7 +337,7 @@ test('Lemo keeps its own brain picker and the same request body without Classic 
   assert.equal(state.requests.filter(r=>r.path==='/app/api/creative/scene-models').length,1);
 });
 
-test('A saved Classic draft shows both brains, stage usage, distinct estimate and unpriced lines, and changes brains only after confirmation',async({browser,state})=>{
+test('A saved Classic draft shows both brains, stage usage, distinct estimate and unpriced lines; only a failed draft offers a brain change, after confirmation',async({browser,state})=>{
   state.draft=savedDraft;
   const {page}=await open(browser,{width:390,height:844,state});
   await ready(page);
@@ -359,7 +359,15 @@ test('A saved Classic draft shows both brains, stage usage, distinct estimate an
   assert.match(costs,/≈ \$0\.04 · ฿1\.36\s*ประมาณการ/);
   assert.match(costs,/ยังยืนยันราคาไม่ได้\s*ยังไม่รวมในยอด/);
   assert.match(costs,/\$0\.00 · ฿0\.00\s*ยืนยันแล้ว/);
+  // A ready draft has no remaining work, so it offers no brain change (a change would rerun the whole draft).
+  assert.equal(await drawer.locator('details.brain-change').count(),0);
+  // A failed draft with saved work offers it for the remaining work.
+  state.draft={...savedDraft,status:'failed',job_id:null};
+  await page.reload();
+  await ready(page);
+  await page.evaluate(id=>openDraft(id),draftId);
   const change=drawer.locator('details.brain-change');
+  await change.waitFor();
   await change.locator('summary').click();
   const box=change.locator('.classic-brains');
   await box.getByLabel('ระดับการคิดสมองวาดฉาก',{exact:true}).locator('option[value=max]:enabled').waitFor({state:'attached'});
@@ -378,7 +386,7 @@ test('A saved Classic draft shows both brains, stage usage, distinct estimate an
   await until(()=>state.requests.some(r=>r.path.endsWith('/rewrite')),'rewrite request');
   const rewrites=state.requests.filter(r=>r.path.endsWith('/rewrite'));
   assert.equal(rewrites.length,1);
-  assert.deepEqual(rewrites[0].body,{note:'',auto_produce:false,confirm_brain_change:true,
+  assert.deepEqual(rewrites[0].body,{note:'',confirm_brain_change:true,
     classic_brains:{mode:'separate',writing:{provider:'anthropic',model:'claude-opus-5-5',reasoning:'high'},drawing:{provider:'openai',model:'gpt-6.3-astra',reasoning:'high'}}});
 });
 
