@@ -263,6 +263,20 @@ test('Firecrawl through the cap settles from the research ledger and Firecrawl\'
     assert.equal((await research.snapshot(job)).blocked_reason, 'cost_mismatch');
     await assert.rejects(guard.before(5, 'main', 'writing', 'openai', 'gpt-6.2-sol', writerBody()), /หยุดส่งคำขอของงานนี้ไว้แล้ว/);
     assert.equal(sent, 3);
+
+    // The same overrun on a page with no usable text (another lineage and research job): the reported
+    // charge is kept, so the cap still sees $0.08 and stops the planner instead of returning a tool error.
+    const L2 = '40000000-0000-0000-0000-000000000002', job2 = '20000000-0000-0000-0000-000000000002';
+    await store.ensure(L2, 5);
+    const guard2 = new SpendGuard(store, L2, D2);
+    const ledger2 = async () => { const b = await research.snapshot(job2); return {committed: b.committed, reported: b.reported}; };
+    reply.push({status: 200, body: {success: true, creditsUsed: 4, data: {markdown: '', metadata: {statusCode: 200}}}});
+    const empty = await guardedFirecrawl(guard2, 1, 'firecrawl:empty', 3, rate, ledger2,
+      () => fc.request(job2, '/v2/scrape', {url: 'https://a.example/empty'}, {webAttempted: true, reason: 'The table is missing from the page read.'})).then(() => null, (e: unknown) => e);
+    assert.ok(empty instanceof SpendCapError, `expected a planner stop, got ${empty}`);
+    assert.equal((await db.query<any>("SELECT actual_usd::float8 AS actual FROM planner_spend_requests WHERE call_key='firecrawl:empty'")).rows[0].actual, 0.08);
+    assert.match((await store.status(L2))!.blocked_reason!, /เกินยอดที่จองไว้/);
+    assert.equal(sent, 4);
   } finally {
     await db.close();
   }
