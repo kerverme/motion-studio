@@ -282,10 +282,14 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     try {
       const org = await buffer.organization();
       const list = await buffer.channels(c.req.query('refresh') === '1');
-      const supported = list.filter((ch) => (buffer.SERVICES as readonly string[]).includes(buffer.normService(ch.service)))
+      const known = list.filter((ch) => (buffer.SERVICES as readonly string[]).includes(buffer.normService(ch.service)));
+      // Locked (over the plan's channel limit) and disconnected channels stay out of the panel: Buffer would refuse the post.
+      const supported = known.filter((ch) => !buffer.unavailableReason(ch))
         .map((ch) => ({ id: ch.id, name: ch.displayName || ch.name, service: buffer.normService(ch.service), avatar: ch.avatar ?? null }));
-      const missing = buffer.SERVICES.filter((s) => !supported.some((ch) => ch.service === s));
-      return c.json({ configured: true, organization: org.name, channels: supported, not_connected: missing });
+      const unavailable = known.filter((ch) => buffer.unavailableReason(ch))
+        .map((ch) => ({ id: ch.id, name: ch.displayName || ch.name, service: buffer.normService(ch.service), reason: buffer.unavailableReason(ch) }));
+      const missing = buffer.SERVICES.filter((s) => !known.some((ch) => buffer.normService(ch.service) === s));
+      return c.json({ configured: true, organization: org.name, channels: supported, not_connected: missing, unavailable });
     } catch (e) {
       return c.json({ configured: true, channels: [], error: e instanceof Error ? e.message : String(e) }, 502);
     }
@@ -334,6 +338,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       if (!ch) return c.json({ error: `unknown Buffer channel ${p.channelId}` }, 422);
       const svc = buffer.normService(ch.service);
       if (!(buffer.SERVICES as readonly string[]).includes(svc)) return c.json({ error: `${ch.service} is not supported by this tool` }, 422);
+      const blocked = buffer.unavailableReason(ch);
+      if (blocked) return c.json({ error: `${svc} · ช่องนี้${blocked === 'locked' ? 'ถูกล็อกใน Buffer (เกินจำนวนช่องของแพ็กเกจ)' : 'หลุดการเชื่อมต่อใน Buffer'} จึงโพสต์ไม่ได้ ไม่มีอะไรถูกโพสต์` }, 422);
       const issue=checkCaption(p.text,rules[svc as Platform].rules).error;
       if(issue)return c.json({error:svc+' · '+issue},422);
       plan.push({ ch, text: p.text });
