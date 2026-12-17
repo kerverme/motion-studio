@@ -110,6 +110,20 @@ test('HTTP errors, blocked pages and hidden PDFs never become evidence or retry 
   }
 });
 
+test('an unusable page keeps the charge Firecrawl reported for it, and a charge above the maximum blocks the job',async()=>{
+  for(const data of [{markdown:'',metadata:{statusCode:200}},{markdown:'Forbidden',metadata:{statusCode:403}},{markdown:'text',metadata:{error:'blocked',statusCode:200}}]){
+    const {db,store}=await database();let calls=0;
+    const fc=api(store,async()=>{calls++;return Response.json({success:true,creditsUsed:calls===1?1:4,data});});
+    await assert.rejects(fc.request(job,'/v2/scrape',{url:'https://official.example/one'},fallback),/no usable text/);
+    let b=await store.snapshot(job);assert.deepEqual([b.reported,b.committed,b.blocked_reason],[1,3,null]);
+    await assert.rejects(fc.request(job,'/v2/scrape',{url:'https://official.example/two'},fallback),/no usable text/);
+    b=await store.snapshot(job);assert.deepEqual([b.reported,b.committed,b.blocked_reason],[5,6,'cost_mismatch']);
+    assert.equal((await db.query('SELECT * FROM firecrawl_cache')).rows.length,0,'unusable content is never cached');
+    await assert.rejects(fc.request(job,'/v2/scrape',{url:'https://official.example/three'},fallback));
+    assert.equal(calls,2);
+  }
+});
+
 test('unexpected provider charges fail closed and are recorded separately',async()=>{
   const {db,store}=await database();const fc=api(store,async()=>Response.json({...page(),creditsUsed:156}));
   await assert.rejects(fc.request(job,'/v2/scrape',{url:'https://official.example/a'},fallback),/exceeded/);
