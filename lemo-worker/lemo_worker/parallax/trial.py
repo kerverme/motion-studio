@@ -160,6 +160,7 @@ def _finish(ctx, scene, paths, voice):
     from . import audio, renderer
     duration = len(audio._decode(ctx.path('voice.mp3'), 20)) / audio.SR
     chars, starts, ends = timeline.flatten_alignment(voice['alignment'])
+    starts, ends = audio.fit_alignment(starts, ends, duration)
     alignment = Path(ctx.path('alignment.json'))
     alignment.write_text(json.dumps({'text': chars, 'start': starts, 'end': ends}), encoding='utf8')
     ctx.r['GENERATING_AUDIO'] = {'narration_key': voice['audio_key'], 'narration_duration': duration,
