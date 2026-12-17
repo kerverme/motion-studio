@@ -194,6 +194,7 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   remaining, request count, blocked reason); the draft view shows
   "เพดานค่าใช้จ่าย $5.00 (฿170) · ใช้แล้ว … · จองไว้ … · เหลือ … · N คำขอ". The ledger amounts are
   list-price estimates from reported usage; the provider invoice remains the source of truth.
+- The paid smoke test that uses this cap is planned in [SMOKE-TEST.md](SMOKE-TEST.md).
 
 ## 4. Checkpoints and recovery
 
