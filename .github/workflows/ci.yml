@@ -227,6 +227,9 @@ jobs:
       - name: Classic and Lemo production confirmation
         working-directory: api
         run: node tests/classic-confirm.browser.cjs
+      - name: Classic writing and drawing brains (desktop, tablet and mobile)
+        working-directory: api
+        run: CLASSIC_BRAINS_OUTPUT="$SHOTS" node tests/classic-brains.browser.cjs
       - name: Parallax board, budget, approval and private trial (desktop and mobile)
         working-directory: api
         run: PARALLAX_UI_OUTPUT="$SHOTS" node tests/parallax.browser.cjs
