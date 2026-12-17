@@ -16,14 +16,15 @@ import type { Hono, Context, Next } from 'hono';
 import type pg from 'pg';
 import { z } from 'zod';
 import { communityBlock } from './community.js';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { plannerCalls, plannerStatus, readPlannerCheckpoint, PlannerRecoveryError, type PlannerCheckpoint } from './planner-checkpoint.js';
-import { openaiResponse, networkCode, OpenAIReadUnavailable } from './openai-response.js';
+import { openaiResponse, networkCode, OpenAIReadUnavailable, OpenAICreateRejected } from './openai-response.js';
 import { Artwork, emptyArtwork, reconcileArtwork, updateArtwork, mergeArtwork, artworkComplete, ARTWORK_TOOLS, type ArtworkState } from './art-batches.js';
 import { BudgetedFirecrawl, PgResearchBudget, ResearchBudgetError } from './firecrawl-budget.js';
+import { PgSpendStore, SpendGuard, SpendCapError, firecrawlUsdPerCredit, parseSpendCap, spendMoney, type SpendProvider, type SpendStore } from './planner-spend.js';
 import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchEvidence, webObservedAt, type Seen, type SourceVerification, type WebEvidence } from './source-evidence.js';
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
 import { draftRequest } from './draft-request.js';
@@ -1094,6 +1095,8 @@ type Deps = {
   plannerNow?: () => number;
   models?: ModelSource;
   brainCatalog?: typeof classicCatalog;
+  /** Ledger of the optional per-lineage USD cap (tests inject an in-memory store). */
+  plannerSpend?: (db: PlannerDb) => SpendStore;
   guard: (c: Context, next: Next) => Promise<any>;
   putReference?: (key:string,bytes:Buffer,mime:string)=>Promise<void>;
   signAsset?: (key:string)=>Promise<string|null>;
@@ -1343,6 +1346,22 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     const previous = readPlannerCheckpoint(row.planner_checkpoint, planner);
     if (row.status !== 'queued' && !previous) throw new PlannerRecoveryError('ร่างที่ถูกขัดจังหวะไม่มีจุดบันทึกสำหรับกลับไปทำงานเดิม');
+    // Optional hard USD cap shared by the draft and its retries and rewrites (creative.spend_lineage;
+    // a trend's research job can be shared by unrelated drafts). Every model and Firecrawl request
+    // reserves its maximum cost before it is sent.
+    let spend: SpendGuard | null = null;
+    const spendLineage = String(row.creative?.spend_lineage || row.research_job_id || row.id);
+    if (brains) {
+      const store = (deps.plannerSpend ?? (d => new PgSpendStore(d)))(db);
+      const cap = row.creative?.spend_cap_usd;
+      if (cap != null) await store.ensure(spendLineage, parseSpendCap(cap)!);
+      const status = await store.status(spendLineage);
+      if (status?.blocked_reason) throw new SpendCapError(`หยุดส่งคำขอของงานนี้ไว้แล้ว: ${status.blocked_reason} · ไม่ส่งคำขอเพิ่มจนกว่าเจ้าของจะตรวจ`);
+      if (status) {
+        spend = new SpendGuard(store, spendLineage, id);
+        if (!previous) await log(id, `เพดานค่าใช้จ่ายของงานนี้ ${spendMoney(status.cap_usd)} รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมและเขียนใหม่ · ใช้และจองไว้แล้ว ${spendMoney(status.committed_usd)} · จองยอดสูงสุดก่อนส่งทุกคำขอ`);
+      }
+    }
     const saved = previous?.state;
     let checkpoint: PlannerCheckpoint = previous ?? {version:1,provider:planner,turn:-1,calls:{}};
     // The advisory lock holding this SQL connection fences every reservation and receipt.
@@ -1356,8 +1375,28 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         WHERE id=$1 AND removed_at IS NULL AND status IN ('researching','writing') AND (planner_checkpoint->>'turn')::int=$3`,
         [id,patch,checkpoint.turn,JSON.stringify(events)]));
     };
+    // Stage of the turn being sent, for the spend ledger ('main'/'draw-main'); other keys are research reads.
+    let spendStage: StageName = 'writing';
+    // Reserve the request's maximum cost before it can leave the process (a replay or a poll of a
+    // recorded request reserves nothing new), then settle the billed amount from the response.
+    const guarded = async <T,>(key: string, provider: SpendProvider, model: unknown, body: any, send: () => Promise<T>): Promise<T> => {
+      if (!spend) return send();
+      const turnNo = checkpoint.turn;
+      if (!Object.hasOwn(checkpoint.calls, key))
+        await spend.before(turnNo, key, key === 'main' || key === 'draw-main' ? spendStage : 'research', provider, String(model ?? ''), body);
+      let result: T;
+      try { result = await send(); }
+      catch (e) {
+        // Rejected with HTTP 4xx before processing: not billed (the receipt is marked failed, not uncertain).
+        if ((e as any)?.cause instanceof OpenAICreateRejected) await spend.release(turnNo, key);
+        throw e;
+      }
+      await spend.after(turnNo, key, result);
+      return result;
+    };
     const plannerRequest = (key: string): typeof openaiResponse => (body, options) =>
-      plannerCalls(checkpoint, saveCalls, row.log).openai(key)(body, {...options,fetch:deps.plannerFetch??options.fetch,now:deps.plannerNow??options.now});
+      guarded(key, 'openai', body?.model, body, () =>
+        plannerCalls(checkpoint, saveCalls, row.log).openai(key)(body, {...options,fetch:deps.plannerFetch??options.fetch,now:deps.plannerNow??options.now}));
 
     // Poll the suspended operation directly. A still-queued nested source read
     // must not replay the main model result, logs or earlier tools on every tick.
@@ -1453,8 +1492,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       brain.provider === 'openai'
         ? openaiConversation(prompt, list, brain.model, level ?? REASONING, active, plannerRequest(key), message => log(id, message), role)
         : brain.provider === 'gemini'
-          ? geminiConversation(prompt, list, brain.model, active, body => plannerCalls(checkpoint, saveCalls).foreground(key, () => gemini(body, brain.model)), level, role)
-          : anthropicConversation(prompt, list, brain.model, active, body => plannerCalls(checkpoint, saveCalls).foreground(key, () => claude(body)), level, role);
+          ? geminiConversation(prompt, list, brain.model, active, body => guarded(key, 'gemini', brain.model, body, () => plannerCalls(checkpoint, saveCalls).foreground(key, () => gemini(body, brain.model))), level, role)
+          : anthropicConversation(prompt, list, brain.model, active, body => guarded(key, 'anthropic', brain.model, body, () => plannerCalls(checkpoint, saveCalls).foreground(key, () => claude(body))), level, role);
     const writerLevel = planner === 'openai' ? effort : writing?.reasoning;
     const conv = converse({provider: planner, model}, instructions, history, 'main', writerLevel, separate ? 'writing' : 'single');
     // The separate drawing brain has its own transcript, created from a structured handoff.
@@ -1683,6 +1722,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         focused = [...references(brainHistory),{role:'user',content:JSON.stringify({topic:row.topic,owner_note:row.note,style:fixedStyle,
           storyboard,artwork})},brainHistory.at(-1)];
       }
+      spendStage = role === 'drawing' || (role === 'single' && active.drawing && !active.lemo) ? (mustRepair ? 'repair' : 'drawing') : 'writing';
       const { uses, usage: u, web, receipt, stop } = localSubmit
         ? {uses:[{id:'local-preview-'+turn,name:'submit_episode',input:classicSubmit}],usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},web:undefined,receipt:undefined,stop:undefined}
         : await brainConv.turn(forcedTool, focused, offeredTools);
@@ -1812,6 +1852,13 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               if (!cfg0.firecrawl) throw new Error('Firecrawl fallback is not configured; continue with verified OpenAI sources.');
               const previous=key ? await fcStore.webRead(researchJob,key) : null;
               await log(id,`Firecrawl สำรอง: ${host(url)} · จองงบก่อนส่งคำขอ`);
+              // The spend cap reserves the scrape maximum (3 credits) and settles what the Firecrawl
+              // ledger of this research job actually committed: 0 for a cache hit or a request not sent.
+              // Each attempt has its own row, so a scrape run again after a restart is counted again
+              // and an attempt that never settled stays counted at its maximum.
+              const fcKey=`firecrawl:${u.id}:${randomUUID()}`, fcRate=firecrawlUsdPerCredit(env);
+              const fcBefore=spend ? (await fcStore.snapshot(researchJob)).committed : 0;
+              if (spend) await spend.beforeFixed(checkpoint.turn,fcKey,'firecrawl/v2/scrape',3*fcRate);
               try {
                 const result=await fc.request(researchJob,'/v2/scrape',{url},{webAttempted:!!previous,reason:String(u.input?.fallback_reason || '')});
                 const data=result.payload.data, metadata=data.metadata || {};
@@ -1819,7 +1866,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
                 for (const sourceUrl of sourceUrls) seen.set(normUrl(sourceUrl),{url:sourceUrl,title:metadata.title,published_hint:pubHint(metadata),collected:result.collected_at,via:'read'});
                 research.push({kind:'read',url,source_urls:sourceUrls,at:result.collected_at,title:metadata.title,published:pubHint(metadata),markdown:data.markdown,cache_hit:result.cache_hit,fallback_reason:String(u.input?.fallback_reason || '')});
                 results.push({type:'tool_result',tool_use_id:u.id,content:`${metadata.title || ''}\nURLs: ${sourceUrls.join(', ')}\nPublished: ${pubHint(metadata) || 'unknown'}\n---\n${data.markdown.slice(0,14000)}`});
-              } finally { await syncFcBudget(); }
+              } finally {
+                await syncFcBudget();
+                if (spend) await spend.afterFixed(checkpoint.turn,fcKey,Math.max(0,(await fcStore.snapshot(researchJob)).committed-fcBefore)*fcRate);
+              }
             }
           } else if (u.name === 'plan_story' || u.name === 'revise_story') {
             if (u.name === 'revise_story' && !storyboard) throw new Error('Call plan_story before revising existing segments');
@@ -2292,6 +2342,17 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     })});
   });
 
+  // The lineage's spend cap ledger for the draft view (planned research, writing, drawing and repairs).
+  const spendView = async (r: any) => {
+    if (r.creative?.engine !== 'classic' || !r.creative.classic_brains) return null;
+    const lineage = String(r.creative.spend_lineage || r.research_job_id || r.id);
+    try {
+      const status = await (deps.plannerSpend ?? (d => new PgSpendStore(d)))(pool).status(lineage);
+      if (status) return {...status, remaining_usd: Math.max(0, status.cap_usd - status.committed_usd), usd_to_thb: THB_PER_USD};
+    } catch (e) { console.error('studio spend status', r.id, e instanceof Error ? e.message : e); return null; }
+    const cap = Number(r.creative.spend_cap_usd);
+    return Number.isFinite(cap) && cap > 0 ? {lineage_id: lineage, cap_usd: cap, committed_usd: 0, settled_usd: 0, reserved_usd: 0, remaining_usd: cap, blocked_reason: null, requests: 0, usd_to_thb: THB_PER_USD} : null;
+  };
   app.get('/app/api/studio/drafts/:id', g, async (c) => {
     const id = c.req.param('id');
     if (!isId(id)) return c.json({ error: 'not found' }, 404);
@@ -2306,7 +2367,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if(parsed.success)costs=legacyQuote(r,buildPackage(r.topic,parsed.data,r.draft.research_seen||[]));
     }
     return c.json({ ...summary(r),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
-      research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
+      research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r), research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
   });
 
   app.post('/app/api/studio/drafts/:id/research-budget',g,async(c)=>{
@@ -2475,6 +2536,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         await brainCatalog.verifyClassic(classicBrains.drawing, 'drawing');
       } catch (e) { return c.json({error: e instanceof Error ? e.message : String(e)}, 422); }
     }
+    // Optional hard USD cap for every planning request of this draft and its retries and rewrites.
+    let spendCap: number | undefined;
+    try {
+      spendCap = parseSpendCap(b.spend_cap_usd);
+      if (spendCap !== undefined && !classicBrains) throw Error('ตั้งเพดานค่าใช้จ่ายได้เฉพาะ Classic ที่เลือกสมองเขียนบทและสมองวาดฉาก');
+    } catch (e) { return c.json({error: e instanceof Error ? e.message : String(e)}, 422); }
     if(b.parallax!==undefined){
       if(!parallaxEnabled()||creative?.engine!=='lemo'||b.parallax_planning_approved!==true)
         return c.json({error:'ต้องเปิด Parallax และยืนยันค่าเขียนบทก่อน'},409);
@@ -2507,7 +2574,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       return c.json({error:'สมองเขียนบทไม่รองรับระดับที่เลือก'},422);
     const reasoning = writing?.reasoning ?? (REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : REASONING);
     // Snapshot on creation so deployments and retries never change old artwork.
-    if(classicBrains)Object.assign(creative,{classic_brains:classicBrains,drawing_reasoning:classicBrains.drawing.reasoning});
+    if(classicBrains)Object.assign(creative,{classic_brains:classicBrains,drawing_reasoning:classicBrains.drawing.reasoning,...(spendCap!==undefined?{spend_cap_usd:spendCap,spend_lineage:randomUUID()}:{})});
     else{
       try{validateDrawingRequest(creative?.engine,model,b.drawing_reasoning);}
       catch(e){return c.json({error:String(e)},422);}
@@ -2607,9 +2674,16 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         const settings=CreativeSettings.parse({...row.creative.settings,...b.creative});
         if(settings.engine!==row.creative.engine||row.creative.settings.writing_brain&&!settings.writing_brain)throw Error('การตั้งค่าร่างไม่ครบ');
         if(row.creative.engine==='lemo'&&settings.scene_brain)await sceneCatalog.verify(settings.scene_brain);
-        rewriteCreative={engine:row.creative.engine,settings,...(row.creative.classic_brains?{classic_brains:row.creative.classic_brains}:{})};
+        rewriteCreative={engine:row.creative.engine,settings,...(row.creative.classic_brains?{classic_brains:row.creative.classic_brains}:{}),
+          ...(row.creative.spend_cap_usd!=null?{spend_cap_usd:row.creative.spend_cap_usd,spend_lineage:row.creative.spend_lineage}:{})};
       }catch(e){return c.json({error:String(e)},422);}
     }
+    // The spend cap belongs to the research lineage: a rewrite keeps it and cannot raise, lower or add one.
+    try {
+      const asked = parseSpendCap(b.spend_cap_usd);
+      if (asked !== undefined && asked !== (row.creative?.spend_cap_usd ?? null))
+        return c.json({error: row.creative?.spend_cap_usd != null ? 'เพดานค่าใช้จ่ายของงานนี้ตั้งไว้แล้ว เปลี่ยนตอนเขียนใหม่ไม่ได้' : 'ตั้งเพดานค่าใช้จ่ายได้ตอนสร้างร่างใหม่เท่านั้น'}, 422);
+    } catch (e) { return c.json({error: e instanceof Error ? e.message : String(e)}, 422); }
     // Classic brains: a rewrite keeps the saved pair. A different pair applies to the remaining
     // work only after the owner confirms it, because the provider, model and cost change.
     let classicBrains: ClassicBrainsT | null = null;

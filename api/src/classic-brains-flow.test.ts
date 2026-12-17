@@ -15,6 +15,7 @@ delete process.env.ANTHROPIC_BASE_URL;
 delete process.env.GEMINI_BASE_URL;
 const {registerStudio, Draft} = await import('../tests/studio-fixture.js');
 const {DEFAULT_OPENAI_MODEL} = await import('./openai-models.js');
+const {MemorySpendStore} = await import('./planner-spend.js');
 
 type Provider = 'openai' | 'anthropic' | 'gemini';
 type Brain = {provider: Provider; model: string; reasoning: string};
@@ -85,24 +86,25 @@ function reply(provider: Provider, name: string, input: unknown, secret: string)
 }
 
 let draftNumber = 0;
-type Run = {status: string; failure: string; sent: Sent[]; draft: any; usage: any; creative: any[]; checkpoint: any; previews: number};
+type Run = {id: string; status: string; failure: string; sent: Sent[]; draft: any; usage: any; creative: any[]; checkpoint: any; previews: number; spend: InstanceType<typeof MemorySpendStore>};
 // Runs one Classic draft through the real Studio planner loop with a query-only database.
 async function runDraft(options: {story: Story; writing: Brain; drawing: Brain; mode?: 'linked' | 'separate'; legacy?: boolean;
   respond?: (sent: Sent, decide: () => [string, unknown]) => Response | undefined; row?: Record<string, unknown>; deadline?: number;
-  artErrors?: (preview: number, seg: string) => string[]; directed?: boolean}): Promise<Run> {
+  artErrors?: (preview: number, seg: string) => string[]; directed?: boolean; spend?: InstanceType<typeof MemorySpendStore>; spendCap?: number; lineage?: string}): Promise<Run> {
   const {story, writing, drawing} = options;
   const {script, plan, draft, metadata} = material(story, options.directed);
   const id = '10000000-0000-0000-0000-0000000000' + String(10 + draftNumber++);
   const brains = {version: 1, mode: options.mode ?? 'separate', writing, drawing};
   const row: any = {id, topic: story.topic, ...(story.mode ? {story_mode: story.mode} : {}), model: writing.model, reasoning: writing.reasoning, style: 'classic', auto_produce: false,
     characters: [{id: '20000000-0000-0000-0000-000000000001', name: story.hero, look}],
-    creative: {engine: 'classic', settings: CreativeSettings.parse({engine: 'classic'}), drawing_reasoning: drawing.reasoning, ...(options.legacy ? {} : {classic_brains: brains})},
+    creative: {engine: 'classic', settings: CreativeSettings.parse({engine: 'classic'}), drawing_reasoning: drawing.reasoning, ...(options.legacy ? {} : {classic_brains: brains}),
+      ...(options.spendCap ? {spend_cap_usd: options.spendCap, spend_lineage: options.lineage} : {})},
     ...(options.directed ? {director_version: 1, note: 'งด SFX'} : {}), ...options.row};
   // A resumed draft starts from what its checkpoint saved.
   let status = row.status ?? 'queued', failure = '', previews = 0, plannedBoard: any = row.planner_checkpoint?.state?.storyboard ?? null;
   let artwork: any = row.planner_checkpoint?.state?.artwork ?? {cast: [], scenes: []}, readDone = !!plannedBoard;
   let finalDraft: any, usage: any, checkpoint: any = row.planner_checkpoint ?? null;
-  const creative: any[] = [], sent: Sent[] = [];
+  const creative: any[] = [], sent: Sent[] = [], spend = options.spend ?? new MemorySpendStore();
   let resolveDone!: () => void;
   const done = new Promise<void>(resolve => { resolveDone = resolve; });
   const pool = {query: async (query: string, args: any[] = []) => {
@@ -171,10 +173,10 @@ async function runDraft(options: {story: Story; writing: Brain; drawing: Brain; 
     nativeTimeout(ms === 8000 ? () => {} : callback, ms === 1500 || ms === 8000 ? 0 : ms, ...rest)) as typeof setTimeout;
   try {
     registerStudio(new Hono(), pool as any, {guard: async (_c, next) => next(), createJob: async () => { throw new Error('must not produce'); },
-      estimateCredits: () => 100, validate: () => [], researchFreshness: () => []});
+      estimateCredits: () => 100, validate: () => [], researchFreshness: () => [], plannerSpend: () => spend});
     await done;
     if (fetchError) throw fetchError;
-    return {status, failure, sent, draft: finalDraft, usage, creative, checkpoint, previews};
+    return {id, status, failure, sent, draft: finalDraft, usage, creative, checkpoint, previews, spend};
   } finally {
     clearTimeout(timer); globalThis.fetch = nativeFetch; globalThis.setTimeout = nativeTimeout;
   }
@@ -227,6 +229,7 @@ for (const w of WORKFLOWS) test(`workflow ${w.name}: OpenAI research, provider-n
   assert.equal(run.draft.title_th, story.title);
   assert.equal(run.draft.scenes.length, 6);
   assert.equal(run.draft.cast[0].name, story.hero);
+  assert.equal(run.spend.rows.length, 0, 'a draft without a spend cap reserves nothing');
   const separate = !w.mode && !w.legacy;
 
   // Research always runs through OpenAI Web Search with the existing source-read path.
@@ -415,4 +418,131 @@ test('directed story (new drafts): only the drawing brain, which saw the motion 
   assert.equal(run.draft.motion_review, review);
   assert.equal(JSON.stringify(run.draft).includes('WRITER-UNSEEN'), false, 'a motion review written without the previews is dropped');
   assert.equal(run.draft.storyboard.direction_version, 1);
+});
+
+// ---------------------------------------------------------------- spend cap (smoke-test pair)
+const SMOKE = {writing: {provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'high'} as Brain, drawing: {provider: 'anthropic', model: 'claude-sonnet-5-5', reasoning: 'high'} as Brain};
+let lineageNumber = 0;
+const newLineage = () => '30000000-0000-0000-0000-0000000000' + String(10 + lineageNumber++);
+const ledger = (run: Run, lineage: string) => run.spend.rows.filter(r => r.lineage === lineage);
+// A provider response for the decided tool with the given usage (within the reservation unless a test says otherwise).
+const billed = (sent: Sent, decide: () => [string, unknown], usage: Record<string, number>) => {
+  const [name, args] = decide();
+  return Response.json({...reply(sent.provider, name, args, 'DRAWER-PRIVATE-billed'), usage});
+};
+
+test('spend cap $5 with GPT-6.2 Sol High writing and Claude Sonnet 5.5 High drawing: every request is reserved first and settled from its usage', async () => {
+  const lineage = newLineage();
+  const run = await runDraft({story: STORIES.glasses, ...SMOKE, spendCap: 5, lineage});
+  assert.equal(run.failure, '');
+  assert.equal(run.status, 'ready');
+  const rows = ledger(run, lineage);
+  assert.equal(rows.length, run.sent.length, 'one ledger row for each provider request, research included');
+  assert.ok(rows.every(r => r.state === 'settled' && r.draft === run.id));
+  assert.ok(rows.every(r => r.actual_usd! <= r.usd), 'every bill fits the amount reserved before sending');
+  assert.deepEqual([...new Set(rows.map(r => r.stage))].sort(), ['drawing', 'research', 'writing']);
+  for (const r of rows) assert.equal(r.model, r.provider === 'openai' ? 'gpt-6.2-sol' : 'claude-sonnet-5-5');
+  const status = (await run.spend.status(lineage))!;
+  assert.equal(status.cap_usd, 5);
+  assert.equal(status.reserved_usd, 0);
+  assert.ok(status.committed_usd <= 5);
+  // Tokens are priced like the cost card. The ledger charges $0.01 for every web_search_call item
+  // (page opens included; the mock source check makes one), where the card counts searches only.
+  const card = run.usage.stages.reduce((sum: number, s: any) => sum + s.usd_estimate, 0) + 0.01 * run.usage.web_searches;
+  const webCalls = run.sent.filter(s => s.role === 'verify').length;
+  assert.equal(run.usage.web_searches, 0);
+  assert.ok(Math.abs(status.settled_usd - card - 0.01 * webCalls) < 1e-6, `ledger ${status.settled_usd} = cost card ${card} + ${webCalls} page open`);
+});
+
+test('spend cap reached mid-run: the next request is not sent and nothing is reserved beyond the cap', async () => {
+  const lineage = newLineage();
+  const run = await runDraft({story: STORIES.fathers, ...SMOKE, spendCap: 2, lineage,
+    respond: (sent, decide) => sent.role === 'drawer' ? billed(sent, decide, {input_tokens: 5000, output_tokens: 15000, cache_read_input_tokens: 0, cache_creation_input_tokens: 0}) : undefined});
+  assert.equal(run.status, 'failed');
+  assert.match(run.failure, /ถึงเพดานค่าใช้จ่ายของงานนี้แล้ว/);
+  assert.match(run.failure, /จากเพดาน \$2\.00 \(฿68\)/);
+  assert.match(run.failure, /วาดฉาก/);
+  const rows = ledger(run, lineage), draws = run.sent.filter(s => s.role === 'drawer');
+  assert.equal(rows.length, run.sent.length, 'the refused request was neither sent nor reserved');
+  assert.ok(draws.length >= 2 && draws.length < 9, `stopped part-way through drawing (${draws.length} drawing requests)`);
+  const status = (await run.spend.status(lineage))!;
+  assert.ok(status.committed_usd <= 2 && status.settled_usd > 0.3);
+});
+
+test('a tiny cap stops before the first request with a Thai message', async () => {
+  const lineage = newLineage();
+  const run = await runDraft({story: STORIES.glasses, ...SMOKE, spendCap: 0.01, lineage});
+  assert.equal(run.status, 'failed');
+  assert.match(run.failure, /ถึงเพดานค่าใช้จ่ายของงานนี้แล้ว: ใช้และจองไว้ \$0\.00 \(฿0\) จากเพดาน \$0\.01/);
+  assert.equal(run.sent.length, 0);
+  assert.equal(ledger(run, lineage).length, 0);
+});
+
+test('retries and rewrites share the cap: earlier spend and unresolved reservations count, and a later draft cannot raise it', async () => {
+  const lineage = newLineage(), spend = new MemorySpendStore();
+  await spend.ensure(lineage, 5);
+  spend.rows.push({lineage, draft: 'earlier-attempt', turn: 2, key: 'main', stage: 'writing', provider: 'openai', model: 'gpt-6.2-sol', usd: 4, state: 'settled', actual_usd: 3.9, prompt_tokens: 1, output_tokens: 1});
+  // An earlier drawing request whose outcome is unknown stays counted at its full reservation.
+  spend.rows.push({lineage, draft: 'earlier-attempt', turn: 3, key: 'draw-main', stage: 'drawing', provider: 'anthropic', model: 'claude-sonnet-5-5', usd: 0.9, state: 'reserved'});
+  const run = await runDraft({story: STORIES.salary, ...SMOKE, spendCap: 50, lineage, spend});
+  assert.equal(run.status, 'failed');
+  assert.match(run.failure, /ใช้และจองไว้ \$4\.80 \(฿163\) จากเพดาน \$5\.00 \(฿170\)/);
+  assert.equal(run.sent.length, 0);
+  assert.equal((await spend.status(lineage))!.cap_usd, 5, 'an existing cap is never raised');
+});
+
+test('a drawing request that times out after leaving the process keeps its full reservation counted', async () => {
+  const lineage = newLineage();
+  let drawerCalls = 0;
+  const run = await runDraft({story: STORIES.fathers, ...SMOKE, spendCap: 5, lineage, respond: sent => {
+    if (sent.role !== 'drawer') return undefined;
+    drawerCalls++;
+    throw new DOMException('The operation timed out.', 'TimeoutError');
+  }});
+  assert.equal(run.status, 'failed');
+  assert.equal(drawerCalls, 1);
+  const row = ledger(run, lineage).find(r => r.key === 'draw-main')!;
+  assert.equal(row.state, 'reserved');
+  assert.ok(row.usd > 0.2, 'reserved at least the output limit at the output rate');
+  assert.equal((await run.spend.status(lineage))!.reserved_usd, row.usd);
+});
+
+test('a bill above its reservation stops the lineage: no further request in this draft or in a rewrite', async () => {
+  const lineage = newLineage(), spend = new MemorySpendStore();
+  const run = await runDraft({story: STORIES.glasses, ...SMOKE, spendCap: 5, lineage, spend,
+    respond: (sent, decide) => sent.role === 'drawer' ? billed(sent, decide, {input_tokens: 3_000_000, output_tokens: 100, cache_read_input_tokens: 0, cache_creation_input_tokens: 0}) : undefined});
+  assert.equal(run.status, 'failed');
+  assert.match(run.failure, /เกินยอดที่จองไว้/);
+  assert.equal(run.sent.filter(s => s.role === 'drawer').length, 1);
+  assert.match(spend.caps.get(lineage)!.blocked_reason!, /claude-sonnet-5-5/);
+  const rewrite = await runDraft({story: STORIES.glasses, ...SMOKE, spendCap: 5, lineage, spend});
+  assert.equal(rewrite.status, 'failed');
+  assert.match(rewrite.failure, /หยุดส่งคำขอของงานนี้ไว้แล้ว/);
+  assert.equal(rewrite.sent.length, 0);
+});
+
+test('a scene repair is reserved and counted under the cap', async () => {
+  const lineage = newLineage();
+  const {draft} = material(STORIES.salary);
+  const run = await runDraft({story: STORIES.salary, ...SMOKE, spendCap: 5, lineage,
+    artErrors: (preview, seg) => preview === 1 && seg === 'market' ? ['drawing is slow (2400 ms per frame); use fewer shapes or smaller loops'] : [],
+    respond: sent => sent.role === 'drawer' && sent.text.includes('current_scene')
+      ? Response.json(reply(sent.provider, 'draw_scene', {scene: {...draft.scenes[1], code: draft.scenes[1].code!.replace('450,700,250', '460,700,240')}}, 'DRAWER-PRIVATE-repair')) : undefined});
+  assert.equal(run.failure, '');
+  assert.equal(run.status, 'ready');
+  const rows = ledger(run, lineage);
+  assert.equal(rows.length, run.sent.length);
+  const repair = rows.filter(r => r.stage === 'repair');
+  assert.equal(repair.length, 1);
+  assert.deepEqual([repair[0].provider, repair[0].model, repair[0].state], ['anthropic', 'claude-sonnet-5-5', 'settled']);
+});
+
+test('a request the provider rejects before processing (HTTP 400) releases its reservation', async () => {
+  const lineage = newLineage();
+  const run = await runDraft({story: STORIES.glasses, ...SMOKE, spendCap: 5, lineage,
+    respond: sent => sent.role === 'writer' ? new Response(JSON.stringify({error: {message: 'invalid request'}}), {status: 400}) : undefined});
+  assert.equal(run.status, 'failed');
+  const rows = ledger(run, lineage);
+  assert.equal(rows.length, 1);
+  assert.deepEqual([rows[0].state, rows[0].actual_usd], ['settled', 0]);
 });

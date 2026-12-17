@@ -362,6 +362,12 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .brain-summary small{display:block;color:var(--ink-2);font-size:12px;line-height:1.55}
 .brain-summary .brain-cap b{font-variant-numeric:tabular-nums}
 .brain-usage ul{margin:6px 0 0;padding-inline-start:18px;font-size:13px;overflow-wrap:anywhere}
+.spend-cap{display:grid;gap:6px;min-width:0;padding:12px 14px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--raised);overflow-wrap:anywhere}
+.spend-cap small{display:block;color:var(--ink-2);font-size:12px;line-height:1.55}
+.spend-cap label{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-weight:700}
+.spend-cap input{width:9em;max-width:100%}
+.brain-spend{display:grid;gap:4px;margin-top:8px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.brain-spend small{color:var(--ink-2);font-size:12px;line-height:1.55}
 .brain-change>*+*{margin-top:10px}
 .lemo-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .lemo-bar select.field{width:auto;min-width:165px}
@@ -1373,7 +1379,7 @@ function studio(st, drafts){
     lemoOptions.hidden=!lemo;
     sceneBrain.node.hidden=lemoBudget.hidden=!lemo&&!px;
     sceneBrain.describeDrawing(px);
-    classicPicker.node.hidden=classicPicker.summary.hidden=lemo||px;
+    classicPicker.node.hidden=classicPicker.summary.hidden=spendPanel.hidden=lemo||px;
     classicMusic.hidden=px;
     parallaxPanel.hidden=!px;
     if(lemo||px)sceneBrain.load();else void classicPicker.load();
@@ -1391,6 +1397,13 @@ function studio(st, drafts){
   const classicPicker=classicBrainPicker({persist:true,saved:!!savedBrains,mode:savedBrains?.mode,
     writing:savedBrains?.writing||defaultWriter,drawing:savedBrains?.drawing||{provider:defaultWriter.provider,model:defaultWriter.model}});
   void classicPicker.load();
+  // Optional hard cap: the server reserves each request's maximum cost before sending it.
+  const spendCap=h('input',{type:'text',inputmode:'decimal',autocomplete:'off',placeholder:'เช่น 5','aria-label':'เพดานค่าใช้จ่ายของร่างนี้ (USD)','aria-describedby':'spend-cap-help',on:{input:()=>drawSpendCap()}});
+  const spendCapThb=h('span',{class:'sub','aria-live':'polite'});
+  const drawSpendCap=()=>{const v=Number(spendCap.value.trim());spendCapThb.textContent=spendCap.value.trim()&&Number.isFinite(v)&&v>0?'≈ ฿'+Math.round(v*34).toLocaleString('th-TH'):'';};
+  const spendPanel=h('section',{class:'spend-cap','aria-label':'เพดานค่าใช้จ่ายของร่างนี้'},
+    h('label',{},'เพดานค่าใช้จ่ายของร่างนี้ (USD)',spendCap,spendCapThb),
+    h('small',{id:'spend-cap-help'},'ไม่บังคับ · รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ของร่างนี้ · ระบบจองยอดสูงสุดของแต่ละคำขอก่อนส่ง และไม่ส่งคำขอที่อาจทำให้เกินเพดาน · ตั้งได้ตอนสร้างร่างเท่านั้น'));
   const err = h('div',{class:'err',role:'alert'});
   const go = h('button',{class:'btn primary',disabled:!ready,on:{click:async()=>{
     err.textContent=inputProblem();if(err.textContent)return; const general=modeSel.value==='general'; const t=general?(topic.value.trim()||sourceText.value.trim().slice(0,120)):openerTopic(heroName.value.trim(), topic.value.trim()); if (t.length<4){ err.textContent=general?'พิมพ์หัวข้อหรือเนื้อหาอย่างน้อย 4 ตัวอักษร':'ใส่ชื่อตัวเอก หรือพิมพ์เรื่องที่จะเล่าอย่างน้อย 4 ตัวอักษร'; topic.focus(); return; }
@@ -1398,7 +1411,7 @@ function studio(st, drafts){
     try{ const creative=creativeInput(),writer=creative.writing_brain,classicBrains=creative.engine==='classic'?classicPicker.value():undefined;
       if(isParallax()&&!parallaxConfig)throw Error('รอตรวจความพร้อมของ Parallax ก่อนเริ่มงาน');
       const parallax=isParallax()?parallaxConfig.value(creative):undefined;
-      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,classic_brains:classicBrains,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
+      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
       try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
     catch(x){ err.textContent=x.message; go.disabled=false; go.textContent=startLabel(); } }}},'เริ่มค้นและเขียน');
   const heroGroup=h('label',{class:'sub'},'ชื่อตัวเอก ',heroName);
@@ -1547,6 +1560,7 @@ function studio(st, drafts){
     classicMusic,
     charChoice, charsPanel,
     classicPicker.summary,
+    spendPanel,
     h('p',{class:'sub'},'ตรวจรายการและยืนยันก่อนเริ่มผลิต'),
     h('div',{class:'row'}, h('span',{class:'sub'}, 'วันนี้ใช้ไป '+st.drafts_today+' จาก '+st.daily_limit+' ร่าง · ค่าเสียงไม่เกิน '+fmtN(st.max_credits)+' เครดิต/คลิป'), go),
     err);
@@ -1577,7 +1591,7 @@ async function classicDraftView(body,d,refresh){
     h('div',{class:'lemo-summary'},
       h('div',{},h('strong',{},'สมองเขียนบท'),brains?brainText(brains.writing):whoWrote(d.model,d.reasoning)),
       h('div',{},h('strong',{},'สมองวาดฉาก'),brains?brainText(brains.drawing):whoWrote(d.model,d.creative.drawing_reasoning??d.reasoning)),
-      classicStageUsage(d.usage)),
+      classicStageUsage(d.usage),classicSpend(d.spend)),
     production,details,d.status==='ready'?edit:'',
     d.status==='ready'&&!d.job_id?classicBrainChange(d,async pair=>{
       const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{note:d.note||'',auto_produce:false,classic_brains:pair,confirm_brain_change:true});
@@ -1988,6 +2002,16 @@ function classicStageUsage(usage){
   return rows.length?h('details',{class:'brain-usage'},h('summary',{},'การใช้โทเค็นแยกตามขั้นตอน'),h('ul',{},rows)):null;
 }
 
+// The lineage's spend cap ledger (GET /drafts/:id → spend): settled bills, open reservations, remaining.
+function classicSpend(s){
+  if(!s||!Number.isFinite(Number(s.cap_usd)))return null;
+  const rate=Number(s.usd_to_thb)||34;
+  const m=v=>'$'+Number(v||0).toFixed(2)+' (฿'+Math.round(Number(v||0)*rate).toLocaleString('th-TH')+')';
+  return h('div',{class:'brain-spend',role:'status'},
+    h('div',{},h('strong',{},'เพดานค่าใช้จ่าย'),' ',m(s.cap_usd)+' · ใช้แล้ว '+m(s.settled_usd)+' · จองไว้ '+m(s.reserved_usd)+' · เหลือ '+m(s.remaining_usd)+' · '+fmtN(s.requests||0)+' คำขอ'),
+    h('small',{},'รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ · ยอดจองคือราคาสูงสุดของคำขอที่ยังไม่ได้ผล คำขอที่ผลไม่แน่นอนนับเต็มจำนวน'),
+    s.blocked_reason?h('div',{class:'warn'},'หยุดส่งคำขอ: '+s.blocked_reason):null);
+}
 function legacyClassicBrains(d){
   const model=String(d.model||''),provider=model.startsWith('claude-')?'anthropic':model.startsWith('gemini-')?'gemini':'openai';
   return {mode:'linked',writing:{provider,model:d.model,reasoning:d.reasoning||undefined},
@@ -2468,7 +2492,7 @@ function openDraft(id){
           b.blocked_reason ? h('div',{class:'warn'},'หยุด Firecrawl: '+(b.blocked_reason==='legacy_usage_unknown'?'งานเดิมไม่มียอดเครดิตที่ยืนยันได้ ใช้ข้อมูล OpenAI ต่อ':b.blocked_reason==='uncertain_charge'?'คำขอก่อนหน้ายังไม่ทราบยอดแน่นอน เก็บงบที่จองไว้':'ค่าใช้จ่ายไม่ตรงกับราคาสูงสุด ต้องตรวจสอบก่อน')) : '',
           !b.blocked_reason && b.remaining<3 ? h('button',{class:'btn quiet',on:{click:()=>approveResearchBudget(d,b)}},'อนุมัติเพิ่มงบ Firecrawl…') : '') : '',
         u.turns ? h('div',{},d.model+(d.reasoning?' (reasoning '+d.reasoning+')':'')+' · '+u.turns+' รอบ'+(u.web_searches?' · web search '+u.web_searches+' ครั้ง':'')+' · โทเค็นเข้า '+fmtN(tin)+' (แคช '+fmtN(u.cache_read_input_tokens||0)+') ออก '+fmtN(u.output_tokens||0)) : '',
-        classicStageUsage(u));
+        classicStageUsage(u),classicSpend(d.spend));
     }
     async function approveResearchBudget(d,b){
       const value=prompt('งบ Firecrawl รวมใหม่สำหรับงานนี้ (ปัจจุบัน '+b.limit+' เครดิต) — จะใช้ร่วมกับร่างที่เขียนใหม่ทั้งหมด');

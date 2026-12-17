@@ -125,7 +125,7 @@ async function start(page,state,topic='คนชื่อกร ใครจ่�
   return sent[0].body;
 }
 async function noOverflow(page){
-  const result=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.classic-brains,.classic-brains .lemo-brain,.brain-summary,.composer')]
+  const result=await page.evaluate(()=>[document.documentElement,...document.querySelectorAll('.classic-brains,.classic-brains .lemo-brain,.brain-summary,.spend-cap,.brain-spend,.composer')]
     .filter(n=>n.getClientRects().length).map(n=>({name:n.className||n.tagName,scroll:n.scrollWidth,client:n.clientWidth})));
   for(const n of result)assert.ok(n.scroll<=n.client+1,JSON.stringify(n));
 }
@@ -134,7 +134,7 @@ async function capture(page,browser,file){
   // A viewport as tall as the page keeps the fixed mobile navigation off both elements.
   const size=page.viewportSize(),shots=[];
   await page.setViewportSize({width:size.width,height:await page.evaluate(()=>document.documentElement.scrollHeight+200)});
-  for(const selector of ['.composer > .brain-panel','.composer > .brain-summary']){
+  for(const selector of ['.composer > .brain-panel','.composer > .brain-summary','.composer > .spend-cap']){
     const node=page.locator(selector);
     await node.scrollIntoViewIfNeeded();
     const box=await node.boundingBox();
@@ -380,6 +380,40 @@ test('A saved Classic draft shows both brains, stage usage, distinct estimate an
   assert.equal(rewrites.length,1);
   assert.deepEqual(rewrites[0].body,{note:'',auto_produce:false,confirm_brain_change:true,
     classic_brains:{mode:'separate',writing:{provider:'anthropic',model:'claude-opus-5-5',reasoning:'high'},drawing:{provider:'openai',model:'gpt-6.3-astra',reasoning:'high'}}});
+});
+
+test('An optional spend cap is sent as typed with its baht amount; a blank cap sends none',async({browser,state})=>{
+  const {page}=await open(browser,{width:390,height:844,state});
+  await ready(page);
+  const cap=page.getByLabel('เพดานค่าใช้จ่ายของร่างนี้ (USD)',{exact:true});
+  assert.match(await page.locator('.spend-cap').innerText(),/ไม่บังคับ · รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ของร่างนี้/);
+  await cap.fill('5');
+  await page.locator('.spend-cap').getByText('≈ ฿170',{exact:true}).waitFor();
+  await noOverflow(page);
+  const body=await start(page,state);
+  assert.equal(body.spend_cap_usd,'5');
+  assert.equal(body.auto_produce,false);
+  const blank=newState();
+  const other=await open(browser,{state:blank});
+  await ready(other.page);
+  assert.equal('spend_cap_usd' in await start(other.page,blank),false);
+  for(const context of blank.contexts)await context.close();
+});
+
+test('A capped draft shows the cap, spend, reservations, remaining amount and a block reason',async({browser,state})=>{
+  state.draft={...savedDraft,spend:{lineage_id:'00000000-0000-4000-8000-0000000000d1',cap_usd:5,committed_usd:1.75,settled_usd:1.25,reserved_usd:.5,remaining_usd:3.25,
+    blocked_reason:'คำขอ claude-sonnet-5-5 ถูกคิด $0.60 (฿20) เกินยอดที่จองไว้ $0.50 (฿17)',requests:4,usd_to_thb:34}};
+  const {page}=await open(browser,{width:390,height:844,state});
+  await ready(page);
+  await page.evaluate(id=>openDraft(id),draftId);
+  const drawer=page.locator('.drawer');
+  await drawer.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).waitFor();
+  const text=await drawer.locator('.brain-spend').innerText();
+  assert.match(text,/เพดานค่าใช้จ่าย\s*\$5\.00 \(฿170\) · ใช้แล้ว \$1\.25 \(฿43\) · จองไว้ \$0\.50 \(฿17\) · เหลือ \$3\.25 \(฿111\) · 4 คำขอ/);
+  assert.match(text,/หยุดส่งคำขอ: คำขอ claude-sonnet-5-5 ถูกคิด/);
+  await noOverflow(page);
+  assert.ok(await drawer.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  if(output)await drawer.locator('.lemo-summary').screenshot({path:path.join(output,'mobile-draft-spend.png'),animations:'disabled'});
 });
 
 test('Desktop, tablet and mobile layouts do not overflow in linked or separate mode',async({browser,state})=>{
