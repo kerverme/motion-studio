@@ -20,6 +20,12 @@ The cap covers every planner request of the draft: OpenAI research and source ch
 Web Search calls), writing, drawing, scene repair, approval turns, retries, rewrites and any
 Firecrawl scrape the draft starts.
 
+Outside the cap, because they are separate owner actions with their own routes: creating or
+refreshing a character from a photo (`POST /app/api/studio/characters`,
+`PUT /app/api/studio/characters/:id/reference`), topic suggestions
+(`POST /app/api/studio/topic-suggestions`) and trend research. The smoke test uses none of them:
+type the story, and use an existing character or none.
+
 ## 1. Preconditions (owner)
 
 1. [kerverme/motion-studio#40](https://github.com/kerverme/motion-studio/pull/40) reviewed

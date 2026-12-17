@@ -169,7 +169,8 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   (including Web Search calls at $0.01 each), writing, drawing, scene repair, approval turns, retries
   and rewrites, and the Firecrawl scrapes it starts (credits × `FIRECRAWL_USD_PER_CREDIT`, default
   $0.02). Narration, music, SFX and rendering are not planner spend and happen only after the owner
-  produces the draft.
+  produces the draft. Character photo analysis, topic suggestions and trend research have their own
+  routes and are not counted.
 - **Reserve before send.** Before each request the server computes an upper bound from the request
   itself: input = request bytes + image tokens (from the image header) + 4,000 overhead + the
   largest previous turn of the same conversation + 64,000 tokens per allowed Web Search call;
