@@ -3,8 +3,9 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {PGlite} from '@electric-sql/pglite';
 import {reserveRates} from './clip-costs.js';
+import {BudgetedFirecrawl, PgResearchBudget, ResearchBudgetError} from './firecrawl-budget.js';
 import {
-  MemorySpendStore, PgSpendStore, SpendCapError, SpendGuard, imageSize, imageTokenBound, measureRequest, parseSpendCap,
+  MemorySpendStore, PgSpendStore, SpendCapError, SpendGuard, guardedFirecrawl, imageSize, imageTokenBound, measureRequest, parseSpendCap,
   requestBound, responseCost, REQUEST_OVERHEAD_TOKENS, SEARCH_CONTENT_TOKENS, UNKNOWN_IMAGE_TOKENS, WEB_SEARCH_USD, type SpendStore,
 } from './planner-spend.js';
 
@@ -208,4 +209,61 @@ test('guard: Firecrawl reserves its maximum, a rejected request releases its res
   await guard.beforeFixed(1, 'firecrawl:b', 'firecrawl/v2/scrape', 0.06);
   await assert.rejects(guard.afterFixed(1, 'firecrawl:b', 0.08), /เกินยอดที่จองไว้/);
   assert.ok(store.caps.get(L)!.blocked_reason);
+});
+
+test('Firecrawl through the cap settles from the research ledger and Firecrawl\'s reported credits, and an overrun stops the planner', async () => {
+  // The real Firecrawl ledger (migration 015) and the cap ledger (053) on PostgreSQL in WASM.
+  const db = new PGlite();
+  try {
+    await db.exec("CREATE TABLE drafts(id uuid PRIMARY KEY DEFAULT gen_random_uuid(),parent_id uuid,status text,usage jsonb NOT NULL DEFAULT '{}',research jsonb NOT NULL DEFAULT '[]');");
+    await db.exec(readFileSync(new URL('../migrations/015_research_budget.sql', import.meta.url), 'utf8'));
+    await db.exec(MIGRATION);
+    const client = {query: (sql: string, args: any[] = []) => db.query(sql, args), release: () => {}};
+    const research = new PgResearchBudget({...client, connect: async () => client} as any);
+    const job = '20000000-0000-0000-0000-000000000001', rate = 0.02;
+    const reply: {body: any; status: number}[] = [];
+    let sent = 0;
+    const fc = new BudgetedFirecrawl(research, {apiKey: 'mock', baseUrl: 'https://mock.firecrawl', fetch: async () => {
+      sent++;
+      const r = reply.shift()!;
+      return new Response(JSON.stringify(r.body), {status: r.status, headers: {'content-type': 'application/json'}});
+    }});
+    const page = (url: string, creditsUsed?: number) => ({success: true, ...(creditsUsed == null ? {} : {creditsUsed}),
+      data: {markdown: 'Verified published source text.', metadata: {sourceURL: url, title: 'Report', statusCode: 200}}});
+    const store = new PgSpendStore(client as any);
+    await store.ensure(L, 5);
+    const guard = new SpendGuard(store, L, D1);
+    const ledger = async () => { const b = await research.snapshot(job); return {committed: b.committed, reported: b.reported}; };
+    const scrape = (turn: number, url: string) => guardedFirecrawl(guard, turn, `firecrawl:${turn}`, 3, rate, ledger,
+      () => fc.request(job, '/v2/scrape', {url}, {webAttempted: true, reason: 'The table is missing from the page read.'}));
+    const row = async (turn: number) => (await db.query<any>(`SELECT state, reserved_usd::float8 AS reserved, actual_usd::float8 AS actual
+      FROM planner_spend_requests WHERE draft_id=$1 AND call_key=$2`, [D1, `firecrawl:${turn}`])).rows[0];
+
+    // Reported below the maximum: the research ledger keeps the maximum, so the cap does too.
+    reply.push({status: 200, body: page('https://a.example/one', 1)});
+    await scrape(1, 'https://a.example/one');
+    assert.deepEqual(await row(1), {state: 'settled', reserved: 0.06, actual: 0.06});
+    // A cache hit sends nothing and costs nothing.
+    await scrape(2, 'https://a.example/one');
+    assert.deepEqual(await row(2), {state: 'settled', reserved: 0.06, actual: 0});
+    // A failed request keeps the maximum.
+    reply.push({status: 500, body: {success: false}});
+    await assert.rejects(scrape(3, 'https://a.example/two'), ResearchBudgetError);
+    assert.deepEqual(await row(3), {state: 'settled', reserved: 0.06, actual: 0.06});
+    assert.equal(sent, 2);
+
+    // Firecrawl reports 4 credits for a 3-credit reservation: the cap records $0.08, blocks the lineage,
+    // and the error is a planner stop (not a tool error the model could continue past).
+    reply.push({status: 200, body: page('https://a.example/three', 4)});
+    const stop = await scrape(4, 'https://a.example/three').then(() => null, (e: unknown) => e);
+    assert.ok(stop instanceof SpendCapError, `expected a planner stop, got ${stop}`);
+    assert.match((stop as Error).message, /ถูกคิด \$0\.08 \(฿3\) เกินยอดที่จองไว้ \$0\.06/);
+    assert.deepEqual(await row(4), {state: 'settled', reserved: 0.06, actual: 0.08});
+    assert.match((await store.status(L))!.blocked_reason!, /เกินยอดที่จองไว้/);
+    assert.equal((await research.snapshot(job)).blocked_reason, 'cost_mismatch');
+    await assert.rejects(guard.before(5, 'main', 'writing', 'openai', 'gpt-6.2-sol', writerBody()), /หยุดส่งคำขอของงานนี้ไว้แล้ว/);
+    assert.equal(sent, 3);
+  } finally {
+    await db.close();
+  }
 });

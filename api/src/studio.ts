@@ -24,7 +24,7 @@ import { plannerCalls, plannerStatus, readPlannerCheckpoint, PlannerRecoveryErro
 import { openaiResponse, networkCode, OpenAIReadUnavailable, OpenAICreateRejected } from './openai-response.js';
 import { Artwork, emptyArtwork, reconcileArtwork, updateArtwork, mergeArtwork, artworkComplete, ARTWORK_TOOLS, type ArtworkState } from './art-batches.js';
 import { BudgetedFirecrawl, PgResearchBudget, ResearchBudgetError } from './firecrawl-budget.js';
-import { PgSpendStore, SpendGuard, SpendCapError, firecrawlUsdPerCredit, parseSpendCap, spendMoney, type SpendProvider, type SpendStore } from './planner-spend.js';
+import { PgSpendStore, SpendGuard, SpendCapError, firecrawlUsdPerCredit, guardedFirecrawl, parseSpendCap, spendMoney, type SpendProvider, type SpendStore } from './planner-spend.js';
 import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchEvidence, webObservedAt, type Seen, type SourceVerification, type WebEvidence } from './source-evidence.js';
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
 import { draftRequest } from './draft-request.js';
@@ -1852,15 +1852,13 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               if (!cfg0.firecrawl) throw new Error('Firecrawl fallback is not configured; continue with verified OpenAI sources.');
               const previous=key ? await fcStore.webRead(researchJob,key) : null;
               await log(id,`Firecrawl สำรอง: ${host(url)} · จองงบก่อนส่งคำขอ`);
-              // The spend cap reserves the scrape maximum (3 credits) and settles what the Firecrawl
-              // ledger of this research job actually committed: 0 for a cache hit or a request not sent.
-              // Each attempt has its own row, so a scrape run again after a restart is counted again
-              // and an attempt that never settled stays counted at its maximum.
-              const fcKey=`firecrawl:${u.id}:${randomUUID()}`, fcRate=firecrawlUsdPerCredit(env);
-              const fcBefore=spend ? (await fcStore.snapshot(researchJob)).committed : 0;
-              if (spend) await spend.beforeFixed(checkpoint.turn,fcKey,'firecrawl/v2/scrape',3*fcRate);
+              // Under a spend cap the scrape reserves its maximum (3 credits) and settles from the research
+              // job's ledger and Firecrawl's reported credits (guardedFirecrawl). Each attempt has its own row,
+              // so a scrape run again after a restart is counted again; a charge above the reservation stops the draft.
+              const scrape=()=>fc.request(researchJob,'/v2/scrape',{url},{webAttempted:!!previous,reason:String(u.input?.fallback_reason || '')});
               try {
-                const result=await fc.request(researchJob,'/v2/scrape',{url},{webAttempted:!!previous,reason:String(u.input?.fallback_reason || '')});
+                const result=spend ? await guardedFirecrawl(spend,checkpoint.turn,`firecrawl:${u.id}:${randomUUID()}`,3,firecrawlUsdPerCredit(env),
+                  async()=>{const b=await fcStore.snapshot(researchJob);return {committed:b.committed,reported:b.reported};},scrape) : await scrape();
                 const data=result.payload.data, metadata=data.metadata || {};
                 const sourceUrls=result.source_urls;
                 for (const sourceUrl of sourceUrls) seen.set(normUrl(sourceUrl),{url:sourceUrl,title:metadata.title,published_hint:pubHint(metadata),collected:result.collected_at,via:'read'});
@@ -1868,7 +1866,6 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
                 results.push({type:'tool_result',tool_use_id:u.id,content:`${metadata.title || ''}\nURLs: ${sourceUrls.join(', ')}\nPublished: ${pubHint(metadata) || 'unknown'}\n---\n${data.markdown.slice(0,14000)}`});
               } finally {
                 await syncFcBudget();
-                if (spend) await spend.afterFixed(checkpoint.turn,fcKey,Math.max(0,(await fcStore.snapshot(researchJob)).committed-fcBefore)*fcRate);
               }
             }
           } else if (u.name === 'plan_story' || u.name === 'revise_story') {

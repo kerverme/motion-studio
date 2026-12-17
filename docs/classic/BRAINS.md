@@ -168,8 +168,11 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
 - **What counts.** Every planner request the draft sends: OpenAI research and source checks
   (including Web Search calls at $0.01 each), writing, drawing, scene repair, approval turns, retries
   and rewrites, and the Firecrawl scrapes it starts (credits × `FIRECRAWL_USD_PER_CREDIT`, default
-  $0.02). Narration, music, SFX and rendering are not planner spend and happen only after the owner
-  produces the draft.
+  $0.02). A scrape reserves its 3-credit maximum and settles the larger of what the research job's
+  Firecrawl ledger committed and what Firecrawl reported (`creditsUsed`), so a reported charge above
+  the maximum blocks the lineage and stops the draft. Narration, music, SFX and rendering are not planner spend and happen only after the owner
+  produces the draft. Character photo analysis, topic suggestions and trend research have their own
+  routes and are not counted.
 - **Reserve before send.** Before each request the server computes an upper bound from the request
   itself: input = request bytes + image tokens (from the image header) + 4,000 overhead + the
   largest previous turn of the same conversation + 64,000 tokens per allowed Web Search call;
@@ -194,6 +197,7 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   remaining, request count, blocked reason); the draft view shows
   "เพดานค่าใช้จ่าย $5.00 (฿170) · ใช้แล้ว … · จองไว้ … · เหลือ … · N คำขอ". The ledger amounts are
   list-price estimates from reported usage; the provider invoice remains the source of truth.
+- The paid smoke test that uses this cap is planned in [SMOKE-TEST.md](SMOKE-TEST.md).
 
 ## 4. Checkpoints and recovery
 
