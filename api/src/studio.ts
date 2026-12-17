@@ -37,7 +37,10 @@ import {ParallaxSettings, makeBoard, planInstruction} from './parallax-board.js'
 import {parallaxEnabled,registerParallax} from './parallax-routes.js';
 import {hash as creativeHash} from './creative.js';
 import {drawingDefault,drawingOptions,checkEffort} from './lemo-effort.js';
-import {plannerProvider,brainFor,sceneCatalog} from './lemo-scene-models.js';
+import {plannerProvider,brainFor,sceneCatalog,classicCatalog,keys as PROVIDER_KEYS} from './lemo-scene-models.js';
+import {parseClassicBrains,draftBrains,sameClassicBrains,sameModel,addStage,drawingHandoff,brainSummary,modelLabel,PROVIDER_LABELS,type Brain,type BrainProvider,type ClassicBrainsT,type StageName,type StageUsage} from './classic-brains.js';
+import {OUTPUT_LIMITS,adaptiveThinking,boundThinking,geminiTools,geminiContents,geminiUsage,geminiRequest,imagePart} from './planner-providers.js';
+import {modelPricing,turnCost,THB_PER_USD} from './clip-costs.js';
 
 const env = process.env;
 const ANTHROPIC_URL = (env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '');
@@ -45,6 +48,7 @@ const FIRECRAWL_URL = (env.FIRECRAWL_API_URL || 'https://api.firecrawl.dev').rep
 // An explicit planner provider wins. Adding a scene provider key preserves an existing OpenAI planner.
 const PROVIDER = plannerProvider(env);
 const OPENAI_URL = (env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/$/, '');
+const GEMINI_URL = (env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
 const MODEL = PROVIDER === 'openai' ? DEFAULT_OPENAI_MODEL : env.MOTION_LLM_MODEL || 'claude-opus-5-5';
 const ANTHROPIC_MODELS = [
   {id: 'claude-opus-5-5', label: 'Claude Opus 5.5'},
@@ -200,7 +204,8 @@ async function claude(body: any) {
   for (let i = 0; ; i++) {
     const r = await fetch(`${ANTHROPIC_URL}/v1/messages`, {
       method: 'POST',
-      headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+      headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
+        ...(body.thinking?.block_binding ? { 'anthropic-beta': 'thinking-binding-controls-2026-08-01' } : {}) },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(600_000),
     });
@@ -214,6 +219,8 @@ async function claude(body: any) {
     return j;
   }
 }
+
+const gemini = (body: any, model: string) => geminiRequest(body, model, { apiKey: env.GEMINI_API_KEY, baseUrl: GEMINI_URL });
 
 async function openai(body: any, onProgress?: (message: string) => Promise<void>, request = openaiResponse) {
   if (!env.OPENAI_API_KEY) throw new Error('OPENAI_API_KEY is not set on motion-api');
@@ -240,7 +247,9 @@ function sceneRepairPrompt(repairs: { seg: string; problem: string }[]) {
   return 'Repair these worker-reported scene errors with draw_scene, one at a time, before submitting again. Keep the saved storyboard, other scenes, cast and shared helpers. Correct the reported rendering/API errors. For frame timeouts, simplify the scene code: fewer drawing operations, small bounded loops, and no repeated expensive effects. Preserve the subjects and meaningful planned movement.\n- ' + repairs.map(repair => repair.problem).join('\n- ');
 }
 // which research tools are usable right now (changes during a draft when Firecrawl runs out of credits or the web search budget is spent)
-type Active = { planner?:'openai'|'anthropic'; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
+// brains: the draft stores its own Classic brain pair (creative.classic_brains). Only those drafts use the
+// role-aware request shape below; older drafts and the Lemo writer keep the base requests unchanged.
+type Active = { planner?:BrainProvider; brains?: boolean; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
 const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' || (a.planner??PROVIDER) !== 'openai').filter(t => ['submit_episode','plan_story','revise_story',...ARTWORK_TOOLS.map(x=>x.name)].includes(t.name) || (t.name === 'read_source_material' ? !!a.source : t.name === 'read_page' ? !!env.OPENAI_API_KEY : t.name === 'openai_search' && !a.drawing && a.ws)).filter(t=>!a.lemo||!ARTWORK_TOOLS.some(x=>x.name===t.name)).map(t => {
   if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...t.input_schema.properties,creative:CreativePlanToolSchema},required:[...(t.input_schema.required||[]),'creative']}};
   if (t.name !== 'submit_episode') return t;
@@ -258,56 +267,180 @@ const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' 
   const omit = new Set(['script','scenes','cast','art']);
   return {...t,input_schema:{...schema,required:schema.required.filter((key:string)=>!omit.has(key)),properties:Object.fromEntries(Object.entries(schema.properties).filter(([key])=>!omit.has(key)))}};
 });
+type Role = 'single' | 'writing' | 'drawing';
+type TurnResult = { uses: ToolUse[]; usage: Usage; web?: WebFound; receipt?: string; stop?: 'refusal' };
 interface Conversation {
-  turn(force?: ForcedTool, focused?: any[], allowed?: Set<string>): Promise<{ uses: ToolUse[]; usage: Usage; web?: WebFound }>;
+  turn(force?: ForcedTool, focused?: any[], allowed?: Set<string>): Promise<TurnResult>;
   results(rs: ToolResult[], note?: string): void;
   say(text: string): void;
   replaceSource(block: string, replacement: string): void; // only replaces the original raw source; fetched evidence and tool history stay intact
   show(text: string, images: string[]): void;   // a user message with JPEG previews (base64) of the model's own drawings
 }
+// A separate drawing brain only receives the drawing tools and the artwork approval.
+// The writer keeps research, storyboard and metadata, and never draws.
+const ARTWORK_NAMES = new Set(ARTWORK_TOOLS.map(tool => tool.name));
+function toolsFor(a: Active, role: Role) {
+  if (role === 'drawing') return [...ARTWORK_TOOLS, APPROVE_ARTWORK_TOOL] as any[];
+  const tools = activeTools(a);
+  return role === 'writing' ? tools.filter(tool => !ARTWORK_NAMES.has(tool.name)) : tools;
+}
+const effortFor = (a: Active, role: Role, effort?: string) => role === 'drawing' ? a.drawingEffort ?? effort : role === 'writing' ? effort : a.drawing ? a.drawingEffort ?? effort : effort;
+const stageFor = (a: Active, role: Role): 'writing' | 'drawing' => role === 'single' ? (a.drawing ? 'drawing' : 'writing') : role;
+const forcedNote = (force: string) => `Studio requires the ${force} tool for this step. Respond only by calling ${force}.`;
+const focusedNote = (rs: ToolResult[], note?: string) => 'Studio completed a focused step outside this transcript. Its tool results: ' +
+  rs.map(r => (r.is_error ? 'ERROR: ' : '') + r.content).join('\n').slice(0, 6000) + (note ? '\n' + note : '');
+
+// Adds a step note to the last user turn of a Claude transcript (once).
+function appendNote(list: any[], note: string) {
+  const last = list.at(-1);
+  if (last?.role !== 'user') { list.push({ role: 'user', content: [{ type: 'text', text: note }] }); return; }
+  if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
+  const tail = last.content.at(-1);
+  if (tail?.type === 'text' && tail.text === note) return;
+  last.content.push({ type: 'text', text: note });
+}
 
 // Anthropic Messages API; the conversation is cached so each turn re-reads it at the cache price.
-function anthropicConversation(system: string, messages: any[], model: string, active: Active, request: typeof claude, effort?:string): Conversation {
+// Thinking blocks stay in the transcript unchanged. A focused repair runs as a side request and
+// only a text summary enters the transcript, so no thinking block is replayed in another context.
+function anthropicConversation(system: string, messages: any[], model: string, active: Active, request: typeof claude, effort?: string, role: Role = 'single'): Conversation {
   const sys = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }];
+  let side = false;
   return {
     async turn(force, focused, allowed) {
+      if (!active.brains) {
+        // Drafts without a saved brain pair (older Classic drafts, the Lemo writer) send exactly the base request.
+        const msgs = JSON.parse(JSON.stringify(focused ?? messages));
+        const last = msgs[msgs.length - 1];
+        if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
+        last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
+        const level=active.drawing ? active.drawingEffort ?? effort : effort;
+        const resp = await request({ model, ...(level&&level!=='auto'?{output_config:{effort:level}}:{}), max_tokens: 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
+          ...(force ? { tool_choice: { type: 'tool', name: force } } : {}) });
+        messages.push({ role: 'assistant', content: resp.content });
+        const u = resp.usage || {};
+        return {
+          uses: (resp.content || []).filter((b: any) => b.type === 'tool_use').map((b: any) => ({ id: b.id, name: b.name, input: b.input })),
+          usage: { input_tokens: Number(u.input_tokens || 0), output_tokens: Number(u.output_tokens || 0), cache_read_input_tokens: Number(u.cache_read_input_tokens || 0), cache_creation_input_tokens: Number(u.cache_creation_input_tokens || 0) },
+        };
+      }
+      const level = effortFor(active, role, effort);
+      // Tool definitions stay identical between turns: they lead the cached prefix and the
+      // preserved-thinking prefix check. Studio rejects a tool that is unavailable this step.
+      const tools = toolsFor(active, role);
+      const restricted = allowed ? tools.filter(t => allowed.has(t.name)).map(t => t.name) : [];
+      // Current Claude models reject a forced tool_choice while thinking, so ask in text.
+      const note = force && tools.some(t => t.name === force) ? forcedNote(force)
+        : allowed && restricted.length < tools.length ? 'Tools available for this step: ' + restricted.join(', ') + '.' : null;
+      // The note is stored in the transcript, not only in this request: the next request then
+      // repeats the same prefix and the replayed thinking blocks stay bound to their conversation.
+      if (note && !focused) appendNote(messages, note);
       const msgs = JSON.parse(JSON.stringify(focused ?? messages));
+      if (note && focused) appendNote(msgs, note);
       const last = msgs[msgs.length - 1];
       if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
       last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
-      const level=active.drawing ? active.drawingEffort ?? effort : effort;
-      const resp = await request({ model, ...(level&&level!=='auto'?{output_config:{effort:level}}:{}), max_tokens: 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
-        ...(force ? { tool_choice: { type: 'tool', name: force } } : {}) });
-      messages.push({ role: 'assistant', content: resp.content });
+      const resp = await request({ model, ...(adaptiveThinking(model) ? { thinking: { type: 'adaptive', ...(boundThinking(model) ? { block_binding: { prefix_mismatch_behavior: 'drop_block' } } : {}) } } : {}),
+        ...(level && level !== 'auto' ? { output_config: { effort: level } } : {}), max_tokens: OUTPUT_LIMITS.anthropic[stageFor(active, role)], system: sys, tools, messages: msgs });
+      const uses: ToolUse[] = (resp.content || []).filter((b: any) => b.type === 'tool_use').map((b: any) => ({ id: b.id, name: b.name, input: b.input }));
+      side = !!focused && uses.length > 0;
+      if (!focused) messages.push({ role: 'assistant', content: resp.content });
+      if (!focused && !uses.length && resp.stop_reason === 'max_tokens') messages.push({ role: 'user', content: 'Your last answer was cut off. Keep reasoning shorter and call the tool now.' });
       const u = resp.usage || {};
       return {
-        uses: (resp.content || []).filter((b: any) => b.type === 'tool_use').map((b: any) => ({ id: b.id, name: b.name, input: b.input })),
+        uses, receipt: typeof resp.id === 'string' ? resp.id : undefined, ...(resp.stop_reason === 'refusal' ? { stop: 'refusal' as const } : {}),
         usage: { input_tokens: Number(u.input_tokens || 0), output_tokens: Number(u.output_tokens || 0), cache_read_input_tokens: Number(u.cache_read_input_tokens || 0), cache_creation_input_tokens: Number(u.cache_creation_input_tokens || 0) },
       };
     },
     results(rs, note) {
+      if (side) { side = false; messages.push({ role: 'user', content: focusedNote(rs, note) }); return; }
       const content: any[] = rs.map((r) => ({ type: 'tool_result', tool_use_id: r.id, content: r.content, ...(r.is_error ? { is_error: true } : {}) }));
       if (note) content.push({ type: 'text', text: note });
       messages.push({ role: 'user', content });
     },
-    say(text) { messages.push({ role: 'user', content: text }); },
-    replaceSource(block, replacement) { messages[0].content = messages[0].content.replace(block, replacement); },
+    say(text) { side = false; messages.push({ role: 'user', content: text }); },
+    replaceSource(block, replacement) {
+      // Editing a turn that precedes thinking blocks would change their conversation. Keep the
+      // cached source instead; the storyboard is saved and later turns read it at the cache rate.
+      if (active.brains && messages.some(m => m.role === 'assistant' && Array.isArray(m.content) && m.content.some((b: any) => b.type === 'thinking' || b.type === 'redacted_thinking'))) return;
+      messages[0].content = messages[0].content.replace(block, replacement);
+    },
     show(text, images) {
+      side = false;
       messages.push({ role: 'user', content: [{ type: 'text', text }, ...images.map((data) => ({ type: 'image', source: { type: 'base64', media_type: data.startsWith('data:') ? data.slice(5, data.indexOf(';')) : 'image/jpeg', data: data.startsWith('data:') ? data.slice(data.indexOf(',') + 1) : data } }))] });
     },
   };
 }
 
+// Gemini generateContent with function declarations. Model turns are stored unchanged so
+// their thought signatures return with the next request; focused repairs run as side requests.
+function geminiConversation(system: string, contents: any[], model: string, active: Active, request: (body: any) => Promise<any>, effort?: string, role: Role = 'single'): Conversation {
+  let side = false;
+  let calls: { id: string; name: string; native: boolean }[] = [];
+  return {
+    async turn(force, focused, allowed) {
+      // Stable declarations keep the implicit cache prefix; a forced step names its one function.
+      const tools = toolsFor(active, role);
+      const level = effortFor(active, role, effort);
+      const forced = !!force && tools.some(t => t.name === force);
+      const declarations = geminiTools(tools);
+      const restricted = allowed ? tools.filter(t => allowed.has(t.name)).map(t => t.name) : [];
+      const note = !forced && allowed && restricted.length < tools.length ? 'Tools available for this step: ' + restricted.join(', ') + '.' : null;
+      // Stored in the transcript like the Claude note, so the next request repeats this turn as sent.
+      if (note && !focused) {
+        const last = contents.at(-1);
+        if (last?.role === 'user' && Array.isArray(last.parts)) { if (last.parts.at(-1)?.text !== note) last.parts.push({ text: note }); }
+        else contents.push({ role: 'user', parts: [{ text: note }] });
+      }
+      const request_contents = geminiContents(focused ?? contents);
+      const tail = request_contents.at(-1);
+      if (note && focused && tail?.role === 'user') tail.parts.push({ text: note });
+      const resp = await request({ systemInstruction: { parts: [{ text: system }] }, contents: request_contents,
+        ...(declarations ? { tools: declarations, toolConfig: { functionCallingConfig: forced ? { mode: 'ANY', allowedFunctionNames: [force] } : { mode: 'AUTO' } } } : {}),
+        generationConfig: { maxOutputTokens: OUTPUT_LIMITS.gemini[stageFor(active, role)], ...(level && level !== 'auto' ? { thinkingConfig: { thinkingLevel: level.toUpperCase() } } : {}) } });
+      const candidate = resp.candidates?.[0];
+      const parts: any[] = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
+      calls = parts.filter(p => p.functionCall?.name).map((p, i) => ({ id: typeof p.functionCall.id === 'string' && p.functionCall.id ? p.functionCall.id : `gemini-${contents.length}-${i}`, name: p.functionCall.name, native: !!p.functionCall.id }));
+      const uses: ToolUse[] = parts.filter(p => p.functionCall?.name).map((p, i) => ({ id: calls[i].id, name: p.functionCall.name, input: p.functionCall.args ?? {} }));
+      side = !!focused && uses.length > 0;
+      if (!focused && parts.length) contents.push({ role: 'model', parts });
+      if (!focused && !uses.length && candidate?.finishReason && candidate.finishReason !== 'STOP')
+        contents.push({ role: 'user', parts: [{ text: `Your last answer stopped early (${String(candidate.finishReason).slice(0, 40)}). Keep reasoning shorter and call the tool now.` }] });
+      const blocked = !candidate && resp.promptFeedback?.blockReason;
+      return { uses, usage: geminiUsage(resp.usageMetadata), receipt: typeof resp.responseId === 'string' ? resp.responseId : undefined, ...(blocked || candidate?.finishReason === 'SAFETY' ? { stop: 'refusal' as const } : {}) };
+    },
+    results(rs, note) {
+      if (side) { side = false; contents.push({ role: 'user', parts: [{ text: focusedNote(rs, note) }] }); return; }
+      const parts: any[] = rs.map(r => {
+        const call = calls.find(c => c.id === r.id);
+        return { functionResponse: { ...(call?.native ? { id: r.id } : {}), name: call?.name ?? 'unknown', response: r.is_error ? { error: r.content } : { content: r.content } } };
+      });
+      if (note) parts.push({ text: note });
+      contents.push({ role: 'user', parts });
+    },
+    say(text) { side = false; contents.push({ role: 'user', parts: [{ text }] }); },
+    replaceSource(block, replacement) {
+      // The first turn is stored as {role, content} until it is sent; later turns use parts.
+      const head = contents[0];
+      if (typeof head?.content === 'string') { head.content = head.content.replace(block, replacement); return; }
+      const first = head?.parts?.[0];
+      if (first && typeof first.text === 'string') first.text = first.text.replace(block, replacement);
+    },
+    show(text, images) { side = false; contents.push({ role: 'user', parts: [{ text }, ...images.map(imagePart)] }); },
+  };
+}
+
 // OpenAI Responses API (tool calling for current GPT models goes through it). Output items are fed back as input.
-function openaiConversation(system: string, input: any[], model: string, effort: string, active: Active, request: typeof openaiResponse, onProgress?: (message: string) => Promise<void>): Conversation {
-  const fnTools = (a: Active) => activeTools(a).map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.input_schema }));
+function openaiConversation(system: string, input: any[], model: string, effort: string, active: Active, request: typeof openaiResponse, onProgress?: (message: string) => Promise<void>, role: Role = 'single'): Conversation {
+  const fnTools = (a: Active) => toolsFor(a, role).map((t) => ({ type: 'function', name: t.name, description: t.description, parameters: t.input_schema }));
   return {
     async turn(force, focused, allowed) {
       // reasoning tokens count against max_output_tokens, so leave room for high effort
       const tools: any[] = fnTools(active).filter(t=>!allowed || allowed.has(t.name));
-      if (active.ws && !active.drawing) tools.push({ type: 'web_search', search_context_size: WEB_SEARCH_CONTEXT, user_location: { type: 'approximate', country: 'TH', city: 'Bangkok', region: 'Bangkok', timezone: 'Asia/Bangkok' } });
-      const resp = await openai({ model, instructions: system, input: focused ?? input, tools, reasoning: { effort: active.drawing ? active.drawingEffort ?? effort : effort }, ...(active.ws && !active.drawing ? { include: ['web_search_call.action.sources'] } : {}),
-        max_output_tokens: active.drawing ? 16000 : 24000,
+      const research = role !== 'drawing' && active.ws && !active.drawing;
+      if (research) tools.push({ type: 'web_search', search_context_size: WEB_SEARCH_CONTEXT, user_location: { type: 'approximate', country: 'TH', city: 'Bangkok', region: 'Bangkok', timezone: 'Asia/Bangkok' } });
+      const resp = await openai({ model, instructions: system, input: focused ?? input, tools, reasoning: { effort: effortFor(active, role, effort) ?? effort }, ...(research ? { include: ['web_search_call.action.sources'] } : {}),
+        max_output_tokens: role === 'writing' ? OUTPUT_LIMITS.openai.writing : OUTPUT_LIMITS.openai[stageFor(active, role)],
         parallel_tool_calls: false, max_tool_calls: Math.max(1, Math.min(3, MAX_WEB_SEARCH - (active.searches || 0))),
         tool_choice: force ? { type: 'function', name: force } : 'auto' }, onProgress, request);
       const out: any[] = resp.output || [];
@@ -321,9 +454,11 @@ function openaiConversation(system: string, input: any[], model: string, effort:
         input.push({ role: 'user', content: 'Your last answer was cut off. Keep reasoning shorter and call the tool now.' });
       }
       const u = resp.usage || {};
-      const cached = Number(u.input_tokens_details?.cached_tokens || 0);
+      // input_tokens includes cache reads and, on newer models, cache writes billed at their own rate.
+      // Older drafts keep the base accounting (cache writes stay in input_tokens).
+      const cached = Number(u.input_tokens_details?.cached_tokens || 0), written = active.brains ? Number(u.input_tokens_details?.cache_write_tokens || 0) : 0;
       const web = {...extractWebEvidence(out),collected_at:webObservedAt(resp)};
-      return { uses, web: web.searches || web.sources.length ? web : undefined, usage: { input_tokens: Math.max(0, Number(u.input_tokens || 0) - cached), output_tokens: Number(u.output_tokens || 0), cache_read_input_tokens: cached, cache_creation_input_tokens: 0 } };
+      return { uses, receipt: typeof resp.id === 'string' ? resp.id : undefined, web: web.searches || web.sources.length ? web : undefined, usage: { input_tokens: Math.max(0, Number(u.input_tokens || 0) - cached - written), output_tokens: Number(u.output_tokens || 0), cache_read_input_tokens: cached, cache_creation_input_tokens: written } };
     },
     results(rs, note) {
       for (const r of rs) input.push({ type: 'function_call_output', call_id: r.id, output: (r.is_error ? 'ERROR: ' : '') + r.content });
@@ -336,6 +471,9 @@ function openaiConversation(system: string, input: any[], model: string, effort:
     },
   };
 }
+
+// Exported for wire-level tests of every provider and reasoning level; not used by routes.
+export const plannerAdapters = { openai: openaiConversation, anthropic: anthropicConversation, gemini: geminiConversation };
 
 export function systemPrompt(a: Active, mode: 'name_story' | 'general' = 'name_story', directionVersion:0|1=0, visualVersion:0|1=0) {
   const d = nowBkk();
@@ -546,6 +684,24 @@ Use the same headline in thumbnail.title. The first preview of the opening shot 
 const CONTINUITY_TOOL = {type:'object',additionalProperties:false,required:['from','to'],properties:{from:{type:'string',minLength:5,maxLength:300},to:{type:'string',minLength:5,maxLength:300}}};
 const MOTION_BEATS_TOOL = {type:'array',minItems:2,maxItems:5,items:{type:'object',additionalProperties:false,required:['start','end','action','purpose'],properties:{start:{type:'number',minimum:0,maximum:1},end:{type:'number',minimum:0,maximum:1},action:{type:'string',minLength:8,maxLength:300},purpose:{type:'string',minLength:8,maxLength:300}}}};
 const SUBJECTS_TOOL = {type:'array',minItems:1,maxItems:8,items:{type:'object',additionalProperties:false,required:['id','description'],properties:{id:{type:'string',pattern:'^[a-z0-9_]{1,24}$'},description:{type:'string',minLength:8,maxLength:300}}}};
+// A separate Classic drawing brain approves the reviewed previews with this tool. Studio
+// then checks the artwork with the writing brain's saved metadata.
+const APPROVE_ARTWORK_TOOL = { name: 'approve_artwork', description: 'Approve the artwork only after inspecting the latest preview frames (and motion strips when shown): every planned subject, character, expression, movement, Thai text and transition is visible and correct. If anything is wrong, repair that scene with draw_scene or the portrait with draw_character instead of approving.',
+  input_schema: { type: 'object', additionalProperties: false, properties: {
+    motion_review: { type: 'string', minLength: 20, maxLength: 1500, description: 'Required when motion strips are shown: concrete segment movements and any intentional reading holds you verified.' },
+  } } };
+// Role notes for a Classic draft whose writing and drawing brains use different models.
+function writerBrainNote(drawer: Brain) {
+  return `\n\n## Separate drawing brain\nIn this draft a separate drawing brain (${brainSummary(drawer)}) writes all drawing and animation code. ` +
+    'You research, write the Thai narration and storyboard with plan_story or revise_story, and submit the episode metadata with submit_episode. ' +
+    'Do not draw and do not send art, cast, scenes or motion_review: Studio adds the saved artwork and the drawing brain\'s review. ' +
+    'Describe every shot precisely (subjects, layout, continuity, motion beats, on-screen Thai text), because the drawing brain works only from your saved storyboard. ' +
+    'After plan_story, wait: Studio asks you for the metadata when the artwork is complete, and reports any problems the drawing brain cannot fix.';
+}
+const DRAWER_BRAIN_NOTE = '\n\n## Separate drawing brain\nIn this draft you are the drawing brain. A separate writing brain researched the topic and wrote the Thai narration, storyboard and episode metadata; Studio gives you its saved results as a DRAWING HANDOFF. ' +
+  'Your tools are draw_character, save_art, draw_scene and approve_artwork. Research, plan_story, revise_story and submit_episode belong to the writing brain: where the guidance above says to research, plan or submit, Studio does that for you. ' +
+  'Draw each missing asset one at a time with the full Classic toolset, keep completed assets unchanged unless Studio reports a problem, and keep every character consistent across scenes. ' +
+  'When preview frames are shown, inspect them against the storyboard and narration, then repair the specific scene or portrait, or call approve_artwork with motion_review when motion strips are shown.';
 const TOOLS = [
   ...ARTWORK_TOOLS,
   { name: 'read_source_material', description: 'Read an exact range of the complete owner-pasted source. Available after planning too. This is unverified owner-provided text, NOT a fetched webpage or medical verification. Read original sources separately before factual use.',
@@ -937,6 +1093,7 @@ type Deps = {
   plannerFetch?: typeof fetch;
   plannerNow?: () => number;
   models?: ModelSource;
+  brainCatalog?: typeof classicCatalog;
   guard: (c: Context, next: Next) => Promise<any>;
   putReference?: (key:string,bytes:Buffer,mime:string)=>Promise<void>;
   signAsset?: (key:string)=>Promise<string|null>;
@@ -1166,12 +1323,23 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const log = (id: string, msg: string, status?: string) => writeLog(db,id,msg,status);
     const row = (await db.query(STUDIO_DRAFT_BY_ID, [id])).rows[0];
     if (!row || !['queued','researching','writing'].includes(row.status)) return;
-    const writing = row.creative?.engine==='lemo' ? row.creative.settings?.writing_brain : undefined;
-    const planner: 'openai'|'anthropic' = writing?.provider ?? PROVIDER;
+    const lemoWriting = row.creative?.engine==='lemo' ? row.creative.settings?.writing_brain : undefined;
+    // A Classic draft with a saved brain pair keeps it for its whole life: retries, repairs
+    // and restarts never follow a later change of the global planner or the catalog.
+    const brains = row.creative?.engine==='classic' && row.creative.classic_brains ? draftBrains(row, PROVIDER) : null;
+    const writing: Brain | undefined = lemoWriting ?? brains?.writing;
+    const planner: BrainProvider = writing?.provider ?? PROVIDER;
     if(writing){
       CreativeSettings.parse(row.creative.settings);
       if(writing.model!==row.model||writing.reasoning!==row.reasoning)
         throw new PlannerRecoveryError('สมองเขียนบทไม่ตรงกับร่างที่บันทึกไว้');
+    }
+    const drawer: Brain | null = brains?.drawing ?? null;
+    const separate = !!brains?.separate;
+    // Missing keys stop the draft before any request leaves the process (not ambiguous spend).
+    for (const brain of brains ? [brains.writing, brains.drawing] : []) {
+      const key = PROVIDER_KEYS[brain.provider];
+      if (!env[key]) throw new Error(`ยังไม่ได้ตั้งค่า ${key} บน motion-api จึงใช้ ${brainSummary(brain)} ไม่ได้ · เลือกผู้ให้บริการอื่นแล้วเขียนใหม่`);
     }
     const previous = readPlannerCheckpoint(row.planner_checkpoint, planner);
     if (row.status !== 'queued' && !previous) throw new PlannerRecoveryError('ร่างที่ถูกขัดจังหวะไม่มีจุดบันทึกสำหรับกลับไปทำงานเดิม');
@@ -1210,14 +1378,17 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     const cutoff = Date.now() - 25 * 86400_000;
     for (const r of savedResearchEvidence([...(parent?.research || []), ...(row.research || [])],cutoff)) seen.set(normUrl(r.url),r);
-    const usage:Usage & {firecrawl_calls:number;web_searches:number;turns:number;drawing_usage?:Usage} = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, firecrawl_calls: 0, web_searches: 0, turns: 0 };
+    const usage:Usage & {firecrawl_calls:number;web_searches:number;turns:number;drawing_usage?:Usage;stages?:StageUsage[]} = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, firecrawl_calls: 0, web_searches: 0, turns: 0 };
     const cfg0 = configured();
     const sourceText = String(row.source_text || '');
     // Classic writes Python in the planner conversation. Keep the saved writer
     // effort until a storyboard exists. Lemo draws separately in the worker.
-    const drawingEffort=row.creative?.engine==='classic' ? row.creative.drawing_reasoning : undefined;
-    if(drawingEffort)checkEffort({provider:planner,model:row.model,reasoning:drawingEffort},'drawing');
-    const active: Active = { planner, drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo' };
+    const drawingEffort=row.creative?.engine==='classic' ? (drawer?.reasoning ?? row.creative.drawing_reasoning) : undefined;
+    if(brains){
+      checkEffort(brains.writing,'writing','classic');
+      checkEffort(brains.drawing,'drawing','classic');
+    } else if(drawingEffort)checkEffort({provider:planner,model:row.model,reasoning:drawingEffort},'drawing');
+    const active: Active = { planner, ...(brains ? {brains: true} : {}), drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo' };
     const researchJob = row.research_job_id || row.id;
     const fcStore = new PgResearchBudget(pool);
     const fc = new BudgetedFirecrawl(fcStore,{apiKey:env.FIRECRAWL_API_KEY || '',baseUrl:FIRECRAWL_URL});
@@ -1229,7 +1400,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const saveUsage = () => db.query('UPDATE drafts SET usage=$2, research=$3, updated_at=now() WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(usage), JSON.stringify(research)]);
     const useModel = row.model && MODEL_RE.test(row.model) ? row.model : MODEL;
     const useEffort = writing?.reasoning ?? (planner === 'openai' ? (REASONING_LEVELS.includes(row.reasoning) ? row.reasoning : REASONING) : null);
-    if (!previous) await log(id, `เริ่มค้นข้อมูลด้วย OpenAI Web Search ก่อน · Firecrawl สำรองไม่เกิน ${fcBudget?.limit || 25} เครดิตต่อ Research Job (${useModel}${useEffort ? ' · reasoning ' + useEffort : ''})`);
+    if (!previous) await log(id, `เริ่มค้นข้อมูลด้วย OpenAI Web Search ก่อน · Firecrawl สำรองไม่เกิน ${fcBudget?.limit || 25} เครดิตต่อ Research Job (${brains ? `สมองเขียนบท ${brainSummary(brains.writing)} / สมองวาดฉาก ${brainSummary(brains.drawing)}` : useModel + (useEffort ? ' · reasoning ' + useEffort : '')})`);
 
     const storyMode = row.story_mode === 'general' ? 'general' as const : 'name_story' as const;
     const recurringCharacter = row.recurring_character === true;
@@ -1273,11 +1444,23 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       (sourceText ? '\nThe complete owner source is supplied for planning. Identify the sections and claims relevant to the chosen topic and preserve their caveats in the angle, narration and source metadata. After plan_story succeeds the raw source is removed from repeated drawing requests; the full original remains available through read_source_material. Do not claim the entire pasted document has been verified.' : '');
     const depictionInstructions = presenterKind==='context' && !active.lemo ? '\n\n## Draw the storyboard examples\nEvery shot must list 1–8 concrete visual subjects in subjects [{id,description}]: include the people or animals, relevant objects, setting details, and the actual example or demonstration the narration describes. Give each a short unique ASCII id. Draw those subjects and actions visibly in the scene; labels, badges, a presenter pointing at a card, or a written description alone do not depict them. For a narrated example such as a child riding a bicycle, draw the child and bicycle in that situation. When draw_scene is complete, acknowledge only the subjects actually drawn in depicted_subjects using the exact planned ids. This acknowledgement is a checklist, not evidence: preview review must still confirm what the pictures show.' : '';
     const parallax=row.creative?.parallax;
-    const instructions = saved?.instructions ?? system+depictionInstructions+(parallax?'\n'+planInstruction(parallax.settings):'');
+    const baseInstructions = system+depictionInstructions+(parallax?'\n'+planInstruction(parallax.settings):'');
+    const instructions = saved?.instructions ?? baseInstructions + (separate ? writerBrainNote(drawer!) : '');
     const history: any[] = saved?.history ?? [{role:'user',content:userText}];
-    const conv = planner === 'openai'
-      ? openaiConversation(instructions, history, model, effort, active, plannerRequest('main'), message => log(id, message))
-      : anthropicConversation(instructions, history, model, active, body => plannerCalls(checkpoint, saveCalls).foreground('main', () => claude(body)), writing?.reasoning);
+    // Each brain talks to its own provider through the same neutral tool list. Claude and
+    // Gemini requests write a receipt before sending, so an unknown outcome is never resent.
+    const converse = (brain: Brain, prompt: string, list: any[], key: string, level: string | undefined, role: Role): Conversation =>
+      brain.provider === 'openai'
+        ? openaiConversation(prompt, list, brain.model, level ?? REASONING, active, plannerRequest(key), message => log(id, message), role)
+        : brain.provider === 'gemini'
+          ? geminiConversation(prompt, list, brain.model, active, body => plannerCalls(checkpoint, saveCalls).foreground(key, () => gemini(body, brain.model)), level, role)
+          : anthropicConversation(prompt, list, brain.model, active, body => plannerCalls(checkpoint, saveCalls).foreground(key, () => claude(body)), level, role);
+    const writerLevel = planner === 'openai' ? effort : writing?.reasoning;
+    const conv = converse({provider: planner, model}, instructions, history, 'main', writerLevel, separate ? 'writing' : 'single');
+    // The separate drawing brain has its own transcript, created from a structured handoff.
+    let drawState: {provider: BrainProvider; model: string; instructions: string; history: any[]} | null = separate ? saved?.drawing ?? null : null;
+    if (drawState && drawer && !sameModel(drawState, drawer)) throw new PlannerRecoveryError('สมองวาดฉากไม่ตรงกับจุดบันทึกเดิม จึงไม่ส่งคำขอต่อ');
+    let drawConv: Conversation | null = drawState && drawer ? converse(drawer, drawState.instructions, drawState.history, 'draw-main', drawer.reasoning, 'drawing') : null;
     let sourceCompacted = false;
     const compactSource = () => {
       if (!sourceBlock || sourceCompacted) return;
@@ -1297,12 +1480,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let sceneRepairs: ReturnType<typeof sceneRenderRepairs> = saved?.sceneRepairs ?? sceneRenderRepairs(row.problems, artwork);
     active.drawing = !!storyboard;
     if (storyboard && !saved) compactSource();
-    if (storyboard && !saved) conv.say((active.lemo?'Resume the saved Lemo storyboard. Submit metadata only; drawing happens after production approval. Fiction with only assumptions/opinions needs no external citation.':'Resume the saved storyboard and artwork. Only draw missing pieces.')+' Previously retrieved source metadata (open exact pages with read_page if you need the figures): ' + JSON.stringify([...seen.values()]) + '\nSaved plan: ' + JSON.stringify(storyboard) + '\nSaved artwork: ' + JSON.stringify(artwork));
-    if (sceneRepairs.length && !saved) conv.say(sceneRepairPrompt(sceneRepairs));
+    if (storyboard && !saved) conv.say((active.lemo?'Resume the saved Lemo storyboard. Submit metadata only; drawing happens after production approval. Fiction with only assumptions/opinions needs no external citation.':separate?'Resume the saved storyboard and artwork. The drawing brain draws any missing pieces; submit the episode metadata when Studio asks.':'Resume the saved storyboard and artwork. Only draw missing pieces.')+' Previously retrieved source metadata (open exact pages with read_page if you need the figures): ' + JSON.stringify([...seen.values()]) + '\nSaved plan: ' + JSON.stringify(storyboard) + '\nSaved artwork: ' + JSON.stringify(artwork));
+    // A separate drawing brain receives repairs as focused requests built from the saved state.
+    if (sceneRepairs.length && !saved && !separate) conv.say(sceneRepairPrompt(sceneRepairs));
     const persistArtwork = (problems?: string[]) => db.query('UPDATE drafts SET artwork=$2, problems=COALESCE($3::jsonb,problems), updated_at=now() WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(artwork), problems ? JSON.stringify(problems) : null]);
     let classicSubmit: Record<string, any> | null = saved?.classicSubmit ?? null;
     let recheckMetadata: boolean = saved?.recheckMetadata === true;
     let needsFirstSubmit: boolean = saved?.needsFirstSubmit === true;
+    // Separate brains: the drawing brain is reviewing a rendered preview; drawingReview keeps its
+    // approval (preview key and motion review) until the artwork changes again.
+    let visualReview: boolean = separate && saved?.visualReview === true;
+    let drawingReview: { key: string; motion_review?: string } | null = separate ? saved?.drawingReview ?? null : null;
+    let lastRole: Role | null = saved?.lastRole ?? null;
     const attemptedVerification = new Set<string>();
     let verificationCalls = 0;
     let sourceReviewTurn = -1;
@@ -1317,6 +1506,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
 
     if (saved) {
       Object.assign(active, saved.active);
+      if (brains) active.brains = true; else delete active.brains;
       Object.assign(usage, saved.usage);
       research.splice(0,research.length,...saved.research);
       seen.clear();
@@ -1334,12 +1524,57 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         event.queries?.some((q:string)=>['Exact source read','Verify submitted sources','Recheck selected trend sources before drafting'].includes(q))).length;
       conv.say('Continue from the recovered provider turn. Previously verified evidence: '+JSON.stringify(research));
     }
+    // ---- separate writing and drawing brains (Classic only)
+    const firstText = (m: any): string => {
+      const first = Array.isArray(m?.content) ? m.content[0] : Array.isArray(m?.parts) ? m.parts[0] : null;
+      return typeof m?.content === 'string' ? m.content : typeof first?.text === 'string' ? first.text : '';
+    };
+    // Same checks as before for OpenAI and Claude turns ({content}); Gemini turns use {parts}.
+    const partText = (m: any): string | undefined => Array.isArray(m?.content) ? m.content[0]?.text : Array.isArray(m?.parts) ? m.parts[0]?.text : undefined;
+    const sayText = (m: any): string | undefined => typeof m?.content === 'string' ? m.content :
+      Array.isArray(m?.parts) && typeof m.parts[0]?.text === 'string' ? m.parts[0].text : undefined;
+    const references = (list: any[]) => list.filter(m => m.role === 'user' && firstText(m).startsWith('Reference for '));
+    const isPreview = (m: any) => m.role === 'user' && firstText(m).startsWith('Preview frames');
+    const roleNow = (): Role => !separate ? 'single' : !storyboard ? 'writing' :
+      sceneRepairs.length || visualReview || !artworkComplete(artwork, storyboard) ? 'drawing' : 'writing';
+    const savedAssets = () => ({characters: artwork.cast.map(c => c.name), shared_helpers: !!(artwork.art_saved || artwork.art),
+      scenes: artwork.scenes.map(s => s.seg), missing_scenes: storyboard ? storyboard.shots.filter(s => !artwork.scenes.some(a => a.seg === s.seg)).map(s => s.seg) : []});
+    async function drawing(): Promise<Conversation> {
+      if (drawConv) return drawConv;
+      if (!drawer || !storyboard) throw new Error('drawing brain requested before a storyboard exists');
+      drawState = {provider: drawer.provider, model: drawer.model, instructions: baseInstructions + DRAWER_BRAIN_NOTE, history: []};
+      const created = converse(drawer, drawState.instructions, drawState.history, 'draw-main', drawer.reasoning, 'drawing');
+      for (const c of reqChars) {
+        const ref = c.id ? (await db.query('SELECT reference_image, thumb FROM characters WHERE id=$1', [c.id])).rows[0] : null;
+        const photo = ref?.reference_image || ref?.thumb;
+        if (photo) created.show(`Reference for ${c.name}. Use only as visual reference for their bespoke face and body. ${ref.reference_image ? '' : 'Only a small legacy thumbnail is available: likeness is limited; do not invent hidden details.'}`, [photo]);
+      }
+      const times = timing(storyboard.script);
+      created.say(drawingHandoff({topic: row.topic, ownerNote: row.note, storyMode, style: fixedStyle, narration,
+        writer: {provider: planner, model, reasoning: writerLevel}, drawer, seen: [...seen.values()], research, storyboard, artwork,
+        requiredCharacters: reqChars, repairs: sceneRepairs, feedback: Array.isArray(row.problems) ? row.problems.map(String) : [],
+        timing: storyboard.script.map((s, i) => ({id: s.id, seconds: Math.round(times[i].dur * 100) / 100}))}));
+      await log(id, `ส่งบทและสตอรีบอร์ดให้สมองวาดฉาก ${brainSummary(drawer)} แล้ว`);
+      drawConv = created;
+      return created;
+    }
+    // Studio, not a model, moves the work between brains. Notes are added before the next round
+    // is checkpointed, so a restart replays exactly the transcript that was sent.
+    async function routeNext() {
+      if (!separate || !storyboard) return;
+      const next = roleNow();
+      if (next === 'drawing') await drawing();
+      if (next === 'writing' && lastRole === 'drawing' && needsFirstSubmit && !(recheckMetadata && classicSubmit))
+        conv.say(`The drawing brain (${brainSummary(drawer!)}) saved all artwork: ${JSON.stringify(savedAssets())}. Submit the episode metadata now with submit_episode, without art, cast, scenes or motion_review.`);
+    }
+
     async function beginRound(turn: number) {
       const calls = previous?.turn === turn ? previous.calls : {};
       const state = {instructions,history,active,usage,research,seen:[...seen.values()],storyboard,artwork,
         creative:row.creative,trendContext:row.trend_context,sourceCompacted,verificationCalls,
         attemptedVerification:[...attemptedVerification],sourceReviewTurn,sourceReviewEvidence,reviewedArt,
-        submits,rejectedLemoSubmits,sceneRepairs,classicSubmit,recheckMetadata,needsFirstSubmit,toolFailures:[...toolFailures].map(([key,values])=>[key,[...values]])};
+        submits,rejectedLemoSubmits,sceneRepairs,classicSubmit,recheckMetadata,needsFirstSubmit,toolFailures:[...toolFailures].map(([key,values])=>[key,[...values]]),
+        ...(separate?{drawing:drawState,visualReview,drawingReview,lastRole}:{})};
       checkpoint={version:1,provider:planner,turn,state,calls,...(checkpoint.turn===turn && checkpoint.wait?{wait:checkpoint.wait}:{})};
       if (row.status==='queued') {
         verifyWrite(await db.query("UPDATE drafts SET status='researching', model=$2, reasoning=$3, planner_checkpoint=$4, updated_at=now() WHERE id=$1 AND removed_at IS NULL AND status='queued'",[id,useModel,useEffort,JSON.stringify(checkpoint)]));
@@ -1362,6 +1597,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       for(const src of checked.sources)seen.set(normUrl(src.url),{...src,collected:checked.collected_at,via:'web'});
       if(!cacheHit){
         for(const k of ['input_tokens','output_tokens','cache_read_input_tokens','cache_creation_input_tokens'] as const)usage[k]+=checked.usage[k];
+        if(brains){
+          const researchModel=planner==='openai'?model:DEFAULT_OPENAI_MODEL;
+          addStage(usage,'research',{provider:'openai',model:researchModel},checked.usage,null,turnCost(researchModel,checked.usage));
+        }
         usage.web_searches+=checked.searches;
         active.searches=usage.web_searches;
         if(active.searches>=MAX_WEB_SEARCH)active.ws=false;
@@ -1392,6 +1631,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
 
     for (let turn = Math.max(0,previous?.turn ?? 0); turn < MAX_TURNS; turn++) {
+      // The drawing brain's handoff is part of the transcript checkpointed for its first round.
+      if (separate && roleNow() === 'drawing') await drawing();
       await beginRound(turn);
       usage.turns = turn + 1;
       const totalIn = inputTokens();
@@ -1399,40 +1640,52 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       const mustRepair = sceneRepairs.length > 0;
       const localSubmit = recheckMetadata && classicSubmit && !mustRepair;
       recheckMetadata = false;
-      const inspecting = !mustRepair && !!reviewedArt && history.at(-1)?.content?.[0]?.text?.startsWith('Preview frames');
-      const mustSubmit = !mustRepair && !inspecting && !!storyboard && (active.lemo || artworkComplete(artwork, storyboard)) &&
+      const role = roleNow();
+      const brainConv = role === 'drawing' ? await drawing() : conv;
+      const brainHistory = role === 'drawing' ? drawState!.history : history;
+      const callKey = role === 'drawing' ? 'draw-main' : 'main';
+      const turnBrain: Brain = role === 'drawing' ? drawer! : {provider: planner, model, reasoning: active.drawing && !active.lemo && !separate ? drawingEffort ?? writerLevel : writerLevel};
+      const inspecting = separate ? role === 'drawing' && visualReview && !mustRepair : !mustRepair && !!reviewedArt && !!partText(history.at(-1))?.startsWith('Preview frames');
+      const mustSubmit = role !== 'drawing' && !mustRepair && !inspecting && !!storyboard && (active.lemo || artworkComplete(artwork, storyboard)) &&
         (needsFirstSubmit || turn >= MAX_TURNS - 2 || totalIn > MAX_INPUT_TOKENS * 0.8);
       const forcedTool = mustRepair ? 'draw_scene' : mustSubmit ? 'submit_episode' : undefined;
-      if (!localSubmit && !Object.hasOwn(checkpoint.calls,'main')) {
+      if (!localSubmit && !Object.hasOwn(checkpoint.calls,callKey)) {
         const repairNote = mustRepair ? `ซ่อมฉากที่วาดไม่ผ่าน: ${sceneRepairs.map(repair => repair.seg).join(', ')}` : '';
-        await log(id, `รอบที่ ${turn + 1}: ${repairNote || (storyboard ? active.lemo ? 'ตรวจบทและสไตล์ Lemo ก่อนอนุมัติผลิต' : `วาดทีละส่วน (${artwork.cast.length} ตัวละคร · ${artwork.scenes.length}/${storyboard.shots.length} ฉาก · reasoning ${drawingEffort ?? useEffort ?? 'auto'})` : 'ค้นข้อมูล/วางบท')} (${model})`);
+        const step = repairNote || (role === 'drawing' && inspecting ? 'สมองวาดฉากตรวจภาพตัวอย่าง' : role === 'writing' && storyboard ? 'สมองเขียนบทส่งข้อมูลประกอบตอน' :
+          storyboard ? active.lemo ? 'ตรวจบทและสไตล์ Lemo ก่อนอนุมัติผลิต' : `วาดทีละส่วน (${artwork.cast.length} ตัวละคร · ${artwork.scenes.length}/${storyboard.shots.length} ฉาก · reasoning ${role === 'drawing' ? drawer!.reasoning : drawingEffort ?? useEffort ?? 'auto'})` : 'ค้นข้อมูล/วางบท');
+        await log(id, `รอบที่ ${turn + 1}: ${step} (${separate ? (role === 'drawing' ? 'สมองวาดฉาก ' : 'สมองเขียนบท ') + brainSummary(turnBrain) : model})`);
       }
-      const offeredTools = new Set(activeTools(active)
+      lastRole = role;
+      const roleTools = role === 'single' ? activeTools(active) : toolsFor(active, role);
+      const offeredTools = new Set(roleTools
+        .filter(tool => tool.name !== 'approve_artwork' || inspecting)
         .filter(tool => mustRepair ? tool.name === 'draw_scene' : active.lemo || (!mustSubmit && !inspecting) ||
           !['read_page','read_source_material','openai_search'].includes(tool.name))
         .map(tool => tool.name));
       // A repair only needs the rejected shot, its plan and its dependencies. Replaying
       // every previous drawing, source read and preview repeatedly consumed the draft's budget.
       let focused: any[] | undefined;
-      const references = () => history.filter(m=>m.role==='user' && Array.isArray(m.content) && m.content[0]?.text?.startsWith('Reference for '));
       if (mustRepair && storyboard) {
         const target = sceneRepairs[0].seg;
         const shot = storyboard.shots.find(s=>s.seg===target);
         const code = artwork.scenes.find(s=>s.seg===target);
         const feedback = [...(toolFailures.get(JSON.stringify(['draw_scene',target]))?.keys() || [])].slice(-2);
-        focused = [...references(),{role:'user',content:sceneRepairPrompt(sceneRepairs.filter(r=>r.seg===target)) + '\n' +
+        focused = [...references(brainHistory),{role:'user',content:sceneRepairPrompt(sceneRepairs.filter(r=>r.seg===target)) + '\n' +
           JSON.stringify({owner_note:row.note,style:fixedStyle,shot,narration:storyboard.script.find(s=>s.id===target),current_scene:code,
             cast:artwork.cast.filter(c=>shot?.characters.includes(c.name)),shared_helpers:artwork.art,previous_errors:feedback})}];
-      } else if (inspecting && classicSubmit && typeof history.at(-2)?.content==='string' &&
-                 history.at(-2).content.startsWith('Studio checked the revised artwork')) {
+      } else if (!separate && inspecting && classicSubmit && !!sayText(history.at(-2))?.startsWith('Studio checked the revised artwork')) {
         // Supply the latest pictures and dependencies once. Old previews and paid tool transcripts
         // are still in the durable checkpoint, but do not describe the current drawing.
-        focused = [...references(),{role:'user',content:JSON.stringify({topic:row.topic,owner_note:row.note,style:fixedStyle,
+        focused = [...references(history),{role:'user',content:JSON.stringify({topic:row.topic,owner_note:row.note,style:fixedStyle,
           storyboard,artwork,metadata:classicSubmit})},...history.slice(-2)];
+      } else if (separate && inspecting && brainHistory.filter(isPreview).length > 1 && isPreview(brainHistory.at(-1))) {
+        // Later reviews by the drawing brain see only the current pictures and assets.
+        focused = [...references(brainHistory),{role:'user',content:JSON.stringify({topic:row.topic,owner_note:row.note,style:fixedStyle,
+          storyboard,artwork})},brainHistory.at(-1)];
       }
-      const { uses, usage: u, web } = localSubmit
-        ? {uses:[{id:'local-preview-'+turn,name:'submit_episode',input:classicSubmit}],usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},web:undefined}
-        : await conv.turn(forcedTool, focused, offeredTools);
+      const { uses, usage: u, web, receipt, stop } = localSubmit
+        ? {uses:[{id:'local-preview-'+turn,name:'submit_episode',input:classicSubmit}],usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},web:undefined,receipt:undefined,stop:undefined}
+        : await brainConv.turn(forcedTool, focused, offeredTools);
       if (web) {
         usage.web_searches += web.searches;
         active.searches = usage.web_searches;
@@ -1442,32 +1695,59 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         research.push({ kind: 'web', queries: web.queries, at: web.collected_at, results: fresh.map((x) => ({ url: x.url, title: x.title, published: null })) });
         if (usage.web_searches >= MAX_WEB_SEARCH && active.ws) { active.ws = false; await log(id, 'ครบโควตา web search ของร่างนี้แล้ว'); }
       }
+      const stage: StageName = role === 'drawing' || (role === 'single' && active.drawing && !active.lemo) ? (mustRepair ? 'repair' : 'drawing') : 'writing';
       for (const k of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const) {
         usage[k] += u[k];
-        if(active.drawing&&!active.lemo&&!localSubmit){
+        if(stage!=='writing'&&!localSubmit){
           const draw=usage.drawing_usage??={input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0};
           draw[k]=(draw[k]??0)+u[k];
         }
       }
+      // Per-stage provider, model, reasoning, tokens and response IDs (billing evidence).
+      if (!localSubmit && brains) addStage(usage, stage, turnBrain, u, receipt, turnCost(turnBrain.model, u));
       await saveUsage();
+      if (stop === 'refusal') {
+        throw new Error(`${brainSummary(turnBrain)} ปฏิเสธคำขอของ${role === 'drawing' ? 'สมองวาดฉาก' : 'สมองเขียนบท'} จึงหยุดโดยไม่ส่งซ้ำ เก็บบทและภาพที่ทำเสร็จไว้แล้ว · เลือกสมองอื่นแล้วเขียนใหม่ได้`);
+      }
       if (!uses.length) {
         if (mustRepair) {
           const emptyRepairTurns = (toolFailures.get('empty-scene-repair')?.get('no tool')?.count ?? 0) + 1;
           if (emptyRepairTurns >= 3) throw new Error('โมเดลยังไม่ส่งโค้ดซ่อมฉากหลังลอง 3 รอบ เก็บบทและภาพเดิมไว้แล้ว');
           toolFailures.set('empty-scene-repair', new Map([['no tool', {turn, count:emptyRepairTurns}]]));
         }
-        conv.say(mustRepair ? sceneRepairPrompt(sceneRepairs) : 'Continue: research with the tools if needed, then call submit_episode.');
+        brainConv.say(mustRepair ? sceneRepairPrompt(sceneRepairs) : role !== 'drawing' ? 'Continue: research with the tools if needed, then call submit_episode.' :
+          inspecting ? 'Inspect the preview frames, then repair one specific scene or portrait, or call approve_artwork.' : 'Continue: draw the next missing asset with draw_character, save_art or draw_scene. Missing: ' + JSON.stringify(savedAssets()));
+        await routeNext();
         continue;
       }
       toolFailures.delete('empty-scene-repair');
       const results: any[] = [];
+      // Separate brains: notes for the brain that did not make this turn's call.
+      const writerNotes: string[] = [], drawerNotes: string[] = [];
+      let reviewText = '';
       for (const u of uses) {
         if ((await db.query('SELECT removed_at FROM drafts WHERE id=$1',[id])).rows[0]?.removed_at) return;
+        let approving = false;
         try {
           if (sceneRepairs.length && u.name !== 'draw_scene') throw new Error(sceneRepairPrompt(sceneRepairs));
           if (!offeredTools.has(u.name)) throw new Error(`Tool unavailable for this step. Choose one of: ${[...offeredTools].join(', ')}`);
           if (!u.input || typeof u.input !== 'object' || Array.isArray(u.input) || u.input.__invalid_json !== undefined) {
             throw new Error('Tool arguments must be a valid JSON object. Correct the arguments and call this tool again.');
+          }
+          if (u.name === 'approve_artwork') {
+            // The drawing brain approves the preview it inspected. Studio then checks the same
+            // artwork with the writing brain's saved metadata; nothing is sent to a model here.
+            if (!separate || !visualReview || !classicSubmit || !storyboard || !reviewedArt) throw new Error('approve_artwork is only available while you review the latest preview frames.');
+            const review = typeof u.input.motion_review === 'string' ? u.input.motion_review.trim() : '';
+            drawingReview = {key: reviewedArt, ...(review ? {motion_review: review} : {})};
+            approving = true;
+            u.name = 'submit_episode';
+            u.input = {...classicSubmit, ...(review ? {motion_review: review} : {})};
+            await log(id, 'สมองวาดฉากอนุมัติภาพตัวอย่างแล้ว · ตรวจข้อมูลประกอบตอนกับภาพชุดนี้');
+          } else if (separate && u.name === 'submit_episode') {
+            // Only the drawing brain inspected the previews, so only its review is kept.
+            const {motion_review: _unseen, ...metadata} = u.input;
+            u.input = {...metadata, ...(drawingReview?.motion_review ? {motion_review: drawingReview.motion_review} : {})};
           }
           if (ARTWORK_TOOLS.some(t => t.name === u.name)) {
             if (!storyboard) throw new Error('Call plan_story before drawing assets');
@@ -1484,9 +1764,16 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               if (!sceneRepairs.length && classicSubmit) recheckMetadata = true;
             }
             reviewedArt = ''; pendingReview = ''; pendingImages = null;
+            if (separate) {
+              // Changed art needs a new preview: Studio rechecks it with the saved metadata.
+              visualReview = false; drawingReview = null;
+              if (classicSubmit && !sceneRepairs.length && artworkComplete(artwork, storyboard)) recheckMetadata = true;
+            }
             await persistArtwork(repairSeg ? sceneRepairs.map(repair => repair.problem) : undefined);
             await log(id, u.name === 'draw_scene' ? `บันทึกภาพฉาก ${u.input.scene?.seg} แล้ว (${artwork.scenes.length}/${storyboard.shots.length})` : u.name === 'draw_character' ? `บันทึกตัวละคร ${u.input.character?.name} แล้ว` : 'บันทึกโค้ดวาดร่วมแล้ว');
-            results.push({type:'tool_result',tool_use_id:u.id,content:sceneRepairs.length ? sceneRepairPrompt(sceneRepairs) : repairSeg ? 'Revised scene saved. Submit metadata to validate the repaired art.' : 'Asset saved. Draw only the next missing asset; when complete submit narration and metadata without artwork.'});
+            results.push({type:'tool_result',tool_use_id:u.id,content:sceneRepairs.length ? sceneRepairPrompt(sceneRepairs) :
+              separate ? (recheckMetadata ? 'Revised artwork saved. Studio renders a new preview with the saved metadata; inspect it when it is shown.' : 'Asset saved. Draw only the next missing asset: ' + JSON.stringify(savedAssets()) + '. Studio asks the writing brain for the metadata when the artwork is complete.') :
+              repairSeg ? 'Revised scene saved. Submit metadata to validate the repaired art.' : 'Asset saved. Draw only the next missing asset; when complete submit narration and metadata without artwork.'});
           } else if (u.name === 'read_source_material') {
             if (!sourceText) throw new Error('No owner-provided source text for this draft');
             const excerpt = readSourceMaterial(sourceText, u.input?.offset, u.input?.length);
@@ -1548,6 +1835,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             artwork = reconcileArtwork(storyboard, plan, artwork);
             storyboard = plan;
             classicSubmit = null; recheckMetadata = false; needsFirstSubmit = false;
+            visualReview = false; drawingReview = null;
             active.drawing = true;
             await persistArtwork();
             reviewedArt = '';
@@ -1566,7 +1854,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               const requiredNames = [...new Set(storyboard.shots.flatMap(shot => shot.characters))];
               const savedCharacters = artwork.cast.map(character => character.name);
               await log(id, `${u.name === 'revise_story' ? 'แก้บทเฉพาะฉากแล้ว' : `วางบทและสตอรีบอร์ด ${storyboard.shots.length} ฉากแล้ว`} · เก็บภาพเดิม ${savedScenes.length} ฉาก · ต้องวาด ${missingScenes.length} ฉาก`);
-              results.push({type:'tool_result',tool_use_id:u.id,content:JSON.stringify({status:'saved',saved_scenes:savedScenes,missing_scenes:missingScenes,saved_characters:savedCharacters,missing_characters:requiredNames.filter(name=>!savedCharacters.includes(name)),shared_art_saved:!!(artwork.art_saved || artwork.art),instruction:'Keep saved scenes, portraits and helpers. Draw only reported missing assets, one at a time, then submit metadata only. Use revise_story for further partial narration or shot repairs; do not restate unchanged shots. All affected art must pass preview review again.'})});
+              const missingCharacters = requiredNames.filter(name=>!savedCharacters.includes(name));
+              if (separate && drawConv) drawConv.say('STORYBOARD UPDATE from the writing brain. Keep saved assets that still match; draw only what is missing or changed. ' +
+                JSON.stringify({storyboard,missing_scenes:missingScenes,missing_characters:missingCharacters,saved_scenes:savedScenes,saved_characters:savedCharacters}));
+              results.push({type:'tool_result',tool_use_id:u.id,content:JSON.stringify({status:'saved',saved_scenes:savedScenes,missing_scenes:missingScenes,saved_characters:savedCharacters,missing_characters:missingCharacters,shared_art_saved:!!(artwork.art_saved || artwork.art),
+                instruction:separate ? `Saved. The drawing brain (${brainSummary(drawer!)}) draws the missing assets next; do not draw. Studio asks you for the episode metadata when the artwork is complete. Use revise_story for partial narration or shot changes; do not restate unchanged shots.` :
+                  'Keep saved scenes, portraits and helpers. Draw only reported missing assets, one at a time, then submit metadata only. Use revise_story for further partial narration or shot repairs; do not restate unchanged shots. All affected art must pass preview review again.'})});
             }
           } else if (u.name === 'submit_episode') {
             needsFirstSubmit = false;
@@ -1598,7 +1891,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             const d = { ...d0, ...narration, cover_mode: 'opening_frame' as const, ...(fixedStyle ? { style: fixedStyle } : {}), music_mode: row.music_mode === 'ai' ? 'ai' as const : 'default' as const };
             let sourceReview = '';
             const missing = d.sources.filter(src => !seen.has(normUrl(src.url)) && !attemptedVerification.has(normUrl(src.url))).slice(0,4);
-            if (!localSubmit && missing.length && planner === 'openai' && verificationCalls < 4) {
+            if (!localSubmit && !approving && missing.length && planner === 'openai' && verificationCalls < 4) {
               missing.forEach(src => attemptedVerification.add(normUrl(src.url))); verificationCalls++;
               await log(id, `กำลังเปิดแหล่งอ้างอิงที่ยังไม่มีหลักฐาน ${missing.length} หน้า`);
               const checked=await verifySources(missing.map(src=>src.url),researchOptions('submit-verify-'+u.id));
@@ -1653,6 +1946,29 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             if (problems.length && submits < 7) {
               await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(problems)]);
               await log(id, `ตรวจพบ ${problems.length} จุดต้องแก้`);
+              if (separate) {
+                // Preview review, motion review and scene repairs belong to the drawing brain;
+                // narration, sources, sound and the rest of the metadata to the writing brain.
+                const drawerSide = (p: string) => !!showImages || /motion_review|MOTION REVIEW/.test(p) || sceneRepairs.some(r => r.problem === p);
+                const drawerProblems = problems.filter(drawerSide), writerProblems = problems.filter(p => !drawerSide(p));
+                if (showImages) reviewText = problems.join('\n');
+                else if (drawerProblems.length && !sceneRepairs.length && reviewedArt) {
+                  visualReview = true; drawingReview = null;
+                  if (!approving) drawerNotes.push('Studio needs your preview review before the episode can finish. Inspect the latest preview frames again, then repair a scene or call approve_artwork:\n- ' + drawerProblems.join('\n- '));
+                } else if (writerProblems.length) visualReview = false;
+                if (approving) {
+                  results.push({ type: 'tool_result', tool_use_id: u.id, is_error: drawerProblems.length > 0, content: drawerProblems.length ? 'Fix these before approving again:\n- ' + drawerProblems.join('\n- ') :
+                    'Approval recorded. The writing brain fixes the remaining metadata problems; Studio shows a new preview only if the artwork changes.' });
+                  if (writerProblems.length) writerNotes.push('The drawing brain approved the artwork. Studio found these episode metadata problems. Fix them and call submit_episode again, without art or motion_review:\n- ' + writerProblems.join('\n- '));
+                } else {
+                  const status = showImages ? `The metadata passed. Studio rendered the artwork; the drawing brain (${brainSummary(drawer!)}) is reviewing the preview frames now. Wait for Studio.` :
+                    sceneRepairs.length ? `Studio found rendering errors in scenes ${sceneRepairs.map(r => r.seg).join(', ')}; the drawing brain repairs them next and Studio rechecks them with your metadata.` :
+                    drawerProblems.length ? 'The drawing brain must finish its preview review first; Studio asks you again afterwards.' : '';
+                  results.push({ type: 'tool_result', tool_use_id: u.id, is_error: writerProblems.length > 0,
+                    content: [status, ...(writerProblems.length ? ['Fix these and submit again:', ...writerProblems.map(p => '- ' + p)] : [])].filter(Boolean).join('\n') });
+                }
+                continue;
+              }
               const otherProblems = problems.filter(problem => !sceneRepairs.some(repair => repair.problem === problem));
               const next = sceneRepairs.length ? sceneRepairPrompt(sceneRepairs) : 'Fix these and submit again:';
               results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: [next, ...otherProblems.map(problem => '- ' + problem)].join('\n') });
@@ -1718,9 +2034,24 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           throw new Error(`${stop} จึงหยุดเรียกโมเดล: ${detail}`);
         }
       }
+      const budgetNote = role !== 'drawing' && !forcedTool && !active.ws && (!active.fc || fcBudget?.remaining === 0) ? 'Research budget reached: write and submit now.' : undefined;
+      if (separate) {
+        const checked = 'Studio checked the revised artwork with the saved episode metadata. ';
+        if (!localSubmit) brainConv.results(results.map((r: any) => ({ id: r.tool_use_id, content: r.content, is_error: r.is_error })), budgetNote);
+        else if (!pendingImages && results.some(r => r.is_error) && !sceneRepairs.length) conv.say(checked + results.map(r => r.content).join('\n'));
+        if (pendingImages) {
+          const drawerConv = await drawing();
+          drawerConv.show(pendingImages.text + (localSubmit ? '\n' + checked : '\n') + reviewText +
+            '\nYou are the drawing brain: where a check above says to submit the episode again, call approve_artwork instead (with motion_review when motion strips are shown). Narration, sources and metadata belong to the writing brain.', pendingImages.images);
+          pendingImages = null; reviewedArt = pendingReview; pendingReview = ''; visualReview = true; drawingReview = null;
+        }
+        for (const note of drawerNotes) (await drawing()).say(note);
+        for (const note of writerNotes) conv.say(note);
+        await routeNext();
+        continue;
+      }
       if (localSubmit) conv.say('Studio checked the revised artwork with the saved episode metadata. ' + results.map(r=>r.content).join('\n'));
-      else conv.results(results.map((r: any) => ({ id: r.tool_use_id, content: r.content, is_error: r.is_error })),
-        !forcedTool && !active.ws && (!active.fc || fcBudget?.remaining === 0) ? 'Research budget reached: write and submit now.' : undefined);
+      else conv.results(results.map((r: any) => ({ id: r.tool_use_id, content: r.content, is_error: r.is_error })), budgetNote);
       if (pendingImages) { conv.show(pendingImages.text, pendingImages.images); pendingImages = null; reviewedArt = pendingReview; pendingReview = ''; }
     }
     // Save the last completed assets and their metadata even when the final allowed turn was a repair.
@@ -1832,12 +2163,33 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
 
   const openAIBrainOptions=registerOpenAIBrainCatalog(app,g,deps.models);
 
+  const brainCatalog = deps.brainCatalog ?? classicCatalog;
+  // Classic brain catalog: models come from each provider's official model list (read-only,
+  // cached for five minutes); ?refresh=1 asks again. Keys are reported by name only.
+  app.get('/app/api/studio/brain-models', g, async (c) => {
+    const refresh = c.req.query('refresh') === '1';
+    const providers = Object.fromEntries(await Promise.all((['openai','anthropic','gemini'] as const).map(async provider => {
+      const entry = await brainCatalog.options(provider, refresh);
+      const key_name = PROVIDER_KEYS[provider], label = PROVIDER_LABELS[provider];
+      const message = entry.status === 'unset' ? `ยังไม่ได้ตั้งค่า ${key_name} บน motion-api จึงเลือก ${label} ไม่ได้` :
+        entry.status !== 'ready' ? `ตรวจรายชื่อโมเดลของ ${label} ไม่สำเร็จ หรือคีย์ไม่ผ่านการยืนยัน · กดอัปเดตรายชื่อโมเดลอีกครั้ง` :
+        !Object.keys(entry.levels).length && !Object.keys(entry.writing.levels).length ? `ไม่พบโมเดลของ ${label} ที่รองรับเครื่องมือของ Classic` : null;
+      return [provider, {...entry, key_name, message}];
+    })));
+    const ids = [...new Set(Object.values(providers).flatMap((entry: any) => [...entry.models, ...Object.keys(entry.writing?.levels || {})]))];
+    return c.json({ providers, labels: Object.fromEntries(ids.map(id => [id, modelLabel(id)])), pricing: Object.fromEntries(ids.map(id => [id, modelPricing(id)])),
+      limits: { max_input_tokens: MAX_INPUT_TOKENS, max_turns: MAX_TURNS, max_output_tokens: OUTPUT_LIMITS }, usd_to_thb: THB_PER_USD,
+      research: { provider: 'openai', web_search: configured().web_search, firecrawl_credit_limit: 25 },
+      // Levels shown are exactly those each provider documents for the model; nothing is mapped down.
+      unsupported_levels: { light: 'ไม่มีระดับ Light ใน API ของ OpenAI, Claude หรือ Gemini ที่ตรวจสอบแล้ว จึงไม่แสดง' } });
+  });
+
   app.get('/app/api/studio/status', g, async (c) => {
     const n = (await pool.query(DAILY_STUDIO_DRAFT_COUNT)).rows[0].n;
     const trends = trendSettings();
     const openAI = PROVIDER === 'openai' || trends.enabled ? await openAIBrainOptions() : null;
     const brainOptions = PROVIDER === 'openai' ? openAI : {models:ANTHROPIC_MODELS.map(m=>({...m,...drawingOptions('anthropic',m.id)})), model_catalog:null};
-    return c.json({ ...configured(), parallax:parallaxEnabled(), creative:{...releaseGates(),styles:lemoStyles()}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
+    return c.json({ ...configured(), classic_brains:true, parallax:parallaxEnabled(), creative:{...releaseGates(),styles:lemoStyles()}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
       ...brainOptions, reasoning: PROVIDER === 'openai' ? REASONING : null, reasoning_levels: PROVIDER === 'openai' ? REASONING_LEVELS : [], ai_suggestions:!!env.OPENAI_API_KEY, trend_research:{...trends,...openAI}, narration_previews:!!env.OPENAI_API_KEY, narration_styles:NARRATION_STYLES.map(({prompt,...style})=>style), source_text_limit:SOURCE_TEXT_LIMIT, drafts_today: n, daily_limit: DAILY_LIMIT, busy, max_credits: DRAFT_MAX_CREDITS });
   });
 
@@ -2110,6 +2462,19 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         creative={engine:settings.engine,settings};
       }catch(e){return c.json({error:String(e)},422);}
     }
+    // Classic: each draft stores its own writing and drawing brain, checked against the catalog.
+    let classicBrains: ClassicBrainsT | null = null;
+    if (b.classic_brains !== undefined) {
+      try {
+        if (creative?.engine !== 'classic') throw Error('เลือกสมองเขียนบทและสมองวาดฉากแยกกันได้เฉพาะ Classic');
+        classicBrains = parseClassicBrains(b.classic_brains);
+        if ((b.model !== undefined && b.model !== classicBrains.writing.model) || (b.reasoning !== undefined && b.reasoning !== classicBrains.writing.reasoning) ||
+            (b.drawing_reasoning !== undefined && b.drawing_reasoning !== classicBrains.drawing.reasoning))
+          throw Error('สมองเขียนบทหรือสมองวาดฉากไม่ตรงกับโมเดลและระดับการคิดที่ส่งมา');
+        await brainCatalog.verifyClassic(classicBrains.writing, 'writing');
+        await brainCatalog.verifyClassic(classicBrains.drawing, 'drawing');
+      } catch (e) { return c.json({error: e instanceof Error ? e.message : String(e)}, 422); }
+    }
     if(b.parallax!==undefined){
       if(!parallaxEnabled()||creative?.engine!=='lemo'||b.parallax_planning_approved!==true)
         return c.json({error:'ต้องเปิด Parallax และยืนยันค่าเขียนบทก่อน'},409);
@@ -2129,10 +2494,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const topic = String(b.topic || sourceText.slice(0,120)).trim().slice(0, 400);
     if (topic.length < 4) return c.json({ error: 'พิมพ์หัวข้ออย่างน้อย 4 ตัวอักษร' }, 422);
     const cf = configured();
-    if (!researchReady(cf)) return c.json({ error: `ยังไม่ได้ตั้งค่า ${researchMissing(cf)} ใน Railway (motion-api)` }, 503);
+    // Saved brains were checked against their own keys above; research always needs OpenAI.
+    if (classicBrains ? !cf.web_search : !researchReady(cf)) return c.json({ error: `ยังไม่ได้ตั้งค่า ${classicBrains ? 'OPENAI_API_KEY (Web Search first)' : researchMissing(cf)} ใน Railway (motion-api)` }, 503);
     const n = (await pool.query(DAILY_STUDIO_DRAFT_COUNT)).rows[0].n;
     if (n >= DAILY_LIMIT) return c.json({ error: `ครบโควตา ${DAILY_LIMIT} ร่างต่อวันแล้ว` }, 429);
-    const writing=creative?.settings?.writing_brain;
+    const writing=creative?.settings?.writing_brain ?? classicBrains?.writing;
     const model = writing?.model ?? b.model ?? MODEL;
     if (typeof model !== 'string' || !MODEL_RE.test(model) || (!writing && PROVIDER === 'openai' && !(await readModels(deps.models)).ids.includes(model))) {
       return c.json({error:'เลือกสมองที่ใช้ได้จากรายชื่อโมเดลล่าสุด'}, 422);
@@ -2141,9 +2507,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       return c.json({error:'สมองเขียนบทไม่รองรับระดับที่เลือก'},422);
     const reasoning = writing?.reasoning ?? (REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : REASONING);
     // Snapshot on creation so deployments and retries never change old artwork.
-    try{validateDrawingRequest(creative?.engine,model,b.drawing_reasoning);}
-    catch(e){return c.json({error:String(e)},422);}
-    if(creative?.engine==='classic')creative.drawing_reasoning=b.drawing_reasoning??drawingDefault(PROVIDER,model);
+    if(classicBrains)Object.assign(creative,{classic_brains:classicBrains,drawing_reasoning:classicBrains.drawing.reasoning});
+    else{
+      try{validateDrawingRequest(creative?.engine,model,b.drawing_reasoning);}
+      catch(e){return c.json({error:String(e)},422);}
+      if(creative?.engine==='classic')creative.drawing_reasoning=b.drawing_reasoning??drawingDefault(PROVIDER,model);
+    }
     const ids: string[] = (Array.isArray(b.characters) ? b.characters : []).map(String).filter(isId).slice(0, 3);
     const chars = ids.length ? (await pool.query('SELECT id, name, look, backdrop FROM characters WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids])).rows.map((x: any) => ({ id: x.id, name: x.name, look: x.backdrop ? { ...x.look, backdrop: x.backdrop } : x.look })) : [];
     const style = typeof b.style === 'string' && (STYLES[b.style] || b.style==='auto') ? b.style : 'classic';
@@ -2238,9 +2607,30 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         const settings=CreativeSettings.parse({...row.creative.settings,...b.creative});
         if(settings.engine!==row.creative.engine||row.creative.settings.writing_brain&&!settings.writing_brain)throw Error('การตั้งค่าร่างไม่ครบ');
         if(row.creative.engine==='lemo'&&settings.scene_brain)await sceneCatalog.verify(settings.scene_brain);
-        rewriteCreative={engine:row.creative.engine,settings};
+        rewriteCreative={engine:row.creative.engine,settings,...(row.creative.classic_brains?{classic_brains:row.creative.classic_brains}:{})};
       }catch(e){return c.json({error:String(e)},422);}
     }
+    // Classic brains: a rewrite keeps the saved pair. A different pair applies to the remaining
+    // work only after the owner confirms it, because the provider, model and cost change.
+    let classicBrains: ClassicBrainsT | null = null;
+    try {
+      if (rewriteCreative?.engine === 'classic' && rewriteCreative.classic_brains) classicBrains = parseClassicBrains(rewriteCreative.classic_brains);
+      if (b.classic_brains !== undefined) {
+        if (rewriteCreative?.engine !== 'classic') throw Error('เลือกสมองเขียนบทและสมองวาดฉากแยกกันได้เฉพาะ Classic');
+        const next = parseClassicBrains(b.classic_brains);
+        if (!sameClassicBrains(next, classicBrains) && b.confirm_brain_change !== true)
+          return c.json({error:'เปลี่ยนสมองแล้ว งานที่เหลือจะใช้ผู้ให้บริการและโมเดลใหม่ ค่าใช้จ่ายอาจเปลี่ยน กรุณายืนยันการเปลี่ยนสมองก่อนเขียนใหม่',needs_confirmation:'brain_change'},409);
+        classicBrains = next;
+      }
+      if (classicBrains) {
+        if ((b.model !== undefined && b.model !== classicBrains.writing.model) || (b.reasoning !== undefined && b.reasoning !== classicBrains.writing.reasoning) ||
+            (b.drawing_reasoning !== undefined && b.drawing_reasoning !== classicBrains.drawing.reasoning))
+          throw Error('สมองเขียนบทหรือสมองวาดฉากไม่ตรงกับโมเดลและระดับการคิดที่ส่งมา');
+        await brainCatalog.verifyClassic(classicBrains.writing, 'writing');
+        await brainCatalog.verifyClassic(classicBrains.drawing, 'drawing');
+        rewriteCreative = {...rewriteCreative, classic_brains: classicBrains, drawing_reasoning: classicBrains.drawing.reasoning};
+      }
+    } catch (e) { return c.json({error: e instanceof Error ? e.message : String(e)}, 422); }
     // a rewrite keeps the owner's style and music choice (the review may have changed them on the draft itself)
     const keepStyle = row.draft?.style && STYLES[row.draft.style] && row.style !== 'auto' ? row.draft.style : row.style || 'auto';
     const keepMusic = row.draft?.music_mode || row.music_mode || 'default';
@@ -2256,22 +2646,24 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         if(!b.creative)await sceneCatalog.verify(rewriteCreative.settings.scene_brain);
       }catch(e){return c.json({error:String(e)},422);}
     }
-    const model = writing?.model ?? b.model ?? row.model;
-    if (b.model !== undefined && (typeof model !== 'string' || !MODEL_RE.test(model) ||
+    const model = classicBrains?.writing.model ?? writing?.model ?? b.model ?? row.model;
+    if (!classicBrains && b.model !== undefined && (typeof model !== 'string' || !MODEL_RE.test(model) ||
         (!writing && model !== row.model && PROVIDER === 'openai' && !(await readModels(deps.models)).ids.includes(model)))) {
       return c.json({error:'เลือกสมองที่ใช้ได้จากรายชื่อโมเดลล่าสุด'}, 422);
     }
     if (['queued','researching','writing'].includes(row.status)) {
       return c.json({error:'ร่างนี้อยู่ระหว่างทำงาน โปรดรอผลของร่างเดิมก่อนเขียนใหม่'},409);
     }
-    try{validateDrawingRequest(rewriteCreative?.engine,model,b.drawing_reasoning);}
-    catch(e){return c.json({error:String(e)},422);}
+    if(!classicBrains){
+      try{validateDrawingRequest(rewriteCreative?.engine,model,b.drawing_reasoning);}
+      catch(e){return c.json({error:String(e)},422);}
+    }
     const previousNarration = parseNarration(row);
     const sameNarration = narration.narration_style === previousNarration.narration_style && narration.narration_custom === previousNarration.narration_custom;
     const reuseCheckpoints = !!(row.status === 'failed' && row.storyboard &&
       (row.creative?.engine!=='lemo'||model===row.model&&(writing?.reasoning??b.reasoning??row.reasoning)===row.reasoning&&
         JSON.stringify(rewriteCreative.settings)===JSON.stringify(row.creative.settings)) && sameNarration && recurringCharacter === (row.recurring_character === true) && presenterKind === parsePresenterKind(row.presenter_kind, 'legacy') && (b.note === undefined || String(b.note).trim() === String(row.note || '').trim()));
-    if(rewriteCreative?.engine==='classic'){
+    if(rewriteCreative?.engine==='classic'&&!classicBrains){
       const saved=model===row.model?row.creative.drawing_reasoning:undefined;
       const fallback=reuseCheckpoints&&model===row.model?undefined:drawingDefault(PROVIDER,model);
       rewriteCreative={...rewriteCreative,drawing_reasoning:b.drawing_reasoning??saved??fallback};
@@ -2293,7 +2685,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       UPDATE community_winners SET draft_id=child.id,updated_at=now() FROM child WHERE community_winners.id=$9 AND community_winners.draft_id=$3
     ) SELECT id FROM child`,
       [row.topic, String(b.note ?? row.note ?? '').trim().slice(0, 1000) || null, row.id, row.source_type === 'community'||row.creative ? false : !!b.auto_produce,
-        model, writing?.reasoning ?? (REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : row.reasoning),
+        model, classicBrains?.writing.reasoning ?? writing?.reasoning ?? (REASONING_LEVELS.includes(b.reasoning) ? b.reasoning : row.reasoning),
         JSON.stringify(row.characters ?? []), row.source_type || 'studio', row.community_id ?? null, keepStyle, keepMusic, row.story_mode || 'name_story', row.source_text || null, row.research_job_id || row.id, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, directionVersion, visualVersion, rewriteCreative?JSON.stringify(rewriteCreative):null,row.trend_context?JSON.stringify(row.trend_context):null,
         reuseCheckpoints ? JSON.stringify(row.storyboard) : null,
         reuseCheckpoints ? JSON.stringify(row.artwork || emptyArtwork()) : null,
