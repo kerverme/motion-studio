@@ -168,7 +168,9 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
 - **What counts.** Every planner request the draft sends: OpenAI research and source checks
   (including Web Search calls at $0.01 each), writing, drawing, scene repair, approval turns, retries
   and rewrites, and the Firecrawl scrapes it starts (credits × `FIRECRAWL_USD_PER_CREDIT`, default
-  $0.02). Narration, music, SFX and rendering are not planner spend and happen only after the owner
+  $0.02). A scrape reserves its 3-credit maximum and settles the larger of what the research job's
+  Firecrawl ledger committed and what Firecrawl reported (`creditsUsed`), so a reported charge above
+  the maximum blocks the lineage and stops the draft. Narration, music, SFX and rendering are not planner spend and happen only after the owner
   produces the draft. Character photo analysis, topic suggestions and trend research have their own
   routes and are not counted.
 - **Reserve before send.** Before each request the server computes an upper bound from the request

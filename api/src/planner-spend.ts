@@ -315,3 +315,26 @@ export class SpendGuard {
     await this.store.settle(this.draft, turn, key, {actual_usd: 0, prompt_tokens: 0, output_tokens: 0});
   }
 }
+
+/** Credits Firecrawl's research-job ledger shows. */
+export type FirecrawlLedger = {committed: number; reported: number};
+
+/**
+ * Firecrawl through the cap: reserves the request maximum, runs it, then settles what this request
+ * added to the research job's ledger. The ledger commits the maximum when it sends and never lowers
+ * it, and records what Firecrawl reports (`creditsUsed`) separately, so the larger of the two is the
+ * charge: 0 for a cache hit or a request not sent, the maximum when nothing was reported, and the
+ * reported credits when they are higher. A charge above the reservation blocks the lineage.
+ */
+export async function guardedFirecrawl<T>(guard: SpendGuard, turn: number, key: string, maxCredits: number, usdPerCredit: number,
+  ledger: () => Promise<FirecrawlLedger>, run: () => Promise<T>): Promise<T> {
+  const before = await ledger();
+  await guard.beforeFixed(turn, key, 'firecrawl/v2/scrape', maxCredits * usdPerCredit);
+  try {
+    return await run();
+  } finally {
+    const after = await ledger();
+    const credits = Math.max(0, after.committed - before.committed, after.reported - before.reported);
+    await guard.afterFixed(turn, key, credits * usdPerCredit);
+  }
+}
