@@ -7,11 +7,13 @@ export const WritingBrain=SceneBrain.extend({provider:z.enum(['openai','anthropi
 export type SceneBrainT=z.infer<typeof SceneBrain>;
 type Entry={models:string[];status:'ready'|'unset'|'unavailable';checked_at:string|null;partial?:boolean};
 type Provider=SceneBrainT['provider'];
-const keys={openai:'OPENAI_API_KEY',gemini:'GEMINI_API_KEY',anthropic:'ANTHROPIC_API_KEY'};
+export const keys={openai:'OPENAI_API_KEY',gemini:'GEMINI_API_KEY',anthropic:'ANTHROPIC_API_KEY'} as const;
 export const brainFor=(creative:any,planner?:string):SceneBrainT=>creative?.settings?.scene_brain ?? {provider:'openai',model:planner?.startsWith('gpt-')?planner:DEFAULT_OPENAI_MODEL};
 
 type WorkerKeys=Partial<Record<Provider,boolean>>;
-export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opts)=>fetch(url,opts),workerKeys?:(refresh:boolean)=>Promise<WorkerKeys>){
+// Classic draws inside motion-api, so its catalog checks motion-api keys and asks
+// unknown Gemini families for documented function calling as well as structured output.
+export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opts)=>fetch(url,opts),workerKeys?:(refresh:boolean)=>Promise<WorkerKeys>,{classic=false}:{classic?:boolean}={}){
   const openai=createOpenAIModelCatalog({env,request});
   const last=new Map<Provider,Entry>(),pending=new Map<Provider,Promise<Entry>>(),next=new Map<Provider,number>();
   async function supportsGemini(row:any){
@@ -26,7 +28,8 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
     if(!r.ok)throw Error('Google model card unavailable');
     const card=await r.text(),code=card.match(/Model code[\s\S]{0,180}?`([a-z0-9.-]+)`/i)?.[1];
     if(code===id&&/\*\*Inputs?\*\*[^\n]*\bimages?\b/i.test(card)&&/\*\*Outputs?\*\*[^\n]*\btext\b/i.test(card)
-       &&/\[\*\*Structured outputs?\*\*\]\([^)]*\)\s*\{%\s*badge type="supported"/i.test(card))return id;
+       &&/\[\*\*Structured outputs?\*\*\]\([^)]*\)\s*\{%\s*badge type="supported"/i.test(card)
+       &&(!classic||/\[\*\*Function calling\*\*\]\([^)]*\)\s*\{%\s*badge type="supported"/i.test(card)))return id;
   }
   async function list(provider:Provider):Promise<Pick<Entry,'models'|'partial'>>{
     if(provider==='openai'){
@@ -89,9 +92,9 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
   }
   return {read,async options(provider:Provider,refresh=false){
     const entry=await read(provider,refresh);
-    const planner=provider==='gemini'?null:entry.status==='ready'?entry:await read(provider,refresh,true);
+    const planner=provider==='gemini'&&!classic?null:entry.status==='ready'?entry:await read(provider,refresh,true);
     const options=(ids:string[],workflow:'drawing'|'writing')=>Object.fromEntries(ids
-      .map(id=>[id,levels(provider,id,workflow)] as const).filter(([,values])=>values.length));
+      .map(id=>[id,levels(provider,id,workflow,classic?'classic':'lemo')] as const).filter(([,values])=>values.length));
     return {...entry,levels:options(entry.models,'drawing'),
       drawing_defaults:Object.fromEntries(entry.models.map(id=>[id,drawingDefault(provider,id)])),
       writing:{status:planner?.status||'unset',levels:options(planner?.models||[],'writing')}};
@@ -99,6 +102,12 @@ export function createSceneCatalog(env=process.env,request:typeof fetch=(url,opt
     checkEffort(brain,'writing');
     const entry=await read(brain.provider,false,true);
     if(entry.status!=='ready'||!entry.models.includes(brain.model))throw Error('สมองเขียนบท · ยังยืนยันสิทธิ์ใช้ '+brain.model+' ไม่ได้ กรุณาเลือกใหม่');
+  },async verifyClassic(brain:Required<SceneBrainT>,workflow:'writing'|'drawing'){
+    checkEffort(brain,workflow,'classic');
+    const entry=await read(brain.provider,false,true);
+    const title=workflow==='writing'?'สมองเขียนบท':'สมองวาดฉาก';
+    if(entry.status==='unset')throw Error(title+' · ยังไม่ได้ตั้งค่า '+keys[brain.provider]+' บน motion-api จึงใช้ผู้ให้บริการนี้ไม่ได้');
+    if(entry.status!=='ready'||!entry.models.includes(brain.model))throw Error(title+' · ยังยืนยันสิทธิ์ใช้ '+brain.model+' ไม่ได้ กรุณาอัปเดตรายชื่อโมเดลแล้วเลือกใหม่');
   },async verify(brain:SceneBrainT){
     if(brain.reasoning!==undefined)checkEffort(brain,'drawing');
     const entry=await read(brain.provider);
@@ -120,6 +129,7 @@ function workerAvailability(refresh:boolean){
   return checkingHealth;
 }
 export const sceneCatalog=createSceneCatalog(process.env,(url,opts)=>fetch(url,opts),workerAvailability);
+export const classicCatalog=createSceneCatalog(process.env,(url,opts)=>fetch(url,opts),undefined,{classic:true});
 export function plannerProvider(env:NodeJS.ProcessEnv){
   return (env.MOTION_LLM_PROVIDER || (env.OPENAI_API_KEY?'openai':'anthropic')).toLowerCase()==='openai'?'openai':'anthropic';
 }

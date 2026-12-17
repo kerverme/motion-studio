@@ -32,8 +32,14 @@ group('anthropic',['claude-opus-4-6','claude-sonnet-4-6','claude-mythos-preview'
 group('anthropic',['claude-opus-4-5','claude-opus-4-5-20251101'],basic);
 group('anthropic',['claude-sonnet-4-5','claude-haiku-4-5','claude-sonnet-4-5-20250929','claude-haiku-4-5-20251001'],['auto']);
 
-export function levels(provider:Provider, model:string, workflow:Workflow):string[]{
-  if(workflow==='writing' && provider==='gemini')return []; // No Studio planner adapter.
+// Exact IDs with documented levels for one provider (used by the provider × level tests).
+export const documentedModels=(provider:Provider)=>[...rules[provider].keys()];
+
+// Classic runs every brain inside the Studio planner, which has a Gemini adapter.
+// Lemo and Parallax keep their existing writer providers until their owners opt in.
+export type Planner='lemo'|'classic';
+export function levels(provider:Provider, model:string, workflow:Workflow, planner:Planner='lemo'):string[]{
+  if(workflow==='writing' && provider==='gemini' && planner!=='classic')return [];
   const values=rules[provider].get(model);
   if(!values)return [];
   // Existing Claude and Gemini jobs omit the effort field. Keep that choice
@@ -54,7 +60,7 @@ export function drawingOptions(provider:Provider,model:string){
   return {drawing_levels:levels(provider,model,'drawing'),drawing_default:drawingDefault(provider,model)};
 }
 
-export function checkEffort(brain:{provider:Provider;model:string;reasoning?:string},workflow:Workflow){
-  if(!brain.reasoning||!levels(brain.provider,brain.model,workflow).includes(brain.reasoning))
+export function checkEffort(brain:{provider:Provider;model:string;reasoning?:string},workflow:Workflow,planner:Planner='lemo'){
+  if(!brain.reasoning||!levels(brain.provider,brain.model,workflow,planner).includes(brain.reasoning))
     throw Error((workflow==='writing'?'สมองเขียนบท':'สมองวาดฉาก')+' · '+brain.model+' ไม่รองรับระดับ '+(brain.reasoning||'ที่เลือก')+' กรุณาเลือกใหม่');
 }
