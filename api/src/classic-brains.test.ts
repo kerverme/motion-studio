@@ -311,3 +311,35 @@ test('the Classic catalog lists models from each official API and verifies keys 
   await assert.rejects(catalog.verifyClassic({provider: 'openai', model: 'gpt-6.3-astra', reasoning: 'auto'}, 'writing'));
   assert.ok(seen.every(host => ['api.openai.com', 'api.anthropic.com'].includes(host)));
 });
+
+test('Lemo writer on Claude Opus 5.5 (no saved brain pair): room for a long plan, no forced tool_choice, bound thinking', async () => {
+  // Claude Opus 5.5 thinks on every request and rejects a forced tool_choice (HTTP 400).
+  const messages: any[] = [{role: 'user', content: 'start'}];
+  const bodies: any[] = [];
+  const lemo: any = {fc: false, ws: false, creative: true, lemo: true};
+  const claude = plannerAdapters.anthropic('system', messages, 'claude-opus-5-5', lemo, async (b: any) => { bodies.push(JSON.parse(JSON.stringify(b)));
+    return {id: 'msg_lemo', stop_reason: 'tool_use', content: [{type: 'thinking', thinking: '', signature: 's'}, {type: 'tool_use', id: 'toolu_s', name: 'submit_episode', input: {}}], usage: {}}; }, 'medium');
+  await claude.turn('submit_episode', undefined, new Set(['submit_episode']));
+  assert.equal(bodies[0].tool_choice, undefined, 'no forced tool_choice');
+  assert.match(JSON.stringify(bodies[0].messages), /Studio requires the submit_episode tool/);
+  assert.ok(bodies[0].max_tokens >= 32000, 'thinking and a complete plan_story fit in one reply');
+  assert.deepEqual(bodies[0].thinking, {type: 'adaptive', block_binding: {prefix_mismatch_behavior: 'drop_block'}});
+  assert.equal(bodies[0].output_config.effort, 'medium');
+});
+
+test('a Claude reply cut off at max_tokens marks its last tool call as incomplete (both adapters)', async () => {
+  // A real cut-off reply: the tool input holds only the fields completed before the limit.
+  const cut = {id: 'msg_cut', stop_reason: 'max_tokens', content: [{type: 'thinking', thinking: '', signature: 's'},
+    {type: 'tool_use', id: 'toolu_cut', name: 'plan_story', input: {script: [{id: 'a', text: 'x'}]}}], usage: {output_tokens: 16000}};
+  for (const active of [{fc: false, ws: false, creative: true, lemo: true}, {brains: true, fc: false, ws: false, creative: true}] as any[]) {
+    const conv = plannerAdapters.anthropic('system', [{role: 'user', content: 'start'}], 'claude-opus-5-5', active, async () => cut, 'medium', active.brains ? 'writing' : 'single');
+    const {uses} = await conv.turn();
+    assert.equal(uses.length, 1);
+    assert.equal(uses[0].name, 'plan_story');
+    assert.equal(uses[0].input.__truncated, true, 'Studio does not run a partial plan');
+  }
+  // A complete reply keeps its input.
+  const ok = {...cut, stop_reason: 'tool_use'};
+  const conv = plannerAdapters.anthropic('system', [{role: 'user', content: 'start'}], 'claude-opus-5-5', {fc: false, ws: false} as any, async () => ok, 'medium');
+  assert.deepEqual((await conv.turn()).uses[0].input, {script: [{id: 'a', text: 'x'}]});
+});

@@ -40,8 +40,9 @@ import {hash as creativeHash} from './creative.js';
 import {drawingDefault,drawingOptions,checkEffort} from './lemo-effort.js';
 import {plannerProvider,brainFor,sceneCatalog,classicCatalog,keys as PROVIDER_KEYS} from './lemo-scene-models.js';
 import {parseClassicBrains,draftBrains,sameClassicBrains,sameModel,addStage,drawingHandoff,brainSummary,modelLabel,PROVIDER_LABELS,type Brain,type BrainProvider,type ClassicBrainsT,type StageName,type StageUsage} from './classic-brains.js';
-import {OUTPUT_LIMITS,adaptiveThinking,boundThinking,geminiTools,geminiContents,geminiUsage,geminiRequest,imagePart} from './planner-providers.js';
+import {OUTPUT_LIMITS,adaptiveThinking,boundThinking,thinksByDefault,claudeToolUses,geminiTools,geminiContents,geminiUsage,geminiRequest,imagePart} from './planner-providers.js';
 import {modelPricing,turnCost,THB_PER_USD} from './clip-costs.js';
+import {readClaudeStream} from './anthropic-stream.js';
 
 const env = process.env;
 const ANTHROPIC_URL = (env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '');
@@ -207,9 +208,10 @@ async function claude(body: any) {
       method: 'POST',
       headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
         ...(body.thinking?.block_binding ? { 'anthropic-beta': 'thinking-binding-controls-2026-08-01' } : {}) },
-      body: JSON.stringify(body),
+      body: JSON.stringify({...body, stream: true}),
       signal: AbortSignal.timeout(600_000),
     });
+    if (r.ok && (r.headers.get('content-type') || '').includes('text/event-stream')) return readClaudeStream(r.body);
     const j: any = await r.json().catch(() => ({}));
     if (r.status === 429 && i < 4) {
       const wait = Number(r.headers.get('retry-after') || 0) * 1000 || 5000 * (i + 1);
@@ -310,18 +312,25 @@ function anthropicConversation(system: string, messages: any[], model: string, a
   return {
     async turn(force, focused, allowed) {
       if (!active.brains) {
-        // Drafts without a saved brain pair (older Classic drafts, the Lemo writer) send exactly the base request.
+        // Drafts without a saved brain pair (older Classic drafts, the Lemo writer) send the base request.
+        // Models that always think (Claude Opus 5.5 and later) get room for reasoning plus a complete
+        // plan, are asked for a required tool in text, and drop a replayed thinking block whose prefix changed.
+        const thinks = thinksByDefault(model);
+        const note = force && thinks ? forcedNote(force) : null;
+        if (note && !focused) appendNote(messages, note);
         const msgs = JSON.parse(JSON.stringify(focused ?? messages));
+        if (note && focused) appendNote(msgs, note);
         const last = msgs[msgs.length - 1];
         if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
         last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
         const level=active.drawing ? active.drawingEffort ?? effort : effort;
-        const resp = await request({ model, ...(level&&level!=='auto'?{output_config:{effort:level}}:{}), max_tokens: 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
-          ...(force ? { tool_choice: { type: 'tool', name: force } } : {}) });
+        const resp = await request({ model, ...(thinks && boundThinking(model) ? { thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } } } : {}),
+          ...(level&&level!=='auto'?{output_config:{effort:level}}:{}), max_tokens: thinks ? OUTPUT_LIMITS.anthropic[stageFor(active, role)] : 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
+          ...(force && !thinks ? { tool_choice: { type: 'tool', name: force } } : {}) });
         messages.push({ role: 'assistant', content: resp.content });
         const u = resp.usage || {};
         return {
-          uses: (resp.content || []).filter((b: any) => b.type === 'tool_use').map((b: any) => ({ id: b.id, name: b.name, input: b.input })),
+          uses: claudeToolUses(resp),
           usage: { input_tokens: Number(u.input_tokens || 0), output_tokens: Number(u.output_tokens || 0), cache_read_input_tokens: Number(u.cache_read_input_tokens || 0), cache_creation_input_tokens: Number(u.cache_creation_input_tokens || 0) },
         };
       }
@@ -343,7 +352,7 @@ function anthropicConversation(system: string, messages: any[], model: string, a
       last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
       const resp = await request({ model, ...(adaptiveThinking(model) ? { thinking: { type: 'adaptive', ...(boundThinking(model) ? { block_binding: { prefix_mismatch_behavior: 'drop_block' } } : {}) } } : {}),
         ...(level && level !== 'auto' ? { output_config: { effort: level } } : {}), max_tokens: OUTPUT_LIMITS.anthropic[stageFor(active, role)], system: sys, tools, messages: msgs });
-      const uses: ToolUse[] = (resp.content || []).filter((b: any) => b.type === 'tool_use').map((b: any) => ({ id: b.id, name: b.name, input: b.input }));
+      const uses: ToolUse[] = claudeToolUses(resp);
       side = !!focused && uses.length > 0;
       if (!focused) messages.push({ role: 'assistant', content: resp.content });
       if (!focused && !uses.length && resp.stop_reason === 'max_tokens') messages.push({ role: 'user', content: 'Your last answer was cut off. Keep reasoning shorter and call the tool now.' });
@@ -448,7 +457,7 @@ function openaiConversation(system: string, input: any[], model: string, effort:
       input.push(...out);
       const uses: ToolUse[] = out.filter((o) => o.type === 'function_call').map((o) => {
         let args: any = {};
-        try { args = JSON.parse(o.arguments || '{}'); } catch { args = { __invalid_json: String(o.arguments || '').slice(0, 200) }; }
+        try { args = JSON.parse(o.arguments || '{}'); } catch { args = resp.status === 'incomplete' ? { __truncated: true } : { __invalid_json: String(o.arguments || '').slice(0, 200) }; }
         return { id: o.call_id, name: o.name, input: args };
       });
       if (resp.status === 'incomplete' && !out.some((o) => o.type === 'function_call')) {
@@ -1771,6 +1780,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         try {
           if (sceneRepairs.length && u.name !== 'draw_scene') throw new Error(sceneRepairPrompt(sceneRepairs));
           if (!offeredTools.has(u.name)) throw new Error(`Tool unavailable for this step. Choose one of: ${[...offeredTools].join(', ')}`);
+          if (u.input?.__truncated) {
+            await log(id, `คำสั่ง ${u.name} ของโมเดลยาวเกินขีดจำกัดคำตอบจึงถูกตัด · ไม่ได้ใช้ส่วนที่ขาด ขอให้ส่งใหม่แบบกระชับ`);
+            throw new Error(`Your ${u.name} call was cut off at the output limit before its arguments were complete, so nothing was saved. Think briefly, keep every text field concise, and send the complete ${u.name} call again.`);
+          }
           if (!u.input || typeof u.input !== 'object' || Array.isArray(u.input) || u.input.__invalid_json !== undefined) {
             throw new Error('Tool arguments must be a valid JSON object. Correct the arguments and call this tool again.');
           }
@@ -1875,6 +1888,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             const referenceProblem = referencePresenterProblem(plan, recurringCharacter, reqChars[0]?.name);
             if (referenceProblem) throw new Error(referenceProblem);
             if(row.creative){
+              if(!plan.creative)throw new Error('creative: Required. Include the complete creative object in plan_story, as its schema describes.');
               const selection=chooseStyle(plan.creative,row.creative.settings,plan.script);
               row.creative={...row.creative,settings:row.creative.settings.locked?{...row.creative.settings,mode:'manual',manual_style:selection.selected.id}:row.creative.settings,selection};
               await db.query('UPDATE drafts SET creative=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify(row.creative)]);
