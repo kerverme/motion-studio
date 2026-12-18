@@ -233,6 +233,30 @@ class ImageAdapterTests(unittest.TestCase):
         self.assertEqual(self.conn.request.call_count, len(cases) + 2)
         self.assertFalse(self.dest.exists())
 
+    def test_large_2k_reply_with_interim_images_and_echoed_input_is_read(self):
+        # Production: a 2K main image failed with response_too_large after the provider generated it.
+        interim = {"type": "image", "mime_type": "image/png", "data": "A" * (12 * im.MIB)}
+        data = reply(png(0, "2K"))
+        data["steps"][0]["content"] += [interim, interim]
+        data["input"] = [{"type": "image", "mime_type": "image/png", "data": "B" * (8 * im.MIB)}]
+        body = MockResponse(data)
+        body.length = len(body.body)
+        self.assertGreater(body.length, 25 * im.MIB)
+        self.conn.getresponse.side_effect = [self.visible, body]
+        usage = self.submit(size="2K")
+        self.assertEqual(usage["outputs"], 1)
+        self.assertTrue(self.dest.exists())
+
+    def test_oversized_reply_records_size_without_body(self):
+        limit = im.response_limit(1000, 1)
+        self.assertLessEqual(limit, im.MAX_RESPONSE_BYTES)
+        self.conn.getresponse.side_effect = [self.visible, MockResponse(length=im.MAX_RESPONSE_BYTES + 1)]
+        with self.assertRaisesRegex(im.ImageProviderError, "response_too_large") as error:
+            self.submit()
+        self.assertTrue(error.exception.uncertain)
+        self.assertEqual(error.exception.usage["response_bytes"], im.MAX_RESPONSE_BYTES + 1)
+        self.assertNotIn("data", error.exception.usage)
+
     def test_invalid_inputs_are_rejected_before_post(self):
         self.conn.getresponse.return_value = self.visible
         bad = self.work / "other.png"

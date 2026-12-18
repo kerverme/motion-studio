@@ -67,6 +67,7 @@ async function test(browser,mobile){
       if(p.endsWith('/repair')){state.revision='r3';state.job=null;}
       if(p.endsWith('/cancel'))state.job.status='CANCELLED';
       if(p.endsWith('/resume'))state.job.status='RUNNING';
+      if(p.endsWith('/settle')){state.job=null;state.revision='r6';}
       return response(state);
     }
     if(post)unexpected.push(p);
@@ -255,6 +256,23 @@ async function test(browser,mobile){
     assert.equal(events.at(-1).p.endsWith('/save'),true);
     assert.equal(events.at(-1).data.revision,'r5');
     assert.equal(events.at(-1).data.board.settings.max_usd,33);
+    const lost='5c1d597e-5e26-4db7-af25-dc34ad2f5a68';
+    state.quote={...quote};
+    state.job={...structuredClone(job),status:'RECONCILIATION',stage:'MAIN',scene_id:'s01',
+      error:'main · ImageProviderError · response_too_large · รอตรวจผลคำขอเดิม '+lost,
+      unresolved:[{id:lost,item:'main:s01',category:'images',reserved_usd:.31,error:'ImageProviderError'}]};
+    await page.reload();
+    const settle=btn('ปิดคำขอเดิมและขอใบราคาใหม่');
+    await settle.waitFor();
+    assert.ok(await settle.isDisabled());
+    assert.match(await page.locator('.px-settle').innerText(),/ภาพหลัก · ฉาก s01[\s\S]*\$0\.31/);
+    await page.locator('.px-settle').screenshot({path:path.join(output,name+'-settle.png')});
+    await by('ยอมรับยอดคำขอเดิม ภาพหลัก · ฉาก s01').check();
+    const before=events.length;
+    await settle.click();
+    for(let i=0;i<50&&events.length===before;i++)await page.waitForTimeout(100);
+    assert.equal(events.at(-1).p.endsWith('/settle'),true);
+    assert.deepEqual(events.at(-1).data,{job_id:job.id,call_id:lost,confirm:true});
     state.job=null;state.quote={...quote,estimated_usd:null,available:false,reason:'ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย'};
     await page.reload();
     await page.getByText('ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย',{exact:true}).waitFor();

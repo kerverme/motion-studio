@@ -308,13 +308,13 @@ window.MotionParallax=(()=>{
           last=state;
         }
         if(!read){
-          toast(({approve:'บันทึกใบอนุมัติแล้ว',save:'บันทึกแล้ว โปรดตรวจใบราคาใหม่',repair:'ตรวจใบราคาซ่อมก่อนอนุมัติ',cancel:'ยกเลิกงานแล้ว',resume:'รับคำขอทำต่อแล้ว'})[action]);
+          toast(({approve:'บันทึกใบอนุมัติแล้ว',save:'บันทึกแล้ว โปรดตรวจใบราคาใหม่',repair:'ตรวจใบราคาซ่อมก่อนอนุมัติ',cancel:'ยกเลิกงานแล้ว',resume:'รับคำขอทำต่อแล้ว',settle:'ปิดคำขอเดิมแล้ว โปรดตรวจใบราคาใหม่'})[action]);
           refreshDraftRows().catch(()=>{});
         }else if(action==='refresh')toast('ตรวจสถานะล่าสุดแล้ว');
       }catch(e){
         if(!shell.isConnected)return;
         if(!last)put(content);
-        if(!read&&['approve','cancel','resume','repair'].includes(action)){
+        if(!read&&['approve','cancel','resume','repair','settle'].includes(action)){
           // The POST response may have been lost after commit. A fresh GET must
           // establish the persisted state before any further billable action.
           content.querySelectorAll('button,input,select,textarea').forEach(n=>n.disabled=true);
@@ -323,6 +323,25 @@ window.MotionParallax=(()=>{
         put(notice,h('div',{},e.message||'ตรวจสถานะไม่ได้'),e.body?.problems?.length?hint(e.body.problems.join(' · ')):null,retry);
         if(action!=='poll')notice.scrollIntoView({block:'center'});
       }finally{busy=false;content.inert=false;next();}
+    }
+
+    function settleBox(call,job){
+      const [kind,scene,layer]=String(call.item||'').split(':');
+      const name=[({main:'ภาพหลัก',layer:'เลเยอร์',pack:'แยกเลเยอร์',reference:'ภาพอ้างอิงตัวละคร',paint:'สมองวาดฉาก',
+        audio:'เสียงพากย์',sfx:'เสียงเหตุการณ์',ambience:'เสียงบรรยากาศ',music:'ดนตรี'})[kind]||kind,
+        kind==='reference'?scene:scene?'ฉาก '+scene:'',layer].filter(Boolean).join(' · ');
+      const tick=h('input',{type:'checkbox','aria-label':'ยอมรับยอดคำขอเดิม '+name});
+      const close=button('ปิดคำขอเดิมและขอใบราคาใหม่',()=>{
+        if(tick.checked&&!busy)run('settle',{job_id:job.id,call_id:call.id,confirm:true});
+      },'danger');
+      close.disabled=true;
+      tick.onchange=()=>{close.disabled=!tick.checked;};
+      return h('div',{class:'px-warning px-flow px-settle'},
+        h('div',{},h('b',{},name),' · ผู้ให้บริการอาจสร้างและคิดเงินแล้ว แต่ระบบรับไฟล์ไม่ได้'+(call.error?' ('+call.error+')':'')),
+        h('label',{class:'check px-consent'},tick,h('span',{},h('b',{},'ยังไม่ได้ปิดคำขอเดิม · '),
+          'ฉันยอมรับให้นับคำขอนี้เป็นค่าใช้จ่ายเต็มยอดที่จองไว้ '+usd(call.reserved_usd)+' และสร้างชิ้นนี้ใหม่ในใบราคาถัดไป')),
+        close,
+        hint('ยอดจริงดูได้ในหน้าการใช้งานของ Google AI Studio ระบบนับยอดสูงสุดไว้ก่อนเพื่อไม่ให้เกินเพดาน'));
     }
 
     function draw(state){
@@ -362,6 +381,7 @@ window.MotionParallax=(()=>{
           const reprice=button('ขอใบราคาใหม่จากงานเดิม',()=>run('save',{revision,board}));
           controls.push(resume,reprice);repairControls.push(resume,reprice);
         }
+        if(job.status==='RECONCILIATION')(job.unresolved||[]).forEach(call=>actions.append(settleBox(call,job)));
         if(job.scene_id)controls.push(button('ไปที่ฉาก '+job.scene_id,()=>content.querySelector('.px-current')?.scrollIntoView({block:'center'})));
         actions.append(h('div',{class:'px-actions'},controls));
       }
