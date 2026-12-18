@@ -73,7 +73,8 @@ export function quoteFor(row:any,board:BoardT,history:Receipt[],blocked:string,c
   const total=round(Object.values(allocations).reduce((a,b)=>a+b,0));
   const reason=blocked||(pending?'มีคำขอเดิมที่ต้องตรวจยอดและผลลัพธ์ก่อนเริ่มใหม่':
     missing.size?'ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย '+[...missing].join(', '):
-    round(used+total)>s.max_usd?'วงเงินคงเหลือไม่เพียงพอ กรุณาปรับงบหรือแผนงาน':'');
+    round(used+total)>s.max_usd?'วงเงินไม่พอ · เพดาน $'+s.max_usd.toFixed(2)+' แต่แผนนี้ต้องใช้ $'+
+      (Math.ceil(round(used+total)*100)/100).toFixed(2)+' เพิ่มเพดานหรือลดจำนวนเลเยอร์':'');
   // Writing uses Studio's separate consent and token budget. Show a subtotal only for verified rate cards.
   const billing=caps?.planning?.[s.writing_brain.provider]?.[s.writing_brain.model];
   const u=row.usage;
@@ -84,7 +85,7 @@ export function quoteFor(row:any,board:BoardT,history:Receipt[],blocked:string,c
   const infra=caps?.render_per_second?.[s.fps]?.[s.resolution];
   const compute_usd=Number.isFinite(infra)&&infra>0?round(infra*s.duration):null;
   const quote={planning_usd,compute_usd,items:[...items.values()],max_usd:s.max_usd,estimated_usd:missing.size?null:total,scene_usd,
-    previous_usd:used,available:!reason,reason,allocations,packed,unit_image_usd:IMAGE_USD[s.resolution],resolution:s.resolution,
+    previous_usd:used,required_usd:missing.size?null:round(used+total),available:!reason,reason,allocations,packed,unit_image_usd:IMAGE_USD[s.resolution],resolution:s.resolution,
     output_images:Object.values(plan).reduce((n,u)=>n+(u.category==='images'&&!u.reuse?u.units:0),0),
     planning_usage:row.usage||{},currency:'USD'};
   const revision=hash({draft_id:row.id,board,voice,plan,variants,used,packed,version:state.version||0,script:row.storyboard.script});

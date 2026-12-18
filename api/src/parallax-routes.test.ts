@@ -121,6 +121,21 @@ test('Postgres Parallax approval, cancellation, retry, billing lock and isolated
     }
   });
 
+test('A short budget states the ceiling and the amount this plan needs',()=>{
+  const row:any=sampleRow(),board=makeBoard(row);
+  board.settings.max_usd=1;
+  const {quote}=quoteFor(row,board,[],'',caps);
+  assert.ok(!quote.available);
+  assert.ok(quote.required_usd!>1);
+  assert.equal(quote.required_usd,quote.estimated_usd);
+  assert.equal(quote.reason,'วงเงินไม่พอ · เพดาน $1.00 แต่แผนนี้ต้องใช้ $'+(Math.ceil(quote.required_usd!*100)/100).toFixed(2)+' เพิ่มเพดานหรือลดจำนวนเลเยอร์');
+  board.settings.max_usd=Math.ceil(quote.required_usd!);
+  const raised=quoteFor(row,board,[],'',caps).quote;
+  assert.ok(raised.available);assert.equal(raised.reason,'');
+  const paid:Receipt[]=[{category:'images',call_key:'x',status:'complete',actual_usd:'0.5',reserved_usd:'0.5'} as any];
+  assert.equal(quoteFor(row,board,paid,'',caps).quote.required_usd,Math.ceil((quote.required_usd!+.5)*1e6-1e-8)/1e6);
+});
+
 test('A 12-layer hero never uses native packing and its quote accounts for every new image',()=>{
   const row:any=sampleRow();
   row.parallax.settings.layer_count=12;
