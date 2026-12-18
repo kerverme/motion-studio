@@ -241,6 +241,20 @@ async function test(browser,mobile){
     await approve.click();
     await by('ความคืบหน้าการผลิต').waitFor();
     assert.deepEqual(events.at(-1).data,{revision:'r4',confirm:true,music_rights:true});
+    state.job=null;state.revision='r5';
+    state.quote={...quote,max_usd:10,estimated_usd:32.8905,required_usd:32.8905,available:false,
+      reason:'วงเงินไม่พอ · เพดาน $10.00 แต่แผนนี้ต้องใช้ $32.90 เพิ่มเพดานหรือลดจำนวนเลเยอร์'};
+    await page.reload();
+    const raise=btn('ปรับเพดานเป็น $33.00 แล้วขอราคาใหม่');
+    await raise.waitFor();
+    assert.equal(await approve.count(),0);
+    await page.locator('.px-budget').screenshot({path:path.join(output,name+'-budget.png')});
+    const saves=events.length;
+    await raise.click();
+    for(let i=0;i<50&&events.length===saves;i++)await page.waitForTimeout(100);
+    assert.equal(events.at(-1).p.endsWith('/save'),true);
+    assert.equal(events.at(-1).data.revision,'r5');
+    assert.equal(events.at(-1).data.board.settings.max_usd,33);
     state.job=null;state.quote={...quote,estimated_usd:null,available:false,reason:'ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย'};
     await page.reload();
     await page.getByText('ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย',{exact:true}).waitFor();

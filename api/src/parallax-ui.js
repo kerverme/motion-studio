@@ -124,7 +124,10 @@ window.MotionParallax=(()=>{
     const estimate=quote?.estimated_usd==null?null:quote?.scene_usd?.[scene.id];
     return estimate==null?'ดูใบราคา':'วงเงิน '+usd(estimate);
   }
-  function quoteView(quote,usage,costs){
+  // The smallest whole-dollar ceiling that covers this plan, when the board allows it.
+  const neededCap=quote=>quote?.required_usd!=null&&quote.required_usd>quote.max_usd&&Math.ceil(quote.required_usd)<=1000?Math.ceil(quote.required_usd):null;
+  function quoteView(quote,usage,costs,raise){
+    const need=raise?neededCap(quote):null;
     const units={painting:'คำขอ',references:'ภาพ',main:'ภาพ',layers:'ภาพ',repair:'ภาพ',narration:'ตัวอักษร',sfx:'วินาที',music:'วินาที',ambience:'วินาที'};
     const u=usage||{};
     const tokens=(u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0);
@@ -139,6 +142,8 @@ window.MotionParallax=(()=>{
           h('td',{},number.format(row.units),units[row.category]?hint(units[row.category]):null,row.reused?hint('ใช้ซ้ำ '+number.format(row.reused)):null),h('td',{},usd(row.usd))))),
         h('tfoot',{},h('tr',{},h('th',{colspan:2,scope:'row'},'วงเงินเพิ่มรอบนี้'),h('td',{},usd(quote.estimated_usd))))),
       hint('ยอดที่ใช้หรือจองไว้ก่อนหน้านี้ '+usd(quote.previous_usd)+' นับรวมในเพดานทั้งหมด'),
+      need?h('div',{class:'px-warning px-budget px-flow'},h('div',{},quote.reason),
+        button('ปรับเพดานเป็น '+clipMoney(need).split(' · ')[0]+' แล้วขอราคาใหม่',()=>raise(need),'primary')):
       quote.reason?h('div',{class:'px-warning'},quote.reason):null);
   }
   function progress(job,board){
@@ -388,7 +393,8 @@ window.MotionParallax=(()=>{
         ack.onchange=()=>{approve.disabled=!accepted();};
         if(rights)rights.onchange=ack.onchange;
         if(state.costs)quotePanel.append(clipCostPanel(state.costs,true));
-        quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs));
+        quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs,amount=>{
+          if(busy||edited)return;settings.max_usd=amount;run('save',{revision,board});}));
         if(quote.available&&quote.max_usd>0&&quote.estimated_usd!=null){
           if(rights)quotePanel.append(h('label',{class:'check px-consent'},rights,
             h('span',{},h('b',{},'ยังไม่ได้ยืนยันสิทธิ์ใช้เพลง · '),quote.music_rights_statement||'ยืนยันสิทธิ์ใช้ดนตรีในเชิงพาณิชย์สำหรับคลิปนี้')));
