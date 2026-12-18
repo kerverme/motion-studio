@@ -117,6 +117,10 @@ A clip moves to **เสร็จแล้ว** automatically after at least one
 Channels are read live from Buffer; a platform that is not connected in Buffer (e.g. X) is shown as not connected.
 
 New motion-api variables: `MOTION_UI_PASSWORD`, `BUFFER_API_KEY` (Buffer → Settings → API), optional `BUFFER_ORGANIZATION_ID`, `MOTION_MEDIA_BASE` (default `https://media.cloudbath.co`),
+`BUFFER_ENABLED` (`false` switches Buffer off without removing the key: no Buffer request of any kind, publish_log and analytics history stay;
+`true` switches it on; unset keeps the earlier behaviour, on whenever the key is set; any other value counts as off),
+`BUFFER_SYNC_DAILY_BUDGET` (default 60: most requests the background sync makes per rolling 24 hours; the Free plan's published daily limit is about 100)
+and `BUFFER_QUOTA_RESERVE` (default 10: when Buffer's rate-limit headers report this many requests left or fewer, the background waits for the reset and leaves them for publishing),
 `MOTION_AI_DISCLOSURE` (default true: marks posts as AI-generated where the platform has the flag, because the narration is synthetic),
 `MOTION_ALERT_WEBHOOK_URL` (Slack/Discord-style incoming webhook: failed/stuck job alerts), `MOTION_RETENTION_DAYS` + `MOTION_RETENTION_APPLY=true` (delete re-creatable intermediates of delivered jobs; dry-run by default; never touches R2 deliverables or the audio cache).
 Backups: `GET /app/api/export` (JSON of episodes, scripts, sources, handoffs, publish log) next to Railway's own Postgres backups.
