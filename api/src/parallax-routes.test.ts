@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {Hono} from 'hono';
@@ -119,6 +120,56 @@ test('Postgres Parallax approval, cancellation, retry, billing lock and isolated
       await query("UPDATE jobs SET status='RATE_LIMITED',locked_until=now()+interval '2 minutes' WHERE id=$1",[job_id]);
       await post('resume',{job_id},409);
     }
+  });
+
+test('Owner records an unknown image outcome as a paid loss and re-quotes without a second POST',
+  {skip:!process.env.LEMO_TEST_DATABASE_URL,timeout:60000},async t=>{
+    const pool=new pg.Pool({connectionString:process.env.LEMO_TEST_DATABASE_URL,max:3});
+    t.after(()=>pool.end());
+    const query=pool.query.bind(pool);
+    assert.equal((await query('select current_database() as name')).rows[0].name,'lemo_test');
+    process.env.PARALLAX_ENABLED='true';
+    process.env.PARALLAX_CAPS_JSON=JSON.stringify(caps);
+    process.env.PARALLAX_PACKED_VERIFIED='false';
+    const row:any=sampleRow();row.creative.parallax.board=makeBoard(row);
+    const id=(await query("INSERT INTO drafts(topic,status,draft,storyboard,creative) VALUES($1,'ready',$2,$3,$4) RETURNING id",
+      [row.topic,row.draft,row.storyboard,row.creative])).rows[0].id;
+    const app=new Hono();
+    registerParallax(app,pool,{guard:async(_,n)=>n(),prepare:r=>r.draft,readiness:async()=>'',checkBrain:async()=>{}});
+    const endpoint='/app/api/parallax/'+id;
+    const get=async()=>await (await app.request(endpoint)).json() as any;
+    const post=async(action:string,data:any,code=200)=>{
+      const r=await app.request(endpoint+'/'+action,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(data)});
+      const body:any=await r.json();assert.equal(r.status,code,JSON.stringify([action,body.error]));return body;
+    };
+    const first=await get();
+    const job_id=(await post('approve',{revision:first.revision,confirm:true})).job.id;
+    // As the worker leaves it after response_too_large: the POST finished, its outcome is unknown.
+    const call=(await query(`INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status,error)
+      VALUES($1,'main:s01:abc','gemini','gemini-nano-banana-3','images','hash',.31,'uncertain','ImageProviderError') RETURNING id`,[job_id])).rows[0].id;
+    await query("UPDATE jobs SET status='RECONCILIATION',error='main · ImageProviderError · response_too_large' WHERE id=$1",[job_id]);
+    const held=await get();
+    assert.equal(held.job.status,'RECONCILIATION');
+    assert.deepEqual(held.job.unresolved,[{id:call,item:'main:s01',category:'images',reserved_usd:.31,error:'ImageProviderError'}]);
+    await post('resume',{job_id},409);
+    await post('settle',{job_id,call_id:call},409);
+    await post('settle',{job_id,call_id:randomUUID(),confirm:true},409);
+    await query("UPDATE jobs SET status='RUNNING' WHERE id=$1",[job_id]);
+    await post('settle',{job_id,call_id:call,confirm:true},409);
+    await query("UPDATE jobs SET status='RECONCILIATION' WHERE id=$1",[job_id]);
+    const after=await post('settle',{job_id,call_id:call,confirm:true});
+    assert.equal(after.job,null);
+    assert.equal(after.quote.previous_usd,.31);
+    assert.equal(after.quote.reason,'');
+    const saved=(await query('SELECT * FROM creative_calls WHERE id=$1',[call])).rows[0];
+    assert.equal(saved.status,'reconciled');assert.equal(Number(saved.actual_usd),.31);
+    assert.equal(saved.call_key,'main:s01:abc:lost:'+call);
+    assert.equal(saved.usage.reconciliation_source,'owner_accepted_loss');
+    assert.equal((await query('SELECT status FROM jobs WHERE id=$1',[job_id])).rows[0].status,'CANCELLED');
+    await post('settle',{job_id,call_id:call,confirm:true},409);
+    const next=await post('approve',{revision:after.revision,confirm:true});
+    assert.notEqual(next.job.id,job_id);
+    assert.equal((await query('SELECT count(*)::int AS n FROM creative_calls WHERE job_id=$1',[next.job.id])).rows[0].n,0);
   });
 
 test('A short budget states the ceiling and the amount this plan needs',()=>{

@@ -183,6 +183,10 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
       job.actual_usd=history.some(x=>x.actual_usd===null)?null:history.reduce((n,x)=>n+Number(x.actual_usd),0);
       if(paused.includes(job.status)&&history.some(x=>['reserved','started','uncertain'].includes(x.status)))
         job.status='RECONCILIATION';
+      // A finished POST whose outcome is unknown. The owner may record it as a paid loss.
+      job.unresolved=job.status==='RECONCILIATION'?(await pool.query(`SELECT id,call_key,category,reserved_usd,error FROM creative_calls
+        WHERE job_id=$1 AND status='uncertain' AND result IS NULL ORDER BY created_at`,[job.id])).rows.map(x=>({
+          id:x.id,item:x.call_key.slice(0,x.call_key.lastIndexOf(':')),category:x.category,reserved_usd:Number(x.reserved_usd),error:x.error})):[];
     }
     const costs=!job?quoteCosts(row,quote,history):job.status==='READY_TO_POST'?(await costsByJob(pool,[job.id])).get(job.id):undefined;
     return {board,revision,quote,job,usage:row.usage,costs};
@@ -198,7 +202,7 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
   });
   app.post(base+'/:id/:action',guard,bodyLimit({maxSize:4000000}),async c=>{
     const {id,action}=c.req.param() as Record<string,string>;
-    if(!idSchema.safeParse(id).success||!['save','cancel','resume','approve','repair'].includes(action))return c.notFound();
+    if(!idSchema.safeParse(id).success||!['save','cancel','resume','approve','repair','settle'].includes(action))return c.notFound();
     if(action!=='cancel'&&!parallaxEnabled())return c.json({error:'Parallax ปิดชั่วคราว'},409);
     const b=await c.req.json().catch(()=>null);
     if(!b||typeof b!=='object')return c.json({error:'ข้อมูลไม่ครบ'},422);
@@ -216,6 +220,24 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
         if(!job||b.job_id!==job.id||!['NEW','RUNNING'].includes(job.status)||job.stage==='delivery')throw new Conflict('งานนี้หยุดแล้วหรือกำลังส่งไฟล์');
         await cl.query("UPDATE jobs SET status='CANCELLED',locked_by=NULL,locked_until=NULL,updated_at=now() WHERE id=$1",[job.id]);
         await cl.query("UPDATE episodes SET status='CANCELLED' WHERE id=$1",[row.episode_id]);
+      }else if(action==='settle'){
+        // Owner-reviewed loss: the provider may have charged, but no durable output exists.
+        // Count the full reservation as spent, retire the key, and require a fresh quote and approval.
+        if(!job||b.job_id!==job.id||b.confirm!==true||typeof b.call_id!=='string'||!idSchema.safeParse(b.call_id).success||
+            !['RECONCILIATION',...paused].includes(job.status))
+          throw new Conflict('ปิดคำขอเดิมได้เมื่องานหยุดแล้วและยืนยันยอดเท่านั้น');
+        const closed=await cl.query(`UPDATE creative_calls SET status='reconciled',actual_usd=reserved_usd,
+            call_key=call_key||':lost:'||id::text,updated_at=now(),
+            usage=coalesce(usage,'{}'::jsonb)||jsonb_build_object('reconciliation_source','owner_accepted_loss','accepted_at',now())
+          WHERE id=$1 AND job_id=$2 AND status='uncertain' AND result IS NULL RETURNING id`,[b.call_id,job.id]);
+        if(!closed.rowCount)throw new Conflict('ไม่พบคำขอที่รอตรวจผล');
+        const left=await cl.query("SELECT 1 FROM creative_calls WHERE job_id=$1 AND status IN ('reserved','started','uncertain') LIMIT 1",[job.id]);
+        if(!left.rowCount){
+          await cl.query("UPDATE jobs SET status='CANCELLED',locked_by=NULL,locked_until=NULL,updated_at=now() WHERE id=$1",[job.id]);
+          await cl.query("UPDATE episodes SET status='CANCELLED' WHERE id=$1",[row.episode_id]);
+          state.version=(state.version||0)+1;
+          await cl.query("UPDATE drafts SET creative=$2,job_id=NULL,episode_id=NULL,status='ready',updated_at=now() WHERE id=$1",[id,row.creative]);
+        }
       }else if(action==='approve'&&job&&job.revision===b.revision&&b.confirm===true){
         // The second click must never queue another job, even after the worker has reserved money.
       }else if(unresolved){
