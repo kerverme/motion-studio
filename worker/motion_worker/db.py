@@ -19,7 +19,13 @@ def lemo_claim_guard(job):
 
 
 def connect():
-    return psycopg.connect(config.DATABASE_URL, row_factory=dict_row, autocommit=True)
+    # prepare_threshold=None: never use server-side prepared statements. These
+    # long-lived autocommit connections run `SELECT *` / `RETURNING *` queries;
+    # once psycopg has prepared one, an additive migration on that table makes
+    # every later execution fail with "cached plan must not change result type"
+    # until the process restarts (this stopped the queue after migration 042).
+    return psycopg.connect(config.DATABASE_URL, row_factory=dict_row, autocommit=True,
+                           prepare_threshold=None)
 
 
 class DB:
