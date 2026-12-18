@@ -273,6 +273,17 @@ async function test(browser,mobile){
     for(let i=0;i<50&&events.length===before;i++)await page.waitForTimeout(100);
     assert.equal(events.at(-1).p.endsWith('/settle'),true);
     assert.deepEqual(events.at(-1).data,{job_id:job.id,call_id:lost,confirm:true});
+    state.revision='r7';
+    state.job={...structuredClone(job),status:'FAILED',stage:'visual_qa',scene_id:'s01',assets:[],
+      error:'visual_qa · ValueError · composite misalignment or missing content: MAE 21.407, changed area 16.4%, most in l3 62%'};
+    await page.reload();
+    const picker=by('ส่วนที่ต้องซ่อม s01');
+    await picker.waitFor();
+    assert.equal(await picker.inputValue(),'l3');
+    const advice=page.locator('[data-scene="s01"] .px-warning',{hasText:'ภาพซ้อนไม่ตรงภาพหลัก'});
+    assert.match(await advice.innerText(),/เลเยอร์ 3 มากที่สุด 62%/);
+    await advice.screenshot({path:path.join(output,name+'-layer-qa.png')});
+    assert.equal(await by('ส่วนที่ต้องซ่อม s02').inputValue(),'render');
     state.job=null;state.quote={...quote,estimated_usd:null,available:false,reason:'ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย'};
     await page.reload();
     await page.getByText('ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย',{exact:true}).waitFor();

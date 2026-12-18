@@ -146,6 +146,18 @@ def _layers(ctx, scene, art, refs, done):
     return main,paths,composition
 
 
+def _check_layers(ctx, scene, main, paths, preview):
+    from .renderer import validate_layers
+    try:
+        return validate_layers(main,paths,scene,preview)
+    except ValueError as e:
+        # Let the owner compare the failed composite with the main image before choosing a repair.
+        if str(e).startswith('composite misalignment') and os.path.exists(preview):
+            ctx.save('px_composite',preview,ctx.prefix+'/review/'+scene['id']+'/composite-failed.png','image/png',
+                     {'scene_id':scene['id'],'failed':True})
+        raise
+
+
 def _render(ctx, scene, paths, time, size, folder):
     from .renderer import render_scene
     sid=scene['id']
@@ -213,7 +225,7 @@ def produce(ctx, *, size=(1080,1920)):
         layers+=len(paths)
         preview=ctx.path('images',sid,'composite.png')
         ctx.progress('visual_qa',sid,i)
-        qa=renderer.validate_layers(main,paths,scene,preview)
+        qa=_check_layers(ctx,scene,main,paths,preview)
         if not qa.get('ok'):
             raise ValueError('Layer QA')
         ctx.save('px_composite',preview,ctx.prefix+'/review/'+sid+'/composite.png','image/png',{'scene_id':sid})
