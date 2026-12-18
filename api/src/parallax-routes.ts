@@ -61,20 +61,24 @@ function validateReference(raw:string){
   return {bytes:b,mime:'image/'+m[1],sha256:createHash('sha256').update(b).digest('hex')};
 }
 
-async function readiness(db:Db,board?:BoardT){
+export async function readiness(db:Db,board?:BoardT){
   if(!parallaxEnabled()||process.env.PARALLAX_PRODUCTION!=='true'||!releaseGates().enabled)return 'ยังไม่เปิดการผลิต Parallax';
   if(board?.settings.fps===60&&!fps60())return 'ยังไม่ยืนยันประสิทธิภาพ 60 FPS';
   const reasons:string[]=[];
-  if(!(await db.query("SELECT 1 FROM integrations WHERE provider='google_drive'")).rowCount)reasons.push('ยังไม่ได้เชื่อม Google Drive');
+  let delivery:unknown;
   try{
     const url=new URL(process.env.LEMO_WORKER_HEALTH_URL||'http://lemo-worker.railway.internal:8080/health');
     url.pathname='/parallax-capabilities';
     const r=await fetch(url,{redirect:'error',signal:AbortSignal.timeout(9000)});
     const result=r.ok?await r.json() as any:null;
+    delivery=result?.delivery;
     if(result?.version!==1||!result.ready)reasons.push('ตรวจการตั้งค่า worker และ ElevenLabs');
     if(!result?.image?.available)reasons.push('Nano Banana 3 ยังไม่พร้อม ('+String(result?.image?.reason||'unavailable').slice(0,70)+')');
     if(board?.settings.music&&!result?.music)reasons.push('ยังไม่ได้ยืนยันสิทธิ์ใช้เพลง');
   }catch{reasons.push('ตรวจความพร้อม worker ไม่สำเร็จ');}
+  // The worker hands finished work to Cloudflare R2 when configured; only Drive delivery needs the Drive connection.
+  if(delivery!=='r2'&&!(await db.query("SELECT 1 FROM integrations WHERE provider='google_drive'")).rowCount)
+    reasons.unshift('ยังไม่ได้เชื่อม Google Drive');
   return reasons.join(' · ');
 }
 

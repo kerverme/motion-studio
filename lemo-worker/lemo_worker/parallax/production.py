@@ -22,8 +22,10 @@ def enabled():
 def capabilities():
     if not enabled():
         return {'version':1, 'ready':False}
-    return {'version':1, 'ready':bool(config.ELEVENLABS_API_KEY and config.BUCKET and config.INTERNAL_TOKEN),
-            'image':images.probe(), 'music':bool(os.getenv('PARALLAX_MUSIC_LICENSE_ID','').strip())}
+    from .delivery import target
+    destination=target()
+    return {'version':1, 'ready':bool(config.ELEVENLABS_API_KEY and config.BUCKET and destination),
+            'delivery':destination, 'image':images.probe(), 'music':bool(os.getenv('PARALLAX_MUSIC_LICENSE_ID','').strip())}
 
 
 def claim(db, worker_id):
@@ -267,11 +269,9 @@ def run(ctx):
         if ctx.db.one("SELECT 1 FROM creative_calls WHERE job_id=%s AND status IN ('reserved','started','uncertain')",
                       (ctx.job['id'],)):
             raise AmbiguousCall()
-        if not ctx.db.one("SELECT 1 FROM integrations WHERE provider='google_drive'"):
-            raise RuntimeError('Drive disconnected')
-        # Check private Drive access without creating anything before the first paid request.
-        from .delivery import Drive
-        Drive().find(config.DRIVE_ROOT)
+        # Check the private destination (R2, or Drive without R2) before the first paid request.
+        from .delivery import check
+        check(ctx.db)
         with tempfile.TemporaryDirectory(dir=ctx.dir) as tmp:
             ctx.dir=tmp
             if s.get('reference'):
