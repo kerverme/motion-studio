@@ -148,7 +148,10 @@ test('Owner records an unknown image outcome as a paid loss and re-quotes withou
     const call=(await query(`INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status,error)
       VALUES($1,'main:s01:abc','gemini','gemini-nano-banana-3','images','hash',.31,'uncertain','ImageProviderError') RETURNING id`,[job_id])).rows[0].id;
     await query("UPDATE jobs SET status='RECONCILIATION',error='main · ImageProviderError · response_too_large' WHERE id=$1",[job_id]);
+    const failed=(await query(`INSERT INTO assets(job_id,kind,storage_key,meta) VALUES($1,'px_composite','review/s01/composite-failed.png',
+      '{"scene_id":"s01","failed":true}') RETURNING id`,[job_id])).rows[0].id;
     const held=await get();
+    assert.deepEqual(held.job.assets,[{scene_id:'s01',kind:'composite',url:endpoint+'/asset/'+failed,failed:true}]);
     assert.equal(held.job.status,'RECONCILIATION');
     assert.deepEqual(held.job.unresolved,[{id:call,item:'main:s01',category:'images',reserved_usd:.31,error:'ImageProviderError'}]);
     await post('resume',{job_id},409);

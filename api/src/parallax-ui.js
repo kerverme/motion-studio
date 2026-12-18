@@ -170,7 +170,7 @@ window.MotionParallax=(()=>{
     const assets=(job?.assets||[]).filter(a=>a.scene_id===scene.id&&safeAsset(a.url));
     if(!assets.length)return null;
     return h('div',{class:'px-assets'},assets.map(a=>{
-      const name=({main:'ภาพหลัก',preview:'ภาพซ้อนเลเยอร์',composite:'ภาพซ้อนเลเยอร์',first:'ต้นฉาก',middle:'กลางฉาก',last:'ท้ายฉาก'})[a.kind]||a.kind;
+      const name=a.failed?'ภาพซ้อนที่ไม่ผ่าน':({main:'ภาพหลัก',preview:'ภาพซ้อนเลเยอร์',composite:'ภาพซ้อนเลเยอร์',first:'ต้นฉาก',middle:'กลางฉาก',last:'ท้ายฉาก'})[a.kind]||a.kind;
       return h('a',{href:a.url,target:'_blank',rel:'noopener noreferrer'},
         h('img',{loading:'lazy',src:a.url,alt:name+' · '+scene.id}),name);
     }));
@@ -216,13 +216,20 @@ window.MotionParallax=(()=>{
       change('แก้ข้อความตอนประกอบคลิป โปรดตรวจคำและข้อเท็จจริงก่อนอนุมัติ');
     };
     const actions=[];
+    // Layer QA names the layer with most of the change: "most in l3 62%".
+    const blamed=job?.scene_id===scene.id&&/^visual_qa\b/.test(job.error||'')?/ most in (l\d+) (\d+%)/.exec(job.error):null;
+    const blamedAt=blamed?scene.layers.findIndex(l=>l.id===blamed[1]):-1;
+    const suspect=blamedAt<0?null:{id:blamed[1],index:blamedAt,share:blamed[2]};
     if(repair){
       const asset=choices('ส่วนที่ต้องซ่อม '+scene.id,[option('render','เรนเดอร์จากภาพเดิม'),option('audio','เสียงพากย์'),option('main','ภาพหลักและเลเยอร์'),
         option('paint','กำกับภาพใหม่ทั้งฉาก'),
         ...(scene.sfx?[option('sfx','เสียงประกอบ')]:[]),...(scene.ambience?[option('ambience','เสียงบรรยากาศ')]:[]),
         ...(board.settings.music?[option('music','เพลงทั้งเรื่อง')]:[]),
         ...scene.characters.map(k=>option('reference:'+k,'ต้นแบบตัวละคร '+k+' และฉากที่ใช้')),
-        ...scene.layers.map((l,i)=>option(l.id,'เลเยอร์ '+(i+1)))],'render');
+        ...scene.layers.map((l,i)=>option(l.id,'เลเยอร์ '+(i+1)))],suspect?suspect.id:'render');
+      if(suspect)actions.push(h('div',{class:'px-warning'},'ภาพซ้อนไม่ตรงภาพหลัก ส่วนที่ต่างอยู่ใน'+
+        (suspect.index?'เลเยอร์ '+(suspect.index+1):'พื้นหลัง (เลเยอร์ 1) หรือวัตถุที่ไม่มีอยู่ในเลเยอร์ใดเลย')+' มากที่สุด '+suspect.share+
+        ' เทียบภาพหลักกับภาพซ้อนที่ไม่ผ่านด้านบน แล้วตรวจราคาซ่อมส่วนนี้ก่อน'));
       actions.push(h('div',{class:'px-actions'},asset,button('ตรวจราคาซ่อม',()=>repair(scene.id,asset.value))));
     }
     const marked=job?.scene_id===scene.id;

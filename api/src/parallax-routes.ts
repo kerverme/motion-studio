@@ -176,8 +176,8 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
     const {revision,quote}=quoteFor(row,board,history,status?blocking(status,{music_rights:true}):'มีงานผลิตในร่างนี้แล้ว');
     Object.assign(quote,{confirm:status?.confirm??[],music_rights_statement:MUSIC_RIGHTS_STATEMENT});
     if(job){
-      const assets=(await pool.query("SELECT id,kind,meta->>'scene_id' AS scene_id FROM assets WHERE job_id=$1 AND kind IN ('px_main','px_composite') ORDER BY id",[job.id])).rows;
-      job.assets=assets.map(a=>({scene_id:a.scene_id,kind:a.kind.slice(3),url:base+'/'+id+'/asset/'+a.id}));
+      const assets=(await pool.query("SELECT id,kind,meta->>'scene_id' AS scene_id,meta->>'failed' AS failed FROM assets WHERE job_id=$1 AND kind IN ('px_main','px_composite') ORDER BY id",[job.id])).rows;
+      job.assets=assets.map(a=>({scene_id:a.scene_id,kind:a.kind.slice(3),url:base+'/'+id+'/asset/'+a.id,...(a.failed==='true'?{failed:true}:{})}));
       job.counts=job.stats?.counts||{};job.scene_id=job.stats?.scene_id;delete job.stats;
       job.reserved_usd=history.reduce((n,x)=>n+Number(x.reserved_usd),0);
       job.actual_usd=history.some(x=>x.actual_usd===null)?null:history.reduce((n,x)=>n+Number(x.actual_usd),0);

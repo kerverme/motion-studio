@@ -207,6 +207,47 @@ class Renderer(unittest.TestCase):
         check()
         self.assertFalse(self.preview.exists())
 
+    def test_failed_composite_names_the_worst_layer_and_keeps_a_preview(self):
+        # Production: "composite misalignment or missing content: MAE 21.407, changed area 16.4%"
+        # gave the owner no layer to repair and no image to inspect.
+        main = cv.imread(self.main, cv.IMREAD_UNCHANGED)
+        layer = cv.imread(self.paths[2], cv.IMREAD_UNCHANGED)
+        cv.rectangle(main, (10, 150), (170, 300), (40, 200, 40), -1)
+        cv.rectangle(layer, (10, 150), (170, 300), (200, 40, 200, 255), -1)
+        cv.imwrite(self.main, main)
+        cv.imwrite(self.paths[2], layer)
+        with self.assertRaisesRegex(ValueError, r"^composite misalignment or missing content: MAE [0-9.]+, "
+                                                r"changed area [0-9.]+%, most in l3 [0-9]+%$") as error:
+            r.validate_layers(self.main, self.paths, self.scene, self.preview)
+        self.assertRegex(str(error.exception), r"^[a-zA-Z0-9 :.,%–-]{1,130}$")
+        self.assertTrue(self.preview.exists())
+        # The plate is blamed when source content is in no cutout.
+        main, paths, scene = artwork(self.folder)
+        source = cv.imread(main)
+        cv.rectangle(source, (0, 0), (180, 160), (250, 250, 250), -1)
+        cv.imwrite(main, source)
+        with self.assertRaisesRegex(ValueError, r"most in l1 [0-9]+%$"):
+            r.validate_layers(main, paths, scene, self.preview)
+
+    def test_production_publishes_the_failed_composite_for_review(self):
+        from unittest.mock import MagicMock
+        from lemo_worker.parallax import production
+        source = cv.imread(self.main)
+        cv.rectangle(source, (0, 0), (180, 160), (250, 250, 250), -1)
+        cv.imwrite(self.main, source)
+        ctx = MagicMock(prefix='jobs/j1')
+        with self.assertRaisesRegex(ValueError, "most in l1"):
+            production._check_layers(ctx, {'id': 's02', **self.scene}, self.main, self.paths, str(self.preview))
+        ctx.save.assert_called_once_with('px_composite', str(self.preview), 'jobs/j1/review/s02/composite-failed.png',
+                                         'image/png', {'scene_id': 's02', 'failed': True})
+        ctx.save.reset_mock()
+        main, paths, scene = artwork(self.folder)
+        with self.assertRaisesRegex(ValueError, "l1: black plate"):
+            black = np.zeros((320, 180, 3), np.uint8)
+            cv.imwrite(paths[0], black)
+            production._check_layers(ctx, {'id': 's02', **scene}, main, paths, str(self.folder / 'other.png'))
+        ctx.save.assert_not_called()
+
     def test_misalignment_and_anomalous_dimensions_fail(self):
         img = cv.imread(self.paths[1], cv.IMREAD_UNCHANGED)
         cv.imwrite(self.paths[1], np.roll(img, 80, axis=0))
