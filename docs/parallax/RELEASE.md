@@ -47,7 +47,9 @@ Use independent controls for the one-scene trial and normal production. Keep exi
 | motion-api and lemo-worker | `PARALLAX_ENABLED=true` and `PARALLAX_PRODUCTION=true` | Enables the private worker probe, approval path and work claims subject to all remaining checks. Keep production off during UI review. |
 | motion-api | `PARALLAX_CAPS_JSON` | Operator-verified USD ceilings and optional informational rates. Missing required rates prevent production. |
 | motion-api | `LEMO_WORKER_HEALTH_URL` | Override the existing private hostname if necessary. The API calls the same origin at `/parallax-capabilities`. |
-| lemo-worker | Existing Gemini Developer key, painting key, ElevenLabs key, bucket and internal API integration | Reuse existing service secrets. The owner must connect private Google Drive in Studio. |
+| lemo-worker | Existing Gemini Developer key, painting key, ElevenLabs key and bucket | Reuse existing service secrets. |
+| lemo-worker | `R2_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PUBLIC_BASE_URL` | Finished work goes to Cloudflare R2 under `R2_PREFIX` (default `ready-to-post`) with a verified permanent link, as in Classic delivery. No Google Drive connection is needed. A partial R2 setup blocks production. |
+| lemo-worker | `MOTION_INTERNAL_TOKEN` | Only without R2: delivery falls back to private Google Drive, which the owner connects in Studio. |
 | lemo-worker | `PARALLAX_MUSIC_LICENSE_ID` | Reference to verified usage rights for music. Leave unset and disable music until confirmed. |
 | Both | `PARALLAX_PACKED_VERIFIED`, `PARALLAX_60FPS_VERIFIED` | Default off. Require separate account quality and resource checks respectively. Never enable 4K in this version. |
 
