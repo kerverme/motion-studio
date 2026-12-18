@@ -50,7 +50,7 @@ Use independent controls for the one-scene trial and normal production. Keep exi
 | lemo-worker | Existing Gemini Developer key, painting key, ElevenLabs key and bucket | Reuse existing service secrets. |
 | lemo-worker | `R2_BUCKET`, `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_PUBLIC_BASE_URL` | Finished work goes to Cloudflare R2 under `R2_PREFIX` (default `ready-to-post`) with a verified permanent link, as in Classic delivery. No Google Drive connection is needed. A partial R2 setup blocks production. |
 | lemo-worker | `MOTION_INTERNAL_TOKEN` | Only without R2: delivery falls back to private Google Drive, which the owner connects in Studio. |
-| lemo-worker | `PARALLAX_MUSIC_LICENSE_ID` | Reference to verified usage rights for music. Leave unset and disable music until confirmed. |
+| lemo-worker | `PARALLAX_MUSIC_LICENSE_ID` | Standing reference to verified usage rights for music. Optional: without it the owner confirms music rights per clip with the red tick box on the approval screen. |
 | Both | `PARALLAX_PACKED_VERIFIED`, `PARALLAX_60FPS_VERIFIED` | Default off. Require separate account quality and resource checks respectively. Never enable 4K in this version. |
 
 Required rate fields in `PARALLAX_CAPS_JSON` are finite, positive USD ceilings. Use verified account rates only. Test prices are artificial and must not be copied to Railway.

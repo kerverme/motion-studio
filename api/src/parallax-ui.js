@@ -378,14 +378,20 @@ window.MotionParallax=(()=>{
       const quotePanel=flow();
       if(requestQuote&&quote){
         const ack=check('ยืนยันวงเงินผลิต',false);
+        // Items the owner accepts here rather than in server settings, shown in red until ticked.
+        const rights=(quote.confirm||[]).includes('music_rights')?check('ยืนยันสิทธิ์ใช้เพลง',false):null;
+        const accepted=()=>ack.checked&&(!rights||rights.checked)&&quote.available&&!edited;
         const approve=button('อนุมัติผลิต · ไม่เกิน '+usd(quote.max_usd),()=>{
-          if(ack.checked&&quote.available&&!edited&&!busy)run('approve',{revision,confirm:true});
+          if(accepted()&&!busy)run('approve',{revision,confirm:true,...(rights?{music_rights:true}:{})});
         },'primary');
         approve.disabled=true;
-        ack.onchange=()=>{approve.disabled=!ack.checked||!quote.available||edited;};
+        ack.onchange=()=>{approve.disabled=!accepted();};
+        if(rights)rights.onchange=ack.onchange;
         if(state.costs)quotePanel.append(clipCostPanel(state.costs,true));
         quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs));
         if(quote.available&&quote.max_usd>0&&quote.estimated_usd!=null){
+          if(rights)quotePanel.append(h('label',{class:'check px-consent'},rights,
+            h('span',{},h('b',{},'ยังไม่ได้ยืนยันสิทธิ์ใช้เพลง · '),quote.music_rights_statement||'ยืนยันสิทธิ์ใช้ดนตรีในเชิงพาณิชย์สำหรับคลิปนี้')));
           quotePanel.append(toggle(ack,'ตรวจบท ภาพ และรายการค่าใช้จ่ายแล้ว รวมถึงข้อเท็จจริงที่แก้ไข ยืนยันวงเงินผลิตไม่เกิน '+usd(quote.max_usd)),approve);
         }else quotePanel.append(hint('ยังอนุมัติการผลิตไม่ได้ ตรวจสอบการตั้งค่าและวงเงินอีกครั้ง'));
         quotePanel.append(button('ตรวจสถานะอีกครั้ง',()=>run('refresh'),'quiet'));
