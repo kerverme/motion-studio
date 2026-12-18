@@ -44,22 +44,115 @@ class Ctx:
             raise BudgetExceeded(f'budget cap reached: used {used:.0f} + next {credits_needed:.0f} > {budget} credits (not bypassed)')
 
 
+INFLIGHT = 'ELEVEN_INFLIGHT'
+UNKNOWN_OUTCOME_TH = 'ElevenLabs ไม่ตอบกลับ ยังไม่ทราบว่าคิดเงินหรือไม่ จึงไม่ส่งซ้ำ — ตรวจยอดใช้งานใน ElevenLabs ก่อนกดลองใหม่'
+UNUSABLE_RESULT_TH = 'ElevenLabs ตอบกลับแล้ว (อาจคิดเงินแล้ว) แต่ผลใช้ไม่ได้หรือบันทึกไม่สำเร็จ จึงไม่ส่งซ้ำ — ตรวจยอดใช้งานใน ElevenLabs ก่อนกดลองใหม่'
+
+
+def _forget_inflight(ctx, key):
+    pending = dict(ctx.r.get(INFLIGHT) or {})
+    if pending.pop(key, None) is not None:
+        ctx.db.save_stage(ctx.job, INFLIGHT, pending)
+
+
+def paid_once(ctx, key, what, send, keep):
+    """Send one paid ElevenLabs request for a Classic (non-creative) job, never twice without the owner.
+
+    The caller has already looked for a saved result. A marker (this attempt number) is saved in
+    jobs.stage_results before the POST and removed only after keep() has stored the result durably.
+    A marker without a saved result means an earlier send may have been charged (timeout, 5xx, or the
+    worker died mid-request). Automatic attempts always increase jobs.attempts, so a later attempt with
+    a higher number stops with ElevenResendBlocked (final). The owner's Retry resets attempts to 0 (the
+    job is FAILED, so it is never claimed otherwise); the next claim is then <= the marker's attempt and
+    the request may be sent again, deliberately, after the owner was told to check ElevenLabs usage.
+    """
+    mark = (ctx.r.get(INFLIGHT) or {}).get(key)
+    attempt = int(ctx.job.get('attempts') or 0)
+    if mark and attempt > int(mark.get('attempt') or 0):
+        raise eleven.ElevenResendBlocked(f'{UNKNOWN_OUTCOME_TH} ({what}: ส่งไปแล้วในรอบที่ {mark.get("attempt")} แต่ไม่มีผลที่บันทึกไว้)')
+    if mark:
+        ctx.db.event(ctx.job['id'], f'เจ้าของกดลองใหม่ จึงส่ง{what} อีกครั้ง (คำขอเดิมยังไม่ทราบผล)', {'previous': mark}, 'warn', ctx.job.get('status'))
+    pending = dict(ctx.r.get(INFLIGHT) or {})
+    pending[key] = {'attempt': attempt, 'what': what, 'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}
+    ctx.db.save_stage(ctx.job, INFLIGHT, pending)  # durable before the paid POST
+    try:
+        kept = keep(send())
+    except (eleven.ElevenRejected, eleven.ElevenNotSent):
+        _forget_inflight(ctx, key)  # refused or never sent: nothing was charged; 429 stays retryable
+        raise
+    except eleven.ElevenUnknownOutcome as e:
+        raise eleven.ElevenResendBlocked(f'{UNKNOWN_OUTCOME_TH} ({what}: {e})') from e
+    except Exception as e:
+        raise eleven.ElevenResendBlocked(f'{UNUSABLE_RESULT_TH} ({what}: {type(e).__name__}: {str(e)[:300]})') from e
+    _forget_inflight(ctx, key)
+    return kept
+
+
 def cached_audio(ctx, kind, payload, est_credits, gen, ext='mp3'):
     """Generate audio once per unique request; reuse from the bucket afterwards."""
     key = eleven.cache_key(kind, payload)
     hit = ctx.db.cache_get(key)
     if hit and ctx.store.exists(hit['storage_key']):
+        _forget_inflight(ctx, key)
         return hit['storage_key'], hit['meta'], 0.0, True
     from .text_video import check_active
     check_active(ctx)
     ctx.spend_check(est_credits)
-    data, meta = gen()
     skey = f"cache/{kind}/{key.split(':')[1]}.{ext}"
-    ctx.store.put_bytes(skey, data, 'audio/mpeg')
-    credits = meta.get('character_cost') or est_credits
-    ctx.db.cache_put(key, kind, skey, credits, meta)
-    ctx.db.add_credits(ctx.job, credits)
+
+    def keep(response):
+        data, meta = response
+        ctx.store.put_bytes(skey, data, 'audio/mpeg')
+        credits = meta.get('character_cost') or est_credits
+        ctx.db.cache_put(key, kind, skey, credits, meta)
+        ctx.db.add_credits(ctx.job, credits)
+        return meta, credits
+    meta, credits = paid_once(ctx, key, kind, gen, keep)
     return skey, meta, credits, False
+
+
+def _chunk_key(voice, text, previous_text, next_text):
+    return eleven.cache_key('tts_chunk', {'text': text, 'voice': voice, 'previous_text': previous_text, 'next_text': next_text})
+
+
+def _chunk_hit(ctx, key):
+    hit = ctx.db.cache_get(key)
+    if hit and ctx.store.exists(hit['storage_key']) and ctx.store.exists(hit['meta']['alignment_key']):
+        return hit
+    return None
+
+
+def classic_tts_chunk(ctx, voice, text, previous_text, next_text, local, what):
+    """One narration request, saved in the bucket as soon as it returns, so a later attempt never pays for it again.
+    Returns (alignment, meta, reused); the audio is written to `local`."""
+    key = _chunk_key(voice, text, previous_text, next_text)
+    hit = _chunk_hit(ctx, key)
+    if hit:
+        _forget_inflight(ctx, key)
+        ctx.store.get_file(hit['storage_key'], local)
+        with open(ctx.store.get_file(hit['meta']['alignment_key'], local + '.alignment.json'), encoding='utf-8') as f:
+            return json.load(f), hit['meta'], True
+
+    def send():
+        return eleven.tts_with_timestamps(text, voice['voice_id'], voice.get('model_id', 'eleven_v4'), voice.get('language_code', 'th'),
+                                          voice.get('stability', 0.4), voice.get('similarity_boost', 0.75),
+                                          previous_text=previous_text, next_text=next_text, speed=voice.get('speed'))
+
+    def keep(response):
+        data, alignment, meta = response
+        with open(local, 'wb') as f:
+            f.write(data)
+        digest = key.split(':')[1]
+        akey, jkey = f'cache/tts_chunk/{digest}.mp3', f'cache/tts_chunk/{digest}.alignment.json'
+        ctx.store.put_file(akey, local, 'audio/mpeg')
+        ctx.store.put_bytes(jkey, json.dumps(alignment, ensure_ascii=False).encode(), 'application/json')
+        meta = {**meta, 'audio_key': akey, 'alignment_key': jkey}
+        credits = meta.get('character_cost') or len(text)
+        ctx.db.cache_put(key, 'tts_chunk', akey, credits, meta)
+        ctx.db.add_credits(ctx.job, credits)
+        return alignment, meta
+    alignment, meta = paid_once(ctx, key, what, send, keep)
+    return alignment, meta, False
 
 
 def default_music_key(ctx):
@@ -100,18 +193,20 @@ def stage_audio(ctx):
         ctx.fetch(hit['meta']['alignment_key'], al_local)
         meta = hit['meta']
     else:
-        ctx.spend_check(len(text) * 1.05)
         chunks = [text] if len(text) <= (2000 if v.get('model_id', 'eleven_v4') == 'eleven_v4' else 4500) else [s['text'] for s in segs]
+        hints = [(chunks[i - 1] if i else None, chunks[i + 1] if i + 1 < len(chunks) else None) for i in range(len(chunks))]
+        # Budget only for the requests not already paid for and saved (a resumed job reuses its saved chunks).
+        unpaid = sum(len(c) for c, (prev, nxt) in zip(chunks, hints) if not _chunk_hit(ctx, _chunk_key(v, c, prev, nxt)))
+        if unpaid:
+            ctx.spend_check(unpaid * 1.05)
         parts, chars, starts, ends, offset, metas = [], '', [], [], 0.0, []
         from .text_video import check_active
         for i, chunk in enumerate(chunks):
             check_active(ctx)
-            a, al, m = eleven.tts_with_timestamps(chunk, v['voice_id'], v.get('model_id', 'eleven_v4'), v.get('language_code', 'th'),
-                                                  v.get('stability', 0.4), v.get('similarity_boost', 0.75),
-                                                  previous_text=chunks[i - 1] if i else None, next_text=chunks[i + 1] if i + 1 < len(chunks) else None,
-                                                  speed=v.get('speed'))
             pp = ctx.path('audio', f'part_{i:02d}.mp3')
-            open(pp, 'wb').write(a)
+            al, m, reused = classic_tts_chunk(ctx, v, chunk, *hints[i], pp, f'เสียงบรรยายท่อนที่ {i + 1}/{len(chunks)}')
+            if reused:
+                ctx.db.event(ctx.job['id'], f'ใช้เสียงบรรยายท่อนที่ {i + 1}/{len(chunks)} ที่บันทึกไว้แล้ว ไม่ส่งซ้ำ', None, status='GENERATING_AUDIO')
             c, s, e = tl.flatten_alignment(al, offset)
             if chars:
                 chars += ' '
@@ -123,15 +218,19 @@ def stage_audio(ctx):
             shutil.copyfile(parts[0], vo_local)
         else:
             rendering.concat(parts, vo_local)
-        json.dump({'text': chars, 'start': starts, 'end': ends}, open(al_local, 'w'), ensure_ascii=False)
+        with open(al_local, 'w', encoding='utf-8') as f:
+            json.dump({'text': chars, 'start': starts, 'end': ends}, f, ensure_ascii=False)
+        # Credits were added per request as each chunk was saved; this total only describes the assembled entry.
         credits = sum((m.get('character_cost') or 0) for m in metas) or len(text)
-        vkey = f"cache/tts/{key.split(':')[1]}.mp3"
         akey = f"cache/tts/{key.split(':')[1]}.alignment.json"
-        ctx.store.put_file(vkey, vo_local, 'audio/mpeg')
+        if len(parts) == 1:  # one request: the assembled narration is that request's saved audio, no second copy
+            vkey = metas[0]['audio_key']
+        else:
+            vkey = f"cache/tts/{key.split(':')[1]}.mp3"
+            ctx.store.put_file(vkey, vo_local, 'audio/mpeg')
         ctx.store.put_file(akey, al_local, 'application/json')
         meta = {'alignment_key': akey, 'requests': metas, 'model_id': metas[0].get('model_id')}
         ctx.db.cache_put(key, 'tts', vkey, credits, meta)
-        ctx.db.add_credits(ctx.job, credits)
     vo_info = audio.ffprobe(vo_local)  # validates the file decodes
     vo_dur = float(vo_info['format']['duration'])
     ctx.save('narration', vo_local, f'{ctx.prefix}/audio/narration.mp3', 'audio/mpeg', {'duration': vo_dur, 'model_id': meta.get('model_id')})
