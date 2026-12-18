@@ -222,6 +222,25 @@ async function test(browser,mobile){
     await prices.screenshot({path:path.join(output,name+'-done-cost.png')});
     assert.equal(await btn('ทำต่อในวงเงินเดิม').count(),0);
     assert.equal(await by('ความคืบหน้าการผลิต').getAttribute('value'),'1');
+    state.job=null;state.revision='r4';state.quote={...quote,confirm:['music_rights']};abortApproval=false;
+    await page.reload();
+    const rights=page.locator('.px-consent');
+    await rights.waitFor();
+    assert.match(await rights.innerText(),/ยังไม่ได้ยืนยันสิทธิ์ใช้เพลง/);
+    assert.equal(await rights.evaluate(n=>getComputedStyle(n).borderTopColor),await page.evaluate(()=>{
+      const probe=document.createElement('span');probe.style.color='var(--bad)';document.body.append(probe);
+      const color=getComputedStyle(probe).color;probe.remove();return color;}));
+    await rights.screenshot({path:path.join(output,name+'-music-rights.png')});
+    await by('ยืนยันวงเงินผลิต').check();
+    assert.ok(await approve.isDisabled());
+    await by('ยืนยันสิทธิ์ใช้เพลง').check();
+    assert.equal(await approve.isDisabled(),false);
+    await by('ยืนยันสิทธิ์ใช้เพลง').uncheck();
+    assert.ok(await approve.isDisabled());
+    await by('ยืนยันสิทธิ์ใช้เพลง').check();
+    await approve.click();
+    await by('ความคืบหน้าการผลิต').waitFor();
+    assert.deepEqual(events.at(-1).data,{revision:'r4',confirm:true,music_rights:true});
     state.job=null;state.quote={...quote,estimated_usd:null,available:false,reason:'ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย'};
     await page.reload();
     await page.getByText('ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย',{exact:true}).waitFor();

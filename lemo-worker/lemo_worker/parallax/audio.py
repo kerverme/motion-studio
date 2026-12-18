@@ -176,10 +176,21 @@ def _narrate(ctx, scenes, voice, target):
             'narration_duration': boundary, 'narration_manifest': results}
 
 
+def music_license(pkg):
+    """The rights record for music: a standing licence, else the owner's confirmation at approval for this draft."""
+    standing = os.getenv('PARALLAX_MUSIC_LICENSE_ID', '').strip()
+    if standing:
+        return standing
+    creative = pkg.get('creative') or {}
+    confirmed = (creative.get('music_rights') or {}).get('id')
+    draft = creative.get('draft_id')
+    return confirmed if draft and confirmed == 'owner-confirmed:' + str(draft) else ''
+
+
 def prepare_audio(ctx):
     board = ctx.pkg['parallax']
     settings, scenes = board['settings'], board['scenes']
-    license_id = os.getenv('PARALLAX_MUSIC_LICENSE_ID', '').strip()
+    license_id = music_license(ctx.pkg)
     if settings['music'] and not license_id:
         raise ValueError('ต้องยืนยันสิทธิ์ใช้ดนตรีก่อนการผลิต')
     voice = ctx.pkg['voice']
@@ -342,7 +353,7 @@ def _mix(ctx, clock, joins, folder):
     cues, levels = [], []
     if settings['music']:
         if 'production' in ctx.pkg:
-            licence = os.getenv('PARALLAX_MUSIC_LICENSE_ID', '').strip()
+            licence = music_license(ctx.pkg)
             authorized = hashlib.sha256(licence.encode()).hexdigest()
             if not licence or not any(x.get('name')=='music' and x.get('rights_sha256')==authorized
                                       and x.get('audio_key')==assets['music_key']

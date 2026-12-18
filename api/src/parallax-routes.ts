@@ -19,10 +19,14 @@ type Deps={
   signAsset?:(key:string)=>Promise<string|null>;
   putReference?:(key:string,bytes:Buffer,mime:string)=>Promise<void>;
   prepare:(r:any)=>any;
-  readiness?:(board?:BoardT)=>Promise<string>;
+  readiness?:(board?:BoardT,ack?:Ack)=>Promise<string>;
   checkBrain?:typeof sceneCatalog.verify;
 };
 type Db=pg.Pool|pg.PoolClient;
+// Items the owner may accept on the approval screen instead of an operator setting.
+export type Ack={music_rights?:boolean};
+export const MUSIC_RIGHTS_REASON='ยังไม่ได้ยืนยันสิทธิ์ใช้เพลง';
+export const MUSIC_RIGHTS_STATEMENT='ฉันยืนยันว่าบัญชี ElevenLabs นี้มีสิทธิ์ใช้ดนตรีที่สร้างด้วย music_v1 ในเชิงพาณิชย์สำหรับคลิปนี้';
 class Conflict extends Error{}
 const paused=['FAILED','CANCELLED','RATE_LIMITED'];
 const editable=[...paused,'READY_TO_POST'];
@@ -61,10 +65,11 @@ function validateReference(raw:string){
   return {bytes:b,mime:'image/'+m[1],sha256:createHash('sha256').update(b).digest('hex')};
 }
 
-export async function readiness(db:Db,board?:BoardT){
-  if(!parallaxEnabled()||process.env.PARALLAX_PRODUCTION!=='true'||!releaseGates().enabled)return 'ยังไม่เปิดการผลิต Parallax';
-  if(board?.settings.fps===60&&!fps60())return 'ยังไม่ยืนยันประสิทธิภาพ 60 FPS';
-  const reasons:string[]=[];
+// reasons always block; confirm lists what the owner can accept at approval.
+export async function readinessDetail(db:Db,board?:BoardT):Promise<{reasons:string[],confirm:(keyof Ack)[]}>{
+  if(!parallaxEnabled()||process.env.PARALLAX_PRODUCTION!=='true'||!releaseGates().enabled)return {reasons:['ยังไม่เปิดการผลิต Parallax'],confirm:[]};
+  if(board?.settings.fps===60&&!fps60())return {reasons:['ยังไม่ยืนยันประสิทธิภาพ 60 FPS'],confirm:[]};
+  const reasons:string[]=[],confirm:(keyof Ack)[]=[];
   let delivery:unknown;
   try{
     const url=new URL(process.env.LEMO_WORKER_HEALTH_URL||'http://lemo-worker.railway.internal:8080/health');
@@ -74,15 +79,20 @@ export async function readiness(db:Db,board?:BoardT){
     delivery=result?.delivery;
     if(result?.version!==1||!result.ready)reasons.push('ตรวจการตั้งค่า worker และ ElevenLabs');
     if(!result?.image?.available)reasons.push('Nano Banana 3 ยังไม่พร้อม ('+String(result?.image?.reason||'unavailable').slice(0,70)+')');
-    if(board?.settings.music&&!result?.music)reasons.push('ยังไม่ได้ยืนยันสิทธิ์ใช้เพลง');
+    if(board?.settings.music&&!result?.music)confirm.push('music_rights');
   }catch{reasons.push('ตรวจความพร้อม worker ไม่สำเร็จ');}
   // The worker hands finished work to Cloudflare R2 when configured; only Drive delivery needs the Drive connection.
   if(delivery!=='r2'&&!(await db.query("SELECT 1 FROM integrations WHERE provider='google_drive'")).rowCount)
     reasons.unshift('ยังไม่ได้เชื่อม Google Drive');
-  return reasons.join(' · ');
+  return {reasons,confirm};
+}
+const blocking=(d:{reasons:string[],confirm:(keyof Ack)[]},ack:Ack)=>
+  [...d.reasons,...(d.confirm.includes('music_rights')&&ack.music_rights!==true?[MUSIC_RIGHTS_REASON]:[])].join(' · ');
+export async function readiness(db:Db,board?:BoardT,ack:Ack={}){
+  return blocking(await readinessDetail(db,board),ack);
 }
 
-async function enqueue(db:pg.PoolClient,row:any,board:BoardT,order:ReturnType<typeof quoteFor>,deps:Deps){
+async function enqueue(db:pg.PoolClient,row:any,board:BoardT,order:ReturnType<typeof quoteFor>,deps:Deps,ack:Ack){
   const {quote,voice,revision,plan,packed,variants}=order;
   const source=deps.prepare(row); // repeat Studio research and source validation at approval
   await (deps.checkBrain??sceneCatalog.verify)(board.settings.scene_brain);
@@ -92,7 +102,10 @@ async function enqueue(db:pg.PoolClient,row:any,board:BoardT,order:ReturnType<ty
   const script=board.scenes.map(x=>({id:x.id,text:x.text,beat:x.source_beat}));
   const pkg={topic:row.topic,title_th:source.title_th,script,voice,parallax:board,original_script:row.storyboard.script,
     owner_edited:!!row.creative.parallax.edited_text,captions:row.creative.parallax.edited_text?{}:source.captions,sources:source.sources,claims:source.claims,
-    creative:{engine:'parallax_25d',model:row.model,draft_id:row.id,approval_id:approval.id,revision,max_usd:quote.max_usd,scene_brain:board.settings.scene_brain},
+    creative:{engine:'parallax_25d',model:row.model,draft_id:row.id,approval_id:approval.id,revision,max_usd:quote.max_usd,scene_brain:board.settings.scene_brain,
+      // The worker uses this record only without a standing PARALLAX_MUSIC_LICENSE_ID. Stable per draft so repairs reuse the score.
+      ...(board.settings.music&&ack.music_rights===true?{music_rights:{id:'owner-confirmed:'+row.id,statement:MUSIC_RIGHTS_STATEMENT,
+        confirmed_at:new Date().toISOString()}}:{})},
     production:{plan,packed,variants,quote}};
   const job=(await db.query(`INSERT INTO jobs(episode_id,kind,package,package_sha256,idempotency_key)
     VALUES($1,'lemo_director',$2,$3,$4) RETURNING id`,[episode.id,pkg,hash(pkg),'parallax:'+row.id+':'+revision])).rows[0];
@@ -109,7 +122,9 @@ async function enqueue(db:pg.PoolClient,row:any,board:BoardT,order:ReturnType<ty
 export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
   registerParallaxTrial(app,pool,deps);
   const guard=deps.guard;
-  const ready=(board?:BoardT,db:Db=pool)=>deps.readiness?deps.readiness(board):readiness(db,board);
+  const detail=async(board?:BoardT,db:Db=pool)=>deps.readiness?
+    {reasons:[await deps.readiness(board,{music_rights:true})].filter(Boolean),confirm:[] as (keyof Ack)[]}:readinessDetail(db,board);
+  const ready=(board?:BoardT,db:Db=pool,ack:Ack={})=>deps.readiness?deps.readiness(board,ack):readiness(db,board,ack);
   app.get(base,guard,async c=>{
     const reason=await ready();
     c.header('Cache-Control','no-store');
@@ -156,7 +171,10 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
     const board=Board.parse(row.creative.parallax.board);
     const job=await work(pool,row);
     const history=await readHistory(pool,id);
-    const {revision,quote}=quoteFor(row,board,history,job?'มีงานผลิตในร่างนี้แล้ว':await ready(board));
+    const status=job?null:await detail(board);
+    // Confirmable items do not block the quote; the approval screen asks for them beside the budget.
+    const {revision,quote}=quoteFor(row,board,history,status?blocking(status,{music_rights:true}):'มีงานผลิตในร่างนี้แล้ว');
+    Object.assign(quote,{confirm:status?.confirm??[],music_rights_statement:MUSIC_RIGHTS_STATEMENT});
     if(job){
       const assets=(await pool.query("SELECT id,kind,meta->>'scene_id' AS scene_id FROM assets WHERE job_id=$1 AND kind IN ('px_main','px_composite') ORDER BY id",[job.id])).rows;
       job.assets=assets.map(a=>({scene_id:a.scene_id,kind:a.kind.slice(3),url:base+'/'+id+'/asset/'+a.id}));
@@ -205,11 +223,11 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
       }else if(action==='resume'){
         if(!job||b.job_id!==job.id||!paused.includes(job.status))throw new Conflict('งานนี้เริ่มต่อไม่ได้');
         if(job.retry_after&&new Date(job.retry_after).getTime()>Date.now())throw new Conflict('ยังอยู่ในช่วงพักคำขอ กรุณารอตามเวลาที่แสดง');
-        const approved=(await cl.query("SELECT package->'production' AS work FROM jobs WHERE id=$1",[job.id])).rows[0].work;
+        const {work:approved,music_rights}=(await cl.query("SELECT package->'production' AS work,package#>'{creative,music_rights}' AS music_rights FROM jobs WHERE id=$1",[job.id])).rows[0];
         const priceChanged=Object.entries(order.plan).some(([key,u])=>!u.reuse&&
           (u.key!==approved.plan[key]?.key||u.cap!==approved.plan[key]?.cap||approved.plan[key].reuse));
         if(order.quote.reason||priceChanged)throw new Conflict('ราคา วงเงิน หรือไฟล์อ้างอิงเปลี่ยน กรุณาขอใบราคาใหม่');
-        const reason=await ready(board,cl);if(reason)throw new Conflict(reason);
+        const reason=await ready(board,cl,{music_rights:music_rights?.id==='owner-confirmed:'+row.id});if(reason)throw new Conflict(reason);
         if(Object.values(order.plan).some(u=>!u.reuse&&u.category==='painting'))
           await (deps.checkBrain??sceneCatalog.verify)(board.settings.scene_brain);
         await cl.query("UPDATE jobs SET status='NEW',error=NULL,updated_at=now(),finished_at=NULL,locked_by=NULL,locked_until=NULL WHERE id=$1",[job.id]);
@@ -218,9 +236,10 @@ export function registerParallax(app:Hono,pool:pg.Pool,deps:Deps){
         if(b.revision!==order.revision)throw new Conflict('ร่างหรือราคาเปลี่ยนแล้ว กรุณาตรวจอีกครั้ง');
         if(action==='approve'){
           if(job||row.status!=='ready'||b.confirm!==true)throw new Conflict('ต้องยืนยันใบราคาปัจจุบัน');
-          const reason=order.quote.reason||await ready(board,cl);
+          const ack:Ack={music_rights:b.music_rights===true};
+          const reason=order.quote.reason||await ready(board,cl,ack);
           if(reason)throw new Conflict(reason);
-          await enqueue(cl,row,board,order,deps);
+          await enqueue(cl,row,board,order,deps,ack);
         }else{
           if(job?.retry_after&&new Date(job.retry_after).getTime()>Date.now())throw new Conflict('กำลังพักคำขอชั่วคราว');
           if(job&&!editable.includes(job.status))throw new Conflict('หยุดงานก่อนแก้ไข');
