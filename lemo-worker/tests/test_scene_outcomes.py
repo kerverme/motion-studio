@@ -46,6 +46,12 @@ def drawn():
     return openai('completed', output=[{'content': [{'type': 'output_text', 'text': TEXT}]}])
 
 
+def film(path):
+    """A real six-frame scene. An inspection reads a finished scene before it keeps it."""
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'color=s=1080x1920:r=30', '-frames:v', '6',
+                    '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', str(Path(path)/'video.mp4')], check=True)
+
+
 @unittest.skipUnless(os.getenv('LEMO_CANCEL_TEST_DATABASE_URL'), 'requires an isolated lemo_cancelled_test database')
 class LemoJob(unittest.TestCase):
     """A one-scene job in the real queue, its owner API, a fake brain and a fake renderer."""
@@ -310,3 +316,51 @@ class SceneOutcomes(LemoJob):
         self.renderer.side_effect = self.movie
         self.assertEqual(self.work()['status'], 'READY_TO_POST')
         self.assertEqual(self.brain.call_count, 1)
+
+    def test_drawing_stops_before_its_real_cost_passes_the_approved_maximum(self):
+        scenes = ['one', 'two', 'three']
+        self.store.put_bytes('timeline.json', json.dumps({'end': .6, 'timeline': [{'s': i*.2} for i in range(3)]}).encode())
+        # 900 output tokens at this price are $0.315. Two of them fit the approved $1, a third one with the voice does not.
+        rates = {'input': 0, 'output': 350}
+        self.start(CLAUDE, drawing_rates=rates, selection={'selected': {'id': 'dataviz'}, 'plan': {'identity': {}, 'scenes': [{'seg': seg} for seg in scenes]}})
+        self.db.q("UPDATE jobs SET package=jsonb_set(package,'{script}',%s) WHERE id=%s", (Jsonb([{'id': seg, 'text': seg} for seg in scenes]), self.job))
+        self.brain.side_effect = lambda *_, **__: stream(*claude())
+        self.renderer.side_effect = lambda spec, path: (self.movie(spec, path), film(path))
+        failed = self.work()
+        self.assertEqual((failed['status'], self.brain.call_count, self.renderer.call_count), ('FAILED', 2, 2))
+        self.assertRegex(failed['error'], r'วงเงินที่อนุมัติ \$1\.00.*\$0\.63.*\$0\.3')
+        report = self.inspect()
+        quote = report['quote']
+        self.assertEqual((quote['reused'], quote['write'], quote['drawing_rates']), (['one', 'two'], ['three'], rates))
+        # The owner's next approval has a maximum of its own, and its first request always fits.
+        self.approve(report)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        self.assertEqual((self.brain.call_count, self.renderer.call_count), (3, 3))
+
+    def test_the_automatic_second_request_is_not_sent_past_the_approved_maximum(self):
+        self.start(CLAUDE, drawing_rates={'input': 0, 'output': 600})
+        self.brain.side_effect = [cut(), stream(*claude())]
+        failed = self.work()
+        self.assertEqual((failed['status'], self.brain.call_count), ('FAILED', 1))
+        self.assertRegex(failed['error'], r'^หยุดวาดก่อนเกินวงเงินที่อนุมัติ \$1\.00.*\$0\.54')
+        self.assertRegex(self.detail()['tracking']['detail'], r'หยุดวาดก่อนเกินวงเงินที่อนุมัติ \$1\.00')
+        # Nothing was sent, so nothing is left to check and the request is free for a new approval.
+        self.assertEqual([(call['status'], call['actual_usd'] and float(call['actual_usd'])) for call in self.drawing()],
+                         [('complete', None), ('reconciled', 0)])
+        self.assertEqual(self.db.q("SELECT 1 FROM creative_cache WHERE result->>'owner'=%s", (self.job,)), [])
+        report = self.inspect()
+        self.assertEqual((report['quote']['write'], 'lost' in report['quote']), (['cover'], False))
+        self.approve(report)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+
+    def test_reading_a_stored_answer_is_never_stopped_by_the_maximum(self):
+        self.start(drawing_rates={'input': 0, 'output': 1000})
+        self.brain.side_effect = [openai('incomplete', usage={'output_tokens': 400}, incomplete_details={'reason': 'max_output_tokens'}), openai('queued')]
+        self.saved_answer.side_effect = requests.ConnectionError()
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.assertEqual(self.brain.call_count, 2)
+        # The first answer turns out dearer than thought. The second one is already paid for.
+        self.db.q("UPDATE creative_calls SET usage=%s WHERE id=%s", (Jsonb({'output_tokens': 990}), self.drawing()[0]['id']))
+        self.saved_answer.side_effect = [drawn()]
+        report = self.inspect()
+        self.assertEqual((report['quote']['write'], list(report['quote']['sources'])), ([], ['cover']))

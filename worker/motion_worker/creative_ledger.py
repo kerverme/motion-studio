@@ -14,7 +14,7 @@ class CallInProgress(AmbiguousCall):
 
 
 class RefusedCall(RuntimeError):
-    """The provider answered that it did not start this request. Nothing ran and nothing was billed."""
+    """The provider did not start this request, or it was never sent. Nothing ran and nothing was billed."""
 
 
 class UnusableReply(RuntimeError):

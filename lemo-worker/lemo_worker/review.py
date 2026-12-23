@@ -19,7 +19,7 @@ from motion_worker.creative_ledger import AmbiguousCall, RefusedCall, UnusableRe
 from motion_worker.db import ClaimLost
 from . import typography
 from .activity import record_activity
-from .coding import attempt_cap, attempts, response, save_source, scene_prompt, scene_request
+from .coding import approval, attempt_cap, attempts, drawing_costs, response, save_source, scene_prompt, scene_request
 from .render import ExecutorTemporarilyUnavailable, SceneFailed, executor_tls, render_request
 from .scene_providers import ProviderBusy, parse_review, usable, validate_source
 
@@ -159,22 +159,13 @@ def readable(error):
 
 def affordable(ctx):
     """Reviews stop before the real token cost of drawing can come near the maximum the owner approved."""
-    repair = ctx.r.get('LEMO_REPAIR') or {}
-    approved = repair.get('quote') or ctx.pkg['creative']
-    rate = approved['scene_review'].get('rates')
-    if not rate:
+    costs = drawing_costs(ctx)
+    if costs is None:
         return True
-    costs = []
-    for call in ctx.db.q("""SELECT usage,reserved_usd FROM creative_calls WHERE job_id=%s AND repair_id IS NOT DISTINCT FROM %s
-                            AND category='coding' AND actual_usd IS NULL""", (ctx.job['id'], repair.get('approval_id'))):
-        usage = call['usage'] or {}
-        read, written = (sum(usage.get(key) or 0 for key in keys) for keys in (
-            ('input_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'promptTokenCount'),
-            ('output_tokens', 'candidatesTokenCount', 'thoughtsTokenCount')))
-        costs.append((read * rate['input'] + written * rate['output']) / 1e6 if written else float(call['reserved_usd']))
     # This review can cost more than a drawing, and every scene after it still needs its first one.
+    approved = approval(ctx)
     drawn = {scene['seg'] for scene in (ctx.r.get('LEMO_RENDER') or {}).get('scenes', [])}
-    planned = approved['write'] if repair else [scene['seg'] for scene in approved['selection']['plan']['scenes']]
+    planned = approved['write'] if ctx.r.get('LEMO_REPAIR') else [scene['seg'] for scene in approved['selection']['plan']['scenes']]
     waiting = len(set(planned) - drawn)
     return sum(costs) + sum(costs) / max(1, len(costs)) * (waiting + .5) <= .8 * float(approved['max_usd'])
 
