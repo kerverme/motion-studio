@@ -136,7 +136,7 @@ test('caption repair preserves the episode, paid assets and old delivery, and co
   const repairs=await Promise.all([full(),full()]);assert.deepEqual(repairs.map(r=>r.status).sort(),[200,202]);
   const textJob=(await query('SELECT * FROM jobs WHERE id=$1',[job])).rows[0];
   assert.equal(textJob.episode_id,episode);assert.deepEqual(textJob.package,pkg);
-  assert.equal(textJob.stage_results.TYPOGRAPHY_REPAIR.version,'all-text-kanit-v2');
+  assert.equal(textJob.stage_results.TYPOGRAPHY_REPAIR.version,'all-text-kanit-v3');
   assert.deepEqual(textJob.stage_results.TYPOGRAPHY_REPAIR.previous.LEMO_RENDER,stages.LEMO_RENDER);
   assert.deepEqual(textJob.stage_results.TYPOGRAPHY_REPAIR.previous.CAPTION_REPAIR,saved.stage_results.CAPTION_REPAIR);
   assert.equal(textJob.stage_results.LEMO_RENDER,undefined,'all scene text must be rendered again');
@@ -144,6 +144,33 @@ test('caption repair preserves the episode, paid assets and old delivery, and co
   assert.deepEqual(textJob.stage_results.GENERATING_AUDIO,stages.GENERATING_AUDIO);
   assert.equal((await query('SELECT count(*)::int AS n FROM jobs WHERE episode_id=$1',[episode])).rows[0].n,1);
   assert.equal((await query('SELECT count(*)::int AS n FROM creative_calls WHERE job_id=$1',[job])).rows[0].n,0);
+});
+
+test('a redrawn scene keeps the text rules of its clip, so its other scenes are not requested again',async()=>{
+  const env={...process.env};
+  try{
+    for(const gate of releaseGates().blockers)process.env[gate]='true';
+    process.env.LEMO_ENABLED='true';
+    const story=fixtures[0],settings=CreativeSettings.parse({engine:'lemo'}),selection=chooseStyle(story.creative,settings,story.script);
+    const app=new Hono();registerCreative(app,pool as any,{guard:async(_c,n)=>n(),prepare:r=>({title_th:r.topic,script:story.script,storyboard:[],sfx:[],sources:[]})});
+    const post=async(path:string,body:any)=>(await app.request('/app/api/creative/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})).json() as any;
+    const approve=async(id:string)=>{
+      const q=await(await app.request('/app/api/creative/'+id+'/estimate')).json() as any;
+      const {id:job}=await post(id+'/approve',{revision:q.revision,quote_hash:q.quote_hash,confirm:true});
+      return {job,version:(await query('SELECT package FROM jobs WHERE id=$1',[job])).rows[0].package.creative.typography_version};
+    };
+    const redraw=async(version:string|null,repaired?:string)=>{
+      const draft=(await query("INSERT INTO drafts(topic,status,draft,storyboard,creative) VALUES($1,'ready',$2,$3,$4) RETURNING id",[story.topic,JSON.stringify({title_th:story.topic}),JSON.stringify({script:story.script,creative:story.creative}),JSON.stringify({engine:'lemo',settings,selection})])).rows[0].id;
+      const first=await approve(draft);assert.equal(first.version,'all-text-kanit-v3','a new clip uses the newest rules');
+      await query("UPDATE jobs SET status='READY_TO_POST',package=jsonb_set(package,'{creative,typography_version}',$2::jsonb),stage_results=$3 WHERE id=$1",
+        [first.job,JSON.stringify(version),JSON.stringify(repaired?{TYPOGRAPHY_REPAIR:{version:repaired}}:{})]);
+      return (await approve((await post(draft+'/regenerate-scene',{seg:story.creative.scenes[0].seg})).id)).version;
+    };
+    assert.equal(await redraw('all-text-kanit-v2'),'all-text-kanit-v2');
+    assert.equal(await redraw('all-text-kanit-v2','all-text-kanit-v3'),'all-text-kanit-v3','its text was already rendered again with the new rules');
+    assert.equal(await redraw('all-text-kanit-v3'),'all-text-kanit-v3');
+    assert.equal(await redraw(null),'all-text-kanit-v3','clips from before the text roles move on');
+  }finally{for(const key of Object.keys(process.env))if(!(key in env))delete process.env[key];Object.assign(process.env,env);}
 });
 
 test('reviewing the scene model invalidates the old production quote and leaves the saved story model intact',async()=>{
