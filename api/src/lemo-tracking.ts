@@ -19,7 +19,7 @@ type Action = 'inspect'|'approve'|'wait'|'none'|'retry';
 function failureDetail(error: string, step: string, seg: string|null): string {
   const location = seg ? 'ฉาก '+seg : 'งานนี้';
   // The scene brain's own reason. lemo-worker writes it without links or request data.
-  if (/^(Claude|Gemini|OpenAI|หยุดวาดก่อนเกินวงเงินที่อนุมัติ) /.test(error)) return location+' · '+error;
+  if (/^(Claude|Gemini|OpenAI|หยุดวาดก่อนเกินวงเงินที่อนุมัติ|ยังไม่ได้ส่งคำขอเขียนฉากนี้) /.test(error)) return location+' · '+error;
   if (/waitForFunction.*Timeout|SceneStartupTimeout|scene.*readiness|scene.*initialization/i.test(error))
     return location+' หยุดตอนเริ่มเรนเดอร์ หน้าแสดงฉากยังไม่พร้อมสร้างเฟรม ตรวจผลคำขอเดิมก่อนซ่อม';
   if (/AmbiguousCall|Matching paid asset/.test(error))

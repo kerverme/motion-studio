@@ -1,4 +1,5 @@
 import json, os, time
+from functools import partial
 from pathlib import Path
 import requests
 from motion_worker.creative_ledger import cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
@@ -34,9 +35,7 @@ def read_response(url,headers):
 
 def response(ctx, reservation, prompt, references=(), parse=parse_scene):
     brain=getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote',{}).get('brain') or scene_brain(ctx.pkg['creative'])
-    if brain['provider']!='openai':
-        within_approval(ctx,reservation)
-        return structured_response(ctx,reservation,brain,prompt,references,parse)
+    if brain['provider']!='openai':return structured_response(ctx,reservation,brain,new_request(ctx,reservation,prompt),references,parse)
     key=os.environ.get('OPENAI_API_KEY')
     if not key:raise RuntimeError('Coding worker has no OpenAI key')
     base=os.environ.get('OPENAI_BASE_URL','https://api.openai.com').rstrip('/')+'/v1/responses'
@@ -46,7 +45,7 @@ def response(ctx, reservation, prompt, references=(), parse=parse_scene):
     if response_id:
         data=read_response(base+'/'+response_id,headers)
     else:
-        within_approval(ctx,reservation)
+        prompt=new_request(ctx,reservation,prompt)
         effort=brain.get('reasoning') or ctx.pkg['creative'].get('reasoning') or 'medium'
         result=requests.post(base,headers=headers,json={'model':brain['model'],'background':True,'store':True,'max_output_tokens':output_limit('openai',effort),
             'reasoning':{'effort':effort},'input':[{'role':'user','content':[{'type':'input_text','text':part} if isinstance(part,str) else {'type':'input_image','image_url':part['reference_image']} for part in (prompt,*references)]}],
@@ -111,6 +110,17 @@ def within_approval(ctx, reservation):
     spent,expected=sum(costs),max(costs)
     if spent+expected>maximum*DRAWING_SHARE:
         raise RefusedCall(f'หยุดวาดก่อนเกินวงเงินที่อนุมัติ ${maximum:.2f} · ค่าวาดตามโทเค็นจริงราว ${spent:.2f} และคำขอถัดไปอาจใช้อีก ${expected:.2f}')
+
+
+def new_request(ctx, reservation, prompt):
+    """The prompt of a request that is about to be sent. `prompt` can be a function that still has to read files.
+    Whatever stops the request here costs nothing, so its ledger row must not look like a possible charge."""
+    within_approval(ctx,reservation)
+    if isinstance(prompt,str):return prompt
+    try:return prompt()
+    except Exception as error:
+        reason=str(error) if isinstance(error,ValueError) and '://' not in str(error) else type(error).__name__
+        raise RefusedCall(f'ยังไม่ได้ส่งคำขอเขียนฉากนี้ เพราะเตรียมข้อมูลไม่สำเร็จ ({reason}) · คำขอนี้ไม่ถูกคิดเงิน') from error
 
 
 def write_scene(ctx, scene, duration, code=None):
@@ -215,7 +225,7 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
     if attempt not in (0,1):raise RuntimeError('Coding repair budget exhausted')
     brain,references,spec,payload=scene_request(ctx,scene,duration,attempt,error)
     def generate(reservation):
-        code,usage,response_id=response(ctx,reservation,scene_prompt(ctx,spec,payload),references)
+        code,usage,response_id=response(ctx,reservation,partial(scene_prompt,ctx,spec,payload),references)
         usable(brain['provider'],validate_source,code['html'],usage,response_id)
         key=save_source(ctx,scene,brain,payload,code)
         return {'source_key':key,'description':code['description'],'usage':usage,'provider_id':response_id,'asset_keys':[key],'provenance':provenance(brain,spec,references)}

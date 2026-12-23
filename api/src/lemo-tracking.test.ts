@@ -43,7 +43,8 @@ test('a failed renderer stays failed after approval, and status inspection canno
 test('a failed drawing request shows what the brain said, and a lost one is not blamed on the renderer',()=>{
   const writing=(error:string)=>lemoTracking({...row,status:'FAILED',error,attempts:1,stage_results:{LEMO_ACTIVITY:{phase:'writing',seg:'party',attempt:1}}});
   for(const reason of ['Claude ใช้ครบ 40,000 โทเค็นก่อนเขียนฉากจบ','OpenAI ไม่รับคำขอเขียนฉากนี้ (HTTP 401: Incorrect API key) · คำขอนี้ไม่ถูกคิดเงิน',
-    'หยุดวาดก่อนเกินวงเงินที่อนุมัติ $10.00 · ค่าวาดตามโทเค็นจริงราว $8.40 และคำขอถัดไปอาจใช้อีก $0.90'])
+    'หยุดวาดก่อนเกินวงเงินที่อนุมัติ $10.00 · ค่าวาดตามโทเค็นจริงราว $8.40 และคำขอถัดไปอาจใช้อีก $0.90',
+    'ยังไม่ได้ส่งคำขอเขียนฉากนี้ เพราะเตรียมข้อมูลไม่สำเร็จ (ClientError) · คำขอนี้ไม่ถูกคิดเงิน'])
     assert.equal(writing(reason).detail,'ฉาก party · '+reason);
   const lost=writing("HTTPSConnectionPool(host='api.anthropic.com', port=443): Read timed out. (read timeout=180)");
   assert.match(lost.detail,/ฉาก party.*สมองวาดฉาก/);

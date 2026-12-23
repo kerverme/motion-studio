@@ -85,7 +85,7 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
     look = partial(proof, ctx, seg, times=times, duration=duration, render=render)
 
     def generate(reservation):
-        reply, usage, receipt = response(ctx, reservation, scene_prompt(ctx, spec, written),
+        reply, usage, receipt = response(ctx, reservation, partial(scene_prompt, ctx, spec, written),
                                          [*references, *question(html, before, times, duration, segment, start)], parse_review)
         result = {'source_key': source['source_key'], 'description': reply['description'].strip()[:600], 'usage': usage,
                   'provider_id': receipt, 'asset_keys': [], 'before': {k: before[k] for k in ('error', 'slow', 'blank')}}

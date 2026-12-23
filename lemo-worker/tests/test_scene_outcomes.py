@@ -364,3 +364,33 @@ class SceneOutcomes(LemoJob):
         self.saved_answer.side_effect = [drawn()]
         report = self.inspect()
         self.assertEqual((report['quote']['write'], list(report['quote']['sources'])), ([], ['cover']))
+
+    def test_a_cancel_between_the_two_requests_does_not_block_the_scene(self):
+        self.start(CLAUDE)
+
+        def cancelled_while_drawing(*_, **__):
+            self.db.q("UPDATE jobs SET status='CANCELLED' WHERE id=%s", (self.job,))
+            return cut()
+
+        self.brain.side_effect = cancelled_while_drawing
+        self.work()
+        self.assertEqual(self.brain.call_count, 1)
+        self.assertEqual(self.db.q("SELECT 1 FROM creative_cache WHERE result->>'owner'=%s", (self.job,)), [], 'a claim nobody can answer or release')
+        report = self.inspect()
+        self.assertEqual((report['quote']['write'], report['quote'].get('lost')), (['cover'], None))
+        self.brain.side_effect = lambda *_, **__: stream(*claude())
+        self.approve(report)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+
+    def test_a_request_that_was_never_sent_is_not_a_possible_charge(self):
+        self.start(CLAUDE, scene_repairs={'cover': {'source_key': 'earlier.html'}})
+        failed = self.work()
+        self.assertEqual((failed['status'], self.brain.call_count), ('FAILED', 0))
+        self.assertIn(failed['error'], self.detail()['tracking']['detail'])
+        self.assertEqual([(call['status'], float(call['actual_usd'])) for call in self.drawing()], [('reconciled', 0)])
+        self.store.put_bytes('earlier.html', TEXT.encode())
+        report = self.inspect()
+        self.assertNotIn('lost', report['quote'])
+        self.brain.side_effect = lambda *_, **__: stream(*claude())
+        self.approve(report)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
