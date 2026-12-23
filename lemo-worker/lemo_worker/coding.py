@@ -2,7 +2,7 @@ import json, os, time
 from pathlib import Path
 import requests
 from motion_worker.creative_ledger import cached_call, digest, inspect_cache, AmbiguousCall
-from .scene_providers import SCHEMA, scene_brain, structured_response, parse_scene, validate_source
+from .scene_providers import SCHEMA, output_limit, scene_brain, structured_response, parse_scene, validate_source
 from .catalog import style_spec, style_library, LOCK
 from .typography import LEGACY_VERSION, VERSION
 
@@ -42,9 +42,9 @@ def response(ctx, reservation, prompt, references=()):
     if response_id:
         data=read_response(base+'/'+response_id,headers)
     else:
-        token_limit=min(32000,max(12000,int(os.environ.get('LEMO_CODE_MAX_OUTPUT_TOKENS','12000'))))
-        result=requests.post(base,headers=headers,json={'model':brain['model'],'background':True,'store':True,'max_output_tokens':token_limit,
-            'reasoning':{'effort':brain.get('reasoning') or ctx.pkg['creative'].get('reasoning') or 'medium'},'input':[{'role':'user','content':[{'type':'input_text','text':prompt}]+[{'type':'input_image','image_url':ref['reference_image']} for ref in references]}],
+        effort=brain.get('reasoning') or ctx.pkg['creative'].get('reasoning') or 'medium'
+        result=requests.post(base,headers=headers,json={'model':brain['model'],'background':True,'store':True,'max_output_tokens':output_limit('openai',effort),
+            'reasoning':{'effort':effort},'input':[{'role':'user','content':[{'type':'input_text','text':prompt}]+[{'type':'input_image','image_url':ref['reference_image']} for ref in references]}],
             'text':{'format':{'type':'json_schema','name':'canvas_film','strict':True,'schema':SCHEMA}}},timeout=60)
         result.raise_for_status();data=result.json();response_id=data.get('id')
         if not response_id:raise RuntimeError('Provider did not return a response id; reconcile before retry')

@@ -31,7 +31,9 @@ const rates:Record<string,[number,number,number,number?]>={
   'gemini-3.1-pro-preview':[2,12,.2],'gemini-3-flash-preview':[.5,3,.05],
   // Anthropic list prices checked on platform.claude.com/docs/en/about-claude/pricing (2026-12-17).
   // Cache writes use the standard 1.25x five-minute rate like the other Claude rows.
-  'claude-sonnet-5-5':[2,10,.1,2.5],'claude-fable-5-2':[8,40,.2,10],'claude-fable-5-1':[10,50,.25,12.5]
+  'claude-sonnet-5-5':[2,10,.1,2.5],'claude-fable-5-2':[8,40,.2,10],'claude-fable-5-1':[10,50,.25,12.5],
+  // Same page, checked 2026-12-23.
+  'claude-opus-5-6':[4,20,.2,5],'claude-sonnet-5-6':[2,10,.1,2.5]
 };
 // Rates that depend on the size of each request. Planner usage is summed over many
 // requests, so these are only applied per request (see turnCost) and never to totals.

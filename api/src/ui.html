@@ -708,8 +708,9 @@ async function load(){
 function generationModelLabel(model){
   const gpt=/^gpt-(\d+(?:\.\d+)*)(?:-([a-z]+))?$/.exec(model);
   if(gpt)return 'GPT-'+gpt[1]+(gpt[2]?' '+gpt[2][0].toUpperCase()+gpt[2].slice(1):'');
-  const claude={'claude-opus-5-5':'Claude Opus 5.5','claude-sonnet-5-5':'Claude Sonnet 5.5'};
-  return Object.hasOwn(claude,model)?claude[model]:model;
+  const claude=/^claude-([a-z]+)-(\d+)(?:-(\d))?$/.exec(model);
+  if(claude)return 'Claude '+claude[1][0].toUpperCase()+claude[1].slice(1)+' '+claude[2]+(claude[3]?'.'+claude[3]:'');
+  return model;
 }
 const brainPickers=new Set();
 let catalogRequest;

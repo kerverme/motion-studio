@@ -82,16 +82,17 @@ blocks, Gemini thought signatures, OpenAI reasoning items) is kept unchanged.
 ### Provider adapters (`studio.ts`, `planner-providers.ts`)
 
 The table applies to drafts with `classic_brains`. Older drafts and the Lemo writer keep the base
-Claude request (forced `tool_choice`, `max_tokens` 16000, no `thinking` field).
+Claude request (forced `tool_choice`, `max_tokens` 16000, no `thinking` field), except on models that
+think by default: those are asked for a required tool in text and get the output ceiling below.
 
 | | OpenAI (Responses API) | Claude (Messages API, raw `fetch`) | Gemini (`generateContent`, raw `fetch`) |
 |---|---|---|---|
 | Reasoning | `reasoning.effort` | `output_config.effort`; `thinking: {type:'adaptive'}` on 4.6+ IDs | `generationConfig.thinkingConfig.thinkingLevel` (upper case) |
 | `auto` | not offered | field omitted (provider default) | field omitted |
-| Forced tool | `tool_choice` | not sent (5.5 models reject forced `tool_choice`); a text note "Studio requires the X tool for this step." | `functionCallingConfig: ANY` + `allowedFunctionNames` |
+| Forced tool | `tool_choice` | not sent (5.5 and 5.6 models reject forced `tool_choice`); a text note "Studio requires the X tool for this step." | `functionCallingConfig: ANY` + `allowedFunctionNames` |
 | Replay | reasoning items | thinking blocks unchanged; `block_binding.prefix_mismatch_behavior: drop_block` with beta `thinking-binding-controls-2026-08-01` on bound models | `thoughtSignature` unchanged; function call `id` echoed only when the API sent one |
 | Step notes ("Studio requires the X tool", "Tools available for this step") | not needed (`tool_choice`, filtered tools) | stored in the transcript, so the next request repeats the turn exactly as sent and replayed thinking stays valid | stored in the transcript |
-| Output ceiling (writing/drawing) | 24000 / 16000 | 20000 / 20000 | 24000 / 32000 |
+| Output ceiling (writing/drawing) | 24000 / 16000 | 32000 / 32000 | 24000 / 32000 |
 | Retries | existing background receipts | existing 429 retry only | none (single POST) |
 
 The Anthropic SDK is not added: the planner already uses raw `fetch` for Claude and tests stub
@@ -118,7 +119,7 @@ instead of being lowered. Max and XHigh stay distinct values on the wire.
 | OpenAI | gpt-6.1-terra, gpt-6-luna, gpt-6-sol, gpt-5.6-* | low…max | none, low…max |
 | OpenAI | gpt-5.5, gpt-5.4(-mini/-nano), gpt-5.2 | low…xhigh | none, low…xhigh |
 | OpenAI | gpt-5.1 | low…high | none, low…high |
-| Claude | Fable/Mythos 5.x, Opus 5.5/5/4.8/4.7, Sonnet 5.5/5, Haiku 5.5 | low, medium, high, xhigh, max, auto | same |
+| Claude | Fable/Mythos 5.x, Opus 5.6/5.5/5/4.8/4.7, Sonnet 5.6/5.5/5, Haiku 5.5 | low, medium, high, xhigh, max, auto | same |
 | Claude | Opus 4.6, Sonnet 4.6, Mythos preview | low, medium, high, max, auto | same |
 | Claude | Opus 4.5 | low, medium, high, auto | same |
 | Claude | Sonnet 4.5, Haiku 4.5 | auto | auto |
