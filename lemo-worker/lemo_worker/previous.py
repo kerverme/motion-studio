@@ -1,4 +1,4 @@
-"""The version of this clip that the owner watched before asking for this one.
+"""The versions of this clip that the owner watched before asking for this one.
 
 A new version draws and pays only for what changed. Every other scene keeps the movie the owner has already seen."""
 import math
@@ -9,16 +9,27 @@ from .stills import extract, moments, picture
 from .typography import LEGACY_VERSION
 
 
-def reference(ctx):
-    """The package of that version and the scenes it finished."""
-    job = ctx.pkg['creative'].get('reference_job')
-    row = ctx.db.one('SELECT package,stage_results FROM jobs WHERE id=%s', (job,)) if job else None
-    if not row:
-        return None, {}
-    stages = row['stage_results'] or {}
-    # While a text repair runs, the scenes it has not reached yet are only in its copy of the old result.
+def finished(stages):
+    """The newest movie of every finished scene. While a text repair runs, it has the others only in its copy of the old result."""
     before = (stages.get('TYPOGRAPHY_REPAIR') or {}).get('previous') or {}
-    return row['package'], {scene['seg']: scene for saved in (before, stages) for scene in (saved.get('LEMO_RENDER') or {}).get('scenes', [])}
+    return {scene['seg']: scene for saved in (before, stages) for scene in (saved.get('LEMO_RENDER') or {}).get('scenes', [])}
+
+
+def last_drawn(ctx):
+    """For each scene the version that has its newest movie, or an open request for one: the job, its package and the movie.
+
+    A version that stopped does not have every movie it was going to keep. Those are looked for in the versions before it."""
+    creative, found = ctx.pkg['creative'], {}
+    wanted, job = [scene['seg'] for scene in creative['selection']['plan']['scenes']], creative.get('reference_job')
+    while job and wanted:
+        row = ctx.db.one('SELECT package,stage_results FROM jobs WHERE id=%s', (job,))
+        if not row:
+            break
+        before = row['package']['creative']
+        movies, asked = finished(row['stage_results'] or {}), before.get('scene_repairs') or {}
+        found.update({seg: (str(job), row['package'], movies.get(seg)) for seg in wanted if seg in movies or seg in asked})
+        wanted, job = [seg for seg in wanted if seg not in found], before.get('reference_job')
+    return found
 
 
 def ingredients(package, seg):
@@ -53,20 +64,20 @@ def stored(ctx, key):
 
 
 def take_over(ctx, specs):
-    """The finished scenes of this job, with every unchanged scene of the version before it.
+    """The finished scenes of this job, with every unchanged scene of the versions before it.
 
     Also returns the saved code of unchanged scenes whose length is different now. They are rendered again, not drawn again."""
     done = {scene['seg']: scene for scene in (ctx.r.get('LEMO_RENDER') or {}).get('scenes', [])}
-    before, scenes = reference(ctx)
-    kept, codes = [], {}
+    versions, kept, codes = last_drawn(ctx), [], {}
     for _, scene, duration, identity in specs:
-        seg, saved = scene['seg'], scenes.get(scene['seg'])
+        seg = scene['seg']
+        job, before, saved = versions.get(seg, (None, None, None))
         if not saved or (done.get(seg) or {}).get('identity') == identity or not unchanged(ctx.pkg, before, seg):
             continue
         if (saved.get('metadata') or {}).get('frames') == math.ceil(duration * 30) and stored(ctx, saved['video_key']):
             # The receipt of the render belongs to the job that asked for it.
             done[seg] = {**{key: value for key, value in saved.items() if key not in ('executor_call_id', 'request_hash')},
-                         'identity': identity, 'carried_from': str(ctx.pkg['creative']['reference_job'])}
+                         'identity': identity, 'carried_from': job}
             kept.append(seg)
         elif stored(ctx, saved['source_key']):
             codes[seg] = {'source_key': saved['source_key'], 'provenance': saved.get('provenance', {}),
