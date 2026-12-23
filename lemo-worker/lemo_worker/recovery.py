@@ -18,7 +18,7 @@ from motion_worker import pipeline
 from motion_worker.creative_ledger import AmbiguousCall, CallInProgress, UnusableReply, cache_key, digest, inspect_cache
 from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
-from .coding import generate_scene, in_progress
+from .coding import generate_scene, in_progress, repair_price
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .scene_providers import scene_brain
 from .typography import LEGACY_VERSION, prepare_source
@@ -365,12 +365,18 @@ def inspect_job(ctx):
     quote['coding_cap_per_scene'] = alloc.get('coding',0)/(2*n)
     quote['render_cap_per_scene'] = alloc['compute']/(2*n)
     quote['composition_cap'] = alloc['compute']/2
-    quote['allocations'] = {'coding': len(quote['write']) * alloc.get('coding',0) / (2*n),
-                            'compute': (1 + len(quote['render'])/n) * alloc['compute']/2}
-    quote['max_usd'] = sum(quote['allocations'].values())
+    compute = (1 + len(quote['render'])/n) * alloc['compute']/2
     rates = (prior or creative).get('drawing_rates')
     if rates:
         quote['drawing_rates'] = rates
+        # Drawing stops before its real cost passes the approved maximum. When a request really costs more than its ceiling,
+        # an approval of the ceilings would stop again after one scene. Ask for all that is left, within the draft's maximum.
+        share = (creative['max_usd'] - compute) / max(len(quote['write']), 1)
+        quote['coding_cap_per_scene'] = max(quote['coding_cap_per_scene'], min(share, repair_price(ctx, quote['brain'], rates)))
+    quote['allocations'] = {'coding': len(quote['write']) * quote['coding_cap_per_scene'], 'compute': compute}
+    quote['max_usd'] = sum(quote['allocations'].values())
+    if rates:
+        quote['max_usd'] = min(quote['max_usd'], creative['max_usd'])  # The sum of the shares can round up past it.
     quote['compose'] = True
     if ctx.r.get('LEMO_REPAIR'):
         # The same work after a failed repair is a new decision, not a second click on the old one.

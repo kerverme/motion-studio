@@ -315,24 +315,30 @@ class SceneOutcomes(unittest.TestCase):
         self.assertEqual(self.brain.call_count, 1)
 
     def test_drawing_stops_before_its_real_cost_passes_the_approved_maximum(self):
-        scenes = ['one', 'two', 'three']
-        self.store.put_bytes('timeline.json', json.dumps({'end': .6, 'timeline': [{'s': i*.2} for i in range(3)]}).encode())
         # 900 output tokens at this price are $0.315. Two of them fit the approved $1, a third one with the voice does not.
         rates = {'input': 0, 'output': 350}
-        self.start(CLAUDE, drawing_rates=rates, selection={'selected': {'id': 'dataviz'}, 'plan': {'identity': {}, 'scenes': [{'seg': seg} for seg in scenes]}})
-        self.db.q("UPDATE jobs SET package=jsonb_set(package,'{script}',%s) WHERE id=%s", (Jsonb([{'id': seg, 'text': seg} for seg in scenes]), self.job))
         self.brain.side_effect = lambda *_, **__: stream(*claude())
         self.renderer.side_effect = lambda spec, path: (self.movie(spec, path), film(path))
-        failed = self.work()
-        self.assertEqual((failed['status'], self.brain.call_count, self.renderer.call_count), ('FAILED', 2, 2))
-        self.assertRegex(failed['error'], r'วงเงินที่อนุมัติ \$1\.00.*\$0\.63.*\$0\.3')
-        report = self.inspect()
-        quote = report['quote']
-        self.assertEqual((quote['reused'], quote['write'], quote['drawing_rates']), (['one', 'two'], ['three'], rates))
-        # The owner's next approval has a maximum of its own, and its first request always fits.
-        self.approve(report)
-        self.assertEqual(self.work()['status'], 'READY_TO_POST')
-        self.assertEqual((self.brain.call_count, self.renderer.call_count), (3, 3))
+        # One approval must be enough for every scene that is left. It asks for the price the finished ones really had,
+        # with the same reserve on top, and never for more than the maximum of the draft.
+        for scenes, coding, maximum in ((['one', 'two', 'three'], .35, .35+1/3), (['one', 'two', 'three', 'four'], .625, 1)):
+            with self.subTest(left=scenes[2:]):
+                self.brain.reset_mock()
+                self.renderer.reset_mock()
+                self.store.put_bytes('timeline.json', json.dumps({'end': .2*len(scenes), 'timeline': [{'s': i*.2} for i in range(len(scenes))]}).encode())
+                self.start(CLAUDE, drawing_rates=rates, selection={'selected': {'id': 'dataviz'}, 'plan': {'identity': {}, 'scenes': [{'seg': seg} for seg in scenes]}})
+                self.db.q("UPDATE jobs SET package=jsonb_set(package,'{script}',%s) WHERE id=%s", (Jsonb([{'id': seg, 'text': seg} for seg in scenes]), self.job))
+                failed = self.work()
+                self.assertEqual((failed['status'], self.brain.call_count, self.renderer.call_count), ('FAILED', 2, 2))
+                self.assertRegex(failed['error'], r'วงเงินที่อนุมัติ \$1\.00.*\$0\.63.*\$0\.3')
+                report = self.inspect()
+                quote = report['quote']
+                self.assertEqual((quote['reused'], quote['write'], quote['drawing_rates']), (['one', 'two'], scenes[2:], rates))
+                self.assertAlmostEqual(quote['allocations']['coding'], coding)
+                self.assertAlmostEqual(quote['max_usd'], maximum)
+                self.approve(report)
+                self.assertEqual(self.work()['status'], 'READY_TO_POST')
+                self.assertEqual((self.brain.call_count, self.renderer.call_count), (len(scenes), len(scenes)))
 
     def test_the_automatic_second_request_is_not_sent_past_the_approved_maximum(self):
         self.start(CLAUDE, drawing_rates={'input': 0, 'output': 600})

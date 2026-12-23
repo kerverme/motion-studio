@@ -81,17 +81,25 @@ def drawing_costs(ctx, besides=None):
     rates=approval(ctx).get('drawing_rates')
     if not rates:return None
     repair_id=(getattr(ctx,'r',{}).get('LEMO_REPAIR') or {}).get('approval_id')
-    costs=[]
-    for call in ctx.db.q("""SELECT usage,actual_usd,reserved_usd FROM creative_calls WHERE job_id=%s AND repair_id IS NOT DISTINCT FROM %s
-                            AND id IS DISTINCT FROM %s AND category='coding' AND actual_usd IS DISTINCT FROM 0""",
-                         (ctx.job['id'],repair_id,besides)):
-        usage=call['usage'] or {}
-        read,written=(sum(usage.get(key) or 0 for key in keys) for keys in (
-            ('input_tokens','cache_read_input_tokens','cache_creation_input_tokens','promptTokenCount'),
-            ('output_tokens','candidatesTokenCount','thoughtsTokenCount')))
-        if call['actual_usd'] is None and written:costs.append((read*rates['input']+written*rates['output'])/1e6)
-        else:costs.append(float(call['reserved_usd'] if call['actual_usd'] is None else call['actual_usd']))
-    return costs
+    calls=ctx.db.q("""SELECT usage,actual_usd,reserved_usd FROM creative_calls WHERE job_id=%s AND repair_id IS NOT DISTINCT FROM %s
+                      AND id IS DISTINCT FROM %s AND category='coding' AND actual_usd IS DISTINCT FROM 0""",(ctx.job['id'],repair_id,besides))
+    return [request_cost(call,rates) for call in calls]
+
+
+def request_cost(call, rates):
+    usage=call['usage'] or {}
+    read,written=(sum(usage.get(key) or 0 for key in keys) for keys in (
+        ('input_tokens','cache_read_input_tokens','cache_creation_input_tokens','promptTokenCount'),
+        ('output_tokens','candidatesTokenCount','thoughtsTokenCount')))
+    if call['actual_usd'] is None and written:return (read*rates['input']+written*rates['output'])/1e6
+    return float(call['reserved_usd'] if call['actual_usd'] is None else call['actual_usd'])
+
+
+def repair_price(ctx, brain, rates):
+    """What a repair has to allow per request so that `within_approval` lets all of them through: the dearest one of this job so far."""
+    calls=ctx.db.q("""SELECT usage,actual_usd,reserved_usd FROM creative_calls WHERE job_id=%s AND model=%s
+                      AND category='coding' AND actual_usd IS DISTINCT FROM 0""",(ctx.job['id'],brain['model']))
+    return max((request_cost(call,rates) for call in calls),default=0)/DRAWING_SHARE
 
 
 def within_approval(ctx, reservation):
