@@ -78,7 +78,7 @@ On Railway, provision each private STYLE document in `LEMO_PRIVATE_STYLE_DATAVIZ
 - A scene ends where the next line starts to speak, so a new recording of that line can make an unchanged scene slightly longer or shorter. It is then rendered again from its saved code, not drawn again.
 - The brain gets the note, the source of the scene and up to eight frames of the version the owner watched. Without a note it is asked to find what is wrong itself. An edited scene also starts from the picture the owner has seen.
 - The error of a stopped job goes only to the scene it names.
-- A version that stopped does not have every picture it was going to keep. The next one looks for each unchanged scene in the newest version that has its picture, so a scene nobody touched is never drawn again.
+- A version that stopped does not have every picture it was going to keep. The next one looks for each unchanged scene in the newest version that has its picture, so a scene nobody touched is never drawn again. Versions from the release before this one also list redraw requests that an earlier version has already answered. Such a request counts as answered when that version shows another picture than the one the request started from.
 - A request stays open until a picture answers it. When a version stops, the next one repeats its unanswered requests to the letter, so an answer that was already paid for is used. Asked for again, such a scene keeps its note unless the owner writes a new one.
 - The estimate shows two attempts for every scene that is drawn. The signed quote keeps the ceiling for the whole clip. The narration estimate is an upper bound, because unchanged lines come from the cache.
 

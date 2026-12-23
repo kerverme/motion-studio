@@ -35,19 +35,31 @@ export async function pictureSource(db:DB,id:string):Promise<Job|undefined>{
 }
 
 /** For each planned scene the version that has its newest movie, or an open request for one. A version that stopped does not have
- *  every movie it was going to keep. Those are looked for in the versions before it. */
+ *  every movie it was going to keep. Those are looked for in the versions before it. Versions from the release before this one also
+ *  list requests which an earlier version has already answered. */
 export async function lastDrawn(db:DB,creative:any):Promise<Map<string,Job>|null>{
   const found=new Map<string,Job>();let first:Job|undefined,wanted:string[]=creative.selection.plan.scenes.map((s:any)=>s.seg);
   for await(const job of versions(db,creative.reference_job)){
     first??=job;
-    const movies=finishedScenes(job),asked=job.package.creative.scene_repairs||{};
-    wanted=wanted.filter(seg=>{if(movies.has(seg)||asked[seg])found.set(seg,job);return !found.has(seg);});
+    const movies=finishedScenes(job),requests=job.package.creative.scene_repairs||{};
+    for(const seg of wanted){
+      const later=found.get(seg);
+      if(later?movies.has(seg)&&answers(movies.get(seg),job.package,later.package,seg):movies.has(seg)||requests[seg])found.set(seg,job);
+    }
+    wanted=wanted.filter(seg=>!movies.has(seg));
     if(!wanted.length)break;
   }
   if(!first)return null;
   // Nobody has drawn these yet.
-  for(const seg of wanted)found.set(seg,first);
+  for(const seg of wanted)if(!found.has(seg))found.set(seg,first);
   return found;
+}
+
+const nonce=(pkg:any,seg:string)=>pkg.creative.scene_nonces?.[seg]??null;
+
+/** Whether this movie of an earlier version is the picture that a later version asked for: the same request, but not where it starts from. */
+function answers(movie:any,before:any,pkg:any,seg:string){
+  return nonce(before,seg)===nonce(pkg,seg)&&movie.source_key!==pkg.creative.scene_repairs[seg].source_key;
 }
 
 function ingredients(pkg:any,seg:string){
@@ -67,7 +79,7 @@ export function sceneStates(pkg:any,drawn:Map<string,Job>):{seg:string;state:Sce
   const next=JSON.parse(JSON.stringify(pkg));
   return next.creative.selection.plan.scenes.map(({seg}:any)=>{
     const job=drawn.get(seg)!,before=job.package,now=ingredients(next,seg)!,old=ingredients(before,seg);
-    const state=(next.creative.scene_nonces?.[seg]??null)!==(before.creative.scene_nonces?.[seg]??null)?'requested'
+    const state=nonce(next,seg)!==nonce(before,seg)?'requested'
       :!old||!isDeepStrictEqual(now.drawn,old.drawn)||now.matches.some(j=>!old.matches.includes(j))?'edited'
       :finishedScenes(job).has(seg)?'kept':'unfinished';
     return {seg,state};
