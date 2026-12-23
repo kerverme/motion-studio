@@ -18,18 +18,27 @@ def finished(stages):
 def last_drawn(ctx):
     """For each scene the version that has its newest movie, or an open request for one: the job, its package and the movie.
 
-    A version that stopped does not have every movie it was going to keep. Those are looked for in the versions before it."""
+    A version that stopped does not have every movie it was going to keep. Those are looked for in the versions before it.
+    Versions from the release before this one also list requests which an earlier version has already answered."""
     creative, found = ctx.pkg['creative'], {}
     wanted, job = [scene['seg'] for scene in creative['selection']['plan']['scenes']], creative.get('reference_job')
     while job and wanted:
         row = ctx.db.one('SELECT package,stage_results FROM jobs WHERE id=%s', (job,))
         if not row:
             break
-        before = row['package']['creative']
-        movies, asked = finished(row['stage_results'] or {}), before.get('scene_repairs') or {}
-        found.update({seg: (str(job), row['package'], movies.get(seg)) for seg in wanted if seg in movies or seg in asked})
-        wanted, job = [seg for seg in wanted if seg not in found], before.get('reference_job')
+        before = row['package']
+        movies, requests = finished(row['stage_results'] or {}), before['creative'].get('scene_repairs') or {}
+        for seg in [seg for seg in wanted if seg in movies or seg in requests]:
+            if seg not in found or seg in movies and answers(movies[seg], before, found[seg][1], seg):
+                found[seg] = (str(job), before, movies.get(seg))
+        wanted, job = [seg for seg in wanted if seg not in movies], before['creative'].get('reference_job')
     return found
+
+
+def answers(movie, before, package, seg):
+    """Whether this movie of an earlier version is the picture that a later version asked for: the same request, but not where it starts from."""
+    nonce, later = ((version['creative'].get('scene_nonces') or {}).get(seg) for version in (before, package))
+    return nonce == later and movie['source_key'] != package['creative']['scene_repairs'][seg].get('source_key')
 
 
 def ingredients(package, seg):
