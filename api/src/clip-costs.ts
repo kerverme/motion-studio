@@ -58,6 +58,11 @@ export function reserveRates(model:string):{input:number;output:number}|null{
   if(!rows.length)return null;
   return {input:Math.max(...rows.map(r=>Math.max(r[0],r[3]??0))),output:Math.max(...rows.map(r=>r[1]))};
 }
+// What a finished request cost at most at those rates. The Lemo worker counts the same way (request_cost in lemo-worker/lemo_worker/coding.py).
+export function reservedCost(rates:{input:number;output:number},u:Usage){
+  return ((n(u.input_tokens)+n(u.cache_read_input_tokens)+n(u.cache_creation_input_tokens)+n(u.promptTokenCount))*rates.input
+    +(n(u.output_tokens)+n(u.candidatesTokenCount)+n(u.thoughtsTokenCount))*rates.output)/1e6;
+}
 // USD estimate for one planner request from its uncached/cached/written input and output.
 export function turnCost(model:string,u:{input_tokens:number;output_tokens:number;cache_read_input_tokens:number;cache_creation_input_tokens:number}){
   const prompt=n(u.input_tokens)+n(u.cache_read_input_tokens)+n(u.cache_creation_input_tokens);

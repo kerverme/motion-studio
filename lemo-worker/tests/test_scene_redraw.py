@@ -363,6 +363,43 @@ class SceneRedraw(LemoJob):
         self.assertIn(f'«{NOTE}»', words[0])
         self.assertEqual(words.count('image'), 8)
 
+    def stopped_in_the_release_before(self):
+        """Two versions as the release before this one leaves them. The second drew `ask` again. The third was asked for `party` and stopped
+        there. That server repeated the answered request for `ask`, and that worker took no picture over. Returns what the owner sees."""
+        self.clip()
+        self.version(self.ask('ask'))
+        answered = self.db.one('SELECT package FROM jobs WHERE id=%s', (self.job,))['package']['creative']['scene_repairs']
+        self.produce(picture('NEW'))
+        seen = self.scenes()
+        self.idle()
+        self.version(self.ask('party'))
+        self.brain.side_effect = [cut(), cut()]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.db.q("""UPDATE jobs SET package=jsonb_set(package,'{creative,scene_repairs}',package#>'{creative,scene_repairs}'||%s),
+                     stage_results=jsonb_set(stage_results,'{LEMO_RENDER,scenes}',%s) WHERE id=%s""",
+                  (Jsonb(answered), Jsonb([self.scenes()['cover']]), self.job))
+        self.idle()
+        return seen
+
+    def test_a_request_that_was_answered_before_a_stopped_version_repeated_it_keeps_its_picture(self):
+        seen = self.stopped_in_the_release_before()
+
+        def another_line(package):
+            package['script'][0]['text'] = 'บทใหม่'
+
+        self.version(self.ask('party', note=NOTE), another_line)
+        self.assertEqual(self.forecast, {'cover': 'edited', 'party': 'requested', 'ask': 'kept'})
+        self.produce(picture('MORE'), picture('FIXED'))
+        self.assertEqual(self.scenes()['ask']['source_key'], seen['ask']['source_key'])
+
+    def test_a_request_that_was_answered_before_a_stopped_version_repeated_it_starts_from_that_picture(self):
+        self.stopped_in_the_release_before()
+        self.version(self.ask('ask', note=NOTE))
+        self.assertEqual(self.forecast, {'cover': 'kept', 'party': 'unfinished', 'ask': 'requested'})
+        self.produce(picture('MORE'), picture('FIXED'))
+        self.assertIn('window.NEW=true', self.prompt(1))
+        self.assertEqual(self.asked(1).count('image'), 8)
+
     def test_asking_again_after_a_stop_still_shows_what_the_owner_saw(self):
         self.clip()
         self.version(self.ask('party', note=NOTE))
