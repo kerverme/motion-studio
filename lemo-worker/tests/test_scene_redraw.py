@@ -306,6 +306,58 @@ class SceneRedraw(LemoJob):
         self.assertIn(f'«{NOTE}»', self.asked(0)[0])
         self.assertEqual(self.scenes()['cover']['carried_from'], first)
 
+    def test_code_that_a_stopped_version_paid_for_is_not_paid_for_again(self):
+        self.clip()
+
+        def composition(package):
+            package['creative']['selection']['plan']['scenes'][1]['composition'] = 'มุมสูง'
+
+        def cancelled_while_drawing(*_, **__):
+            self.db.q("UPDATE jobs SET status='CANCELLED' WHERE id=%s", (self.job,))
+            return picture('NEW')
+
+        self.version(self.unasked(), composition)
+        self.brain.side_effect = cancelled_while_drawing
+        self.work()
+        self.assertEqual((self.brain.call_count, sorted(self.scenes())), (1, ['ask', 'cover']))
+        self.idle()
+        self.version(self.ask('ask'))
+        self.assertEqual(self.forecast, {'cover': 'kept', 'party': 'unfinished', 'ask': 'requested'})
+        self.produce(picture('FIXED'))
+        self.assertEqual(self.rendered(), ['NEW', 'FIXED'])
+
+    def test_asking_again_after_a_stop_still_shows_what_the_owner_saw(self):
+        self.clip()
+        self.version(self.ask('party', note=NOTE))
+        self.brain.side_effect = [cut(), cut()]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.idle()
+        self.version(self.ask('party'))
+        self.produce(picture('NEW'))
+        words = self.asked(0)
+        self.assertIn(f'«{NOTE}»', words[0])
+        self.assertIn('image', words)
+        self.assertIn('window.PARTY=true', self.prompt(0))
+
+    def test_a_storage_outage_never_draws_a_kept_scene_again(self):
+        self.clip()
+        files = [self.scenes()['ask'][key] for key in ('video_key', 'source_key')]
+        self.version(self.ask('cover'))
+        exists, size = self.store.exists, self.store.inspect_size
+
+        def fails(key):
+            if key in files:
+                raise OSError('storage unavailable')
+            return size(key)
+
+        self.brain.side_effect = [picture('NEW'), picture('FIXED')]
+        # What the real bucket does: `exists` says no to every error.
+        with patch.object(self.store, 'exists', side_effect=lambda key: key not in files and exists(key)), \
+                patch.object(self.store, 'inspect_size', side_effect=fails):
+            row = self.work()
+        self.assertEqual((row['status'], self.brain.call_count), ('FAILED', 0))
+        self.assertIn('storage unavailable', row['error'])
+
     def test_scenes_the_earlier_version_never_finished_are_drawn(self):
         self.clip()
         self.db.q("UPDATE jobs SET status='FAILED',error='Scene party failed: fixture',stage_results=stage_results||%s WHERE id=%s",
