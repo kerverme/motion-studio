@@ -154,9 +154,10 @@ def readable(error):
 
 def affordable(ctx):
     """Reviews stop before the real token cost of drawing can come near the maximum the owner approved."""
-    costs = drawing_costs(ctx)
-    if costs is None:
+    priced = drawing_costs(ctx)
+    if priced is None:
         return True
+    costs, _ = priced
     # This review can cost more than a drawing, and every scene after it still needs its first one.
     approved = approval(ctx)
     drawn = {scene['seg'] for scene in (ctx.r.get('LEMO_RENDER') or {}).get('scenes', [])}
