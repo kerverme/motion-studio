@@ -50,9 +50,11 @@ export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,r
     quote.brain=brain;
     quote.drawing_rates=reserveRates(brain.model);
     // As in the original approval, the second attempt lets the brain check and repair the scene it wrote.
-    quote.allocations.coding=quote.coding_cap_per_scene*quote.write.length*(quote.scene_review?2:1);
-    quote.max_usd=quote.allocations.coding+quote.allocations.compute;
-    if(quote.max_usd>Number(job.package.creative.max_usd))throw Error('วงเงินซ่อมเกินวงเงินร่าง');
+    const maximum=Number(job.package.creative.max_usd),requests=quote.write.length*(quote.scene_review?2:1);
+    // The price per request can be what one really cost. They share the maximum of the draft, however many scenes are added.
+    if(requests)quote.coding_cap_per_scene=Math.min(quote.coding_cap_per_scene,(maximum-quote.allocations.compute)/requests);
+    quote.allocations.coding=quote.coding_cap_per_scene*requests;
+    quote.max_usd=Math.min(maximum,quote.allocations.coding+quote.allocations.compute);
     const revised={...report,original_quote:base,revision:hash(quote),quote};
     await cl.query("UPDATE jobs SET stage_results=jsonb_set(stage_results,'{LEMO_RECOVERY}',$2::jsonb),updated_at=now() WHERE id=$1",[id,JSON.stringify(revised)]);
     await cl.query('COMMIT');return revised;
