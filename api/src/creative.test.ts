@@ -264,6 +264,33 @@ test('a version that stopped hands its open requests to the next one',()=>produc
   assert.deepEqual((await clip.approve(edited)).creative.scene_repairs[one],{...seen(one),note:'ย้ายป้าย',edited:true});
 }));
 
+test('a scene that stopped versions never reached keeps the picture of the version before them',()=>producedClip(async clip=>{
+  const {draft,first,segs,send}=clip,[one,two,three]=segs,last=segs.at(-1),rest=segs.slice(2,-1).map(()=>'kept');
+  const seen=(seg:string,job=first.job)=>({source_key:job+seg+'.html',video_key:job+seg+'.mp4'});
+  const next=async(job:string,body:any)=>(await send((await query('SELECT id FROM drafts WHERE job_id=$1',[job])).rows[0].id+'/regenerate-scene',body)).id;
+  const states=async(id:string)=>(await clip.estimate(id)).scenes.map((s:any)=>s.state);
+  assert.ok(segs.length>3);
+  await clip.finish(first.job,clip.rendered(first.job));
+  // Two versions stop one after the other. Neither got to the second scene, which nobody asked for.
+  const second=await clip.approve(await next(first.job,{seg:one,note:'ย้ายป้าย'}));
+  await clip.finish(second.job,clip.rendered(second.job,segs.slice(2)),'CANCELLED');
+  const third=await clip.approve(await next(second.job,{seg:last}));
+  assert.deepEqual(third.creative.scene_repairs,{[one]:{...seen(one),note:'ย้ายป้าย'},[last]:seen(last,second.job)});
+  await clip.finish(third.job,clip.rendered(third.job,segs.slice(2,-1)),'FAILED','Executor unavailable');
+  const id=await next(third.job,{seg:last,note:'สีจืดไป'});
+  assert.equal((await clip.creativeOf(id)).reference_job,third.job);
+  assert.deepEqual(await states(id),['unfinished','kept',...rest,'requested']);
+  // Asked for or edited now, it starts from the picture in the clip.
+  await send(id+'/regenerate-scene',{seg:two,note:'เห็นมือชัดขึ้น'});
+  assert.deepEqual((await clip.creativeOf(id)).scene_repairs[two],{...seen(two),note:'เห็นมือชัดขึ้น'});
+  await send(id+'/regenerate-scene',{seg:two,redraw:false});
+  const plan=structuredClone(clip.plan);plan.scenes[1].composition='มุมสูง';
+  assert.equal((await send(id,{settings:{},plan},'PATCH')).status,200);
+  assert.deepEqual(await states(id),['unfinished','edited',...rest,'requested']);
+  assert.deepEqual((await clip.approve(id)).creative.scene_repairs,
+    {[one]:{...seen(one),note:'ย้ายป้าย'},[two]:{...seen(two),edited:true},[last]:{...seen(last,second.job),note:'สีจืดไป'}});
+}));
+
 test('only the scene named in the error of a stopped clip learns about it, and it continues from its newest code',()=>producedClip(async clip=>{
   const {draft,first,segs,send}=clip,[one,two,three]=segs,error=`Scene ${two} failed (SceneFailed): TypeError: x is null`;
   await clip.finish(first.job,clip.rendered(first.job,[one]),'FAILED',error);

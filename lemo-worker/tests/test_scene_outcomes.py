@@ -153,6 +153,9 @@ class LemoJob(unittest.TestCase):
     def drawing(self, job=None):
         return self.db.q("SELECT * FROM creative_calls WHERE job_id=%s AND category='coding' ORDER BY created_at", (job or self.job,))
 
+    def rendered_source(self):
+        return self.db.one("SELECT stage_results#>>'{LEMO_RENDER,scenes,0,source_key}' AS key FROM jobs WHERE id=%s", (self.job,))['key']
+
     def prompt(self, number):
         body = self.brain.call_args_list[number].kwargs['json']
         return body['messages'][0]['content'][0]['text'] if 'messages' in body else body['input'][0]['content'][0]['text']
@@ -252,6 +255,16 @@ class SceneOutcomes(LemoJob):
             self.assertEqual(self.db.one('SELECT status FROM creative_calls WHERE id=%s', (original['id'],))['status'], 'uncertain')
         self.assertEqual(job['status'], 'READY_TO_POST')
 
+    def test_a_lost_request_that_an_older_server_left_open_is_closed_by_the_worker(self):
+        self.start(CLAUDE)
+        self.brain.side_effect = [lost(), stream(*claude())]
+        self.work()
+        self.approve(self.inspect())
+        # The server before this one does not know the list in the quote.
+        self.assertEqual(len(self.db.q('DELETE FROM lemo_replaced_calls WHERE call_id=%s RETURNING call_id', (self.drawing()[0]['id'],))), 1)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        self.assertTrue(self.db.one('SELECT 1 FROM lemo_replaced_calls WHERE call_id=%s', (self.drawing()[0]['id'],)))
+
     def test_an_answer_kept_by_openai_is_read_without_a_second_request(self):
         self.start()
         self.brain.side_effect = [openai('queued')]
@@ -318,24 +331,30 @@ class SceneOutcomes(LemoJob):
         self.assertEqual(self.brain.call_count, 1)
 
     def test_drawing_stops_before_its_real_cost_passes_the_approved_maximum(self):
-        scenes = ['one', 'two', 'three']
-        self.store.put_bytes('timeline.json', json.dumps({'end': .6, 'timeline': [{'s': i*.2} for i in range(3)]}).encode())
         # 900 output tokens at this price are $0.315. Two of them fit the approved $1, a third one with the voice does not.
         rates = {'input': 0, 'output': 350}
-        self.start(CLAUDE, drawing_rates=rates, selection={'selected': {'id': 'dataviz'}, 'plan': {'identity': {}, 'scenes': [{'seg': seg} for seg in scenes]}})
-        self.db.q("UPDATE jobs SET package=jsonb_set(package,'{script}',%s) WHERE id=%s", (Jsonb([{'id': seg, 'text': seg} for seg in scenes]), self.job))
         self.brain.side_effect = lambda *_, **__: stream(*claude())
         self.renderer.side_effect = lambda spec, path: (self.movie(spec, path), film(path))
-        failed = self.work()
-        self.assertEqual((failed['status'], self.brain.call_count, self.renderer.call_count), ('FAILED', 2, 2))
-        self.assertRegex(failed['error'], r'วงเงินที่อนุมัติ \$1\.00.*\$0\.63.*\$0\.3')
-        report = self.inspect()
-        quote = report['quote']
-        self.assertEqual((quote['reused'], quote['write'], quote['drawing_rates']), (['one', 'two'], ['three'], rates))
-        # The owner's next approval has a maximum of its own, and its first request always fits.
-        self.approve(report)
-        self.assertEqual(self.work()['status'], 'READY_TO_POST')
-        self.assertEqual((self.brain.call_count, self.renderer.call_count), (3, 3))
+        # One approval must be enough for every scene that is left. It asks for the price the finished ones really had,
+        # with the same reserve on top, and never for more than the maximum of the draft.
+        for scenes, coding, maximum in ((['one', 'two', 'three'], .35, .35+1/3), (['one', 'two', 'three', 'four'], .625, 1)):
+            with self.subTest(left=scenes[2:]):
+                self.brain.reset_mock()
+                self.renderer.reset_mock()
+                self.store.put_bytes('timeline.json', json.dumps({'end': .2*len(scenes), 'timeline': [{'s': i*.2} for i in range(len(scenes))]}).encode())
+                self.start(CLAUDE, drawing_rates=rates, selection={'selected': {'id': 'dataviz'}, 'plan': {'identity': {}, 'scenes': [{'seg': seg} for seg in scenes]}})
+                self.db.q("UPDATE jobs SET package=jsonb_set(package,'{script}',%s) WHERE id=%s", (Jsonb([{'id': seg, 'text': seg} for seg in scenes]), self.job))
+                failed = self.work()
+                self.assertEqual((failed['status'], self.brain.call_count, self.renderer.call_count), ('FAILED', 2, 2))
+                self.assertRegex(failed['error'], r'วงเงินที่อนุมัติ \$1\.00.*\$0\.63.*\$0\.3')
+                report = self.inspect()
+                quote = report['quote']
+                self.assertEqual((quote['reused'], quote['write'], quote['drawing_rates']), (['one', 'two'], scenes[2:], rates))
+                self.assertAlmostEqual(quote['allocations']['coding'], coding)
+                self.assertAlmostEqual(quote['max_usd'], maximum)
+                self.approve(report)
+                self.assertEqual(self.work()['status'], 'READY_TO_POST')
+                self.assertEqual((self.brain.call_count, self.renderer.call_count), (len(scenes), len(scenes)))
 
     def test_the_automatic_second_request_is_not_sent_past_the_approved_maximum(self):
         self.start(CLAUDE, drawing_rates={'input': 0, 'output': 600})
@@ -352,6 +371,18 @@ class SceneOutcomes(LemoJob):
         self.assertEqual((report['quote']['write'], 'lost' in report['quote']), (['cover'], False))
         self.approve(report)
         self.assertEqual(self.work()['status'], 'READY_TO_POST')
+
+    def test_the_first_request_of_a_repair_is_compared_with_the_price_the_job_already_knows(self):
+        # One answer costs $0.95. The repair can allow $1 at most, so not even one more request fits with the reserve.
+        self.start(CLAUDE, drawing_rates={'input': 0, 'output': 1055})
+        self.brain.side_effect = [cut(), stream(*claude())]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        report = self.inspect()
+        self.assertAlmostEqual(report['quote']['max_usd'], 1)
+        self.approve(report)
+        failed = self.work()
+        self.assertEqual((failed['status'], self.brain.call_count), ('FAILED', 1))
+        self.assertRegex(failed['error'], r'อนุมัติ \$1\.00 .*\$0\.00.*\$0\.95.*เวอร์ชันใหม่')
 
     def test_reading_a_stored_answer_is_never_stopped_by_the_maximum(self):
         self.start(drawing_rates={'input': 0, 'output': 1000})
@@ -394,6 +425,51 @@ class SceneOutcomes(LemoJob):
         self.brain.side_effect = lambda *_, **__: stream(*claude())
         self.approve(report)
         self.assertEqual(self.work()['status'], 'READY_TO_POST')
+
+    def test_a_new_version_uses_the_good_second_answer_that_the_earlier_one_paid_for(self):
+        nonce = str(uuid.uuid4())
+        self.start(CLAUDE, nonce)
+        self.brain.side_effect = [cut(), stream(*claude())]
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        source = self.drawing()[1]['result']['source_key']
+        # The same request in a new version of the clip, when it draws and when it is inspected.
+        self.brain.side_effect = lambda *_, **__: self.fail('paid for the same request again')
+        self.start(CLAUDE, nonce)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        self.assertEqual((self.drawing(), self.rendered_source()), ([], source))
+        self.start(CLAUDE, nonce)
+        self.preflight.side_effect = RuntimeError('worker restarted')
+        with patch.dict(os.environ, {'LEMO_SANDBOX_IMAGE': 'newer'}):
+            self.assertEqual(self.work()['status'], 'FAILED')
+            quote = self.inspect()['quote']
+        self.assertEqual((quote['write'], quote['sources']['cover']['source_key']), ([], source))
+
+    def test_a_new_version_asks_again_when_the_earlier_one_never_got_a_good_answer(self):
+        nonce = str(uuid.uuid4())
+        self.start(CLAUDE, nonce)
+        self.brain.side_effect = [cut(), refusal()]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.brain.side_effect = [stream(*claude())]
+        self.start(CLAUDE, nonce)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+
+    def test_a_claim_whose_request_was_never_sent_does_not_block_other_jobs_for_good(self):
+        # The version before this one stored a claim before its reservation, so a cancel could leave the claim alone.
+        nonce = str(uuid.uuid4())
+        owner = self.start(CLAUDE, nonce)
+        self.brain.side_effect = [refused(400), stream(*claude())]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        key = self.drawing()[0]['call_key'].split(':')[0]
+        self.db.q("INSERT INTO creative_cache(cache_key,category,result) VALUES(%s,'coding',%s)", (key, Jsonb({'owner': owner})))
+        job = self.start(CLAUDE, nonce)
+        self.assertRegex(self.work()['error'], 'already in progress in another job')
+        self.assertEqual((self.inspect()['state'], self.brain.call_count), ('unknown', 1), 'its worker may be about to send it')
+        self.db.q("UPDATE creative_cache SET created_at=now()-interval '11 minutes' WHERE cache_key=%s", (key,))
+        self.job = owner
+        self.assertEqual(self.inspect()['quote']['write'], ['cover'])
+        self.job = job
+        self.approve(self.inspect())
+        self.assertEqual((self.work()['status'], self.brain.call_count), ('READY_TO_POST', 2))
 
     def test_an_unusable_answer_is_readable_when_a_crash_left_its_claim(self):
         self.start(CLAUDE)

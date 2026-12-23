@@ -106,7 +106,7 @@ class SceneRedraw(LemoJob):
         page = f"{self.base.replace('/jobs/', '/')}{draft}/"
         quote = self.http.get(page + 'estimate', timeout=12).json()
         self.forecast = {scene['seg']: scene['state'] for scene in quote['scenes']}
-        self.before = previous.reference(SimpleNamespace(db=self.db, pkg=row))[1]
+        self.before = {seg: movie for seg, (_, _, movie) in previous.last_drawn(SimpleNamespace(db=self.db, pkg=row)).items() if movie}
         answer = self.http.post(page + 'approve', json={'revision': quote['revision'], 'quote_hash': quote['quote_hash'], 'confirm': True}, timeout=12)
         self.assertEqual(answer.status_code, 201, answer.text)
         self.job = answer.json()['id']
@@ -325,6 +325,43 @@ class SceneRedraw(LemoJob):
         self.assertEqual(self.forecast, {'cover': 'kept', 'party': 'unfinished', 'ask': 'requested'})
         self.produce(picture('FIXED'))
         self.assertEqual(self.rendered(), ['NEW', 'FIXED'])
+
+    def stopped_early(self):
+        """A second version that was cancelled while it drew its first scene. Its untouched second scene still waited for a render,
+        because the narration made it longer, so only the third one was taken over. Returns the first version."""
+        first = self.clip()
+
+        def cancelled_while_drawing(*_, **__):
+            self.db.q("UPDATE jobs SET status='CANCELLED' WHERE id=%s", (self.job,))
+            return picture('NEW')
+
+        self.lengths['party'] = 2.65
+        self.version(self.ask('cover', note=NOTE))
+        self.assertEqual(self.forecast, {'cover': 'requested', 'party': 'kept', 'ask': 'kept'})
+        self.brain.side_effect = cancelled_while_drawing
+        self.work()
+        self.assertEqual((self.brain.call_count, list(self.scenes())), (1, ['ask']))
+        self.idle()
+        return first
+
+    def test_a_scene_that_a_stopped_version_had_not_reached_keeps_its_picture(self):
+        first = self.stopped_early()
+        source = self.scenes(first)['party']['source_key']
+        self.version(self.ask('ask', note=NOTE))
+        self.assertEqual(self.forecast, {'cover': 'unfinished', 'party': 'kept', 'ask': 'requested'})
+        self.produce(picture('FIXED'))
+        self.assertEqual(self.rendered(), ['NEW', 'PARTY', 'FIXED'])
+        self.assertEqual(self.scenes()['party']['source_key'], source)
+
+    def test_a_scene_that_a_stopped_version_had_not_reached_is_redrawn_from_its_picture(self):
+        self.stopped_early()
+        self.version(self.ask('party', note=NOTE))
+        self.assertEqual(self.forecast, {'cover': 'unfinished', 'party': 'requested', 'ask': 'kept'})
+        self.produce(picture('FIXED'))
+        self.assertIn('window.PARTY=true', self.prompt(0), 'it starts from the picture in the clip')
+        words = self.asked()
+        self.assertIn(f'«{NOTE}»', words[0])
+        self.assertEqual(words.count('image'), 8)
 
     def test_asking_again_after_a_stop_still_shows_what_the_owner_saw(self):
         self.clip()

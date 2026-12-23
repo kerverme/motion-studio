@@ -169,6 +169,12 @@ def cache_key(category, model, payload):
     return digest({'contract': 1, 'category': category, 'model': model, 'payload': payload})
 
 
+def never_sent(ctx, key):
+    """Before a claim and its reservation were stored together, a cancel between the two left claims that no request ever followed."""
+    return ctx.db.one("""SELECT 1 FROM creative_cache k WHERE cache_key=%s AND created_at<now()-interval '10 minutes'
+                         AND NOT EXISTS(SELECT 1 FROM creative_calls c WHERE c.job_id::text=k.result->>'owner' AND c.call_key=k.cache_key)""", (key,))
+
+
 def inspect_cache(ctx, category, model, payload):
     key = cache_key(category, model, payload)
     hit = ctx.db.one('SELECT result FROM creative_cache WHERE cache_key=%s AND category=%s', (key, category))
@@ -186,6 +192,8 @@ def inspect_cache(ctx, category, model, payload):
     if call and call['status'] in ('complete','reconciled') and call['result']:
         return settled_result(call), call
     if not call:
+        if never_sent(ctx, key):
+            return None, None
         raise AmbiguousCall('พบการจองเดิม แต่ยังไม่มีหลักฐานผลคำขอ ' + key)
     return None, call
 
@@ -205,7 +213,9 @@ def cached_call(ctx, category, model, payload, cap, generate):
                 return {**result, 'cache_hit': True, 'cache_key': key}
             raise RuntimeError('Cached artifact missing; restore it before requesting paid regeneration')
         if hit and hit['result'].get('owner') != str(ctx.job['id']):
-            raise AmbiguousCall('Matching paid asset is already in progress in another job')
+            if not never_sent(ctx, key):
+                raise AmbiguousCall('Matching paid asset is already in progress in another job')
+            c.execute('UPDATE creative_cache SET result=%s,created_at=now() WHERE cache_key=%s', (Jsonb({'owner': str(ctx.job['id'])}), key))
         if not hit:
             inserted = c.execute('INSERT INTO creative_cache(cache_key,category,result) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING cache_key',
                                  (key, category, Jsonb({'owner': str(ctx.job['id'])}))).fetchone()

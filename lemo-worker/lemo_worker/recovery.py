@@ -18,7 +18,7 @@ from motion_worker import pipeline
 from motion_worker.creative_ledger import AmbiguousCall, CallInProgress, UnusableReply, cache_key, digest, inspect_cache
 from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
-from .coding import attempts, generate_scene, in_progress
+from .coding import DRAWING_SHARE, attempts, drawing_costs, generate_scene, in_progress
 from .previous import in_plan_order, take_over
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .review import final_source
@@ -376,12 +376,19 @@ def inspect_job(ctx):
     if creative.get('scene_review'):
         # As in the original approval, the second attempt lets the brain check and repair the scene it wrote.
         quote['scene_review'] = prior.get('scene_review') or creative['scene_review']
-    quote['allocations'] = {'coding': len(quote['write']) * quote['coding_cap_per_scene'] * (2 if quote.get('scene_review') else 1),
-                            'compute': (1 + len(quote['render'])/n) * alloc['compute']/2}
-    quote['max_usd'] = sum(quote['allocations'].values())
+    drawings = len(quote['write']) * (2 if quote.get('scene_review') else 1)
+    compute = (1 + len(quote['render'])/n) * alloc['compute']/2
     rates = (prior or creative).get('drawing_rates')
     if rates:
         quote['drawing_rates'] = rates
+        # Drawing stops before its real cost passes the approved maximum. When a request really costs more than its ceiling,
+        # an approval of the ceilings would stop again after one scene. Ask for all that is left, within the draft's maximum.
+        share = (creative['max_usd'] - compute) / max(drawings, 1)
+        quote['coding_cap_per_scene'] = max(quote['coding_cap_per_scene'], min(share, drawing_costs(ctx)[1]/DRAWING_SHARE))
+    quote['allocations'] = {'coding': drawings * quote['coding_cap_per_scene'], 'compute': compute}
+    quote['max_usd'] = sum(quote['allocations'].values())
+    if rates:
+        quote['max_usd'] = min(quote['max_usd'], creative['max_usd'])  # The sum of the shares can round up past it.
     quote['compose'] = True
     if ctx.r.get('LEMO_REPAIR'):
         # The same work after a failed repair is a new decision, not a second click on the old one.
@@ -396,6 +403,10 @@ def inspect_job(ctx):
 def confirm_replacement(ctx, authorization, *, only_seg=None):
     """Inspect all replacements before readiness, or the next scene before paid work."""
     quote=authorization['quote']
+    if only_seg is None:
+        # A server from before this list approves it without closing these requests, and then no new version could be made.
+        for call in quote.get('lost',[]):
+            ctx.db.q("INSERT INTO lemo_replaced_calls(call_id,approval_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(call,authorization['approval_id']))
     if not quote.get('replaces'):return True
     done={s['seg']:s for s in ctx.r.get('LEMO_RENDER',{}).get('scenes',[])}
     restored=False

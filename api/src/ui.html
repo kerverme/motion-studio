@@ -2342,11 +2342,16 @@ async function creativeDraftView(body,d,refresh,close){
     busy=true;
     try{
       const r=await api('/app/api/creative/'+d.id+'/regenerate-scene',{method:'POST',body:JSON.stringify(request)});
-      if(request.scenes)delete unsentNotes[d.id];
-      if(r.id===d.id)await refresh();else openDraft(r.id);
+      // Words that were typed while the request was on its way did not go with it. They belong to the new version now.
+      const notes=unsentNotes[d.id]||{};
+      for(const {seg,note=''} of request.scenes||[])if(typed(seg)===note)delete notes[seg];
+      if(r.id===d.id)return await refresh();
+      delete unsentNotes[d.id];
+      unsentNotes[r.id]=notes;
+      openDraft(r.id);
     }catch(e){toast(e.message);}finally{busy=false;}
   }
-  const typed=seg=>unsentNotes[d.id]?.[seg]?.trim();
+  const typed=seg=>unsentNotes[d.id]?.[seg]?.trim()||'';
   // Every note that is typed goes along, whichever scene's button was pressed.
   const redraw=segs=>sceneRequest({scenes:plan.scenes.map(s=>s.seg).filter(seg=>segs.includes(seg)||typed(seg)).map(seg=>({seg,note:typed(seg)||undefined}))});
   function redrawForm(seg){

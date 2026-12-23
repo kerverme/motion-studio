@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 
 import requests
 
-from test_scene_outcomes import CLAUDE, LemoJob, cut, drawn, lost, openai, refusal
+from test_scene_outcomes import CLAUDE, LemoJob, cut, drawn, film, lost, openai, refusal
 from test_scene_providers import SOURCE, claude, refused, stream
 from lemo_worker import render, review
 
@@ -340,6 +340,39 @@ class SceneReview(LemoJob):
         self.approve(report)
         self.assertEqual(self.work()['status'], 'READY_TO_POST')
         self.assertEqual(self.saved()[0]['verdict'], 'repaired')
+
+    def start_scenes(self, segs, output):
+        """A clip of these scenes. output: USD per million tokens, and every recorded answer has 900 of them."""
+        scenes = [{'seg': seg} for seg in segs]
+        self.store.put_bytes('timeline.json', json.dumps({'end': .2*len(scenes), 'timeline': [
+            {'id': seg, 's': i*.2, 'e': (i+1)*.2} for i, seg in enumerate(segs)]}).encode())
+        job = self.start(drawing_rates={'input': 0, 'output': output}, selection={'selected': {'id': 'dataviz'}, 'plan': {'identity': {}, 'scenes': scenes}})
+        self.db.q("UPDATE jobs SET package=jsonb_set(package,'{script}',%s) WHERE id=%s", (json.dumps([{'id': seg, 'text': 'บท'} for seg in segs]), job))
+        self.renderer.side_effect = lambda spec, path: (self.movie(spec, path), self.is_proof(spec) or film(path))
+
+    def test_an_approval_after_a_spending_stop_pays_for_the_check_too(self):
+        # A request is $0.315. Two of them fit the approved $1, so the first scene goes unchecked to leave room for the second one.
+        self.start_scenes(['cover', 'second'], 350)
+        self.brain.side_effect = [drawing_answer(), cut(), drawing_answer(), answer()]
+        self.assertRegex(self.work()['error'], r'วงเงินที่อนุมัติ \$1\.00.*\$0\.63.*\$0\.3')
+        report = self.inspect()
+        quote = report['quote']
+        self.assertEqual((quote['reused'], quote['write'], quote['allocations']['coding'], quote['max_usd']), (['cover'], ['second'], .625, 1))
+        self.approve(report)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        reviews = self.detail()['stage_results']['LEMO_REVIEW']
+        self.assertEqual([reviews[seg]['verdict'] for seg in ('cover', 'second')], ['skipped', 'kept'])
+        self.assertEqual(self.brain.call_count, 4)
+
+    def test_a_check_whose_answer_was_lost_counts_like_a_drawing(self):
+        # A request is $0.14 and reserves $0.0625. The provider may have billed the lost check in full, so no second check is sent.
+        segs = ['cover', 'second', 'third', 'fourth']
+        self.start_scenes(segs, 155.5)
+        self.brain.side_effect = [drawing_answer(), lost(), *(drawing_answer() for _ in range(3))]
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        reviews = self.detail()['stage_results']['LEMO_REVIEW']
+        self.assertEqual([reviews[seg]['problem'][:8] for seg in segs], ['ChunkedE', *['ค่าวาดฉา']*3])
+        self.assertEqual(self.brain.call_count, 5)
 
     def test_checks_stop_before_the_real_cost_reaches_the_approved_maximum(self):
         # The recorded answer used 900 output tokens: $0.90 of the approved $1.
