@@ -1,13 +1,15 @@
 import json, os, time
 from pathlib import Path
 import requests
-from motion_worker.creative_ledger import cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, UnusableReply
+from motion_worker.creative_ledger import cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
 from .scene_providers import SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
 from .typography import LEGACY_VERSION, VERSION
 
 DELIVERY={'version':4,'typography':VERSION,'width':1080,'height':1920,'fps':30,'layout':'full_bleed_portrait','subtitle_safe_bottom':0.2}
 LEGACY_DELIVERY={**DELIVERY,'version':3,'typography':LEGACY_VERSION}
+# The rest of the approved maximum is for voice and sound effects, whose real price the ledger does not know.
+DRAWING_SHARE=.9
 
 def delivery_prompt(identity):
     return '''\nFINAL DELIVERY REQUIREMENTS — these override example formats and defaults in the style document:
@@ -32,7 +34,9 @@ def read_response(url,headers):
 
 def response(ctx, reservation, prompt, references=()):
     brain=getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote',{}).get('brain') or scene_brain(ctx.pkg['creative'])
-    if brain['provider']!='openai':return structured_response(ctx,reservation,brain,prompt,references)
+    if brain['provider']!='openai':
+        within_approval(ctx,reservation)
+        return structured_response(ctx,reservation,brain,prompt,references)
     key=os.environ.get('OPENAI_API_KEY')
     if not key:raise RuntimeError('Coding worker has no OpenAI key')
     base=os.environ.get('OPENAI_BASE_URL','https://api.openai.com').rstrip('/')+'/v1/responses'
@@ -42,6 +46,7 @@ def response(ctx, reservation, prompt, references=()):
     if response_id:
         data=read_response(base+'/'+response_id,headers)
     else:
+        within_approval(ctx,reservation)
         effort=brain.get('reasoning') or ctx.pkg['creative'].get('reasoning') or 'medium'
         result=requests.post(base,headers=headers,json={'model':brain['model'],'background':True,'store':True,'max_output_tokens':output_limit('openai',effort),
             'reasoning':{'effort':effort},'input':[{'role':'user','content':[{'type':'input_text','text':prompt}]+[{'type':'input_image','image_url':ref['reference_image']} for ref in references]}],
@@ -66,6 +71,35 @@ def response(ctx, reservation, prompt, references=()):
     if any(c.get('type')=='refusal' for c in parts):raise UnusableReply('OpenAI ปฏิเสธเขียนฉากนี้',usage,response_id)
     text=''.join(c.get('text','') for c in parts if c.get('type')=='output_text')
     return usable('openai',parse_scene,text,usage,response_id),usage,response_id
+
+
+def drawing_costs(ctx, besides=None):
+    """Real token cost in USD of each drawing request under the approval in force. None: its quote has no token price."""
+    repair=getattr(ctx,'r',{}).get('LEMO_REPAIR') or {}
+    rates=(repair.get('quote') or ctx.pkg['creative']).get('drawing_rates')
+    if not rates:return None
+    costs=[]
+    for call in ctx.db.q("""SELECT usage,actual_usd,reserved_usd FROM creative_calls WHERE job_id=%s AND repair_id IS NOT DISTINCT FROM %s
+                            AND id IS DISTINCT FROM %s AND category='coding' AND actual_usd IS DISTINCT FROM 0""",
+                         (ctx.job['id'],repair.get('approval_id'),besides)):
+        usage=call['usage'] or {}
+        read,written=(sum(usage.get(key) or 0 for key in keys) for keys in (
+            ('input_tokens','cache_read_input_tokens','cache_creation_input_tokens','promptTokenCount'),
+            ('output_tokens','candidatesTokenCount','thoughtsTokenCount')))
+        if call['actual_usd'] is None and written:costs.append((read*rates['input']+written*rates['output'])/1e6)
+        else:costs.append(float(call['reserved_usd'] if call['actual_usd'] is None else call['actual_usd']))
+    return costs
+
+
+def within_approval(ctx, reservation):
+    """The ledger reserves a fixed amount per request. Send nothing when the real token cost could pass the approved maximum."""
+    costs=drawing_costs(ctx,reservation)
+    if not costs:return
+    maximum=float((getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote') or ctx.pkg['creative'])['max_usd'])
+    # Nobody knows what an answer costs before it arrives. Expect the next one to be as dear as the dearest so far.
+    spent,expected=sum(costs),max(costs)
+    if spent+expected>maximum*DRAWING_SHARE:
+        raise RefusedCall(f'หยุดวาดก่อนเกินวงเงินที่อนุมัติ ${maximum:.2f} · ค่าวาดตามโทเค็นจริงราว ${spent:.2f} และคำขอถัดไปอาจใช้อีก ${expected:.2f}')
 
 
 def write_scene(ctx, scene, duration, code=None):

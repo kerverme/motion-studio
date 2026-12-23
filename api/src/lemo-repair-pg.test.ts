@@ -4,6 +4,7 @@ import pg from 'pg';
 import {randomUUID} from 'node:crypto';
 import {Hono} from 'hono';
 import {approveLemoRepair,repairPricing} from './lemo-repair-approval.js';
+import {reserveRates} from './clip-costs.js';
 import {registerCreative} from './creative-routes.js';
 
 test('two operators inspecting an empty child ledger and approving competing repairs share one authorization',
@@ -46,6 +47,7 @@ test('two operators inspecting an empty child ledger and approving competing rep
     assert.deepEqual(forcedRevision.data.quote.rewrite_sources,{cover:savedCover,meet:quote.sources.meet});
     const revised=await post(child,'repair-quote',{revision,rewrite:[seg],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
     assert.equal(revised.status,200);assert.equal(revised.data.quote.max_usd,.5);
+    assert.deepEqual(revised.data.quote.drawing_rates,reserveRates('claude-sonnet-4-6'),'another brain has other prices');
     assert.deepEqual(revised.data.quote.write,['meet']);assert.equal(revised.data.quote.rewrite_sources.meet.source_key,'fixture.html');
     assert.equal((await post(child,'approve-repair',{revision,price_hash:repairPricing(quote).price_hash,confirm:true})).status,409,'obsolete quote');
     const revisedHash=revised.data.revision,approval={revision:revisedHash,price_hash:repairPricing(revised.data.quote).price_hash,confirm:true};

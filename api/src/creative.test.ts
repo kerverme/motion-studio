@@ -92,6 +92,8 @@ test('approval is revision-bound, gated, budgeted and duplicate-safe under concu
     const result=await Promise.all([req(id+'/approve',approve),req(id+'/approve',approve)]);assert.deepEqual(result.map(r=>r.status).sort(),[200,201]);
     assert.equal((await query("SELECT count(*)::int AS n FROM jobs WHERE kind='lemo'")).rows[0].n,1);
     const job=(await result[0].json() as any).id;
+    const signed=(await query('SELECT a.quote,j.package FROM jobs j JOIN creative_approvals a ON a.job_id=j.id WHERE j.id=$1',[job])).rows[0];
+    assert.deepEqual(signed.package.creative.drawing_rates,signed.quote.drawing_rates,'the worker compares both before it spends');
     const planningUsage={input_tokens:123,output_tokens:45};
     await query('UPDATE drafts SET usage=$2 WHERE id=$1',[id,JSON.stringify(planningUsage)]);
     const repaired=await(await req(id+'/regenerate-scene',{seg:story.creative.scenes[0].seg})).json() as any;

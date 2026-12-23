@@ -368,6 +368,9 @@ def inspect_job(ctx):
     quote['allocations'] = {'coding': len(quote['write']) * alloc.get('coding',0) / (2*n),
                             'compute': (1 + len(quote['render'])/n) * alloc['compute']/2}
     quote['max_usd'] = sum(quote['allocations'].values())
+    rates = (prior or creative).get('drawing_rates')
+    if rates:
+        quote['drawing_rates'] = rates
     quote['compose'] = True
     if ctx.r.get('LEMO_REPAIR'):
         # The same work after a failed repair is a new decision, not a second click on the old one.
