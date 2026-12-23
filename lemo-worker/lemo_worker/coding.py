@@ -1,7 +1,7 @@
 import json, os, time
 from pathlib import Path
 import requests
-from motion_worker.creative_ledger import cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
+from motion_worker.creative_ledger import cache_key, cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
 from .scene_providers import SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
 from .typography import LEGACY_VERSION, VERSION
@@ -77,40 +77,41 @@ def approval(ctx):
 
 
 def drawing_costs(ctx, besides=None):
-    """Real token cost in USD of each drawing request under this approval. None: it has no token price."""
-    rates=approval(ctx).get('drawing_rates')
+    """Real token cost in USD of each drawing request under this approval, and of the dearest one this job ever got from its brain.
+    None: the brain has no token price."""
+    given=approval(ctx);rates=given.get('drawing_rates')
     if not rates:return None
+    brain=given.get('brain') or scene_brain(ctx.pkg['creative'])
     repair_id=(getattr(ctx,'r',{}).get('LEMO_REPAIR') or {}).get('approval_id')
-    calls=ctx.db.q("""SELECT usage,actual_usd,reserved_usd FROM creative_calls WHERE job_id=%s AND repair_id IS NOT DISTINCT FROM %s
-                      AND id IS DISTINCT FROM %s AND category='coding' AND actual_usd IS DISTINCT FROM 0""",(ctx.job['id'],repair_id,besides))
-    return [request_cost(call,rates) for call in calls]
+    calls=[(call,request_cost(call,rates)) for call in ctx.db.q("""SELECT status,usage,actual_usd,reserved_usd,repair_id IS NOT DISTINCT FROM %s AS now
+        FROM creative_calls WHERE job_id=%s AND model=%s AND id IS DISTINCT FROM %s AND category='coding'
+        AND actual_usd IS DISTINCT FROM 0""",(repair_id,ctx.job['id'],brain['model'],besides))]
+    dearest=max((cost for _,cost in calls if cost is not None),default=0)
+    # A request whose answer was lost may have been billed in full. Count it like the dearest one.
+    return [max(dearest,float(call['reserved_usd'])) if cost is None else cost for call,cost in calls if call['now']],dearest
 
 
 def request_cost(call, rates):
+    """None while nobody knows it: the provider reports the tokens of a request at its end."""
+    if call['actual_usd'] is not None:return float(call['actual_usd'])
     usage=call['usage'] or {}
     read,written=(sum(usage.get(key) or 0 for key in keys) for keys in (
         ('input_tokens','cache_read_input_tokens','cache_creation_input_tokens','promptTokenCount'),
         ('output_tokens','candidatesTokenCount','thoughtsTokenCount')))
-    if call['actual_usd'] is None and written:return (read*rates['input']+written*rates['output'])/1e6
-    return float(call['reserved_usd'] if call['actual_usd'] is None else call['actual_usd'])
-
-
-def repair_price(ctx, brain, rates):
-    """What a repair has to allow per request so that `within_approval` lets all of them through: the dearest one of this job so far."""
-    calls=ctx.db.q("""SELECT usage,actual_usd,reserved_usd FROM creative_calls WHERE job_id=%s AND model=%s
-                      AND category='coding' AND actual_usd IS DISTINCT FROM 0""",(ctx.job['id'],brain['model']))
-    return max((request_cost(call,rates) for call in calls),default=0)/DRAWING_SHARE
+    return (read*rates['input']+written*rates['output'])/1e6 if call['status']=='complete' and read+written else None
 
 
 def within_approval(ctx, reservation):
     """The ledger reserves a fixed amount per request. Send nothing when the real token cost could pass the approved maximum."""
-    costs=drawing_costs(ctx,reservation)
-    if not costs:return
+    priced=drawing_costs(ctx,reservation)
+    if not priced:return
+    costs,dearest=priced
     maximum=float(approval(ctx)['max_usd'])
     # Nobody knows what an answer costs before it arrives. Expect the next one to be as dear as the dearest so far.
-    spent,expected=sum(costs),max(costs)
+    spent,expected=sum(costs),max([dearest,*costs])
     if spent+expected>maximum*DRAWING_SHARE:
-        raise RefusedCall(f'หยุดวาดก่อนเกินวงเงินที่อนุมัติ ${maximum:.2f} · ค่าวาดตามโทเค็นจริงราว ${spent:.2f} และคำขอถัดไปอาจใช้อีก ${expected:.2f}')
+        raise RefusedCall(f'หยุดวาดก่อนเกินวงเงินที่อนุมัติ ${maximum:.2f} · ค่าวาดตามโทเค็นจริงราว ${spent:.2f} และคำขอถัดไปอาจใช้อีก ${expected:.2f}'
+                          +('' if costs else ' · วงเงินนี้ไม่พอสำหรับหนึ่งฉาก สั่งวาดฉากในเวอร์ชันใหม่แล้วเพิ่มวงเงินได้'))
 
 
 def new_request(ctx, reservation, prompt):
@@ -208,6 +209,13 @@ Keep Thai marks within the safe area and leave separation between text, faces an
         path=ctx.path('source',digest(payload)+'.html');Path(path).write_text(code['html'])
         key=ctx.save('lemo_source',path,meta={'seg':scene['seg'],**brain,'description':code['description']})
         return {'source_key':key,'description':code['description'],'usage':usage,'provider_id':response_id,'asset_keys':[key],'provenance':{**brain,'upstream':LOCK['commit'],'style_library':style_library(),'direction_hash':digest(spec),'references':[{'name':ref['name'],'image_hash':ref['image_hash']} for ref in references]}}
+    if attempt==0:
+        # An earlier version of this clip may have paid for a good second answer when it could not use the first one to this same request.
+        for first in ctx.db.q("""SELECT result->>'unusable' AS reason FROM creative_calls
+                                 WHERE job_id<>%s AND call_key=%s AND result ? 'unusable'""",(ctx.job['id'],cache_key('coding',brain['model'],payload))):
+            try:paid=generate_scene(ctx,scene,duration,1,first['reason'],inspect_only=True)
+            except (AmbiguousCall,UnusableReply):continue
+            if paid:return paid
     if inspect_only:return saved_scene(ctx,brain['model'],payload,generate)
     cap=creative['allocations']['coding']/(len(selection['plan']['scenes'])*2)
     return cached_call(ctx,'coding',brain['model'],payload,cap,generate)
