@@ -175,7 +175,7 @@ def inspect_cache(ctx, category, model, payload):
     call = ctx.db.one('SELECT * FROM creative_calls WHERE job_id=%s AND call_key=%s AND category=%s AND request_hash=%s',
                       (saved.get('owner'), key, category, digest(payload)))
     if call and call['status'] in ('complete','reconciled') and call['result']:
-        return call['result'], call
+        return settled_result(call), call
     if not call:
         raise AmbiguousCall('พบการจองเดิม แต่ยังไม่มีหลักฐานผลคำขอ ' + key)
     return None, call
