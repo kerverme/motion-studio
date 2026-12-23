@@ -2249,6 +2249,8 @@ function lemoJobTracker(production,d,close){
   read();
 }
 
+// What the owner typed about the scenes of a draft and has not sent yet. The view is built again after every save.
+const unsentNotes={};
 async function creativeDraftView(body,d,refresh,close){
   if(d.creative.engine==='classic')return classicDraftView(body,d,refresh);
   const title=h('h2',{class:'d-title'},d.draft?.title_th||d.topic);
@@ -2334,20 +2336,26 @@ async function creativeDraftView(body,d,refresh,close){
     return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),text,redrawForm(scene.seg),...fields,h('label',{class:'sub'},'ตัวละคร (คั่นด้วย ,)',chars),h('p',{class:'sub'},'การเคลื่อนไหว: '+scene.events.map(e=>e.action).join(' → ')),h('details',{},h('summary',{},'เสียงประกอบ · '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])),h('p',{},scene.sound.reason),...cues));
   });
   // A finished clip stays as it is and gets a new version. A version that is not approved yet collects the requests.
-  async function redraw(request){
+  async function sceneRequest(request){
     if(busy)return;
     if(dirty)return toast('บันทึกการแก้ไขก่อนสั่งวาดฉากใหม่');
     busy=true;
     try{
       const r=await api('/app/api/creative/'+d.id+'/regenerate-scene',{method:'POST',body:JSON.stringify(request)});
+      if(request.scenes)delete unsentNotes[d.id];
       if(r.id===d.id)await refresh();else openDraft(r.id);
     }catch(e){toast(e.message);}finally{busy=false;}
   }
+  const typed=seg=>unsentNotes[d.id]?.[seg]?.trim();
+  // Every note that is typed goes along, whichever scene's button was pressed.
+  const redraw=segs=>sceneRequest({scenes:plan.scenes.map(s=>s.seg).filter(seg=>segs.includes(seg)||typed(seg)).map(seg=>({seg,note:typed(seg)||undefined}))});
   function redrawForm(seg){
     if(creative.engine!=='lemo'||!d.job_id&&!creative.reference_job)return '';
     const note=h('textarea',{class:'field',rows:2,maxlength:500,'aria-label':'สิ่งที่ต้องแก้ '+seg,placeholder:'เช่น ป้ายชื่อบังหน้าแว่น ย้ายลงมาที่อก'});
+    note.value=unsentNotes[d.id]?.[seg]||'';
+    note.addEventListener('input',()=>{(unsentNotes[d.id]??={})[seg]=note.value;});
     const form=h('div',{class:'redraw'},h('label',{class:'sub'},'ฉากนี้ผิดตรงไหน (ไม่บอกก็ได้ สมองจะหาจุดที่ควรแก้เอง)',note),
-      h('button',{class:'btn',on:{click:()=>redraw({seg,note:note.value})}},d.job_id?'วาดฉากนี้ใหม่ในเวอร์ชันใหม่…':'วาดฉากนี้ใหม่'));
+      h('button',{class:'btn',on:{click:()=>redraw([seg])}},d.job_id?'วาดฉากนี้ใหม่ในเวอร์ชันใหม่…':'วาดฉากนี้ใหม่'));
     // The note is sent by its own button, so typing it leaves the quote valid.
     for(const type of ['input','change'])form.addEventListener(type,e=>e.stopPropagation());
     return form;
@@ -2359,9 +2367,9 @@ async function creativeDraftView(body,d,refresh,close){
     return h('section',{class:'version-scenes','aria-label':'ฉากในเวอร์ชันนี้'},
       h('strong',{},drawn.length?'วาดใหม่ '+drawn.length+' จาก '+list.length+' ฉาก':'ไม่มีฉากที่ต้องวาดใหม่'),
       ...drawn.map(s=>h('div',{},h('span',{},name(s)+' · '+why[s.state]+(s.note?': «'+s.note+'»':'')),
-        s.state==='requested'?h('button',{class:'btn quiet','aria-label':'ยกเลิกวาดใหม่ '+s.seg,on:{click:()=>redraw({seg:s.seg,redraw:false})}},'ยกเลิก'):'')),
+        s.state==='requested'?h('button',{class:'btn quiet','aria-label':'ยกเลิกวาดใหม่ '+s.seg,on:{click:()=>sceneRequest({seg:s.seg,redraw:false})}},'ยกเลิก'):'')),
       kept.length?h('p',{class:'sub'},kept.map(name).join(', ')+' ใช้ภาพเดิม ไม่เสียค่าวาด แม้เปลี่ยนสมองวาดฉาก'):'',
-      kept.length?h('button',{class:'btn quiet',on:{click:()=>redraw({all:true})}},'วาดใหม่ทุกฉาก'):'');
+      kept.length?h('button',{class:'btn quiet',on:{click:()=>redraw(kept.map(s=>s.seg))}},'วาดใหม่ทุกฉาก'):'');
   }
   const saveButton=h('button',{class:'btn',on:{click:async()=>{
     if(busy)return;
@@ -2404,6 +2412,12 @@ async function creativeDraftView(body,d,refresh,close){
         try{sceneBrain.value();}catch(e){
           details.open=true;submitError.textContent=e.message;submitError.hidden=false;return;
         }
+      }
+      const unsent=plan.scenes.flatMap((s,i)=>typed(s.seg)?[i+1]:[]);
+      if(unsent.length){
+        details.open=true;submitError.hidden=false;
+        submitError.textContent='ฉาก '+unsent.join(', ')+' มีข้อความที่ยังไม่ได้สั่งวาด กด "วาดฉากนี้ใหม่" หรือลบข้อความก่อนยืนยันผลิต';
+        return;
       }
       busy=true;editor.disabled=true;approve.disabled=true;approve.textContent='กำลังส่งผลิต…';submitError.hidden=true;
       try{

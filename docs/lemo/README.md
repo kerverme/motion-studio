@@ -72,16 +72,17 @@ On Railway, provision each private STYLE document in `LEMO_PRIVATE_STYLE_DATAVIZ
 
 ## New versions of a clip
 
-"วาดฉากนี้ใหม่" in the scene details takes an optional note of up to 500 characters about what is wrong. A produced clip is never changed: the request creates a new version of it. A version that is not approved yet collects further requests, gives them back with "ยกเลิก", or takes one for every scene with "วาดใหม่ทุกฉาก". Before the confirmation button the page lists which scenes are drawn, why, and which ones are kept.
+"วาดฉากนี้ใหม่" in the scene details takes an optional note of up to 500 characters about what is wrong. A produced clip is never changed: the request creates a new version of it. A version that is not approved yet collects further requests, gives them back with "ยกเลิก", or takes one for every scene with "วาดใหม่ทุกฉาก". Each of these buttons sends every note that is typed at that moment, and a typed note that was never sent holds back the confirmation. Before the confirmation button the page lists which scenes are drawn, why, and which ones are kept.
 
 - A scene keeps its finished movie, without a drawing request or a render, when nothing that its picture was drawn from has changed: its direction, its line of the script, the visual identity, the style, the narration voice, a match cut on either side, and the length of its narration. Sound cues, cuts, dissolves and the drawing brain are not part of the picture. Choosing another brain therefore only affects the scenes that are drawn.
 - A scene ends where the next line starts to speak, so a new recording of that line can make an unchanged scene slightly longer or shorter. It is then rendered again from its saved code, not drawn again.
 - The brain gets the note, the source of the scene and up to eight frames of the version the owner watched. Without a note it is asked to find what is wrong itself. An edited scene also starts from the picture the owner has seen.
 - The error of a stopped job goes only to the scene it names.
 - A version that stopped before its first picture continues from the pictures of the version before it.
+- A request stays open until a picture answers it. When a version stops, the next one repeats its unanswered requests to the letter, so an answer that was already paid for is used. Asked for again, such a scene keeps its note unless the owner writes a new one.
 - The estimate shows two attempts for every scene that is drawn. The signed quote keeps the ceiling for the whole clip. The narration estimate is an upper bound, because unchanged lines come from the cache.
 
-`lemo-worker/lemo_worker/previous.py` decides what is kept, and `api/src/scene-reuse.ts` makes the same comparison for the forecast. `tests/test_scene_redraw.py` runs both against each other. A kept scene whose movie is missing from storage is not paid for again by itself: it is rendered from its saved code, or the job stops with "Cached artifact missing".
+`lemo-worker/lemo_worker/previous.py` decides what is kept, and `api/src/scene-reuse.ts` makes the same comparison for the forecast. `tests/test_scene_redraw.py` runs both against each other. A kept scene whose movie is missing from storage is not paid for again by itself: it is rendered from its saved code, or the job stops with "Cached artifact missing". An error of the storage itself also stops the job.
 
 ## Initial development results (before live provider tests)
 

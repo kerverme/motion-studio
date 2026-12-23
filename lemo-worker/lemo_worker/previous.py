@@ -47,6 +47,11 @@ def unchanged(package, before, seg):
     return bool(new and old) and set(new.pop('matches')) <= set(old.pop('matches')) and new == old
 
 
+def stored(ctx, key):
+    """Whether the file is there. An error of the storage stops the job: taken for "no", it would draw and bill a kept scene again."""
+    return ctx.store.inspect_size(key) is not None
+
+
 def take_over(ctx, specs):
     """The finished scenes of this job, with every unchanged scene of the version before it.
 
@@ -58,12 +63,12 @@ def take_over(ctx, specs):
         seg, saved = scene['seg'], scenes.get(scene['seg'])
         if not saved or (done.get(seg) or {}).get('identity') == identity or not unchanged(ctx.pkg, before, seg):
             continue
-        if (saved.get('metadata') or {}).get('frames') == math.ceil(duration * 30) and ctx.store.exists(saved['video_key']):
+        if (saved.get('metadata') or {}).get('frames') == math.ceil(duration * 30) and stored(ctx, saved['video_key']):
             # The receipt of the render belongs to the job that asked for it.
             done[seg] = {**{key: value for key, value in saved.items() if key not in ('executor_call_id', 'request_hash')},
                          'identity': identity, 'carried_from': str(ctx.pkg['creative']['reference_job'])}
             kept.append(seg)
-        elif ctx.store.exists(saved['source_key']):
+        elif stored(ctx, saved['source_key']):
             codes[seg] = {'source_key': saved['source_key'], 'provenance': saved.get('provenance', {}),
                           'typography_version': saved.get('typography_version') or LEGACY_VERSION}
     if kept:
@@ -91,7 +96,7 @@ def redraw_request(ctx, repair):
     note, video = repair.get('note'), repair.get('video_key')
     if not note and not video:
         return []
-    watched = bool(video) and ctx.store.exists(video)
+    watched = bool(video) and stored(ctx, video)
     lines = ['REDRAW REQUEST', 'The clip owner watched the previous version of this scene. Its source is above and its frames follow in time order.'
              if watched else 'The source above is the previous attempt at this scene.']
     if note:

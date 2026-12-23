@@ -324,7 +324,7 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   await p.getByRole('button',{name:'วาดฉากนี้ใหม่ในเวอร์ชันใหม่…',exact:true}).evaluate(b=>{b.click();b.click();});
   await p.waitForFunction(()=>opened.length);
   assert.deepEqual(await p.evaluate(()=>[opened,calls.filter(c=>c.method==='POST')]),
-   [['new-version'],[{path:'/app/api/creative/classic-test/regenerate-scene',method:'POST',body:{seg:'one',note:'ป้ายชื่อบังหน้าแว่น'}}]]);
+   [['new-version'],[{path:'/app/api/creative/classic-test/regenerate-scene',method:'POST',body:{scenes:[{seg:'one',note:'ป้ายชื่อบังหน้าแว่น'}]}}]]);
  });
  await test('A new Lemo version lists what it draws, collects more requests and takes one back before approval',async p=>{
   await p.setViewportSize({width:390,height:844});
@@ -357,9 +357,43 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   await p.getByLabel('บทฉาก one',{exact:true}).fill('คนชื่อกร กินข้าวคนเดียว');
   await p.getByRole('button',{name:'วาดฉากนี้ใหม่',exact:true}).first().click();
   assert.deepEqual(await p.evaluate(()=>[opened,calls.filter(c=>c.method==='POST').map(c=>c.body)]),
-   [[],[{seg:'two',redraw:false},{all:true},{seg:'four',note:'สีจืดไป'}]],'an unsaved edit must be saved first');
+   [[],[{seg:'two',redraw:false},{scenes:[{seg:'one'},{seg:'four'}]},{scenes:[{seg:'four',note:'สีจืดไป'}]}]],'an unsaved edit must be saved first');
   assert.ok(await p.getByText('บันทึกการแก้ไขก่อนสั่งวาดฉากใหม่').isVisible());
   assert.equal(await p.evaluate(()=>approvalCount),0);
+ });
+ await test('What the owner typed about a Lemo scene is neither lost nor ignored',async p=>{
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.creative.reference_job='done-job';
+   const plan=fixture.creative.selection.plan,script=fixture.storyboard.script;
+   for(const seg of ['two','three']){plan.scenes.push({...structuredClone(plan.scenes[0]),seg});script.push({...script[0],id:seg});}
+   quote.lemo_approval=quote.classic_approval;quote.gates={enabled:true};
+   quote.scenes=[{seg:'one',state:'kept'},{seg:'two',state:'requested'},{seg:'three',state:'kept'}];
+   const target=document.getElementById('test-target'),levels={'gpt-6.1-sol':['low','medium','high']};let failing=true;
+   const answer=api;
+   api=async(path,opts={})=>{const r=await answer(path,opts);if(path.endsWith('/scene-models'))return {openai:{status:'ready',levels,drawing_defaults:{},writing:{status:'ready',levels}}};if(!path.endsWith('/regenerate-scene'))return r;if(failing){failing=false;throw Error('เครือข่ายขัดข้อง');}return {id:fixture.id};};
+   window.open_=()=>{target.replaceChildren();return creativeDraftView(target,fixture,open_);};
+   return open_();
+  });
+  const note=seg=>p.getByLabel('สิ่งที่ต้องแก้ '+seg,{exact:true}),confirm=p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true});
+  const details=p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}),sent=()=>p.evaluate(()=>calls.filter(c=>c.path.endsWith('/regenerate-scene')).map(c=>c.body));
+  await details.click();
+  await note('one').fill('ป้ายบังหน้า');await note('three').fill('  ');
+  await p.getByLabel('บทฉาก one',{exact:true}).fill('คนชื่อกร กินข้าวคนเดียว');
+  await p.getByRole('button',{name:'บันทึกการแก้ไข',exact:true}).click();
+  await p.waitForFunction(()=>estimateCount===2);
+  // The page was built again. The note is still there, and production waits until it is sent or deleted.
+  await confirm.click();
+  await p.getByRole('alert').filter({hasText:'ฉาก 1 มีข้อความที่ยังไม่ได้สั่งวาด'}).waitFor();
+  assert.ok(await note('one').isVisible());assert.equal(await note('one').inputValue(),'ป้ายบังหน้า');
+  assert.equal(await p.evaluate(()=>approvalCount),0);
+  // Any redraw button sends it along. A failed request loses nothing.
+  const three=p.getByRole('button',{name:'วาดฉากนี้ใหม่',exact:true}).nth(2),both=[{seg:'one',note:'ป้ายบังหน้า'},{seg:'three'}];
+  await three.click();await p.getByText('เครือข่ายขัดข้อง').waitFor();
+  assert.equal(await note('one').inputValue(),'ป้ายบังหน้า');
+  await three.click();await p.waitForFunction(()=>estimateCount===3);
+  assert.deepEqual(await sent(),[{scenes:both},{scenes:both}]);
+  await details.click();assert.equal(await note('one').inputValue(),'','it was sent');
+  await confirm.click();await p.waitForFunction(()=>approvalCount===1);
  });
  await test('Lemo with disabled production gates shows the draft without allowing a paid submission',async p=>{
   await p.evaluate(()=>{
