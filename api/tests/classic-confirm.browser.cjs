@@ -299,7 +299,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.ok(await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).isEnabled());
   assert.equal(await p.evaluate(()=>estimateCount),1);
   assert.equal(await p.getByText(/ดูภาพที่ตัวเองวาด/).count(),0,'this quote was made without the check');
-  await p.evaluate(()=>{document.getElementById('test-target').replaceChildren();quote.scene_review={version:1,rates:null};return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});});
+  await p.evaluate(()=>{document.getElementById('test-target').replaceChildren();quote.scene_review={version:1};return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});});
   assert.match(await p.getByText(/ดูภาพที่ตัวเองวาด/).textContent(),/1 ครั้งต่อฉาก.*วงเงินเดิม/);
   await p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}).click();
   assert.ok(await p.getByLabel('สไตล์หลัก',{exact:true}).isVisible());
