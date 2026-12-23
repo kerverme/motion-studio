@@ -52,6 +52,20 @@ test('two operators inspecting an empty child ledger and approving competing rep
     const shared=await post(dearId,'repair-quote',{revision,rewrite:['meet'],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
     assert.equal(shared.status,200,shared.data.error);assert.deepEqual(shared.data.quote.write,['cover','meet']);
     assert.deepEqual([shared.data.quote.max_usd,shared.data.quote.allocations,shared.data.quote.coding_cap_per_scene],[1,{compute:.3,coding:.7},.35]);
+    // The worker expects the next request to cost what the same model and level really cost in this job. A smaller approval could draw nothing.
+    const level=(reasoning:string)=>({provider:'anthropic',model:'claude-sonnet-4-6',reasoning}),knownId=randomUUID();
+    await pool.query("INSERT INTO jobs(id,kind,status,package,stage_results) VALUES($1,'lemo','FAILED',$2,$3)",[knownId,JSON.stringify({creative:{engine:'lemo',max_usd:1,scene_brain:level('high')}}),
+      JSON.stringify({LEMO_RECOVERY:{state:'awaiting_approval',revision,quote:{...forced,allocations:{compute:.3,coding:.2}}}})]);
+    const repair=(await pool.query('INSERT INTO lemo_repair_approvals(job_id,revision,quote) VALUES($1,$2,$3) RETURNING id',[knownId,'a'.repeat(64),JSON.stringify({brain:level('low')})])).rows[0].id;
+    for(const [output_tokens,paidBy] of [[30_000,null],[40_000,repair]])await pool.query(`INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status,usage,repair_id)
+      VALUES($1,$2,'anthropic','claude-sonnet-4-6','coding','fixture',.1,'complete',$3,$4)`,[knownId,randomUUID(),JSON.stringify({input_tokens:1000,output_tokens}),paidBy]);
+    let latest=revision;
+    for(const [reasoning,cap] of [['high',.45375/.9],['low',.60375/.9],['medium',.2]] as const){
+      const known=await post(knownId,'repair-quote',{revision:latest,rewrite:[],scene_brain:level(reasoning)});
+      assert.equal(known.status,200,known.data.error);latest=known.data.revision;
+      assert.ok(Math.abs(known.data.quote.coding_cap_per_scene-cap)<1e-9,`${reasoning}: ${known.data.quote.coding_cap_per_scene}`);
+      assert.ok(Math.abs(known.data.quote.max_usd-cap-.3)<1e-9);
+    }
     const revised=await post(child,'repair-quote',{revision,rewrite:[seg],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
     assert.equal(revised.status,200);assert.equal(revised.data.quote.max_usd,.5);
     assert.deepEqual(revised.data.quote.drawing_rates,reserveRates('claude-sonnet-4-6'),'another brain has other prices');
