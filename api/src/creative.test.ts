@@ -146,31 +146,110 @@ test('caption repair preserves the episode, paid assets and old delivery, and co
   assert.equal((await query('SELECT count(*)::int AS n FROM creative_calls WHERE job_id=$1',[job])).rows[0].n,0);
 });
 
-test('a redrawn scene keeps the text rules of its clip, so its other scenes are not requested again',async()=>{
+// A produced Lemo clip with the owner routes that make a new version of it.
+async function producedClip(run:(clip:any)=>Promise<void>){
   const env={...process.env};
   try{
     for(const gate of releaseGates().blockers)process.env[gate]='true';
     process.env.LEMO_ENABLED='true';
     const story=fixtures[0],settings=CreativeSettings.parse({engine:'lemo'}),selection=chooseStyle(story.creative,settings,story.script);
-    const app=new Hono();registerCreative(app,pool as any,{guard:async(_c,n)=>n(),prepare:r=>({title_th:r.topic,script:story.script,storyboard:[],sfx:[],sources:[]})});
-    const post=async(path:string,body:any)=>(await app.request('/app/api/creative/'+path,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)})).json() as any;
+    const app=new Hono();registerCreative(app,pool as any,{guard:async(_c,n)=>n(),prepare:r=>({title_th:r.topic,script:r.storyboard.script,storyboard:[],sfx:[],sources:[]})});
+    const send=async(path:string,body:any,method='POST')=>{const r=await app.request('/app/api/creative/'+path,{method,headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,...await r.json() as any};};
+    const estimate=async(id:string)=>await(await app.request('/app/api/creative/'+id+'/estimate')).json() as any;
     const approve=async(id:string)=>{
-      const q=await(await app.request('/app/api/creative/'+id+'/estimate')).json() as any;
-      const {id:job}=await post(id+'/approve',{revision:q.revision,quote_hash:q.quote_hash,confirm:true});
-      return {job,version:(await query('SELECT package FROM jobs WHERE id=$1',[job])).rows[0].package.creative.typography_version};
+      const q=await estimate(id),{id:job,error}=await send(id+'/approve',{revision:q.revision,quote_hash:q.quote_hash,confirm:true});
+      assert.ok(job,error);
+      return {job,creative:(await query('SELECT package FROM jobs WHERE id=$1',[job])).rows[0].package.creative};
     };
-    const redraw=async(version:string|null,repaired?:string)=>{
-      const draft=(await query("INSERT INTO drafts(topic,status,draft,storyboard,creative) VALUES($1,'ready',$2,$3,$4) RETURNING id",[story.topic,JSON.stringify({title_th:story.topic}),JSON.stringify({script:story.script,creative:story.creative}),JSON.stringify({engine:'lemo',settings,selection})])).rows[0].id;
-      const first=await approve(draft);assert.equal(first.version,'all-text-kanit-v3','a new clip uses the newest rules');
-      await query("UPDATE jobs SET status='READY_TO_POST',package=jsonb_set(package,'{creative,typography_version}',$2::jsonb),stage_results=$3 WHERE id=$1",
-        [first.job,JSON.stringify(version),JSON.stringify(repaired?{TYPOGRAPHY_REPAIR:{version:repaired}}:{})]);
-      return (await approve((await post(draft+'/regenerate-scene',{seg:story.creative.scenes[0].seg})).id)).version;
-    };
-    assert.equal(await redraw('all-text-kanit-v2'),'all-text-kanit-v2');
-    assert.equal(await redraw('all-text-kanit-v2','all-text-kanit-v3'),'all-text-kanit-v3','its text was already rendered again with the new rules');
-    assert.equal(await redraw('all-text-kanit-v3'),'all-text-kanit-v3');
-    assert.equal(await redraw(null),'all-text-kanit-v3','clips from before the text roles move on');
+    const segs:string[]=story.creative.scenes.map((s:any)=>s.seg);
+    const rendered=(job:string,list=segs)=>({LEMO_RENDER:{scenes:list.map(seg=>({seg,source_key:job+seg+'.html',video_key:job+seg+'.mp4'}))}});
+    const finish=(job:string,stages:any,status='READY_TO_POST',error:string|null=null)=>query('UPDATE jobs SET status=$2,error=$3,stage_results=$4 WHERE id=$1',[job,status,error,JSON.stringify(stages)]);
+    const draft=(await query("INSERT INTO drafts(topic,status,draft,storyboard,creative) VALUES($1,'ready',$2,$3,$4) RETURNING id",[story.topic,JSON.stringify({title_th:story.topic}),JSON.stringify({script:story.script,creative:story.creative}),JSON.stringify({engine:'lemo',settings,selection})])).rows[0].id;
+    assert.equal((await send(draft+'/regenerate-scene',{seg:segs[0]})).status,409,'nothing to draw again yet');
+    const first=await approve(draft),creativeOf=async(id:string)=>(await query('SELECT creative FROM drafts WHERE id=$1',[id])).rows[0].creative;
+    await run({draft,first,segs,send,estimate,approve,rendered,finish,creativeOf,plan:story.creative});
   }finally{for(const key of Object.keys(process.env))if(!(key in env))delete process.env[key];Object.assign(process.env,env);}
+}
+
+test('a new version collects what the owner wants different and says which scenes it draws',()=>producedClip(async clip=>{
+  const {draft,first,segs,send}=clip,[one,two,three]=segs,redraw=(id:string,body:any)=>send(id+'/regenerate-scene',body);
+  const states=async(id:string)=>Object.fromEntries((await clip.estimate(id)).scenes.map((s:any)=>[s.seg,s.state]));
+  const all=(state:string)=>Object.fromEntries(segs.map((seg:string)=>[seg,state]));
+  await clip.finish(first.job,clip.rendered(first.job));
+  for(const bad of [{},{seg:one,note:'ก'.repeat(501)},{seg:one,model:'other'},{seg:'nowhere'},{seg:one,all:true}])assert.equal((await redraw(draft,bad)).status,422,JSON.stringify(bad));
+  assert.equal((await redraw(draft,{seg:one,redraw:false})).status,409);
+  const {id,status}=await redraw(draft,{seg:two,note:'  ป้ายชื่อบังหน้าแว่น '});
+  assert.equal(status,201);assert.notEqual(id,draft);
+  const creative=await clip.creativeOf(id);
+  assert.equal(creative.reference_job,first.job);assert.equal(creative.reference_visual_version,2);
+  assert.deepEqual(creative.scene_repairs,{[two]:{source_key:first.job+two+'.html',video_key:first.job+two+'.mp4',note:'ป้ายชื่อบังหน้าแว่น'}});
+  assert.deepEqual(await states(id),{...all('kept'),[two]:'requested'});
+  const quote=await clip.estimate(id);
+  assert.equal(quote.scenes.find((s:any)=>s.seg===two).note,'ป้ายชื่อบังหน้าแว่น');
+  assert.equal(quote.costs.lines.find((l:any)=>l.category==='coding'&&l.phase==='next').units,2,'two attempts for one scene');
+  assert.equal(quote.items.find((i:any)=>i.category==='coding').quantity,segs.length*2,'the signed ceiling stays');
+  // Until it is approved, the same version takes more requests and gives them back.
+  assert.deepEqual(await redraw(id,{seg:three}),{status:200,id,requires_approval:true});
+  assert.deepEqual(await states(id),{...all('kept'),[two]:'requested',[three]:'requested'});
+  await redraw(id,{seg:two,redraw:false});
+  assert.deepEqual(await states(id),{...all('kept'),[three]:'requested'});
+  assert.deepEqual(Object.keys((await clip.creativeOf(id)).scene_repairs),[three]);
+  const nonce=(await clip.creativeOf(id)).scene_nonces[three];
+  await redraw(id,{all:true});
+  assert.deepEqual(await states(id),all('requested'));
+  assert.equal((await clip.creativeOf(id)).scene_nonces[three],nonce,'an open request is not replaced');
+  for(const seg of segs)await redraw(id,{seg,redraw:false});
+  assert.deepEqual(await states(id),all('kept'));
+  assert.equal((await query("SELECT count(*)::int AS n FROM drafts WHERE parent_id=$1",[draft])).rows[0].n,1);
+}));
+
+test('the job of a new version starts edited scenes from the picture in the clip and drops notes that were already answered',()=>producedClip(async clip=>{
+  const {draft,first,segs,send}=clip,[one,two,three]=segs;
+  await clip.finish(first.job,clip.rendered(first.job));
+  const second=await clip.approve((await send(draft+'/regenerate-scene',{seg:two,note:'ย้ายป้าย'})).id);
+  assert.equal(second.creative.scene_repairs[two].note,'ย้ายป้าย');
+  // It stopped before its first picture. The next version still shows those of the first one and keeps the open request.
+  await clip.finish(second.job,{},'FAILED',`Scene ${three} failed (RuntimeError): fixture`);
+  const again=(await send((await query('SELECT id FROM drafts WHERE job_id=$1',[second.job])).rows[0].id+'/regenerate-scene',{seg:three})).id;
+  const open=await clip.creativeOf(again);
+  assert.equal(open.reference_job,first.job);
+  assert.deepEqual([open.scene_repairs[two].note,open.scene_repairs[three]],['ย้ายป้าย',{source_key:first.job+three+'.html',video_key:first.job+three+'.mp4'}]);
+  // Now it finishes, and the owner edits the scene that once had a note.
+  await clip.finish(second.job,clip.rendered(second.job));
+  const id=(await send((await query('SELECT id FROM drafts WHERE job_id=$1',[second.job])).rows[0].id+'/regenerate-scene',{seg:three})).id;
+  const plan=structuredClone(clip.plan);plan.scenes[1].composition='มุมสูง เห็นทั้งโต๊ะ';plan.scenes[0].sound.reason='เปลี่ยนแค่เสียงประกอบ';
+  assert.equal((await send(id,{settings:{},plan},'PATCH')).status,200);
+  assert.deepEqual((await clip.estimate(id)).scenes.map((s:any)=>s.state).slice(0,3),['kept','edited','requested']);
+  const third=await clip.approve(id);
+  assert.deepEqual(third.creative.scene_repairs,{[two]:{source_key:second.job+two+'.html',video_key:second.job+two+'.mp4',edited:true},
+    [three]:{source_key:second.job+three+'.html',video_key:second.job+three+'.mp4'}});
+}));
+
+test('only the scene named in the error of a stopped clip learns about it, and it continues from its newest code',()=>producedClip(async clip=>{
+  const {draft,first,segs,send}=clip,[one,two,three]=segs,error=`Scene ${two} failed (SceneFailed): TypeError: x is null`;
+  await clip.finish(first.job,clip.rendered(first.job,[one]),'FAILED',error);
+  await query("INSERT INTO assets(job_id,kind,storage_key,meta) VALUES($1,'lemo_source','newest.html',$2)",[first.job,JSON.stringify({seg:two})]);
+  const id=(await send(draft+'/regenerate-scene',{seg:two})).id;await send(id+'/regenerate-scene',{seg:three});
+  assert.deepEqual((await clip.creativeOf(id)).scene_repairs,{[two]:{error,source_key:'newest.html'},[three]:{}});
+  assert.deepEqual((await clip.estimate(id)).scenes.map((s:any)=>s.state).slice(0,3),['kept','requested','requested']);
+}));
+
+test('a new version uses the newest text rules, unless a scene of the old clip still waits for a picture',async()=>{
+  const redraw=async(version:string|null,{repaired=undefined as string|undefined,finished=true}={})=>{
+    let used:any;
+    await producedClip(async clip=>{
+      const {draft,first,segs,send}=clip;
+      assert.equal(first.creative.typography_version,'all-text-kanit-v3','a new clip uses the newest rules');
+      await query("UPDATE jobs SET package=jsonb_set(package,'{creative,typography_version}',$2::jsonb) WHERE id=$1",[first.job,JSON.stringify(version)]);
+      await clip.finish(first.job,{...clip.rendered(first.job,finished?segs:segs.slice(0,1)),...(repaired?{TYPOGRAPHY_REPAIR:{version:repaired}}:{})});
+      used=(await clip.approve((await send(draft+'/regenerate-scene',{seg:segs[0]})).id)).creative.typography_version;
+    });
+    return used;
+  };
+  assert.equal(await redraw('all-text-kanit-v2'),'all-text-kanit-v3','its other scenes keep their pictures');
+  assert.equal(await redraw('all-text-kanit-v2',{finished:false}),'all-text-kanit-v2','their paid answers were made with these rules');
+  assert.equal(await redraw('all-text-kanit-v2',{finished:false,repaired:'all-text-kanit-v3'}),'all-text-kanit-v3');
+  assert.equal(await redraw(null,{finished:false}),'all-text-kanit-v3','clips from before the text roles move on');
 });
 
 test('reviewing the scene model invalidates the old production quote and leaves the saved story model intact',async()=>{

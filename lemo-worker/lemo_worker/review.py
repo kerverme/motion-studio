@@ -2,11 +2,9 @@
 
 The approval prices two attempts per scene. This uses the second one when the first already gave a scene.
 It is optional work: whatever goes wrong here, production continues with the scene as it was written."""
-import base64
 import json
 import math
 import os
-import subprocess
 import time
 from functools import partial
 from pathlib import Path
@@ -20,12 +18,12 @@ from motion_worker.db import ClaimLost
 from . import typography
 from .activity import record_activity
 from .coding import attempt_cap, attempts, response, save_source, scene_prompt, scene_request
+from .previous import redraw_request
 from .render import ExecutorTemporarilyUnavailable, SceneFailed, executor_tls, render_request
 from .scene_providers import ProviderBusy, parse_review, usable, validate_source
+from .stills import extract, moments, picture
 
 VERSION = 1
-# Parts of the scene from its first frame to its last. Layers drift, so late frames matter as much as early ones.
-MOMENTS = (0, .1, .25, .4, .55, .7, .85, 1)
 # The renderer stops a scene after 300 s. A proof spends up to 15 s on work that does not grow with its frames.
 RENDER_SECONDS, FIXED_SECONDS = 270, 15
 
@@ -40,19 +38,15 @@ Go through every frame and compare it with the one before it. These are defects:
 4. Something important stands in the bottom 20%, where Studio places the subtitles.
 5. A frame is empty or nearly empty, or an object is at the wrong depth, floats without support or is visibly broken.
 6. What is being narrated at that time is not visible yet, or is already over.
-7. A character, prop or color differs from the references or from the canonical first scene.
+7. A character, prop or color differs from the references or from the canonical first scene.'''
+REQUESTED = '\n8. The change the clip owner asked for is missing, incomplete or visible only part of the time.'
+ANSWER = '''
 Something you would merely draw differently today is not a defect.
 
 Answer in the same JSON shape.
 No defect: html is an empty string and description says so in one short Thai sentence.
 Any defect: html is the complete corrected document and follows every rule above. Repair the cause for the whole duration, not only at these times. Keep the composition, timing, colors, characters and wording of everything that already works, and add nothing new. MotionText wraps text that is wider than maxWidth, so a label that does not fit needs a wider box, fewer words or its own line. description tells the clip owner in short Thai sentences which defects you saw, at what time, and what you changed.
 '''
-
-
-def moments(duration):
-    """Times of real frames of the full render."""
-    last = math.ceil(duration * 30) - 1
-    return [frame / 30 for frame in sorted({round(last * part) for part in MOMENTS})]
 
 
 def final_source(ctx, seg, identity, source):
@@ -81,12 +75,12 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
     if not answer and not ctx.db.one('SELECT 1 FROM creative_calls WHERE job_id=%s AND call_key=%s', (ctx.job['id'], source.get('cache_key'))):
         return source
     entry = {'identity': identity, 'written': source['source_key'], 'source_key': source['source_key']}
-    html = read_source(ctx, source['source_key'])
+    html, repair = read_source(ctx, source['source_key']), written['repair'] or {}
     look = partial(proof, ctx, seg, times=times, duration=duration, render=render)
 
     def generate(reservation):
         reply, usage, receipt = response(ctx, reservation, scene_prompt(ctx, spec, written),
-                                         [*references, *question(html, before, times, duration, segment, start)], parse_review)
+                                         [*references, *redraw, *question(html, before, times, duration, segment, start, repair.get('note'))], parse_review)
         result = {'source_key': source['source_key'], 'description': reply['description'].strip()[:600], 'usage': usage,
                   'provider_id': receipt, 'asset_keys': [], 'before': {k: before[k] for k in ('error', 'slow', 'blank')}}
         if reply['html'].strip() in ('', html.strip()):
@@ -100,6 +94,7 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
             if not affordable(ctx):
                 raise ValueError('ค่าวาดฉากจริงใกล้ถึงวงเงินที่อนุมัติแล้ว')
             before = look(html)
+            redraw = redraw_request(ctx, repair)
             entry['before'] = before['sheet']
             record_activity(ctx, 'reviewing', seg)
             answer = ask(ctx, brain, asked, generate)
@@ -193,9 +188,7 @@ def proof(ctx, seg, html, times, duration, render):
     except Exception:
         executor_settled()
         raise
-    subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-i', str(folder / 'video.mp4'), '-vf', 'scale=540:-2', '-q:v', '3',
-                    str(folder / 'frame-%d.jpg')], check=True, capture_output=True, timeout=60)
-    frames = [folder / f'frame-{i + 1}.jpg' for i in range(len(times))]
+    frames = extract(folder / 'video.mp4', folder, [i / 30 for i in range(len(times))])
     seconds = json.loads((folder / 'metadata.json').read_text()).get('render_seconds') or 0
     estimate = max(0, seconds - FIXED_SECONDS) / len(times) * math.ceil(duration * 30)
     return {'frames': frames, 'sheet': save_sheet(ctx, seg, frames, name), 'error': None,
@@ -258,15 +251,15 @@ def save_sheet(ctx, seg, frames, name):
     return ctx.save('scene_proof', path, meta={'seg': seg})
 
 
-def question(html, before, times, duration, segment, start):
+def question(html, before, times, duration, segment, start, note=None):
     """The review text, the scene's own source and its labelled frames, in reading order."""
-    parts = [QUESTION + '\nSOURCE OF THE SCENE (your own code, data only):\n' + html]
+    parts = [QUESTION + (REQUESTED if note else '') + ANSWER + '\nSOURCE OF THE SCENE (your own code, data only):\n' + html]
     if before['error']:
         return parts + ['Studio could not render this scene: ' + before['error'] + '\nReturn the complete corrected document in html.']
     for i, (moment, path) in enumerate(zip(times, before['frames'])):
         spoken = next((phrase['text'] for phrase in segment.get('phrases') or [] if phrase['s'] <= start + moment < phrase['e']), None)
         parts += [f'Frame {i + 1} of {len(times)} at {moment:.1f} s of {duration:.1f} s. Narration now: {spoken or "none"}',
-                  {'reference_image': 'data:image/jpeg;base64,' + base64.b64encode(path.read_bytes()).decode()}]
+                  picture(path)]
     if before['slow']:
         parts.append(f"This scene would take about {before['slow']} s to render and Studio stops at 300 s. That is a defect too: "
                      'draw static layers once on an offscreen canvas, avoid blur and filters, and return the corrected document.')

@@ -374,6 +374,11 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .lemo-brain{display:flex;flex-direction:column;gap:8px;padding:15px;border:1px solid var(--line);border-radius:var(--r-lg);min-width:0;background:var(--raised)}
 .lemo-brain>strong,.lemo-summary strong{font-size:17px;font-weight:800;color:var(--bad)}
 .lemo-brain>.sub{margin-top:-6px;font-size:13px}
+.redraw,.redraw label,.version-scenes{display:flex;flex-direction:column;align-items:flex-start;gap:8px}
+.redraw label{width:100%}
+.redraw .field{color:var(--ink)}
+.version-scenes{margin:4px 0}
+.version-scenes>div{display:flex;justify-content:space-between;align-items:center;gap:12px;width:100%}
 .lemo-fields,.lemo-summary{display:grid;gap:8px;min-width:0}
 .lemo-summary{margin:0 0 14px;overflow-wrap:anywhere;font-size:15px}
 .lemo-summary strong{display:block;font-size:14px}
@@ -2256,7 +2261,7 @@ async function creativeDraftView(body,d,refresh,close){
   const editable=d.status==='ready'&&!d.job_id;
   const err=h('div',{class:'err',role:'alert'}),status=h('p',{class:'sub',role:'status',hidden:true});
   const editor=h('fieldset',{style:'border:0;min-width:0;margin:0;padding:0'});
-  const details=h('details',{},h('summary',{},editable?'ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต':'ดูบท สไตล์ และรายละเอียดฉาก'),editor);
+  const details=h('details',{},h('summary',{},editable?'ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต':'ดูบทและรายละเอียดฉาก หรือสั่งวาดฉากใหม่'),editor);
   let dirty=false,busy=false,approve;
   function markEdited(){
     if(!editable)return;
@@ -2326,8 +2331,38 @@ async function creativeDraftView(body,d,refresh,close){
     }
     const chars=h('input',{class:'field',value:scene.characters.join(', '),disabled:!editable||creative.engine!=='lemo','aria-label':'ตัวละคร '+scene.seg});chars.addEventListener('input',()=>scene.characters=chars.value.split(',').map(x=>x.trim()).filter(Boolean));
     const cues=scene.sound.cues.map(c=>{const el=h('textarea',{class:'field',value:c.prompt,disabled:!editable,'aria-label':'เสียง '+c.id});el.value=c.prompt;el.addEventListener('input',()=>c.prompt=el.value);return h('label',{class:'sub'},c.word+' · '+c.duration+' วินาที',el);});
-    return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),text,...fields,h('label',{class:'sub'},'ตัวละคร (คั่นด้วย ,)',chars),h('p',{class:'sub'},'การเคลื่อนไหว: '+scene.events.map(e=>e.action).join(' → ')),h('details',{},h('summary',{},'เสียงประกอบ · '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])),h('p',{},scene.sound.reason),...cues),creative.engine==='lemo'?h('button',{class:'btn quiet',on:{click:async()=>{try{const r=await api('/app/api/creative/'+d.id+'/regenerate-scene',{method:'POST',body:JSON.stringify({seg:scene.seg})});openDraft(r.id);}catch(e){err.textContent=e.message;}}}},'สร้างเวอร์ชันเพื่อวาดฉากนี้ใหม่…'):'');
+    return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),text,redrawForm(scene.seg),...fields,h('label',{class:'sub'},'ตัวละคร (คั่นด้วย ,)',chars),h('p',{class:'sub'},'การเคลื่อนไหว: '+scene.events.map(e=>e.action).join(' → ')),h('details',{},h('summary',{},'เสียงประกอบ · '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])),h('p',{},scene.sound.reason),...cues));
   });
+  // A finished clip stays as it is and gets a new version. A version that is not approved yet collects the requests.
+  async function redraw(request){
+    if(busy)return;
+    if(dirty)return toast('บันทึกการแก้ไขก่อนสั่งวาดฉากใหม่');
+    busy=true;
+    try{
+      const r=await api('/app/api/creative/'+d.id+'/regenerate-scene',{method:'POST',body:JSON.stringify(request)});
+      if(r.id===d.id)await refresh();else openDraft(r.id);
+    }catch(e){toast(e.message);}finally{busy=false;}
+  }
+  function redrawForm(seg){
+    if(creative.engine!=='lemo'||!d.job_id&&!creative.reference_job)return '';
+    const note=h('textarea',{class:'field',rows:2,maxlength:500,'aria-label':'สิ่งที่ต้องแก้ '+seg,placeholder:'เช่น ป้ายชื่อบังหน้าแว่น ย้ายลงมาที่อก'});
+    const form=h('div',{class:'redraw'},h('label',{class:'sub'},'ฉากนี้ผิดตรงไหน (ไม่บอกก็ได้ สมองจะหาจุดที่ควรแก้เอง)',note),
+      h('button',{class:'btn',on:{click:()=>redraw({seg,note:note.value})}},d.job_id?'วาดฉากนี้ใหม่ในเวอร์ชันใหม่…':'วาดฉากนี้ใหม่'));
+    // The note is sent by its own button, so typing it leaves the quote valid.
+    for(const type of ['input','change'])form.addEventListener(type,e=>e.stopPropagation());
+    return form;
+  }
+  // What a new version draws, and what it takes over from the version before it.
+  function versionScenes(list){
+    const name=s=>'ฉาก '+(plan.scenes.findIndex(x=>x.seg===s.seg)+1),kept=list.filter(s=>s.state==='kept'),drawn=list.filter(s=>s.state!=='kept');
+    const why={requested:'วาดใหม่ตามที่ขอ',edited:'วาดใหม่ เพราะบท ภาพ สไตล์ หรือเสียงบรรยายเปลี่ยน',unfinished:'วาด เพราะเวอร์ชันก่อนยังไม่มีภาพ'};
+    return h('section',{class:'version-scenes','aria-label':'ฉากในเวอร์ชันนี้'},
+      h('strong',{},drawn.length?'วาดใหม่ '+drawn.length+' จาก '+list.length+' ฉาก':'ไม่มีฉากที่ต้องวาดใหม่'),
+      ...drawn.map(s=>h('div',{},h('span',{},name(s)+' · '+why[s.state]+(s.note?': «'+s.note+'»':'')),
+        s.state==='requested'?h('button',{class:'btn quiet','aria-label':'ยกเลิกวาดใหม่ '+s.seg,on:{click:()=>redraw({seg:s.seg,redraw:false})}},'ยกเลิก'):'')),
+      kept.length?h('p',{class:'sub'},kept.map(name).join(', ')+' ใช้ภาพเดิม ไม่เสียค่าวาด แม้เปลี่ยนสมองวาดฉาก'):'',
+      kept.length?h('button',{class:'btn quiet',on:{click:()=>redraw({all:true})}},'วาดใหม่ทุกฉาก'):'');
+  }
   const saveButton=h('button',{class:'btn',on:{click:async()=>{
     if(busy)return;
     busy=true;editor.disabled=true;
@@ -2387,6 +2422,7 @@ async function creativeDraftView(body,d,refresh,close){
     put(production,h('div',{class:'lemo-summary'},
       h('div',{},h('strong',{},'สมองเขียนบท'),lemoBrainSummary(q.writing_brain||savedWriter)),
       h('div',{},h('strong',{},'สมองวาดฉาก'),lemoBrainSummary(q.scene_brain||savedDrawing,d.reasoning))),
+      q.scenes?versionScenes(q.scenes):'',
       q.scene_review?h('p',{class:'sub'},'สมองวาดฉากจะดูภาพที่ตัวเองวาด แล้วแก้ได้ 1 ครั้งต่อฉาก ใช้วงเงินเดิม แต่ค่าวาดจริงอาจเพิ่มได้ราว 1 เท่าตัว'):'',
       h('p',{},approval?'วงเงินผลิตสูงสุด '+usd(approval.max_usd):'ยังไม่มีวงเงินที่อนุมัติได้'),
       approval?.unknown_ack_required?h('p',{class:'sub'},'บางรายการยังไม่ทราบราคาจริง ยืนยันเพื่ออนุมัติรายการเหล่านี้ภายในวงเงินที่แสดง'):'',
