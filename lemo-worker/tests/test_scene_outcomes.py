@@ -391,3 +391,11 @@ class SceneOutcomes(unittest.TestCase):
         self.brain.side_effect = lambda *_, **__: stream(*claude())
         self.approve(report)
         self.assertEqual(self.work()['status'], 'READY_TO_POST')
+
+    def test_an_unusable_answer_is_readable_when_a_crash_left_its_claim(self):
+        self.start(CLAUDE)
+        self.brain.side_effect = lambda *_, **__: cut()
+        self.work()
+        for call in self.drawing():
+            self.db.q("INSERT INTO creative_cache(cache_key,category,result) VALUES(%s,'coding',%s)", (call['call_key'], Jsonb({'owner': self.job})))
+        self.assertEqual(self.inspect()['quote']['write'], ['cover'])
