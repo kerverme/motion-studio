@@ -170,7 +170,7 @@ def cache_key(category, model, payload):
 
 
 def never_sent(ctx, key):
-    """Claims were once stored before their reservation. A cancel between the two left claims that no request ever followed."""
+    """Before a claim and its reservation were stored together, a cancel between the two left claims that no request ever followed."""
     return ctx.db.one("""SELECT 1 FROM creative_cache k WHERE cache_key=%s AND created_at<now()-interval '10 minutes'
                          AND NOT EXISTS(SELECT 1 FROM creative_calls c WHERE c.job_id::text=k.result->>'owner' AND c.call_key=k.cache_key)""", (key,))
 
