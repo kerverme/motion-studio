@@ -139,8 +139,9 @@ test('a label a few pixels wider than its box stays on one line, and saved clips
   const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/chromium'});
   try {
     const now = await textPage(browser,'all-text-kanit-v3'), before = await textPage(browser,'all-text-kanit-v2');
-    // Text, role and box of three labels that broke in two inside a published clip.
-    for (const [text,role,maxWidth,floor] of [['สมุดของแว่น','label',312,57],['ชื่อเล่น','label',150,57],['ยังไม่พบยอด','body',396,76]]) {
+    // Text, role and box of three labels that broke in two inside a published clip. The first box was 312 pixels,
+    // one pixel too narrow in that browser. Others measure a pixel less, so it is narrower here.
+    for (const [text,role,maxWidth,floor] of [['สมุดของแว่น','label',304,57],['ชื่อเล่น','label',150,57],['ยังไม่พบยอด','body',396,76]]) {
       const lines = await now.draw(text,{role,maxWidth});
       assert.deepEqual(lines.map(line => line.text),[text]);
       assert.ok(lines[0].size < floor && lines[0].size >= floor*.88,`${text}: ${lines[0].size}px`);
