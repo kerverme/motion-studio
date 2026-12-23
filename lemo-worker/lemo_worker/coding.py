@@ -34,9 +34,7 @@ def read_response(url,headers):
 
 def response(ctx, reservation, prompt, references=()):
     brain=getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote',{}).get('brain') or scene_brain(ctx.pkg['creative'])
-    if brain['provider']!='openai':
-        within_approval(ctx,reservation)
-        return structured_response(ctx,reservation,brain,prompt,references)
+    if brain['provider']!='openai':return structured_response(ctx,reservation,brain,new_request(ctx,reservation,prompt),references)
     key=os.environ.get('OPENAI_API_KEY')
     if not key:raise RuntimeError('Coding worker has no OpenAI key')
     base=os.environ.get('OPENAI_BASE_URL','https://api.openai.com').rstrip('/')+'/v1/responses'
@@ -46,7 +44,7 @@ def response(ctx, reservation, prompt, references=()):
     if response_id:
         data=read_response(base+'/'+response_id,headers)
     else:
-        within_approval(ctx,reservation)
+        prompt=new_request(ctx,reservation,prompt)
         effort=brain.get('reasoning') or ctx.pkg['creative'].get('reasoning') or 'medium'
         result=requests.post(base,headers=headers,json={'model':brain['model'],'background':True,'store':True,'max_output_tokens':output_limit('openai',effort),
             'reasoning':{'effort':effort},'input':[{'role':'user','content':[{'type':'input_text','text':prompt}]+[{'type':'input_image','image_url':ref['reference_image']} for ref in references]}],
@@ -107,6 +105,17 @@ def within_approval(ctx, reservation):
         raise RefusedCall(f'หยุดวาดก่อนเกินวงเงินที่อนุมัติ ${maximum:.2f} · ค่าวาดตามโทเค็นจริงราว ${spent:.2f} และคำขอถัดไปอาจใช้อีก ${expected:.2f}')
 
 
+def new_request(ctx, reservation, prompt):
+    """The prompt of a request that is about to be sent. `prompt` can be a function that still has to read files.
+    Whatever stops the request here costs nothing, so its ledger row must not look like a possible charge."""
+    within_approval(ctx,reservation)
+    if isinstance(prompt,str):return prompt
+    try:return prompt()
+    except Exception as error:
+        reason=str(error) if isinstance(error,ValueError) and '://' not in str(error) else type(error).__name__
+        raise RefusedCall(f'ยังไม่ได้ส่งคำขอเขียนฉากนี้ เพราะเตรียมข้อมูลไม่สำเร็จ ({reason}) · คำขอนี้ไม่ถูกคิดเงิน') from error
+
+
 def write_scene(ctx, scene, duration, code=None):
     """The original approval prices two attempts per scene. The second one replaces an answer that cannot be drawn."""
     code=code or generate_scene
@@ -156,7 +165,7 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
         payload['visual_version'] = 2
     if brain.get('reasoning') or brain['provider']!='openai' or brain['model']!=creative.get('model') or rewrite:
         payload['scene_brain']=brain
-    def generate(reservation):
+    def write_prompt():
         repair=payload.get('repair') or {}
         previous=''
         if repair.get('source_key'):
@@ -184,7 +193,9 @@ Place data marks on quiet, contrasting ground. Mask busy textures behind charts 
 Keep Thai marks within the safe area and leave separation between text, faces and chart annotations.'''
         if payload['error']:
             prompt+='\nYour previous answer for this scene could not be used: '+payload['error']+'\nReturn one complete scene with shorter code that avoids this problem.'
-        code,usage,response_id=response(ctx,reservation,prompt,references)
+        return prompt
+    def generate(reservation):
+        code,usage,response_id=response(ctx,reservation,write_prompt,references)
         usable(brain['provider'],validate_source,code['html'],usage,response_id)
         path=ctx.path('source',digest(payload)+'.html');Path(path).write_text(code['html'])
         key=ctx.save('lemo_source',path,meta={'seg':scene['seg'],**brain,'description':code['description']})
