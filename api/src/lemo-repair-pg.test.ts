@@ -45,6 +45,13 @@ test('two operators inspecting an empty child ledger and approving competing rep
     const forcedRevision=await post(forcedId,'repair-quote',{revision,rewrite:['meet'],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
     assert.equal(forcedRevision.status,200);assert.deepEqual(forcedRevision.data.quote.write,['cover','meet']);
     assert.deepEqual(forcedRevision.data.quote.rewrite_sources,{cover:savedCover,meet:quote.sources.meet});
+    // A quote at the real price of a request can already ask for the whole maximum of the draft. One more scene shares it.
+    const dearId=randomUUID(),dear={...forced,allocations:{compute:.3,coding:.7},coding_cap_per_scene:.7,max_usd:1};
+    await pool.query("INSERT INTO jobs(id,kind,status,package,stage_results) VALUES($1,'lemo','FAILED',$2,$3)",[dearId,
+      JSON.stringify({creative:{engine:'lemo',max_usd:1}}),JSON.stringify({LEMO_RECOVERY:{state:'awaiting_approval',revision,quote:dear}})]);
+    const shared=await post(dearId,'repair-quote',{revision,rewrite:['meet'],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
+    assert.equal(shared.status,200,shared.data.error);assert.deepEqual(shared.data.quote.write,['cover','meet']);
+    assert.deepEqual([shared.data.quote.max_usd,shared.data.quote.allocations,shared.data.quote.coding_cap_per_scene],[1,{compute:.3,coding:.7},.35]);
     const revised=await post(child,'repair-quote',{revision,rewrite:[seg],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
     assert.equal(revised.status,200);assert.equal(revised.data.quote.max_usd,.5);
     assert.deepEqual(revised.data.quote.drawing_rates,reserveRates('claude-sonnet-4-6'),'another brain has other prices');
