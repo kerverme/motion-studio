@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import {hash} from './creative.js';
 import {sceneCatalog,type SceneBrainT} from './lemo-scene-models.js';
-import {reserveRates} from './clip-costs.js';
+import {reservedCost,reserveRates} from './clip-costs.js';
 
 export function repairPricing(quote:any){
   let rates:Record<string,any>={};
@@ -29,6 +29,15 @@ function hasRepairQuote(job:any,revision:string){
   return reviewable&&report?.state==='awaiting_approval'&&report.revision===revision;
 }
 
+/** The dearest request that this job has paid for with this brain. */
+async function dearestDrawing(db:pg.PoolClient,id:string,creative:any,brain:SceneBrainT){
+  const rates=reserveRates(brain.model),first=creative.scene_brain||creative.settings?.scene_brain||{provider:'openai',model:creative.model};
+  if(!rates)return 0;
+  const {rows}=await db.query(`SELECT c.actual_usd,c.usage FROM creative_calls c LEFT JOIN lemo_repair_approvals a ON a.id=c.repair_id
+    WHERE c.job_id=$1 AND c.category='coding' AND c.status IN ('complete','reconciled') AND coalesce(a.quote->'brain',$2)=$3`,[id,first,brain]);
+  return Math.max(0,...rows.map(call=>call.actual_usd==null?reservedCost(rates,call.usage||{}):Number(call.actual_usd)));
+}
+
 export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,rewrite:string[],brain:SceneBrainT){
   await sceneCatalog.verify(brain);
   const cl=await pool.connect();
@@ -49,9 +58,11 @@ export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,r
     if(!quote.write.length&&hash(brain)!==hash(base.brain))throw Error('เลือกโมเดลได้เมื่อมีฉากที่ต้องเขียน');
     quote.brain=brain;
     quote.drawing_rates=reserveRates(brain.model);
-    // The price per scene can be what a request really cost. The scenes share the maximum of the draft, however many are added.
+    // The worker expects the next request to cost as much as the dearest one so far and stops at 90% of the approval (drawing_costs in
+    // lemo-worker/lemo_worker/coding.py). The scenes share the maximum of the draft, however many are added.
     const maximum=Number(job.package.creative.max_usd),scenes=quote.write.length;
-    if(scenes)quote.coding_cap_per_scene=Math.min(quote.coding_cap_per_scene,(maximum-quote.allocations.compute)/scenes);
+    if(scenes)quote.coding_cap_per_scene=Math.min(Math.max(quote.coding_cap_per_scene,await dearestDrawing(cl,id,job.package.creative,brain)/.9),
+      (maximum-quote.allocations.compute)/scenes);
     quote.allocations.coding=quote.coding_cap_per_scene*scenes;
     quote.max_usd=Math.min(maximum,quote.allocations.coding+quote.allocations.compute);
     const revised={...report,original_quote:base,revision:hash(quote),quote};

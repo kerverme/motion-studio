@@ -149,6 +149,19 @@ class SceneOutcomes(unittest.TestCase):
         answer = self.post('approve-repair', revision=report['revision'], price_hash=report['pricing']['price_hash'], confirm=True)
         self.assertEqual(answer.status_code, 200, answer.text)
 
+    def recalculate(self, report, rewrite=(), **level):
+        """The owner asks for other code or picks another level of the same model in the repair quote."""
+        answer = self.post('repair-quote', revision=report['revision'], rewrite=list(rewrite), scene_brain={**CLAUDE, **level})
+        self.assertEqual(answer.status_code, 200, answer.text)
+        return self.detail()['stage_results']['LEMO_RECOVERY']
+
+    def stop_renderer(self):
+        """The receipt which proves that the open render stopped without a film."""
+        call = self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor'", (self.job,))
+        self.store.put_bytes(f"lemo-receipts/{call['id']}/stopped.json", json.dumps({
+            'id': str(call['id']), 'hash': call['request_hash'], 'state': 'stopped_without_output', 'sandbox_id': 'fixture'}).encode())
+        return str(call['id'])
+
     def drawing(self, job=None):
         return self.db.q("SELECT * FROM creative_calls WHERE job_id=%s AND category='coding' ORDER BY created_at", (job or self.job,))
 
@@ -311,11 +324,9 @@ class SceneOutcomes(unittest.TestCase):
         self.brain.side_effect = [stream(*claude())]
         self.renderer.side_effect = requests.Timeout()
         self.work()
-        stopped = self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor'", (self.job,))
-        self.store.put_bytes(f"lemo-receipts/{stopped['id']}/stopped.json", json.dumps({
-            'id': str(stopped['id']), 'hash': stopped['request_hash'], 'state': 'stopped_without_output', 'sandbox_id': 'fixture'}).encode())
+        stopped = self.stop_renderer()
         first = self.inspect()
-        self.assertEqual(first['quote']['replaces'], {'cover': str(stopped['id'])})
+        self.assertEqual(first['quote']['replaces'], {'cover': stopped})
         self.approve(first)
         self.preflight.side_effect = RuntimeError('worker restarted')
         self.assertEqual(self.work()['status'], 'FAILED')
@@ -380,6 +391,23 @@ class SceneOutcomes(unittest.TestCase):
         failed = self.work()
         self.assertEqual((failed['status'], self.brain.call_count), ('FAILED', 1))
         self.assertRegex(failed['error'], r'อนุมัติ \$1\.00 .*\$0\.00.*\$0\.95.*เวอร์ชันใหม่')
+        # A lower level of the same model uses fewer tokens. Nobody knows its price yet, so it may be asked.
+        self.db.q("UPDATE creative_calls SET usage=%s WHERE id=%s", (Jsonb({'output_tokens': 47500}), self.drawing()[0]['id']))
+        self.approve(self.recalculate(self.inspect(), reasoning='low'))
+        self.assertEqual((self.work()['status'], self.brain.call_count), ('READY_TO_POST', 2))
+
+    def test_a_recalculated_quote_is_enough_for_the_price_the_job_already_knows(self):
+        # Approved before quotes had token prices. The renderer stopped, and the owner asks the same brain for other code.
+        self.start(CLAUDE)
+        self.brain.side_effect = lambda *_, **__: stream(*claude())
+        self.renderer.side_effect = requests.Timeout()
+        self.work()
+        self.stop_renderer()
+        self.db.q("UPDATE creative_calls SET usage=%s WHERE id=%s", (Jsonb({'output_tokens': 36000}), self.drawing()[0]['id']))
+        self.approve(self.recalculate(self.inspect(), rewrite=['cover']))
+        self.renderer.side_effect = self.movie
+        finished = self.work()
+        self.assertEqual((finished['status'], self.brain.call_count), ('READY_TO_POST', 2), finished['error'])
 
     def test_reading_a_stored_answer_is_never_stopped_by_the_maximum(self):
         self.start(drawing_rates={'input': 0, 'output': 1000})
@@ -440,6 +468,26 @@ class SceneOutcomes(unittest.TestCase):
             self.assertEqual(self.work()['status'], 'FAILED')
             quote = self.inspect()['quote']
         self.assertEqual((quote['write'], quote['sources']['cover']['source_key']), ([], source))
+
+    def test_a_new_version_uses_the_answer_that_a_repair_of_the_earlier_one_paid_for(self):
+        def cancelled_while_drawing(*_, **__):
+            self.db.q("UPDATE jobs SET status='CANCELLED' WHERE id=%s", (self.job,))
+            return stream(*claude())
+
+        for name, failed in (('two unusable answers', [cut(), refusal()]), ('a lost answer', [lost()]), ('an unusable and a lost answer', [cut(), lost()])):
+            with self.subTest(name):
+                nonce = str(uuid.uuid4())
+                self.start(CLAUDE, nonce)
+                self.brain.side_effect = failed
+                self.assertEqual(self.work()['status'], 'FAILED')
+                self.approve(self.inspect())
+                self.brain.side_effect = cancelled_while_drawing
+                self.work()
+                source = self.drawing()[-1]['result']['source_key']
+                self.brain.side_effect = lambda *_, **__: self.fail('paid for the same request again')
+                self.start(CLAUDE, nonce)
+                self.assertEqual(self.work()['status'], 'READY_TO_POST')
+                self.assertEqual((self.drawing(), self.rendered_source()), ([], source))
 
     def test_a_new_version_asks_again_when_the_earlier_one_never_got_a_good_answer(self):
         nonce = str(uuid.uuid4())

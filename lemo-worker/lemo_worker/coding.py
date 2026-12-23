@@ -1,6 +1,7 @@
 import json, os, time
 from pathlib import Path
 import requests
+from psycopg.types.json import Jsonb
 from motion_worker.creative_ledger import cache_key, cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
 from .scene_providers import SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
@@ -81,11 +82,13 @@ def drawing_costs(ctx, besides=None):
     None: the brain has no token price."""
     given=approval(ctx);rates=given.get('drawing_rates')
     if not rates:return None
-    brain=given.get('brain') or scene_brain(ctx.pkg['creative'])
+    first=scene_brain(ctx.pkg['creative']);brain=given.get('brain') or first
     repair_id=(getattr(ctx,'r',{}).get('LEMO_REPAIR') or {}).get('approval_id')
-    calls=[(call,request_cost(call,rates)) for call in ctx.db.q("""SELECT status,usage,actual_usd,reserved_usd,repair_id IS NOT DISTINCT FROM %s AS now
-        FROM creative_calls WHERE job_id=%s AND model=%s AND id IS DISTINCT FROM %s AND category='coding'
-        AND actual_usd IS DISTINCT FROM 0""",(repair_id,ctx.job['id'],brain['model'],besides))]
+    # Another level of the same model has another price, and only the approval of a request says which one it was.
+    calls=[(call,request_cost(call,rates)) for call in ctx.db.q("""SELECT c.status,c.usage,c.actual_usd,c.reserved_usd,c.repair_id IS NOT DISTINCT FROM %s AS now
+        FROM creative_calls c LEFT JOIN lemo_repair_approvals a ON a.id=c.repair_id WHERE c.job_id=%s AND coalesce(a.quote->'brain',%s)=%s
+        AND c.id IS DISTINCT FROM %s AND c.category='coding' AND c.actual_usd IS DISTINCT FROM 0""",
+        (repair_id,ctx.job['id'],Jsonb(first),Jsonb(brain),besides))]
     dearest=max((cost for _,cost in calls if cost is not None),default=0)
     # A request whose answer was lost may have been billed in full. Count it like the dearest one.
     return [max(dearest,float(call['reserved_usd'])) if cost is None else cost for call,cost in calls if call['now']],dearest
@@ -111,7 +114,7 @@ def within_approval(ctx, reservation):
     spent,expected=sum(costs),max([dearest,*costs])
     if spent+expected>maximum*DRAWING_SHARE:
         raise RefusedCall(f'หยุดวาดก่อนเกินวงเงินที่อนุมัติ ${maximum:.2f} · ค่าวาดตามโทเค็นจริงราว ${spent:.2f} และคำขอถัดไปอาจใช้อีก ${expected:.2f}'
-                          +('' if costs else ' · วงเงินนี้ไม่พอสำหรับหนึ่งฉาก สั่งวาดฉากในเวอร์ชันใหม่แล้วเพิ่มวงเงินได้'))
+                          +('' if costs else ' · วงเงินนี้ไม่พอสำหรับหนึ่งฉาก เลือกสมองหรือระดับคิดที่ถูกกว่าตอนซ่อม หรือสั่งวาดฉากในเวอร์ชันใหม่แล้วเพิ่มวงเงิน'))
 
 
 def new_request(ctx, reservation, prompt):
@@ -136,7 +139,7 @@ def write_scene(ctx, scene, duration, code=None):
         return code(ctx,scene,duration,1,str(error))
 
 
-def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=False):
+def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=False, spent=None):
     if attempt not in (0,1):raise RuntimeError('Coding repair budget exhausted')
     creative=ctx.pkg['creative'];selection=creative['selection'];brain=scene_brain(creative)
     references=ctx.db.q('SELECT name,look,reference_image,image_hash FROM creative_job_references WHERE job_id=%s ORDER BY reference_id',(ctx.job['id'],))
@@ -157,7 +160,7 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
                  if rewrite.get('failed_prepared_sha256') else 'ลดงานวาดต่อเฟรมให้เรนเดอร์ฉากนี้ทันภายในเวลาที่กำหนด')
         payload['repair']={'source_key':rewrite['source_key'],'sha256':rewrite['sha256'],'error':problem}
         payload['nonce']=repair_quote['replaces'][scene['seg']]
-    spent=repair_quote.get('spent',{}).get(scene['seg'])
+    spent=spent or repair_quote.get('spent',{}).get(scene['seg'])
     if spent:
         # This approval pays for a new request in place of one that gave no scene.
         payload['nonce']=spent['call_id']
@@ -209,11 +212,15 @@ Keep Thai marks within the safe area and leave separation between text, faces an
         path=ctx.path('source',digest(payload)+'.html');Path(path).write_text(code['html'])
         key=ctx.save('lemo_source',path,meta={'seg':scene['seg'],**brain,'description':code['description']})
         return {'source_key':key,'description':code['description'],'usage':usage,'provider_id':response_id,'asset_keys':[key],'provenance':{**brain,'upstream':LOCK['commit'],'style_library':style_library(),'direction_hash':digest(spec),'references':[{'name':ref['name'],'image_hash':ref['image_hash']} for ref in references]}}
-    if attempt==0:
-        # An earlier version of this clip may have paid for a good second answer when it could not use the first one to this same request.
-        for first in ctx.db.q("""SELECT result->>'unusable' AS reason FROM creative_calls
-                                 WHERE job_id<>%s AND call_key=%s AND result ? 'unusable'""",(ctx.job['id'],cache_key('coding',brain['model'],payload))):
-            try:paid=generate_scene(ctx,scene,duration,1,first['reason'],inspect_only=True)
+    # An earlier version of this clip may have got no usable answer to this same request and then paid for a good one,
+    # with its second attempt or with a repair that the owner approved.
+    for call in ctx.db.q("""SELECT c.id,c.result->>'unusable' AS reason FROM creative_calls c WHERE c.job_id<>%s AND c.call_key=%s
+                            AND (c.result ? 'unusable' OR EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id))""",
+                         (ctx.job['id'],cache_key('coding',brain['model'],payload))):
+        later=[(0,None,{'call_id':str(call['id']),'reason':call['reason']})]
+        if call['reason'] and attempt==0:later.insert(0,(1,call['reason'],spent))
+        for number,reason,replaced in later:
+            try:paid=generate_scene(ctx,scene,duration,number,reason,inspect_only=True,spent=replaced)
             except (AmbiguousCall,UnusableReply):continue
             if paid:return paid
     if inspect_only:return saved_scene(ctx,brain['model'],payload,generate)
