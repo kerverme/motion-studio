@@ -136,27 +136,30 @@ async function textPage(browser, version) {
 }
 
 test('a label a few pixels wider than its box stays on one line, and saved clips keep their layout', async () => {
-  const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/chromium'});
-  try {
-    const now = await textPage(browser,'all-text-kanit-v3'), before = await textPage(browser,'all-text-kanit-v2');
-    // Text, role and box of three labels that broke in two inside a published clip. The first box was 312 pixels,
-    // one pixel too narrow in that browser. Others measure a pixel less, so it is narrower here.
-    for (const [text,role,maxWidth,floor] of [['สมุดของแว่น','label',304,57],['ชื่อเล่น','label',150,57],['ยังไม่พบยอด','body',396,76]]) {
-      const lines = await now.draw(text,{role,maxWidth});
-      assert.deepEqual(lines.map(line => line.text),[text]);
-      assert.ok(lines[0].size < floor && lines[0].size >= floor*.88,`${text}: ${lines[0].size}px`);
-      const broken = await before.draw(text,{role,maxWidth});
-      assert.equal(broken.length,2,text);
-      assert.ok(broken.every(line => line.size === floor));
+  // Hinted letters have whole widths, so they do not shrink evenly with the font size. Only the headless shell reads the flag.
+  for (const hinting of ['none','full']) {
+    const browser = await chromium.launch({executablePath:process.env.CHROME_BIN || '/usr/bin/chromium',args:[`--font-render-hinting=${hinting}`]});
+    try {
+      const now = await textPage(browser,'all-text-kanit-v3'), before = await textPage(browser,'all-text-kanit-v2');
+      // Text and role of three labels that broke in two inside a published clip. The first one is 312.3 pixels wide without
+      // hinting and 311 with it. Its box had 312.
+      for (const [text,role,maxWidth,floor] of [['สมุดของแว่น','label',304,57],['ชื่อเล่น','label',150,57],['ยังไม่พบยอด','body',396,76]]) {
+        const lines = await now.draw(text,{role,maxWidth});
+        assert.deepEqual(lines.map(line => line.text),[text],hinting);
+        assert.ok(lines[0].size < floor && lines[0].size >= floor*.88,`${text}: ${lines[0].size}px, hinting ${hinting}`);
+        const broken = await before.draw(text,{role,maxWidth});
+        assert.equal(broken.length,2,text);
+        assert.ok(broken.every(line => line.size === floor));
+      }
+      // Far too long for one line: readable size matters more, so it still wraps at the role's own size.
+      const long = await now.draw('ยังไม่พบยอดรวมของทั้งประเทศ',{role:'label',maxWidth:396});
+      assert.ok(long.length > 1);
+      assert.ok(long.every(line => line.size === 57));
+      // A box with room to spare changes nothing.
+      assert.deepEqual(await now.draw('สมุดของแว่น',{role:'label',maxWidth:600}),await before.draw('สมุดของแว่น',{role:'label',maxWidth:600}));
+    } finally {
+      await browser.close();
     }
-    // Far too long for one line: readable size matters more, so it still wraps at the role's own size.
-    const long = await now.draw('ยังไม่พบยอดรวมของทั้งประเทศ',{role:'label',maxWidth:396});
-    assert.ok(long.length > 1);
-    assert.ok(long.every(line => line.size === 57));
-    // A box with room to spare changes nothing.
-    assert.deepEqual(await now.draw('สมุดของแว่น',{role:'label',maxWidth:600}),await before.draw('สมุดของแว่น',{role:'label',maxWidth:600}));
-  } finally {
-    await browser.close();
   }
 });
 
