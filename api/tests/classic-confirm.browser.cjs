@@ -395,6 +395,38 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   await details.click();assert.equal(await note('one').inputValue(),'','it was sent');
   await confirm.click();await p.waitForFunction(()=>approvalCount===1);
  });
+ await test('What the owner types while a Lemo request is on its way stays for the new version',async p=>{
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.status='submitted';fixture.job_id='done-job';
+   const plan=fixture.creative.selection.plan,script=fixture.storyboard.script;
+   for(const seg of ['two','three']){plan.scenes.push({...structuredClone(plan.scenes[0]),seg});script.push({...script[0],id:seg});}
+   quote.lemo_approval=quote.classic_approval;quote.gates={enabled:true};quote.scenes=[];
+   const answer=api,target=document.getElementById('test-target');
+   api=async(path,opts={})=>{
+    if(path.includes('/jobs/'))throw Error('อ่านไม่ได้');
+    const r=await answer(path,opts);
+    if(!path.endsWith('/regenerate-scene'))return r;
+    await new Promise(resolve=>{window.arrive=resolve;});
+    return {id:'new-version'};
+   };
+   window.version=()=>{target.replaceChildren();return creativeDraftView(target,{...fixture,id:'new-version',status:'ready',job_id:null,creative:{...fixture.creative,reference_job:'done-job'}},async()=>{});};
+   return creativeDraftView(target,fixture,async()=>{});
+  });
+  const note=seg=>p.getByLabel('สิ่งที่ต้องแก้ '+seg,{exact:true}),details=name=>p.locator('summary').filter({hasText:name});
+  await details('สั่งวาดฉากใหม่').click();
+  await note('one').fill('ป้ายบังหน้า');await note('two').fill('สีจืดไป');
+  await p.getByRole('button',{name:'วาดฉากนี้ใหม่ในเวอร์ชันใหม่…',exact:true}).first().click();
+  await p.waitForFunction(()=>window.arrive);
+  await note('two').fill('สีจืดไป เห็นมือไม่ชัด');await note('three').fill('ตัวหนังสือเล็ก');
+  await p.evaluate(()=>arrive());await p.waitForFunction(()=>opened.length);
+  await p.evaluate(()=>version());
+  await details('ปรับบท สไตล์ และรายละเอียดฉาก').click();
+  assert.deepEqual([await note('one').inputValue(),await note('two').inputValue(),await note('three').inputValue()],['','สีจืดไป เห็นมือไม่ชัด','ตัวหนังสือเล็ก']);
+  // They were not part of the request, so production waits for them.
+  await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).click();
+  await p.getByRole('alert').filter({hasText:'ฉาก 2, 3 มีข้อความที่ยังไม่ได้สั่งวาด'}).waitFor();
+  assert.equal(await p.evaluate(()=>approvalCount),0);
+ });
  await test('Lemo with disabled production gates shows the draft without allowing a paid submission',async p=>{
   await p.evaluate(()=>{
    fixture.creative.engine='lemo';quote.lemo_approval=quote.classic_approval;quote.gates={enabled:false,blockers:['LEMO_ENABLED']};

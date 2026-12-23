@@ -4,7 +4,7 @@ import type pg from 'pg';
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
 import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,hash} from './creative.js';
-import {continuation,finishedScenes,pictureSource,sceneStates,startingPoint} from './scene-reuse.js';
+import {continuation,finishedScenes,lastDrawn,pictureSource,sceneStates,startingPoint} from './scene-reuse.js';
 import {brainFor,sceneCatalog,SceneBrain} from './lemo-scene-models.js';
 import {approveLemoRepair,reviseRepairQuote,repairPricing} from './lemo-repair-approval.js';
 import {lemoTracking} from './lemo-tracking.js';
@@ -37,9 +37,9 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
         compute:r.creative.engine==='lemo'?'Canvas2D':'Classic'
       };
       // Derived reporting data is never part of an approval or its signature.
-      const reference=r.creative.engine==='lemo'&&r.creative.reference_job?(await pool.query('SELECT package,stage_results FROM jobs WHERE id=$1',[r.creative.reference_job])).rows[0]:null;
-      const next={...pkg,creative:{...r.creative,visual_version:q.visual_version}},requests=reference&&continuation(next,reference).scene_repairs;
-      const scenes=reference?sceneStates(next,reference).map(s=>({...s,note:requests[s.seg]?.note})):undefined;
+      const drawn=r.creative.engine==='lemo'?await lastDrawn(pool,r.creative):null;
+      const next={...pkg,creative:{...r.creative,visual_version:q.visual_version}},requests=drawn&&continuation(next,drawn).scene_repairs;
+      const scenes=drawn?sceneStates(next,drawn).map(s=>({...s,note:requests![s.seg]?.note})):undefined;
       const attempts=2*(scenes||[]).filter(s=>s.state!=='kept').length;
       const costs=quoteCosts(r,{...q,items:q.items.map(i=>({...i,model:models[i.category],
         ...(scenes&&i.category==='coding'?{units:attempts,estimated_usd:i.estimated_usd&&i.estimated_usd*attempts/i.quantity}:{})}))});
@@ -120,9 +120,9 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       const approval=(await cl.query('INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,unknown_ack) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[r.id,q.revision,JSON.stringify(q),JSON.stringify(b.allocations),b.max_usd,b.unknown_ack])).rows[0];
       pkg.creative={...r.creative,approval_id:approval.id,revision:q.revision,allocations:b.allocations,max_usd:b.max_usd,rates:rates(),planning_usage:r.usage,model:r.model,reasoning:r.reasoning};
       if(r.creative.engine==='lemo'){
-        const reference=r.creative.reference_job?(await cl.query('SELECT package,stage_results FROM jobs WHERE id=$1',[r.creative.reference_job])).rows[0]:null;
+        const drawn=await lastDrawn(cl,r.creative);
         pkg.creative.visual_version=q.visual_version;
-        Object.assign(pkg.creative,reference?continuation(pkg,reference):{typography_version:LEMO_TYPOGRAPHY_VERSION});
+        Object.assign(pkg.creative,drawn?continuation(pkg,drawn):{typography_version:LEMO_TYPOGRAPHY_VERSION});
         pkg.creative.character_notes=r.storyboard.character_notes;
         pkg.creative.writing_brain=q.writing_brain;
         pkg.creative.scene_review=q.scene_review;
@@ -161,7 +161,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       }
       const source=open?(await cl.query('SELECT id,error,package,stage_results FROM jobs WHERE id=$1',[open])).rows[0]:await pictureSource(cl,r.job_id);
       if(!source)return await refuse('ไม่พบเวอร์ชันก่อนของคลิปนี้');
-      const before=source.package?.creative||{},rendered=finishedScenes(source),reviews=source.stage_results?.LEMO_REVIEW||{};
+      const before=source.package?.creative||{},drawn=(await lastDrawn(cl,{...r.creative,reference_job:source.id}))!;
       const nonces={...r.creative.scene_nonces},repairs={...r.creative.scene_repairs};
       const restore=(target:any,saved:any,seg:string)=>{if(saved?.[seg]===undefined)delete target[seg];else target[seg]=saved[seg];};
       if('redraw' in b&&b.redraw===false){
@@ -170,10 +170,10 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       }else for(const {seg,note} of wanted){
         // Continue from the code behind the scene in the clip. A scene that never rendered has only its newest code,
         // and a repair that failed its own proof is not that.
-        const seen=rendered.get(seg),newest=seen?.source_key?seen:(await cl.query(`SELECT storage_key AS source_key FROM assets WHERE job_id=$1 AND kind='lemo_source'
-          AND meta->>'seg'=$2 AND storage_key IS DISTINCT FROM $3 ORDER BY id DESC LIMIT 1`,[source.id,seg,reviews[seg]?.rejected??null])).rows[0];
+        const job=drawn.get(seg)!,seen=finishedScenes(job).get(seg),newest=seen?.source_key?seen:(await cl.query(`SELECT storage_key AS source_key FROM assets WHERE job_id=$1 AND kind='lemo_source'
+          AND meta->>'seg'=$2 AND storage_key IS DISTINCT FROM $3 ORDER BY id DESC LIMIT 1`,[job.id,seg,job.stage_results?.LEMO_REVIEW?.[seg]?.rejected??null])).rows[0];
         // What the owner asked for stays until a picture answers it or new words replace it.
-        const start=startingPoint(source,seg),waiting=nonces[seg]===before.scene_nonces?.[seg]?start:repairs[seg];
+        const start=startingPoint(job,seg),waiting=nonces[seg]===before.scene_nonces?.[seg]?start:repairs[seg];
         nonces[seg]=randomUUID();
         repairs[seg]={...(newest?{error:source.error?.startsWith(`Scene ${seg} failed`)?source.error:undefined,source_key:newest.source_key,video_key:seen?.video_key}:start),
           note:note||waiting?.note};
