@@ -49,6 +49,17 @@ test('a failed drawing request shows what the brain said, and a lost one is not 
   assert.doesNotMatch(lost.detail,/executor|api\.anthropic/);
 });
 
+test('the drawer says when the brain is checking its own picture',()=>{
+  const at=(phase:string)=>lemoTracking({...row,status:'RENDERING',claimed:true,attempts:1,stage_results:{LEMO_ACTIVITY:{phase,seg:'party',attempt:1}}});
+  for(const [phase,text] of [['proofing',/ภาพให้สมองตรวจ/],['reviewing',/สมองกำลังดูภาพ/]] as const){
+    const t=at(phase);
+    assert.deepEqual([t.phase,t.scene,t.action],['repairing','party','wait']);
+    assert.match(t.detail,text);
+    const failed=lemoTracking({...row,status:'FAILED',error:'worker stopped',attempts:1,stage_results:{LEMO_ACTIVITY:{phase,seg:'party',attempt:1}}});
+    assert.match(failed.detail,/ฉาก party หยุดที่ขั้น.*ตรวจ/);
+  }
+});
+
 test('legacy checkpoints and missing scene totals never become invented percentages',()=>{
   assert.equal(lemoTracking({...row,claimed:true,status:'RENDERING'}).phase,'rendering');
   assert.equal(lemoTracking({...row,claimed:true,status:'RENDERING',planned_scenes:[]}).progress,null);

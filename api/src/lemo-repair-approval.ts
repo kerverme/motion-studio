@@ -1,6 +1,7 @@
 import type pg from 'pg';
 import {hash} from './creative.js';
 import {sceneCatalog,type SceneBrainT} from './lemo-scene-models.js';
+import {reserveRates} from './clip-costs.js';
 
 export function repairPricing(quote:any){
   let rates:Record<string,any>={};
@@ -15,10 +16,10 @@ export function repairPricing(quote:any){
   // The studio's existing canvas2d rate is per job. It cannot price one remaining scene.
   const render=rates.scene_render?.unit==='scene'?unit(rates.scene_render,'canvas2d','scene','executor'):null;
   const compose=unit(rates.composition,'ffmpeg','job','infrastructure');
-  const items=[...quote.write.map((seg:string)=>({action:'coding',seg,rate:coding})),
+  const items=[...quote.write.flatMap((seg:string)=>[{action:'coding',seg,rate:coding},...(quote.scene_review?[{action:'review',seg,rate:coding}]:[])]),
     ...quote.render.map((seg:string)=>({action:'render',seg,rate:render})),{action:'compose',seg:null,rate:compose}];
   const prices={currency:'USD',brain:quote.brain,items,known_usd:items.reduce((sum,i)=>sum+(i.rate?.unit_usd||0),0),
-    unknown:items.some(i=>!i.rate),within_cap:items.every(i=>!i.rate||i.rate.unit_usd<=({coding:quote.coding_cap_per_scene,render:quote.render_cap_per_scene,compose:quote.composition_cap} as Record<string,number>)[i.action]+1e-9)};
+    unknown:items.some(i=>!i.rate),within_cap:items.every(i=>!i.rate||i.rate.unit_usd<=({coding:quote.coding_cap_per_scene,review:quote.coding_cap_per_scene,render:quote.render_cap_per_scene,compose:quote.composition_cap} as Record<string,number>)[i.action]+1e-9)};
   return {...prices,price_hash:hash(prices)};
 }
 
@@ -47,7 +48,9 @@ export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,r
     }
     if(!quote.write.length&&hash(brain)!==hash(base.brain))throw Error('เลือกโมเดลได้เมื่อมีฉากที่ต้องเขียน');
     quote.brain=brain;
-    quote.allocations.coding=quote.coding_cap_per_scene*quote.write.length;
+    // As in the original approval, the second attempt lets the brain check and repair the scene it wrote.
+    if(quote.scene_review)quote.scene_review={...quote.scene_review,rates:reserveRates(brain.model)};
+    quote.allocations.coding=quote.coding_cap_per_scene*quote.write.length*(quote.scene_review?2:1);
     quote.max_usd=quote.allocations.coding+quote.allocations.compute;
     if(quote.max_usd>Number(job.package.creative.max_usd))throw Error('วงเงินซ่อมเกินวงเงินร่าง');
     const revised={...report,original_quote:base,revision:hash(quote),quote};

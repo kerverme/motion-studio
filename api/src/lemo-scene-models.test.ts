@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createSceneCatalog,plannerProvider} from './lemo-scene-models.js';
 import {estimateCreative,hash} from './creative.js';
+import {reserveRates} from './clip-costs.js';
 
 test('authenticated discovery paginates, filters capabilities, refreshes and never submits content',async()=>{
   const paths:string[]=[],env={OPENAI_API_KEY:'mock',GEMINI_API_KEY:'mock',ANTHROPIC_API_KEY:'mock'};
@@ -45,6 +46,24 @@ test('scene brain has its own binding and rate even when the story planner stays
   }
   const next=estimateCreative({...row,creative:{...row.creative,settings:{...row.creative.settings,scene_brain:{provider:'gemini',model:'gemini-2.5-pro'}}}},pkg);
   assert.notEqual(q.revision,next.revision);assert.notEqual(hash(q),hash(next));assert.equal(row.model,'gpt-6.2-sol');
+});
+
+test('the owner signs the scene check together with the rates of the drawing brain, and one setting turns it off',()=>{
+  const row=(model:string,engine='lemo')=>({model:'gpt-6.2-sol',creative:{engine,settings:{max_usd:10,scene_brain:{provider:'anthropic',model}}}});
+  const quote=(...args:Parameters<typeof row>)=>estimateCreative(row(...args),{script:[{text:'test'},{text:'test'}],sfx:[]}) as any;
+  const signed=quote('claude-opus-5-6');
+  assert.deepEqual(signed.scene_review,{version:1,rates:reserveRates('claude-opus-5-6')});
+  assert.ok(signed.scene_review.rates.output>0);
+  assert.equal(signed.items.find((i:any)=>i.category==='coding').quantity,4,'the check uses the second attempt that was always priced');
+  assert.equal(quote('claude-not-priced-yet').scene_review.rates,null);
+  assert.equal(quote('claude-opus-5-6','classic').scene_review,undefined);
+  const before=process.env.LEMO_SCENE_REVIEW;
+  try{
+    process.env.LEMO_SCENE_REVIEW='off';
+    const off=quote('claude-opus-5-6');
+    assert.equal(JSON.stringify(off).includes('scene_review'),false);
+    assert.notEqual(off.revision,signed.revision,'a quote shown with the check cannot be approved without it');
+  }finally{if(before===undefined)delete process.env.LEMO_SCENE_REVIEW;else process.env.LEMO_SCENE_REVIEW=before;}
 });
 
 test('a newly listed Gemini family requires its own official image and structured-output capability card',async()=>{

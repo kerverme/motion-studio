@@ -113,6 +113,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
         pkg.creative.visual_version=q.visual_version;
         pkg.creative.character_notes=r.storyboard.character_notes;
         pkg.creative.writing_brain=q.writing_brain;
+        pkg.creative.scene_review=q.scene_review;
         pkg.creative.scene_brain=brainFor(r.creative,r.model);pkg.creative.render_receipt_version=1;}
       const job=(await cl.query("INSERT INTO jobs(episode_id,kind,status,package,package_sha256,idempotency_key) VALUES($1,$2,'NEW',$3,$4,$5) RETURNING id",[episode.id,r.creative.engine==='lemo'?'lemo':'episode',JSON.stringify(pkg),hash(pkg),'creative:'+r.id+':'+q.revision])).rows[0];
       if(r.creative.reference_job){
@@ -137,9 +138,13 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       if(unresolved.rowCount)return c.json({error:'กรุณาซ่อมต่อจากจุดที่บันทึกไว้ เพื่อตรวจผลคำขอเดิมก่อนสร้างฉากใหม่'},409);
     }
     // Immutable old job/package; a new reviewable draft reuses audio and other scene caches.
-    const failed=r.job_id?(await pool.query("SELECT error,package#>>'{creative,visual_version}' AS visual_version FROM jobs WHERE id=$1",[r.job_id])).rows[0]:null;
-    const source=r.job_id?(await pool.query("SELECT storage_key FROM assets WHERE job_id=$1 AND kind='lemo_source' AND meta->>'seg'=$2 ORDER BY id DESC LIMIT 1",[r.job_id,b.seg])).rows[0]:null;
-    const creative={...r.creative,reference_visual_version:r.job_id?Number(failed?.visual_version||1):r.creative.reference_visual_version,scene_repairs:{...r.creative.scene_repairs,[b.seg]:{error:failed?.error,source_key:source?.storage_key}},reference_job:r.job_id||r.creative.reference_job,scene_nonces:{...r.creative.scene_nonces,[b.seg]:randomUUID()}};
+    const failed=r.job_id?(await pool.query("SELECT error,package#>>'{creative,visual_version}' AS visual_version,stage_results FROM jobs WHERE id=$1",[r.job_id])).rows[0]:null;
+    // Continue from the code behind the scene in the clip. A scene that never rendered has only its newest code,
+    // and a repair that failed its own proof is not that.
+    const stages=failed?.stage_results||{},rendered=stages.LEMO_RENDER?.scenes?.find((s:any)=>s.seg===b.seg&&s.source_key);
+    const newest=r.job_id&&!rendered?(await pool.query(`SELECT storage_key AS source_key FROM assets WHERE job_id=$1 AND kind='lemo_source'
+      AND meta->>'seg'=$2 AND storage_key IS DISTINCT FROM $3 ORDER BY id DESC LIMIT 1`,[r.job_id,b.seg,stages.LEMO_REVIEW?.[b.seg]?.rejected??null])).rows[0]:null;
+    const creative={...r.creative,reference_visual_version:r.job_id?Number(failed?.visual_version||1):r.creative.reference_visual_version,scene_repairs:{...r.creative.scene_repairs,[b.seg]:{error:failed?.error,source_key:(rendered??newest)?.source_key}},reference_job:r.job_id||r.creative.reference_job,scene_nonces:{...r.creative.scene_nonces,[b.seg]:randomUUID()}};
     const copy=(await pool.query(`INSERT INTO drafts(topic,note,status,parent_id,model,reasoning,story_mode,source_text,characters,storyboard,draft,research,research_job_id,creative,narration_style,narration_custom,presenter_kind,director_version,presentation_version,usage)
       VALUES($1,$2,'ready',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,[r.topic,r.note,r.id,r.model,r.reasoning,r.story_mode,r.source_text,JSON.stringify(r.characters||[]),JSON.stringify(r.storyboard),JSON.stringify(r.draft),JSON.stringify(r.research||[]),r.research_job_id||r.id,JSON.stringify(creative),r.narration_style,r.narration_custom,r.presenter_kind,r.director_version,r.presentation_version,JSON.stringify(r.usage||{})])).rows[0];
     return c.json({id:copy.id,requires_approval:true},201);
@@ -157,11 +162,11 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       'SELECT call_key,provider,model,category,reserved_usd,actual_usd,status,usage,provider_id FROM creative_calls WHERE job_id=$1 ORDER BY created_at',[r.id])).rows;
     const tracking=r.kind==='lemo'?lemoTracking({...r,planned_scenes:r.creative.selection?.plan?.scenes,
       pending_costs:calls.filter(call=>call.actual_usd==null && ['started','uncertain','complete'].includes(call.status)).length}):undefined;
-    const records=(await pool.query(summary?"SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1 AND kind='preview' ORDER BY id":
+    const records=(await pool.query(summary?"SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1 AND kind IN ('preview','scene_proof') ORDER BY id":
       'SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1',[r.id])).rows;
     const assets=await Promise.all(records.map(async a=>({...a,url:deps.signAsset?await deps.signAsset(a.storage_key):null})));
     const costs=r.status==='READY_TO_POST'?(await costsByJob(pool,[r.id])).get(r.id):undefined;
-    if(summary)return c.json({id:r.id,status:r.status,tracking,costs,stage_results:{LEMO_RECOVERY:recovery},
+    if(summary)return c.json({id:r.id,status:r.status,tracking,costs,stage_results:{LEMO_RECOVERY:recovery,LEMO_REVIEW:r.stage_results?.LEMO_REVIEW},
       result:r.status==='READY_TO_POST'?r.result:null,assets});
     return c.json({...r,tracking,calls,assets,costs});
   });

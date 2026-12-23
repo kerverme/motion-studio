@@ -18,8 +18,9 @@ from motion_worker import pipeline
 from motion_worker.creative_ledger import AmbiguousCall, CallInProgress, UnusableReply, cache_key, digest, inspect_cache
 from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
-from .coding import generate_scene, in_progress
+from .coding import attempts, generate_scene, in_progress
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
+from .review import final_source
 from .scene_providers import scene_brain
 from .typography import LEGACY_VERSION, prepare_source
 
@@ -177,15 +178,14 @@ def written_source(ctx, scene, duration):
     try:
         return generate_scene(ctx,scene,duration,inspect_only=True)
     except UnusableReply as error:
-        # A repair approves a single attempt per scene.
-        source=None if ctx.r.get('LEMO_REPAIR') else generate_scene(ctx,scene,duration,1,str(error),inspect_only=True)
+        source=None if attempts(ctx)<2 else generate_scene(ctx,scene,duration,1,str(error),inspect_only=True)
         if not source:raise
         return source
 
 
 def saved_source(ctx, scene, duration, identity, previous, lineage):
     source=written_source(ctx,scene,duration)
-    if source:return source
+    if source:return final_source(ctx,scene['seg'],identity,source) or source
     # Pre-receipt jobs may have only the source asset + the hash of the compute payload.
     # A matching name alone cannot prove that asset was submitted to this renderer.
     assets=ctx.db.q("""SELECT storage_key,meta FROM assets WHERE job_id=ANY(%s::uuid[])
@@ -365,7 +365,10 @@ def inspect_job(ctx):
     quote['coding_cap_per_scene'] = alloc.get('coding',0)/(2*n)
     quote['render_cap_per_scene'] = alloc['compute']/(2*n)
     quote['composition_cap'] = alloc['compute']/2
-    quote['allocations'] = {'coding': len(quote['write']) * alloc.get('coding',0) / (2*n),
+    if creative.get('scene_review'):
+        # As in the original approval, the second attempt lets the brain check and repair the scene it wrote.
+        quote['scene_review'] = prior.get('scene_review') or creative['scene_review']
+    quote['allocations'] = {'coding': len(quote['write']) * quote['coding_cap_per_scene'] * (2 if quote.get('scene_review') else 1),
                             'compute': (1 + len(quote['render'])/n) * alloc['compute']/2}
     quote['max_usd'] = sum(quote['allocations'].values())
     quote['compose'] = True

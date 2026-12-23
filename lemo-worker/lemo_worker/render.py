@@ -25,7 +25,13 @@ def executor_tls():
 class ExecutorTemporarilyUnavailable(RuntimeError):
     """Only an executor readiness check, before this attempt sends provider work."""
 
-class SceneStartupTimeout(RuntimeError):
+class SceneFailed(RuntimeError):
+    """The sandbox ran this scene and its own code failed. `reason` is what the renderer saw."""
+    def __init__(self,message,reason=None):
+        super().__init__(message)
+        self.reason=reason or message
+
+class SceneStartupTimeout(SceneFailed):
     """The authenticated executor saw this scene miss its READY deadline."""
 
 class RepairInspectionUpdated(Exception):
@@ -68,7 +74,7 @@ def preflight(ctx):
         signed=ctx.db.one('SELECT revision,quote FROM creative_approvals WHERE job_id=%s',(ctx.job['id'],))
         if (not signed or signed['revision']!=creative.get('revision')
                 or any(signed['quote'].get(k)!=creative.get(k)
-                       for k in ('scene_brain','writing_brain','visual_version'))):
+                       for k in ('scene_brain','writing_brain','visual_version','scene_review'))):
             raise RuntimeError('สมองเขียนฉากของงานไม่ตรงกับใบอนุมัติ ต้องขอราคาใหม่')
     provider=(approved.get('brain') if approved else scene_brain(creative))['provider']
     if (not approved or approved['write']) and not os.environ.get(KEYS[provider]):raise RuntimeError(f'{provider} ยังไม่ได้ตั้งค่าบน lemo-worker')
@@ -126,6 +132,12 @@ def extract(data, folder):
         for member in members:(Path(folder)/member.name).write_bytes(archive.extractfile(member).read())
 
 
+def scene_error(failure):
+    """The scene's own exception, without the stack and the sandbox state around it."""
+    named=re.findall(r'(?m)^\s*((?:page\.\w+: )?(?:[A-Z]\w*)?Error: .+)$',failure)
+    return (named[-1] if named else failure[-400:]).strip()[:400]
+
+
 def remote_render(spec, folder):
     url=os.environ['LEMO_EXECUTOR_URL'].rstrip('/')
     if not url.startswith('https://') and os.environ.get('LEMO_DEVELOPMENT')!='true':raise RuntimeError('Executor requires authenticated TLS')
@@ -136,9 +148,15 @@ def remote_render(spec, folder):
                     failure=r.json().get('error')
                 except (ValueError,AttributeError):
                     failure=None
-                if (isinstance(failure,str) and failure.startswith('Sandbox render failed:')
-                        and re.search(r'\npage\.waitForFunction: Timeout \d+ms exceeded\.\s+at /renderer/render\.mjs:',failure)):
-                    raise SceneStartupTimeout('ฉากเริ่มวาดภาพไม่ทันเวลาที่ renderer กำหนด กรุณาตรวจผลคำขอเดิม')
+                if isinstance(failure,str) and failure.startswith('Sandbox render failed:'):
+                    if re.search(r'\npage\.waitForFunction: Timeout \d+ms exceeded\.\s+at /renderer/render\.mjs:',failure):
+                        raise SceneStartupTimeout('ฉากเริ่มวาดภาพไม่ทันเวลาที่ renderer กำหนด กรุณาตรวจผลคำขอเดิม',
+                                                  'window.render was not callable or window.READY was not true within 15 seconds')
+                    # The sandbox can also fail before it starts any scene code. Those messages never name the harness.
+                    if 'Render execution time exceeded' in failure:
+                        raise SceneFailed('Renderer: '+r.text[:1800],'rendering took longer than 300 seconds')
+                    if '/renderer/render.mjs:' in failure:
+                        raise SceneFailed('Renderer: '+r.text[:1800],scene_error(failure))
             raise RuntimeError('Renderer: '+r.text[:1800])
         data=bytearray()
         for chunk in r.iter_content(65536):
@@ -192,6 +210,9 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
             if replacement:recheck_replacement(ctx,seg_id)
             record_activity(ctx,'writing',seg_id)
             source=write_scene(ctx,scene,duration,code)
+            if creative.get('scene_review'):
+                from .review import reviewed_scene
+                source=reviewed_scene(ctx,scene,duration,identity,source,T['timeline'][i],0 if i==0 else T['timeline'][i]['s'],render)
             record_activity(ctx,'preparing',seg_id)
         source_id=digest(source['source_key'])
         folder=ctx.path('renders',identity,source_id)

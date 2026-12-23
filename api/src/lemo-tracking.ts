@@ -27,7 +27,7 @@ function failureDetail(error: string, step: string, seg: string|null): string {
   if (/timeout|timed out/i.test(error))
     return location+(step==='writing' ? ' ไม่ได้รับคำตอบจากสมองวาดฉากภายในเวลา ตรวจคำขอเดิมก่อนเขียนใหม่'
       : ' เกินเวลารอ ต้องตรวจผลจาก executor ก่อนทราบว่าได้ไฟล์หรือยัง');
-  const steps: Record<string,string> = {checking:'ตรวจผลคำขอเดิม',preparing:'เตรียมงาน',writing:'เขียนโค้ดฉาก',rendering:'เรนเดอร์',
+  const steps: Record<string,string> = {checking:'ตรวจผลคำขอเดิม',preparing:'เตรียมงาน',writing:'เขียนโค้ดฉาก',proofing:'เรนเดอร์ภาพตรวจ',reviewing:'ตรวจภาพ',rendering:'เรนเดอร์',
     composing:'ประกอบคลิป',RENDERING:'เรนเดอร์',GENERATING_AUDIO:'เตรียมเสียง',BUILDING_TIMELINE:'จัดลำดับฉาก',
     QUALITY_CHECK:'ตรวจคุณภาพ',UPLOADING_DRIVE:'จัดเก็บคลิป'};
   return location+' หยุดที่ขั้น'+(steps[step]||'เตรียมผลิต')+' · ตรวจข้อมูลและไฟล์ที่บันทึกไว้';
@@ -87,7 +87,8 @@ export function lemoTracking(job: Input) {
       job.status==='UPLOADING_DRIVE'?'กำลังจัดเก็บคลิปที่ประกอบแล้ว':'กำลังรวมฉากกับเสียงบรรยาย','wait');
   if(current?.phase==='rendering'||(!current && job.status==='RENDERING'))
     return status('rendering','กำลังเรนเดอร์',seg?'กำลังสร้างเฟรมของฉาก '+seg:'กำลังสร้างเฟรมจากโค้ดฉาก','wait',seg,fraction);
-  const detail=current?.phase==='writing'?'กำลังเขียนโค้ดฉาก':job.status==='GENERATING_AUDIO'?'กำลังเตรียมเสียงบรรยาย':
+  const detail=current?.phase==='writing'?'กำลังเขียนโค้ดฉาก':current?.phase==='proofing'?'กำลังเรนเดอร์ภาพให้สมองตรวจ':
+    current?.phase==='reviewing'?'สมองกำลังดูภาพที่ตัวเองวาด':job.status==='GENERATING_AUDIO'?'กำลังเตรียมเสียงบรรยาย':
     job.status==='BUILDING_TIMELINE'?'กำลังจัดลำดับฉากและเสียง':approval?'worker รับงานแล้ว กำลังเตรียมไฟล์สำหรับซ่อม':'worker รับงานแล้ว กำลังเตรียมฉาก';
   return status('repairing',approval?'เริ่มซ่อมฉาก':'กำลังเตรียมฉาก',detail,'wait',seg);
 }

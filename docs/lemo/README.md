@@ -38,7 +38,18 @@ Production configures `LEMO_CODE_MAX_OUTPUT_TOKENS=24000` (supported range 12000
 - A request the provider did not accept (HTTP 400, 401, 402, 403, 404, 413 or 422) costs nothing and frees its reservation. When the provider is rate limited or overloaded (429; 529 for Claude; 5xx for Gemini, which documents them as unbilled) the job waits and sends the request again within its attempt limit.
 - A timeout, a broken connection or any other server error may still have been billed. The request stays in the ledger and is never repeated by itself. Inspecting the job offers a repair quote that says how many requests got no answer, and only the owner's approval sends a new one. A stored OpenAI response is read again by its ID first.
 
-A repair approval pays for one attempt per scene. Unchanged narration and sound effects remain reusable across revisions.
+The drawing brain checks its own picture before the full render. Quotes made with this version carry `scene_review`, and it works like this for every scene the brain has just written:
+
+- The worker renders up to eight moments of the scene in the same sandbox, from its first frame to its last. The brain that drew the scene gets those frames with their times and the words spoken at each one, its own source, and a list of defects such as a covered subject, a detached hand or a label that breaks inside a word. It answers "nothing to repair" or returns the complete corrected scene, once.
+- A corrected scene is rendered the same way first. If it fails, shows an empty frame or would exceed the 300-second render limit, the original scene is used. A scene that cannot render at all is sent back with the renderer's error instead of frames.
+- The check uses the second attempt that the approval already prices for every scene. If the first answer was unusable, that attempt has been spent on a new drawing and the scene is not checked. The check is also skipped when the real token cost of drawing approaches 80% of the approved maximum, counting the scenes that still have to be drawn.
+- It never stops production. A refused, lost or unusable check is recorded in the ledger and in `LEMO_REVIEW`, and the clip continues with the scene as it was written. Only the owner's cancellation, or a renderer that stays busy, interrupts it.
+- A new version of a clip reuses both the drawing and its outcome for unchanged scenes, so they keep their look and cost nothing.
+- The job drawer shows the frames before and after, and what the brain saw. Rendering a proof uses sandbox compute but gets no ledger row of its own. Production takes longer by one or two short renders and one request per scene.
+
+`LEMO_SCENE_REVIEW=off` on `motion-api` leaves the check out of new quotes. Quotes and jobs that already exist keep what the owner approved.
+
+A repair approval prices the check too when the job has it: two attempts for every scene it writes, otherwise one. Unchanged narration and sound effects remain reusable across revisions.
 
 The approved portrait composition and palette override the style document's sample dimensions and colors. Later scenes receive the first scene's drawing code to preserve characters and props. Inspect previews as well as technical QA: correct encoding alone does not prove visual fidelity. The working queue links directly to scene review. Repair drafts retain already-incurred planning usage; original attempts and their reservations remain auditable.
 

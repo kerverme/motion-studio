@@ -47,7 +47,8 @@ def drawn():
 
 
 @unittest.skipUnless(os.getenv('LEMO_CANCEL_TEST_DATABASE_URL'), 'requires an isolated lemo_cancelled_test database')
-class SceneOutcomes(unittest.TestCase):
+class LemoJob(unittest.TestCase):
+    """A one-scene job in the real queue, its owner API, a fake brain and a fake renderer."""
     def setUp(self):
         url = os.environ['LEMO_CANCEL_TEST_DATABASE_URL']
         self.enterContext(patch.object(config, 'DATABASE_URL', url))
@@ -98,12 +99,12 @@ class SceneOutcomes(unittest.TestCase):
             (folder/name).write_bytes(b'fixture')
         (folder/'metadata.json').write_text('{}')
 
-    def start(self, brain=None, nonce=None):
+    def start(self, brain=None, nonce=None, **more):
         """An approved one-scene job with its narration and timeline already saved."""
         allocations = {'coding': .5, 'compute': .5}
         creative = {'engine': 'lemo', 'model': 'gpt-6.2-sol', 'max_usd': 1, 'allocations': allocations,
                     'selection': {'selected': {'id': 'dataviz'}, 'plan': {'identity': {}, 'scenes': [{'seg': 'cover'}]}},
-                    'scene_nonces': {'cover': nonce or str(uuid.uuid4())}, **({'scene_brain': brain} if brain else {})}
+                    'scene_nonces': {'cover': nonce or str(uuid.uuid4())}, **({'scene_brain': brain} if brain else {}), **more}
         row = self.db.one("INSERT INTO jobs(kind,status,package,stage_results) VALUES('lemo','NEW',%s,%s) RETURNING id", (
             Jsonb({'creative': creative, 'script': [{'id': 'cover', 'text': 'หน้าปก'}]}),
             Jsonb({'GENERATING_AUDIO': {'narration_key': 'voice.mp3'}, 'BUILDING_TIMELINE': {'timeline_key': 'timeline.json'}})))
@@ -150,6 +151,8 @@ class SceneOutcomes(unittest.TestCase):
         body = self.brain.call_args_list[number].kwargs['json']
         return body['messages'][0]['content'][0]['text'] if 'messages' in body else body['input'][0]['content'][0]['text']
 
+
+class SceneOutcomes(LemoJob):
     def test_an_answer_cut_off_by_the_limit_uses_the_second_approved_attempt(self):
         self.start(CLAUDE)
         self.brain.side_effect = [cut(), stream(*claude())]

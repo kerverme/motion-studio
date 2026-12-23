@@ -61,16 +61,21 @@ def scene_brain(creative):
     return saved or {'provider': 'openai', 'model': creative.get('model')}
 
 
-def parse_scene(text):
+def parse_scene(text, required=('html', 'description')):
     try:
         scene = json.loads(text)
     except ValueError:
         raise ValueError('ผลการเขียนฉากไม่ใช่ JSON ที่สมบูรณ์') from None
     if (not isinstance(scene, dict) or set(scene) != {'html', 'description'}
-            or not all(isinstance(v, str) and v.strip() for v in scene.values())
+            or not all(isinstance(v, str) for v in scene.values()) or not all(scene[k].strip() for k in required)
             or len(scene['html'].encode()) > 600000):
         raise ValueError('ผลการเขียนฉากไม่ตรงกับ schema ของ renderer')
     return scene
+
+
+def parse_review(text):
+    """The same answer shape as a drawing request. Empty html keeps the scene as it is."""
+    return parse_scene(text, required=())
 
 
 class SceneMarkup(HTMLParser):
@@ -106,10 +111,14 @@ def usable(provider, check, content, usage, receipt):
         raise UnusableReply(f'{NAMES[provider]} ตอบโค้ดฉากที่ใช้ไม่ได้ ({error})', usage, receipt) from error
 
 
-def image_parts(references, claude):
+def content_parts(items, claude):
+    """Texts and saved images in the order the brain should read them."""
     parts = []
-    for ref in references:
-        match = re.fullmatch(r'data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)', ref['reference_image'])
+    for item in items:
+        if isinstance(item, str):
+            parts.append({'type': 'text', 'text': item} if claude else {'text': item})
+            continue
+        match = re.fullmatch(r'data:(image/(?:png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\s]+)', item['reference_image'])
         if not match:
             raise ValueError('อ่านรูปอ้างอิงตัวละครที่บันทึกไว้ไม่ได้')
         mime, data = match.groups()
@@ -118,7 +127,7 @@ def image_parts(references, claude):
     return parts
 
 
-def structured_response(ctx, reservation, brain, prompt, references):
+def structured_response(ctx, reservation, brain, prompt, references, parse=parse_scene):
     provider, model = brain['provider'], brain['model']
     if provider not in ('gemini', 'anthropic') or not re.fullmatch(r'[a-zA-Z0-9._-]{1,120}', model):
         raise ValueError('สมองเขียนฉากไม่ถูกต้อง')
@@ -127,18 +136,18 @@ def structured_response(ctx, reservation, brain, prompt, references):
         raise RuntimeError(f'{provider} ยังไม่ได้ตั้งค่าบน lemo-worker')
     claude, effort = provider == 'anthropic', brain.get('reasoning')
     limit = output_limit(provider, effort)
-    parts = image_parts(references, claude)
+    parts = content_parts((prompt, *references), claude)
     if claude:
         url = 'https://api.anthropic.com/v1/messages'
         headers = {'x-api-key': key, 'anthropic-version': '2023-06-01'}
         body = {'model': model, 'max_tokens': limit, 'stream': True, 'output_config': {'format': {'type': 'json_schema', 'schema': SCHEMA}},
-                'messages': [{'role': 'user', 'content': [{'type': 'text', 'text': prompt}, *parts]}]}
+                'messages': [{'role': 'user', 'content': parts}]}
         if model in ADAPTIVE:
             body['thinking'] = {'type': 'adaptive'}
     else:
         url = 'https://generativelanguage.googleapis.com/v1beta/models/' + model + ':streamGenerateContent?alt=sse'
         headers = {'x-goog-api-key': key}
-        body = {'contents': [{'role': 'user', 'parts': [{'text': prompt}, *parts]}],
+        body = {'contents': [{'role': 'user', 'parts': parts}],
                 'generationConfig': {'maxOutputTokens': limit, 'responseMimeType': 'application/json', 'responseJsonSchema': SCHEMA}}
     if effort and effort != 'auto':
         if claude:
@@ -161,7 +170,7 @@ def structured_response(ctx, reservation, brain, prompt, references):
         raise UnusableReply(f'{name} ใช้ครบ {limit:,} โทเค็นก่อนเขียนฉากจบ', usage, receipt)
     if reason not in ('end_turn', 'STOP'):
         raise UnusableReply(f'{name} ปฏิเสธหรือหยุดเขียนฉากนี้ ({detail or reason})', usage, receipt)
-    return usable(provider, parse_scene, text, usage, receipt), usage, receipt
+    return usable(provider, parse, text, usage, receipt), usage, receipt
 
 
 def events(reply, name):
