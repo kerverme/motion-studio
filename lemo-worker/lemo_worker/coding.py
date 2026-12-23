@@ -73,15 +73,20 @@ def response(ctx, reservation, prompt, references=()):
     return usable('openai',parse_scene,text,usage,response_id),usage,response_id
 
 
+def approval(ctx):
+    """What the owner approved for this run: a repair quote, or the clip itself."""
+    return (getattr(ctx,'r',{}).get('LEMO_REPAIR') or {}).get('quote') or ctx.pkg['creative']
+
+
 def drawing_costs(ctx, besides=None):
-    """Real token cost in USD of each drawing request under the approval in force. None: its quote has no token price."""
-    repair=getattr(ctx,'r',{}).get('LEMO_REPAIR') or {}
-    rates=(repair.get('quote') or ctx.pkg['creative']).get('drawing_rates')
+    """Real token cost in USD of each drawing request under this approval. None: it has no token price."""
+    rates=approval(ctx).get('drawing_rates')
     if not rates:return None
+    repair_id=(getattr(ctx,'r',{}).get('LEMO_REPAIR') or {}).get('approval_id')
     costs=[]
     for call in ctx.db.q("""SELECT usage,actual_usd,reserved_usd FROM creative_calls WHERE job_id=%s AND repair_id IS NOT DISTINCT FROM %s
                             AND id IS DISTINCT FROM %s AND category='coding' AND actual_usd IS DISTINCT FROM 0""",
-                         (ctx.job['id'],repair.get('approval_id'),besides)):
+                         (ctx.job['id'],repair_id,besides)):
         usage=call['usage'] or {}
         read,written=(sum(usage.get(key) or 0 for key in keys) for keys in (
             ('input_tokens','cache_read_input_tokens','cache_creation_input_tokens','promptTokenCount'),
@@ -95,7 +100,7 @@ def within_approval(ctx, reservation):
     """The ledger reserves a fixed amount per request. Send nothing when the real token cost could pass the approved maximum."""
     costs=drawing_costs(ctx,reservation)
     if not costs:return
-    maximum=float((getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote') or ctx.pkg['creative'])['max_usd'])
+    maximum=float(approval(ctx)['max_usd'])
     # Nobody knows what an answer costs before it arrives. Expect the next one to be as dear as the dearest so far.
     spent,expected=sum(costs),max(costs)
     if spent+expected>maximum*DRAWING_SHARE:
