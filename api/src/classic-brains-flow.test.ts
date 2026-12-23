@@ -257,6 +257,7 @@ for (const w of WORKFLOWS) test(`workflow ${w.name}: OpenAI research, provider-n
     assert.ok(draws.at(-1)!.tools.includes('approve_artwork'));
     assert.ok(draws.at(-1)!.text.includes('ZnJhbWU='), 'the drawer approves after seeing the preview frames');
     assert.match(writes.at(-1)!.text, /saved all artwork/);
+    assert.equal(writes.at(-1)!.text.includes('no segment has beat'), false, 'the writer reads its plan result after the drawing is finished, too late to change a beat for free');
     for (const s of draws) for (const tool of ['read_page', 'plan_story', 'submit_episode', 'openai_search']) assert.equal(s.tools.includes(tool), false);
     for (const list of [writes, draws]) if (list[0].provider !== 'openai') assertStablePrefix(list);
   } else {
