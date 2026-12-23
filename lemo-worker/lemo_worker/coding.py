@@ -1,8 +1,8 @@
 import json, os, time
 from pathlib import Path
 import requests
-from motion_worker.creative_ledger import cached_call, digest, inspect_cache, AmbiguousCall
-from .scene_providers import SCHEMA, output_limit, scene_brain, structured_response, parse_scene, validate_source
+from motion_worker.creative_ledger import cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, UnusableReply
+from .scene_providers import SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
 from .typography import LEGACY_VERSION, VERSION
 
@@ -46,13 +46,13 @@ def response(ctx, reservation, prompt, references=()):
         result=requests.post(base,headers=headers,json={'model':brain['model'],'background':True,'store':True,'max_output_tokens':output_limit('openai',effort),
             'reasoning':{'effort':effort},'input':[{'role':'user','content':[{'type':'input_text','text':prompt}]+[{'type':'input_image','image_url':ref['reference_image']} for ref in references]}],
             'text':{'format':{'type':'json_schema','name':'canvas_film','strict':True,'schema':SCHEMA}}},timeout=60)
-        result.raise_for_status();data=result.json();response_id=data.get('id')
+        check_accepted(result,'openai');data=result.json();response_id=data.get('id')
         if not response_id:raise RuntimeError('Provider did not return a response id; reconcile before retry')
         ctx.db.q('UPDATE creative_calls SET provider_id=%s WHERE id=%s',(response_id,reservation))
     deadline=time.monotonic()+1200
     while data.get('status') in ('queued','in_progress'):
         state=ctx.db.one('SELECT status FROM jobs WHERE id=%s',(ctx.job['id'],))
-        if state['status']=='CANCELLED':raise RuntimeError('Job cancelled; provider response retained')
+        if state['status']=='CANCELLED':raise CallInProgress('OpenAI ยังเขียนฉากนี้ไม่เสร็จ คำตอบถูกเก็บไว้ ตรวจอีกครั้งภายหลังได้')
         if time.monotonic()>deadline:raise TimeoutError('Background response still running; resume this response id')
         time.sleep(3)
         data=read_response(base+'/'+response_id,headers)
@@ -60,10 +60,23 @@ def response(ctx, reservation, prompt, references=()):
         details=data.get('incomplete_details') or {}
         usage={**(data.get('usage') or {}),'provider_status':data.get('status'),'incomplete_details':details}
         ctx.db.q('UPDATE creative_calls SET usage=%s WHERE id=%s',(json.dumps(usage),reservation))
-        raise RuntimeError(f"Coding response {data.get('status')} ({details.get('reason','unknown')}; output_tokens={usage.get('output_tokens','unknown')}); review before another paid attempt")
-    text=''.join(c.get('text','') for o in data.get('output',[]) for c in o.get('content',[]) if c.get('type')=='output_text')
-    parsed=parse_scene(text)
-    return parsed,data.get('usage',{}),response_id
+        raise UnusableReply(f"OpenAI เขียนฉากไม่จบ ({data.get('status')}: {details.get('reason') or (data.get('error') or {}).get('code') or 'unknown'}; output_tokens={usage.get('output_tokens','unknown')})",usage,response_id)
+    usage=data.get('usage') or {}
+    parts=[c for o in data.get('output',[]) for c in o.get('content') or []]
+    if any(c.get('type')=='refusal' for c in parts):raise UnusableReply('OpenAI ปฏิเสธเขียนฉากนี้',usage,response_id)
+    text=''.join(c.get('text','') for c in parts if c.get('type')=='output_text')
+    return usable('openai',parse_scene,text,usage,response_id),usage,response_id
+
+
+def write_scene(ctx, scene, duration, code=None):
+    """The original approval prices two attempts per scene. The second one replaces an answer that cannot be drawn."""
+    code=code or generate_scene
+    try:
+        return code(ctx,scene,duration,0,None)
+    except UnusableReply as error:
+        if getattr(ctx,'r',{}).get('LEMO_REPAIR'):raise
+        ctx.db.event(ctx.job['id'],f"ฉาก {scene['seg']}: {error} · ขอเขียนใหม่ครั้งที่ 2 ภายในวงเงินที่อนุมัติ",None,'warn')
+        return code(ctx,scene,duration,1,str(error))
 
 
 def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=False):
@@ -87,6 +100,11 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
                  if rewrite.get('failed_prepared_sha256') else 'ลดงานวาดต่อเฟรมให้เรนเดอร์ฉากนี้ทันภายในเวลาที่กำหนด')
         payload['repair']={'source_key':rewrite['source_key'],'sha256':rewrite['sha256'],'error':problem}
         payload['nonce']=repair_quote['replaces'][scene['seg']]
+    spent=repair_quote.get('spent',{}).get(scene['seg'])
+    if spent:
+        # This approval pays for a new request in place of one that gave no scene.
+        payload['nonce']=spent['call_id']
+        payload['error']=spent.get('reason')
     # Preserve the pre-provider OpenAI cache identity for the exact historical model.
     if creative.get('visual_version') == 2:
         scenes = selection['plan']['scenes']
@@ -99,13 +117,6 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
         payload['visual_version'] = 2
     if brain.get('reasoning') or brain['provider']!='openai' or brain['model']!=creative.get('model') or rewrite:
         payload['scene_brain']=brain
-    if inspect_only:
-        value,call=inspect_cache(ctx,'coding',brain['model'],payload)
-        if value and not ctx.store.exists(value['source_key']):
-            raise ValueError('หาไฟล์โค้ดฉากที่บันทึกแล้วไม่พบ ต้องตรวจที่เก็บไฟล์ก่อน')
-        if not value and call:
-            raise AmbiguousCall(f"ยังยืนยันผลคำขอเขียนฉากไม่ได้ ตรวจ {call['provider']} · {call['id']}")
-        return value
     def generate(reservation):
         repair=payload.get('repair') or {}
         previous=''
@@ -132,10 +143,41 @@ For a match cut align the outgoing anchor with the next opening and the incoming
 ending (same normalized position, scale, palette and direction of movement). Keep labels off that anchor.
 Place data marks on quiet, contrasting ground. Mask busy textures behind charts and key props.
 Keep Thai marks within the safe area and leave separation between text, faces and chart annotations.'''
+        if payload['error']:
+            prompt+='\nYour previous answer for this scene could not be used: '+payload['error']+'\nReturn one complete scene with shorter code that avoids this problem.'
         code,usage,response_id=response(ctx,reservation,prompt,references)
-        validate_source(code['html'])
+        usable(brain['provider'],validate_source,code['html'],usage,response_id)
         path=ctx.path('source',digest(payload)+'.html');Path(path).write_text(code['html'])
         key=ctx.save('lemo_source',path,meta={'seg':scene['seg'],**brain,'description':code['description']})
         return {'source_key':key,'description':code['description'],'usage':usage,'provider_id':response_id,'asset_keys':[key],'provenance':{**brain,'upstream':LOCK['commit'],'style_library':style_library(),'direction_hash':digest(spec),'references':[{'name':ref['name'],'image_hash':ref['image_hash']} for ref in references]}}
+    if inspect_only:return saved_scene(ctx,brain['model'],payload,generate)
     cap=creative['allocations']['coding']/(len(selection['plan']['scenes'])*2)
     return cached_call(ctx,'coding',brain['model'],payload,cap,generate)
+
+
+def in_progress(ctx, call):
+    """Whether another worker can still receive this answer. No drawing request waits longer than 35 minutes."""
+    if call['status']!='started':return False
+    owner=ctx.db.one("""SELECT id<>%s AND locked_until>now() OR status='CANCELLED' AND %s>now()-interval '35 minutes' AS busy
+                        FROM jobs WHERE id=%s""",(ctx.job['id'],call['updated_at'],call['job_id']))
+    return bool(owner['busy'])
+
+
+def saved_scene(ctx, model, payload, generate):
+    """Find the outcome of an earlier drawing request without paying for a new one."""
+    value,call=inspect_cache(ctx,'coding',model,payload)
+    if not value and call:
+        if in_progress(ctx,call):raise CallInProgress('คำขอเขียนฉากเดิมยังรอคำตอบอยู่ กรุณาตรวจอีกครั้งภายหลัง',call)
+        lost=f"ยังยืนยันผลคำขอเขียนฉากไม่ได้ ตรวจ {call['provider']} · {call['id']}"
+        if call['provider']!='openai' or not call['provider_id']:raise AmbiguousCall(lost,call)
+        try:value=resume_call(ctx,call,generate)
+        except CallInProgress as error:
+            error.call=call
+            raise
+        except requests.HTTPError as error:
+            # OpenAI keeps background answers for a limited time.
+            if error.response is None or error.response.status_code!=404:raise
+            raise AmbiguousCall(lost,call) from error
+    if value and not ctx.store.exists(value['source_key']):
+        raise ValueError('หาไฟล์โค้ดฉากที่บันทึกแล้วไม่พบ ต้องตรวจที่เก็บไฟล์ก่อน')
+    return value

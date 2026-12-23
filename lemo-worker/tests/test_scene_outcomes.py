@@ -1,0 +1,309 @@
+"""A drawing brain that refuses, breaks off or returns nothing drawable must not strand a Lemo job.
+
+Runs the real worker loop and the real owner API against a disposable database.
+Only the providers' HTTP answers and the scene renderer are replaced."""
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+import psycopg
+import requests
+from psycopg.types.json import Jsonb
+
+from test_scene_providers import TEXT, claude, refused, stream
+from lemo_worker import coding, main, render
+from motion_worker import config, pipeline
+from motion_worker.db import DB
+from motion_worker.storage import LocalStorage
+
+ROOT = Path(__file__).resolve().parents[2]
+CLAUDE = {'provider': 'anthropic', 'model': 'claude-opus-5-6', 'reasoning': 'xhigh'}
+
+
+def cut():
+    return stream(*claude(TEXT[:40], 'max_tokens'))
+
+
+def refusal():
+    return stream(*claude('', 'refusal', stop_details={'type': 'refusal', 'category': 'bio'}))
+
+
+def lost():
+    return stream(*claude()[:-2], broken=requests.exceptions.ChunkedEncodingError('connection lost'))
+
+
+def openai(status, **data):
+    return SimpleNamespace(status_code=200, raise_for_status=lambda: None, json=lambda: {'id': 'resp_saved', 'status': status, **data})
+
+
+def drawn():
+    return openai('completed', output=[{'content': [{'type': 'output_text', 'text': TEXT}]}])
+
+
+@unittest.skipUnless(os.getenv('LEMO_CANCEL_TEST_DATABASE_URL'), 'requires an isolated lemo_cancelled_test database')
+class SceneOutcomes(unittest.TestCase):
+    def setUp(self):
+        url = os.environ['LEMO_CANCEL_TEST_DATABASE_URL']
+        self.enterContext(patch.object(config, 'DATABASE_URL', url))
+        with psycopg.connect(url, autocommit=True) as conn:
+            self.assertEqual(conn.execute('SELECT current_database()').fetchone()[0], 'lemo_cancelled_test')
+            for migration in sorted((ROOT/'api/migrations').glob('*.sql')):
+                if not conn.execute("SELECT to_regclass('schema_migrations')").fetchone()[0] or not conn.execute(
+                        'SELECT 1 FROM schema_migrations WHERE name=%s', (migration.name,)).fetchone():
+                    conn.execute(migration.read_text())
+                    conn.execute('INSERT INTO schema_migrations(name) VALUES(%s)', (migration.name,))
+        self.db = DB()
+        self.addCleanup(self.db.conn.close)
+        self.api = subprocess.Popen([str(ROOT/'api/node_modules/.bin/tsx'), 'tests/lemo-recovery-server.ts'],
+                                    cwd=ROOT/'api', stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.api.stdout.close)
+        self.addCleanup(self.api.wait, 8)
+        self.addCleanup(self.api.terminate)
+        self.base = 'http://127.0.0.1:' + str(int(self.api.stdout.readline())) + '/app/api/creative/jobs/'
+        self.http = requests.Session()
+        self.addCleanup(self.http.close)
+        self.http.headers['authorization'] = 'Bearer local-fixture'
+
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.store = LocalStorage(str(self.folder/'objects'))
+        voice = self.folder/'voice.mp3'
+        subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'anullsrc', '-t', '0.2', str(voice)], check=True)
+        self.store.put_file('voice.mp3', str(voice))
+        self.store.put_bytes('timeline.json', b'{"timeline":[{"s":0}],"end":0.2}')
+        self.enterContext(patch.object(config, 'WORKDIR', str(self.folder/'workers')))
+        self.enterContext(patch.dict(os.environ, {'LEMO_SANDBOX_IMAGE': 'fixture', 'LEMO_EXECUTOR_URL': '',
+                                                  'ANTHROPIC_API_KEY': 'fixture', 'OPENAI_API_KEY': 'fixture'}))
+        self.enterContext(patch.object(coding, 'style_spec', return_value='fixture'))
+        self.enterContext(patch.object(coding.time, 'sleep'))
+        self.enterContext(patch.object(render, 'compose_video', return_value={'final_key': 'final.mp4'}))
+        self.enterContext(patch.object(pipeline, 'stage_audio', side_effect=AssertionError('duplicate narration')))
+        self.enterContext(patch.object(pipeline, 'stage_qa', return_value={'ok': True}))
+        self.enterContext(patch.object(pipeline, 'stage_upload', return_value={'video_url': 'final.mp4'}))
+        self.preflight = self.enterContext(patch.object(main, 'preflight'))
+        self.renderer = Mock(side_effect=self.movie)
+        self.enterContext(patch.object(main, 'stage_render', lambda ctx: render.stage_render(ctx, render=self.renderer)))
+        self.brain = self.enterContext(patch('requests.post'))
+        self.saved_answer = self.enterContext(patch('requests.get'))
+
+    def movie(self, spec, path):
+        folder = Path(path)
+        folder.mkdir(parents=True, exist_ok=True)
+        for name in ('video.mp4', 'preview-0.png', 'preview-1.png', 'preview-2.png'):
+            (folder/name).write_bytes(b'fixture')
+        (folder/'metadata.json').write_text('{}')
+
+    def start(self, brain=None, nonce=None):
+        """An approved one-scene job with its narration and timeline already saved."""
+        allocations = {'coding': .5, 'compute': .5}
+        creative = {'engine': 'lemo', 'model': 'gpt-6.2-sol', 'max_usd': 1, 'allocations': allocations,
+                    'selection': {'selected': {'id': 'dataviz'}, 'plan': {'identity': {}, 'scenes': [{'seg': 'cover'}]}},
+                    'scene_nonces': {'cover': nonce or str(uuid.uuid4())}, **({'scene_brain': brain} if brain else {})}
+        row = self.db.one("INSERT INTO jobs(kind,status,package,stage_results) VALUES('lemo','NEW',%s,%s) RETURNING id", (
+            Jsonb({'creative': creative, 'script': [{'id': 'cover', 'text': 'หน้าปก'}]}),
+            Jsonb({'GENERATING_AUDIO': {'narration_key': 'voice.mp3'}, 'BUILDING_TIMELINE': {'timeline_key': 'timeline.json'}})))
+        self.job = str(row['id'])
+        draft = self.db.one("INSERT INTO drafts(topic,job_id) VALUES('scene outcome fixture',%s) RETURNING id", (self.job,))
+        self.db.q("INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,job_id) VALUES(%s,'1',%s,%s,1,%s)",
+                  (draft['id'], Jsonb({'scene_brain': brain} if brain else {}), Jsonb(allocations), self.job))
+        self.addCleanup(self.db.q, "UPDATE jobs SET status='CANCELLED' WHERE id=%s", (self.job,))
+        return self.job
+
+    def work(self):
+        """One pass of the worker over this job."""
+        self.db.q('UPDATE jobs SET locked_until=NULL WHERE id=%s AND locked_by IS NULL', (self.job,))
+        claimed = main.claim_job(self.db, 'outcomes')
+        self.assertEqual(str(claimed['id']), self.job)
+        main.run_claimed_job(self.db, self.store, claimed)
+        return self.db.one('SELECT status,error,locked_until>now() AS waiting FROM jobs WHERE id=%s', (self.job,))
+
+    def post(self, action, **data):
+        return self.http.post(self.base+self.job+'/'+action, json=data, timeout=12)
+
+    def detail(self):
+        response = self.http.get(self.base+self.job, timeout=12)
+        response.raise_for_status()
+        return response.json()
+
+    def inspect(self):
+        """The owner's repair button. It never reaches a paid endpoint."""
+        sent = self.brain.call_count, self.renderer.call_count
+        self.post('inspect').raise_for_status()
+        self.work()
+        self.assertEqual((self.brain.call_count, self.renderer.call_count), sent)
+        return self.detail()['stage_results']['LEMO_RECOVERY']
+
+    def approve(self, report):
+        self.assertEqual(report['state'], 'awaiting_approval', report)
+        answer = self.post('approve-repair', revision=report['revision'], price_hash=report['pricing']['price_hash'], confirm=True)
+        self.assertEqual(answer.status_code, 200, answer.text)
+
+    def drawing(self, job=None):
+        return self.db.q("SELECT * FROM creative_calls WHERE job_id=%s AND category='coding' ORDER BY created_at", (job or self.job,))
+
+    def prompt(self, number):
+        body = self.brain.call_args_list[number].kwargs['json']
+        return body['messages'][0]['content'][0]['text'] if 'messages' in body else body['input'][0]['content'][0]['text']
+
+    def test_an_answer_cut_off_by_the_limit_uses_the_second_approved_attempt(self):
+        self.start(CLAUDE)
+        self.brain.side_effect = [cut(), stream(*claude())]
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        first, second = self.drawing()
+        self.assertEqual((first['status'], first['usage']['output_tokens'], first['provider_id']), ('complete', 900, 'claude-id'))
+        self.assertEqual(second['status'], 'complete')
+        self.assertLessEqual(first['reserved_usd'] + second['reserved_usd'], .5)
+        self.assertNotIn('could not be used', self.prompt(0))
+        self.assertRegex(self.prompt(1), 'could not be used: Claude .*โทเค็น')
+        warned = self.db.one("SELECT message FROM job_events WHERE job_id=%s AND level='warn'", (self.job,))
+        self.assertRegex(warned['message'], 'cover.*โทเค็น.*ครั้งที่ 2')
+
+    def test_code_without_a_canvas_is_an_unusable_answer_too(self):
+        self.start()
+        plain = json.dumps({'html': '<p>ข้อความ</p>', 'description': 'ไม่มีภาพ'})
+        self.brain.side_effect = [openai('completed', output=[{'content': [{'type': 'output_text', 'text': plain}]}], usage={'output_tokens': 40}), drawn()]
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        self.assertEqual([(call['status'], call['usage']) for call in self.drawing()], [('complete', {'output_tokens': 40}), ('complete', {})])
+        self.assertRegex(self.prompt(1), 'could not be used: OpenAI .*Canvas')
+
+    def test_two_unusable_answers_show_their_reason_and_a_repair_asks_once_more(self):
+        self.start(CLAUDE)
+        self.brain.side_effect = [cut(), refusal(), refusal(), stream(*claude())]
+        failed = self.work()
+        self.assertEqual(failed['status'], 'FAILED')
+        self.assertRegex(failed['error'], 'Claude.*bio')
+        self.assertRegex(self.detail()['tracking']['detail'], 'cover.*Claude.*bio')
+        # Resuming replays both answers from the ledger instead of paying for them again.
+        self.post('retry').raise_for_status()
+        self.assertEqual(self.work()['error'], failed['error'])
+        self.assertEqual(self.brain.call_count, 2)
+        for attempts in (3, 4):
+            report = self.inspect()
+            quote = report['quote']
+            self.assertEqual((quote['write'], quote['render'], quote['allocations']['coding']), (['cover'], ['cover'], .25))
+            self.assertRegex(quote['spent']['cover']['reason'], 'bio')
+            self.assertEqual(quote['spent']['cover']['call_id'], str(self.drawing()[-1]['id']))
+            self.assertNotIn('lost', quote)
+            self.approve(report)
+            job = self.work()
+            self.assertEqual(self.brain.call_count, attempts)
+            self.assertRegex(self.prompt(attempts-1), 'could not be used: Claude .*bio')
+        self.assertEqual(job['status'], 'READY_TO_POST')
+        self.assertEqual({call['status'] for call in self.drawing()}, {'complete'})
+
+    def test_an_overloaded_provider_is_asked_again_later_and_costs_nothing(self):
+        self.start(CLAUDE)
+        busy = [refused(529, {'error': {'message': 'Overloaded'}}), refused(429, {'error': {'message': 'Rate limited'}})]
+        self.brain.side_effect = [*busy, stream(*claude())]
+        for _ in busy:
+            waiting = self.work()
+            self.assertEqual((waiting['status'], waiting['waiting']), ('RENDERING', True))
+            self.assertIsNone(main.claim_job(self.db, 'too-early'))
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        self.assertEqual([(call['status'], call['actual_usd'] and float(call['actual_usd'])) for call in self.drawing()],
+                         [('reconciled', 0), ('reconciled', 0), ('complete', None)])
+
+    def test_a_refused_request_names_the_reason_without_secrets_and_leaves_the_budget(self):
+        self.start(CLAUDE)
+        self.brain.side_effect = [refused(400, {'error': {'message': 'Your credit balance is too low. See https://console.example/billing key sk-ant-REDACTED'}}),
+                                  stream(*claude())]
+        failed = self.work()
+        self.assertEqual(failed['status'], 'FAILED')
+        self.assertRegex(failed['error'], 'Claude.*400.*credit balance is too low.*ไม่ถูกคิดเงิน')
+        self.assertNotRegex(failed['error'], 'https|sk-ant')
+        self.assertRegex(self.detail()['tracking']['detail'], 'credit balance is too low')
+        self.assertEqual(float(self.drawing()[0]['actual_usd']), 0)
+        report = self.inspect()
+        self.assertEqual(report['quote']['write'], ['cover'])
+        self.assertFalse({'spent', 'lost'} & set(report['quote']))
+        self.approve(report)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+
+    def test_an_answer_that_never_arrived_becomes_a_priced_new_request(self):
+        self.start(CLAUDE)
+        self.brain.side_effect = [lost(), lost(), stream(*claude())]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.assertEqual(self.brain.call_count, 1)
+        for requests_sent in (2, 3):
+            original = self.drawing()[-1]
+            self.assertEqual(original['status'], 'uncertain')
+            report = self.inspect()
+            self.assertEqual(report['quote']['spent'], {'cover': {'call_id': str(original['id'])}})
+            self.assertEqual(report['quote']['lost'], [str(original['id'])])
+            self.approve(report)
+            job = self.work()
+            self.assertEqual(self.brain.call_count, requests_sent)
+            self.assertNotIn('could not be used', self.prompt(requests_sent-1))
+            # The first request stays open in the ledger, so its possible charge stays visible.
+            self.assertEqual(self.db.one('SELECT status FROM creative_calls WHERE id=%s', (original['id'],))['status'], 'uncertain')
+        self.assertEqual(job['status'], 'READY_TO_POST')
+
+    def test_an_answer_kept_by_openai_is_read_without_a_second_request(self):
+        self.start()
+        self.brain.side_effect = [openai('queued')]
+        self.saved_answer.side_effect = requests.ConnectionError()
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.assertEqual((self.drawing()[0]['status'], self.drawing()[0]['provider_id']), ('uncertain', 'resp_saved'))
+        self.saved_answer.side_effect = [drawn()]
+        report = self.inspect()
+        self.assertEqual((report['quote']['write'], list(report['quote']['sources'])), ([], ['cover']))
+        self.assertEqual(self.drawing()[0]['status'], 'complete')
+        self.approve(report)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        self.assertEqual(self.brain.call_count, 1)
+
+    def test_an_answer_openai_no_longer_has_is_a_lost_one(self):
+        self.start()
+        self.brain.side_effect = [openai('queued')]
+        self.saved_answer.side_effect = requests.ConnectionError()
+        self.work()
+        self.saved_answer.side_effect = [refused(404)]
+        self.assertEqual(self.inspect()['quote']['lost'], [str(self.drawing()[0]['id'])])
+
+    def test_a_request_another_job_still_waits_for_is_not_lost(self):
+        nonce = str(uuid.uuid4())
+        first = self.start(CLAUDE, nonce)
+        self.brain.side_effect = [lost()]
+        self.work()
+        call = self.drawing()[0]
+        second = self.start(CLAUDE, nonce)
+        self.assertRegex(self.work()['error'], 'already in progress in another job')
+        self.db.q("UPDATE creative_calls SET status='started' WHERE id=%s", (call['id'],))
+        self.db.q("UPDATE jobs SET locked_by='first',locked_until=now()+interval '5 minutes' WHERE id=%s", (first,))
+        report = self.inspect()
+        self.assertEqual((report['state'], report['owner'], report['call_id']), ('running', first, str(call['id'])))
+        self.assertEqual(self.detail()['tracking']['action'], 'inspect')
+        self.db.q('UPDATE jobs SET locked_by=NULL,locked_until=NULL WHERE id=%s', (first,))
+        report = self.inspect()
+        self.assertEqual(report['quote']['lost'], [str(call['id'])])
+        # Accepting the loss for one job does not take the same choice away from the other.
+        self.approve(report)
+        self.job = first
+        self.approve(self.inspect())
+        self.job = second
+
+    def test_a_replacement_that_was_never_submitted_can_be_approved_again(self):
+        self.start(CLAUDE)
+        self.brain.side_effect = [stream(*claude())]
+        self.renderer.side_effect = requests.Timeout()
+        self.work()
+        stopped = self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor'", (self.job,))
+        self.store.put_bytes(f"lemo-receipts/{stopped['id']}/stopped.json", json.dumps({
+            'id': str(stopped['id']), 'hash': stopped['request_hash'], 'state': 'stopped_without_output', 'sandbox_id': 'fixture'}).encode())
+        first = self.inspect()
+        self.assertEqual(first['quote']['replaces'], {'cover': str(stopped['id'])})
+        self.approve(first)
+        self.preflight.side_effect = RuntimeError('worker restarted')
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.preflight.side_effect = None
+        second = self.inspect()
+        self.assertEqual(second['quote']['replaces'], first['quote']['replaces'])
+        self.approve(second)
+        self.renderer.side_effect = self.movie
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        self.assertEqual(self.brain.call_count, 1)

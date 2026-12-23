@@ -5,10 +5,16 @@ import re
 import time
 from html.parser import HTMLParser
 import requests
+from motion_worker.creative_ledger import RefusedCall, UnusableReply
 
 SCHEMA = {'type': 'object', 'properties': {'html': {'type': 'string'}, 'description': {'type': 'string'}},
           'required': ['html', 'description'], 'additionalProperties': False}
 KEYS = {'openai': 'OPENAI_API_KEY', 'gemini': 'GEMINI_API_KEY', 'anthropic': 'ANTHROPIC_API_KEY'}
+NAMES = {'openai': 'OpenAI', 'gemini': 'Gemini', 'anthropic': 'Claude'}
+# HTTP answers to a request the provider did not process, so nothing is billed. Any other failure
+# (a timeout, a broken connection, a server error) may still have been billed and is never sent again.
+REFUSED = {400, 401, 402, 403, 404, 413, 422}
+BUSY = {'openai': {429}, 'anthropic': {429, 529}, 'gemini': {429, 500, 502, 503, 504}}
 # Exact IDs that accept thinking {type:'adaptive'}, as in api/src/planner-providers.ts. Claude 4.6-4.8
 # draw without any thinking unless it is requested, whatever effort the owner approved.
 ADAPTIVE = {'claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1', 'claude-mythos-5-1', 'claude-fable-5', 'claude-mythos-5',
@@ -18,6 +24,27 @@ ADAPTIVE = {'claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1', 'claude
 # so the deepest levels get room for both.
 DEEP_OUTPUT = {'xhigh': 40000, 'max': 64000}
 STREAM_SECONDS = 1800
+
+
+class ProviderBusy(RefusedCall):
+    """Rate limited or overloaded. The same approved request may be sent again later."""
+
+
+def check_accepted(reply, provider):
+    status = getattr(reply, 'status_code', 200)
+    if status in REFUSED or status in BUSY[provider]:
+        try:
+            body = reply.json()
+            detail = str((body[0] if isinstance(body, list) else body)['error']['message'])
+        except (ValueError, KeyError, IndexError, TypeError, requests.RequestException):
+            detail = ''
+        # Provider texts can quote part of a key or an internal address. Keep the readable words only.
+        detail = re.sub(r'\S*(?:://|\bsk-|\bAIza)\S*|\S{24,}', '…', ' '.join(detail.split()))[:200]
+        busy = status in BUSY[provider]
+        raise (ProviderBusy if busy else RefusedCall)(
+            f"{NAMES[provider]} {'ยังรับคำขอเขียนฉากไม่ได้' if busy else 'ไม่รับคำขอเขียนฉากนี้'} (HTTP {status}"
+            + (f': {detail}' if detail else '') + ') · คำขอนี้ไม่ถูกคิดเงิน')
+    reply.raise_for_status()
 
 
 def output_limit(provider, effort):
@@ -71,6 +98,14 @@ def validate_source(source):
         raise ValueError('โค้ดฉากขาด render หรือ READY ที่ renderer ต้องใช้')
 
 
+def usable(provider, check, content, usage, receipt):
+    """Check a finished answer. It is billed whether or not it holds a scene."""
+    try:
+        return check(content)
+    except ValueError as error:
+        raise UnusableReply(f'{NAMES[provider]} ตอบโค้ดฉากที่ใช้ไม่ได้ ({error})', usage, receipt) from error
+
+
 def image_parts(references, claude):
     parts = []
     for ref in references:
@@ -117,24 +152,24 @@ def structured_response(ctx, reservation, brain, prompt, references):
     # Deep reasoning can outlast any single-response timeout. A stream keeps the connection alive
     # and records the receipt before the scene is finished.
     with requests.post(url, headers=headers, json=body, timeout=(10, 300), allow_redirects=False, stream=True) as reply:
-        reply.raise_for_status()
+        check_accepted(reply, provider)
         text, reason, detail, usage, receipt = (claude_reply if claude else gemini_reply)(reply, save)
-    name = 'Claude' if claude else 'Gemini'
+    name = NAMES[provider]
     if not reason:
         raise RuntimeError(f'{name} ส่งฉากมาไม่ครบก่อนการเชื่อมต่อจบ ตรวจคำขอเดิมก่อนเขียนใหม่')
     if reason in ('max_tokens', 'MAX_TOKENS'):
-        raise RuntimeError(f'{name} ใช้ครบ {limit:,} โทเค็นก่อนเขียนฉากจบ ลดระดับการคิดหรือเลือกสมองอื่น แล้วตรวจคำขอเดิมก่อนเขียนใหม่')
+        raise UnusableReply(f'{name} ใช้ครบ {limit:,} โทเค็นก่อนเขียนฉากจบ', usage, receipt)
     if reason not in ('end_turn', 'STOP'):
-        raise RuntimeError(f'{name} ปฏิเสธหรือหยุดเขียนฉากนี้ ({detail or reason}) ปรับภาพในสตอรีบอร์ดหรือเลือกสมองอื่น')
-    return parse_scene(text), usage, receipt
+        raise UnusableReply(f'{name} ปฏิเสธหรือหยุดเขียนฉากนี้ ({detail or reason})', usage, receipt)
+    return usable(provider, parse_scene, text, usage, receipt), usage, receipt
 
 
-def events(reply):
+def events(reply, name):
     """The JSON payloads of a server-sent event stream."""
     deadline, data = time.monotonic() + STREAM_SECONDS, []
     for line in reply.iter_lines():
         if time.monotonic() > deadline:
-            raise TimeoutError(f'เขียนฉากไม่จบภายใน {STREAM_SECONDS // 60} นาที ตรวจคำขอเดิมก่อนเขียนใหม่')
+            raise TimeoutError(f'{name} เขียนฉากไม่จบภายใน {STREAM_SECONDS // 60} นาที ตรวจคำขอเดิมก่อนเขียนใหม่')
         if line.startswith(b'data:'):
             data.append(line[5:].strip())
         elif not line and data:
@@ -146,7 +181,7 @@ def events(reply):
 
 def claude_reply(reply, save):
     text, reason, detail, usage, receipt = '', None, None, {}, None
-    for event in events(reply):
+    for event in events(reply, 'Claude'):
         kind = event.get('type')
         if kind == 'message_start':
             receipt, usage = event['message'].get('id'), event['message'].get('usage') or {}
@@ -165,7 +200,7 @@ def claude_reply(reply, save):
 
 def gemini_reply(reply, save):
     text, reason, usage, receipt = '', None, {}, None
-    for event in events(reply):
+    for event in events(reply, 'Gemini'):
         if event.get('error'):
             raise RuntimeError('Gemini หยุดระหว่างเขียนฉาก (' + str(event['error'].get('status'))[:80] + ') ตรวจคำขอเดิมก่อนเขียนใหม่')
         first, receipt, usage = receipt is None, event.get('responseId') or receipt, event.get('usageMetadata') or usage

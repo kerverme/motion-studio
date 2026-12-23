@@ -10,6 +10,9 @@ import {lemoTracking} from './lemo-tracking.js';
 import {retryCreativeJob} from './creative-retry.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 
+// A request the owner approved a replacement for stays open in the ledger, but nothing waits for it any more.
+const UNRESOLVED=`c.status IN ('reserved','started','uncertain') AND NOT EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)`;
+
 export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:Next)=>Promise<any>,prepare:(row:any)=>any,signAsset?:(key:string)=>Promise<string|null>}){
   const g=deps.guard;
   const rowFor=async(id:string)=>(await pool.query(STUDIO_DRAFT_BY_ID,[id])).rows[0];
@@ -78,7 +81,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       if(r.creative.engine==='lemo'&&!releaseGates().enabled)throw Error('Lemo release gates are not cleared; development previews use mocks');
       if(r.creative.reference_job){
         const pending=await cl.query(`SELECT 1 FROM creative_calls c WHERE c.job_id IN ($1,(SELECT nullif(package->'creative'->>'reference_job','')::uuid FROM jobs WHERE id=$1))
-          AND c.status IN ('reserved','started','uncertain') LIMIT 1`,[r.creative.reference_job]);
+          AND ${UNRESOLVED} LIMIT 1`,[r.creative.reference_job]);
         if(pending.rowCount)throw Error('กรุณาตรวจผลคำขอของงานต้นทางด้วยปุ่มซ่อมก่อนเริ่มเวอร์ชันใหม่');
       }
       const pkg=deps.prepare(r),q=estimateCreative(r,pkg,rates());
@@ -130,7 +133,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     const r=await rowFor(c.req.param('id')),b=await c.req.json();
     if(r?.creative?.parallax||r?.creative?.engine!=='lemo'||!r.creative.selection?.plan.scenes.some((s:any)=>s.seg===b.seg))return c.json({error:'Unknown Lemo scene'},422);
     if(r.job_id){
-      const unresolved=await pool.query(`SELECT 1 FROM creative_calls WHERE job_id=ANY($1::uuid[]) AND status IN ('reserved','started','uncertain') LIMIT 1`,[[r.job_id,r.creative.reference_job].filter(Boolean)]);
+      const unresolved=await pool.query(`SELECT 1 FROM creative_calls c WHERE c.job_id=ANY($1::uuid[]) AND ${UNRESOLVED} LIMIT 1`,[[r.job_id,r.creative.reference_job].filter(Boolean)]);
       if(unresolved.rowCount)return c.json({error:'กรุณาซ่อมต่อจากจุดที่บันทึกไว้ เพื่อตรวจผลคำขอเดิมก่อนสร้างฉากใหม่'},409);
     }
     // Immutable old job/package; a new reviewable draft reuses audio and other scene caches.

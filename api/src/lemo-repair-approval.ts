@@ -78,10 +78,18 @@ export async function approveLemoRepair(pool:pg.Pool,id:string,revision:string,p
       await sceneCatalog.verify(quote.brain);
     const {rows:[approval]}=await cl.query('INSERT INTO lemo_repair_approvals(job_id,revision,quote) VALUES($1,$2,$3) RETURNING id',[id,revision,JSON.stringify(quote)]);
     for(const call of Object.values(quote.replaces).sort()){
+      // A new quote takes over the replacement that an earlier approval of this same job never submitted.
       const result=await cl.query(`INSERT INTO lemo_replaced_calls(call_id,approval_id)
         SELECT id,$2 FROM creative_calls WHERE id=$1 AND provider='executor' AND model='canvas2d' AND category='compute'
-        AND status IN ('started','uncertain') ON CONFLICT DO NOTHING RETURNING call_id`,[call,approval.id]);
+        AND status IN ('started','uncertain') ON CONFLICT(call_id) DO UPDATE SET approval_id=EXCLUDED.approval_id
+        WHERE lemo_replaced_calls.approval_id IN (SELECT id FROM lemo_repair_approvals WHERE job_id=$3) RETURNING call_id`,[call,approval.id,id]);
       if(!result.rowCount)throw Error('คำขอเดิมมีผลลัพธ์ใหม่หรือมีงานซ่อมที่อนุมัติแล้ว กรุณาตรวจสถานะอีกครั้ง');
+    }
+    // Drawing requests whose answer never arrived. The owner accepts that they may already have been billed.
+    for(const call of quote.lost||[]){
+      const open=await cl.query("SELECT 1 FROM creative_calls WHERE id=$1 AND category='coding' AND status IN ('started','uncertain') FOR UPDATE",[call]);
+      if(!open.rowCount)throw Error('คำขอเดิมมีผลลัพธ์ใหม่ กรุณาตรวจสถานะอีกครั้ง');
+      await cl.query('INSERT INTO lemo_replaced_calls(call_id,approval_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[call,approval.id]);
     }
     const next={LEMO_RECOVERY:{state:'approved',revision},LEMO_REPAIR:{approval_id:approval.id,quote}};
     await cl.query("UPDATE jobs SET stage_results=(stage_results-'LEMO_ACTIVITY')||$2::jsonb,status='NEW',attempts=0,locked_by=NULL,locked_until=NULL,finished_at=NULL,error=NULL,updated_at=now() WHERE id=$1",[id,JSON.stringify(next)]);

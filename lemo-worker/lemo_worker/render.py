@@ -4,7 +4,7 @@ import requests
 from motion_worker import pipeline, rendering, timeline
 from motion_worker.creative_ledger import digest, cached_call, Ledger
 from motion_worker.storage import sha256_file
-from .coding import generate_scene
+from .coding import generate_scene, write_scene
 from .activity import ClaimLost, record_activity
 from .scene_providers import KEYS, scene_brain
 from .catalog import style_spec
@@ -191,7 +191,7 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
             if repair and seg_id not in repair['write']:raise RuntimeError('การเขียนฉากอยู่นอกใบอนุมัติ')
             if replacement:recheck_replacement(ctx,seg_id)
             record_activity(ctx,'writing',seg_id)
-            source=code(ctx,scene,duration,0,None)
+            source=write_scene(ctx,scene,duration,code)
             record_activity(ctx,'preparing',seg_id)
         source_id=digest(source['source_key'])
         folder=ctx.path('renders',identity,source_id)

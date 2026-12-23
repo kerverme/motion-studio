@@ -2200,6 +2200,8 @@ function lemoJobTracker(production,d,close){
     }}},'ยืนยันวงเงินและซ่อมงานที่เหลือ');
     recovery.append(h('h3',{},'ใบราคาซ่อมเฉพาะส่วน'),h('p',{},'ใช้เสียงและ timeline เดิม · ฉากที่ใช้ไฟล์เดิม '+(q.reused.join(', ')||'—')),
       h('p',{},'เขียนฉาก '+(q.write.join(', ')||'—')+' · '+lemoBrainSummary(q.brain,d.reasoning)+' · วงเงิน '+fmt(q.allocations.coding)),
+      ...Object.entries(q.spent||{}).filter(([,answer])=>answer.reason).map(([seg,answer])=>h('p',{class:'sub'},'คำตอบเดิมของฉาก '+seg+' ใช้ไม่ได้ · '+answer.reason)),
+      q.lost?.length?h('p',{class:'warn'},'คำขอเขียนฉาก '+q.lost.length+' คำขอไม่ได้รับคำตอบ ผู้ให้บริการอาจคิดเงินไปแล้ว'+(q.write.length?' ใบนี้คือวงเงินสำหรับส่งคำขอใหม่':'')):'',
       h('p',{},'เรนเดอร์ '+(q.render.join(', ')||'—')+' และประกอบคลิป · วงเงิน '+fmt(q.allocations.compute)),
       h('strong',{},'วงเงินเพิ่มสูงสุด '+fmt(q.max_usd)),h('ul',{},(report.pricing?.items||[]).map(i=>h('li',{},({coding:'เขียนฉาก',render:'เรนเดอร์',compose:'ประกอบคลิป'}[i.action])+' '+(i.seg||'')+' · '+(i.rate?fmt(i.rate.unit_usd):'ยังไม่มีราคาต่อหน่วยที่ยืนยันได้')))),
       h('p',{class:'sub'},report.pricing?.within_cap?'ยอดจริงรอใบแจ้งค่าใช้จ่ายจากผู้ให้บริการ':'ราคาที่ตรวจได้เกินวงเงินซ่อม'),confirmRepair);

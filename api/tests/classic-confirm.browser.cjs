@@ -77,6 +77,24 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
     assert.equal(await drawing.inputValue(),'high');
   }
  });
+ await test('A Lemo repair quote names unusable answers and warns about drawing requests that got none',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(()=>{
+    const repair={brain:{provider:'anthropic',model:'claude-opus-5-6',reasoning:'xhigh'},write:['party','scope'],render:['party','scope'],reused:['cover'],
+      replaces:{},sources:{},allocations:{coding:.5,compute:.6},max_usd:1.1,lost:['second-call'],
+      spent:{party:{call_id:'first-call',reason:'Claude ใช้ครบ 40,000 โทเค็นก่อนเขียนฉากจบ'},scope:{call_id:'second-call'}}};
+    api=async()=>({status:'FAILED',tracking:{phase:'awaiting_approval',title:'รอยืนยันใบราคาซ่อม',detail:'ตรวจไฟล์เดิมแล้ว',action:'approve',terminal:true,completed_scenes:1,total_scenes:3,pending_costs:1},
+      stage_results:{LEMO_RECOVERY:{state:'awaiting_approval',revision:'r1',quote:repair,pricing:{within_cap:true,price_hash:'p1',items:[]}}}});
+    const box=h('section',{class:'chars'});document.querySelector('#test-target').append(box);lemoJobTracker(box,{job_id:'lemo-job',reasoning:'high'},()=>{});
+  });
+  const panel=p.locator('.lemo-recovery');
+  await panel.getByText('คำตอบเดิมของฉาก party ใช้ไม่ได้ · Claude ใช้ครบ 40,000 โทเค็นก่อนเขียนฉากจบ',{exact:true}).waitFor();
+  assert.match(await panel.locator('.warn').textContent(),/1 คำขอไม่ได้รับคำตอบ.*อาจคิดเงินไปแล้ว/);
+  assert.equal(await panel.getByText(/คำตอบเดิมของฉาก scope/).count(),0);
+  assert.ok(await panel.getByRole('button',{name:'ยืนยันวงเงินและซ่อมงานที่เหลือ',exact:true}).isEnabled());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  if(process.env.PLANNER_SCREENSHOT_DIR)await p.screenshot({path:path.join(process.env.PLANNER_SCREENSHOT_DIR,'lemo-repair-quote.png')});
+ });
  await test('Classic opens directly with a summary, no visible fields, and one duplicate-safe confirmation',async p=>{
   await p.evaluate(()=>creativeDraftView(document.getElementById('test-target'),fixture,async()=>{}));const target=p.locator('#test-target');
   assert.equal(await target.locator('input:visible,textarea:visible,select:visible').count(),0);assert.equal(await target.locator('input[type=checkbox]').count(),0);
