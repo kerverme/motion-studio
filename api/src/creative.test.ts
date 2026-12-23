@@ -92,6 +92,8 @@ test('approval is revision-bound, gated, budgeted and duplicate-safe under concu
     const result=await Promise.all([req(id+'/approve',approve),req(id+'/approve',approve)]);assert.deepEqual(result.map(r=>r.status).sort(),[200,201]);
     assert.equal((await query("SELECT count(*)::int AS n FROM jobs WHERE kind='lemo'")).rows[0].n,1);
     const job=(await result[0].json() as any).id;
+    const signed=(await query('SELECT a.quote,j.package FROM jobs j JOIN creative_approvals a ON a.job_id=j.id WHERE j.id=$1',[job])).rows[0];
+    assert.deepEqual(signed.package.creative.drawing_rates,signed.quote.drawing_rates,'the worker compares both before it spends');
     const planningUsage={input_tokens:123,output_tokens:45};
     await query('UPDATE drafts SET usage=$2 WHERE id=$1',[id,JSON.stringify(planningUsage)]);
     const repaired=await(await req(id+'/regenerate-scene',{seg:story.creative.scenes[0].seg})).json() as any;
@@ -176,7 +178,7 @@ test('a new version collects what the owner wants different and says which scene
   const states=async(id:string)=>Object.fromEntries((await clip.estimate(id)).scenes.map((s:any)=>[s.seg,s.state]));
   const all=(state:string)=>Object.fromEntries(segs.map((seg:string)=>[seg,state]));
   await clip.finish(first.job,clip.rendered(first.job));
-  for(const bad of [{},{seg:one,note:'ก'.repeat(501)},{seg:one,model:'other'},{seg:'nowhere'},{seg:one,all:true}])assert.equal((await redraw(draft,bad)).status,422,JSON.stringify(bad));
+  for(const bad of [{},{seg:one,note:'ก'.repeat(501)},{seg:one,model:'other'},{seg:'nowhere'},{scenes:[]},{scenes:[{seg:one},{seg:'nowhere'}]},{scenes:[{seg:one,redraw:false}]}])assert.equal((await redraw(draft,bad)).status,422,JSON.stringify(bad));
   assert.equal((await redraw(draft,{seg:one,redraw:false})).status,409);
   const {id,status}=await redraw(draft,{seg:two,note:'  ป้ายชื่อบังหน้าแว่น '});
   assert.equal(status,201);assert.notEqual(id,draft);
@@ -194,10 +196,15 @@ test('a new version collects what the owner wants different and says which scene
   await redraw(id,{seg:two,redraw:false});
   assert.deepEqual(await states(id),{...all('kept'),[three]:'requested'});
   assert.deepEqual(Object.keys((await clip.creativeOf(id)).scene_repairs),[three]);
+  // The page sends every note that is typed together with the scene whose button was pressed.
   const nonce=(await clip.creativeOf(id)).scene_nonces[three];
-  await redraw(id,{all:true});
+  await redraw(id,{scenes:segs.filter((seg:string)=>seg!==three).map((seg:string)=>({seg,...(seg===one?{note:' สีจืดไป '}:{})}))});
   assert.deepEqual(await states(id),all('requested'));
-  assert.equal((await clip.creativeOf(id)).scene_nonces[three],nonce,'an open request is not replaced');
+  const all_=await clip.creativeOf(id);
+  assert.deepEqual([all_.scene_nonces[three],all_.scene_repairs[one].note,all_.scene_repairs[two].note],[nonce,'สีจืดไป',undefined]);
+  // Pressed again without words, the open request keeps those it has.
+  await redraw(id,{seg:one});
+  assert.equal((await clip.creativeOf(id)).scene_repairs[one].note,'สีจืดไป');
   for(const seg of segs)await redraw(id,{seg,redraw:false});
   assert.deepEqual(await states(id),all('kept'));
   assert.equal((await query("SELECT count(*)::int AS n FROM drafts WHERE parent_id=$1",[draft])).rows[0].n,1);
@@ -223,6 +230,38 @@ test('the job of a new version starts edited scenes from the picture in the clip
   const third=await clip.approve(id);
   assert.deepEqual(third.creative.scene_repairs,{[two]:{source_key:second.job+two+'.html',video_key:second.job+two+'.mp4',edited:true},
     [three]:{source_key:second.job+three+'.html',video_key:second.job+three+'.mp4'}});
+}));
+
+test('a version that stopped hands its open requests to the next one',()=>producedClip(async clip=>{
+  const {draft,first,segs,send}=clip,[one,two,three]=segs;
+  const seen=(seg:string)=>({source_key:first.job+seg+'.html',video_key:first.job+seg+'.mp4'});
+  const states=async(id:string)=>(await clip.estimate(id)).scenes.slice(0,3).map((s:any)=>[s.state,s.note]);
+  const compose=async(id:string,...compositions:string[])=>{
+    const plan=structuredClone(clip.plan);compositions.forEach((text,i)=>{plan.scenes[i].composition=text||plan.scenes[i].composition;});
+    assert.equal((await send(id,{settings:{},plan},'PATCH')).status,200);
+  };
+  await clip.finish(first.job,clip.rendered(first.job));
+  // The second version has a note for one scene and an edit of another. It stops with a picture of neither.
+  const open=(await send(draft+'/regenerate-scene',{seg:one,note:'ย้ายป้าย'})).id;
+  await compose(open,'','มุมสูง');
+  const second=await clip.approve(open),asked=second.creative.scene_repairs;
+  assert.deepEqual(asked,{[one]:{...seen(one),note:'ย้ายป้าย'},[two]:{...seen(two),edited:true}});
+  await clip.finish(second.job,clip.rendered(second.job,segs.slice(2)),'FAILED','Executor unavailable');
+  const next=async(body:any)=>(await send(open+'/regenerate-scene',body)).id;
+  // Another scene is asked for. The open ones send the same requests again, because their answers may be paid for already.
+  const third=await next({seg:three});
+  assert.deepEqual(await states(third),[['unfinished','ย้ายป้าย'],['unfinished',undefined],['requested',undefined]]);
+  const {[one]:first_,[two]:second_}=(await clip.approve(third)).creative.scene_repairs;
+  assert.deepEqual([first_,second_],[asked[one],asked[two]]);
+  // Asked for again, they still start from the picture in the clip, with the newest words of the owner.
+  const again=await next({seg:one});await send(again+'/regenerate-scene',{seg:two,note:'เห็นมือชัดขึ้น'});
+  const repairs=(await clip.creativeOf(again)).scene_repairs;
+  assert.deepEqual([repairs[one],repairs[two]],[{...seen(one),note:'ย้ายป้าย'},{...seen(two),edited:true,note:'เห็นมือชัดขึ้น'}]);
+  assert.equal((await clip.creativeOf(await next({seg:one,note:'ป้ายเล็กลง'}))).scene_repairs[one].note,'ป้ายเล็กลง');
+  // Edited after the stop, the scene keeps the note nobody has answered.
+  const edited=await next({seg:three});await compose(edited,'มุมต่ำ','มุมสูง');
+  assert.deepEqual(await states(edited),[['edited','ย้ายป้าย'],['unfinished',undefined],['requested',undefined]]);
+  assert.deepEqual((await clip.approve(edited)).creative.scene_repairs[one],{...seen(one),note:'ย้ายป้าย',edited:true});
 }));
 
 test('only the scene named in the error of a stopped clip learns about it, and it continues from its newest code',()=>producedClip(async clip=>{

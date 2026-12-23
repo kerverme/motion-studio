@@ -14,7 +14,7 @@ class CallInProgress(AmbiguousCall):
 
 
 class RefusedCall(RuntimeError):
-    """The provider answered that it did not start this request. Nothing ran and nothing was billed."""
+    """The provider did not start this request, or it was never sent. Nothing ran and nothing was billed."""
 
 
 class UnusableReply(RuntimeError):
@@ -122,9 +122,12 @@ class Ledger:
 
     def execute(self, key, provider, model, category, payload, cap, call):
         row = self.reserve(key, provider, model, category, payload, cap)
+        return self.run({**row, 'call_key': key, 'provider': provider, 'model': model, 'category': category, 'reserved_usd': cap}, call)
+
+    def run(self, row, call):
         if row['status'] in ('complete', 'reconciled'):
             return settled_result(row)
-        return self.settle({**row, 'call_key': key, 'provider': provider, 'model': model, 'category': category, 'reserved_usd': cap}, call)
+        return self.settle(row, call)
 
     def settle(self, row, call):
         """Run a reserved call and record its outcome."""
@@ -181,7 +184,7 @@ def inspect_cache(ctx, category, model, payload):
     call = ctx.db.one('SELECT * FROM creative_calls WHERE job_id=%s AND call_key=%s AND category=%s AND request_hash=%s',
                       (saved.get('owner'), key, category, digest(payload)))
     if call and call['status'] in ('complete','reconciled') and call['result']:
-        return call['result'], call
+        return settled_result(call), call
     if not call:
         raise AmbiguousCall('พบการจองเดิม แต่ยังไม่มีหลักฐานผลคำขอ ' + key)
     return None, call
@@ -189,7 +192,10 @@ def inspect_cache(ctx, category, model, payload):
 
 def cached_call(ctx, category, model, payload, cap, generate):
     key = cache_key(category, model, payload)
-    # Global claim prevents concurrent jobs charging for identical assets.
+    provider = payload.get('scene_brain', {}).get('provider', 'openai') if category == 'coding' else ('executor' if category == 'compute' else 'elevenlabs')
+    ledger = Ledger(ctx)
+    # Global claim prevents concurrent jobs charging for identical assets. It is stored in one transaction with its
+    # reservation: a claim that has no ledger row would block this request in every job, and nothing could release it.
     with ctx.db.lock, ctx.db.conn.transaction():
         c = ctx.db.conn
         hit = c.execute('SELECT * FROM creative_cache WHERE cache_key=%s FOR UPDATE', (key,)).fetchone()
@@ -205,8 +211,8 @@ def cached_call(ctx, category, model, payload, cap, generate):
                                  (key, category, Jsonb({'owner': str(ctx.job['id'])}))).fetchone()
             if not inserted:
                 raise AmbiguousCall('Matching asset claim won by another job; retry after it finishes')
-    provider = payload.get('scene_brain', {}).get('provider', 'openai') if category == 'coding' else ('executor' if category == 'compute' else 'elevenlabs')
-    result = publish(ctx, key, ctx.job['id'], lambda: Ledger(ctx).execute(key, provider, model, category, payload, cap, generate))
+        row = ledger.reserve(key, provider, model, category, payload, cap)
+    result = publish(ctx, key, ctx.job['id'], lambda: ledger.run(row, generate))
     return {**result, 'cache_hit': False, 'cache_key': key}
 
 

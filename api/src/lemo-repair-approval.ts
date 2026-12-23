@@ -48,8 +48,8 @@ export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,r
     }
     if(!quote.write.length&&hash(brain)!==hash(base.brain))throw Error('เลือกโมเดลได้เมื่อมีฉากที่ต้องเขียน');
     quote.brain=brain;
+    quote.drawing_rates=reserveRates(brain.model);
     // As in the original approval, the second attempt lets the brain check and repair the scene it wrote.
-    if(quote.scene_review)quote.scene_review={...quote.scene_review,rates:reserveRates(brain.model)};
     quote.allocations.coding=quote.coding_cap_per_scene*quote.write.length*(quote.scene_review?2:1);
     quote.max_usd=quote.allocations.coding+quote.allocations.compute;
     if(quote.max_usd>Number(job.package.creative.max_usd))throw Error('วงเงินซ่อมเกินวงเงินร่าง');

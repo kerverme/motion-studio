@@ -17,7 +17,8 @@ from test_scene_outcomes import CLAUDE, LemoJob, cut, drawn, lost, openai, refus
 from test_scene_providers import SOURCE, claude, refused, stream
 from lemo_worker import render, review
 
-REVIEW = {'version': 1, 'rates': {'input': 4, 'output': 20}}
+REVIEW = {'version': 1}
+RATES = {'input': 4, 'output': 20}
 FIXED = SOURCE.replace('window.READY=true', 'window.FIXED=true;window.READY=true')
 MOVED = 'ย้ายป้ายลงมาไม่ให้บังหน้า'
 
@@ -94,7 +95,7 @@ class SceneReview(LemoJob):
         return 'const times = [' in spec['html']
 
     def start(self, brain=CLAUDE, nonce=None, **more):
-        return super().start(brain, nonce, **{'scene_review': REVIEW, **more})
+        return super().start(brain, nonce, **{'scene_review': REVIEW, 'drawing_rates': RATES, **more})
 
     def saved(self):
         """(review entry, rendered scene) of the one scene."""
@@ -342,7 +343,7 @@ class SceneReview(LemoJob):
 
     def test_checks_stop_before_the_real_cost_reaches_the_approved_maximum(self):
         # The recorded answer used 900 output tokens: $0.90 of the approved $1.
-        self.start(scene_review={'version': 1, 'rates': {'input': 0, 'output': 1000}})
+        self.start(drawing_rates={'input': 0, 'output': 1000})
         self.brain.side_effect = [drawing_answer()]
         self.assertEqual(self.work()['status'], 'READY_TO_POST')
         self.assertRegex(self.saved()[0]['problem'], 'ใกล้ถึงวงเงินที่อนุมัติ')

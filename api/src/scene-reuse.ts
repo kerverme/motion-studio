@@ -49,14 +49,19 @@ export function sceneStates(pkg:any,job:Job):{seg:string;state:SceneState}[]{
   });
 }
 
+/** What a new picture of a scene starts from: the picture in the clip, or the request that never became one. */
+export function startingPoint(job:Job,seg:string){
+  const seen=finishedScenes(job).get(seg);
+  return seen?{source_key:seen.source_key,video_key:seen.video_key}:job.package.creative.scene_repairs?.[seg];
+}
+
 /** What the approved job of a new version takes over from the version before it, besides the finished movies. */
 export function continuation(pkg:any,job:Job){
-  const states=sceneStates(pkg,job),done=finishedScenes(job);
+  const states=sceneStates(pkg,job);
   const scene_repairs=Object.fromEntries(states.filter(({state})=>state!=='kept').flatMap(({seg,state})=>{
-    const seen=done.get(seg);
-    // An edited scene starts from the picture the owner has seen. A note from an earlier request is no longer about it.
-    const entry=state==='edited'?seen&&{source_key:seen.source_key,video_key:seen.video_key,edited:true}:pkg.creative.scene_repairs?.[seg];
-    return entry?[[seg,entry]]:[];
+    // An unfinished scene repeats its request to the letter, because the answer may be paid for already.
+    const entry=state==='requested'?pkg.creative.scene_repairs?.[seg]:startingPoint(job,seg);
+    return entry?[[seg,state==='edited'?{...entry,edited:true}:entry]]:[];
   }));
   // The text rules are part of every drawing request. Keep them where a paid answer may still wait for its scene.
   const text=job.stage_results?.TYPOGRAPHY_REPAIR?.version??job.package.creative.typography_version;

@@ -47,6 +47,7 @@ test('two operators inspecting an empty child ledger and approving competing rep
     assert.deepEqual(forcedRevision.data.quote.rewrite_sources,{cover:savedCover,meet:quote.sources.meet});
     const revised=await post(child,'repair-quote',{revision,rewrite:[seg],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
     assert.equal(revised.status,200);assert.equal(revised.data.quote.max_usd,.5);
+    assert.deepEqual(revised.data.quote.drawing_rates,reserveRates('claude-sonnet-4-6'),'another brain has other prices');
     assert.deepEqual(revised.data.quote.write,['meet']);assert.equal(revised.data.quote.rewrite_sources.meet.source_key,'fixture.html');
     assert.equal((await post(child,'approve-repair',{revision,price_hash:repairPricing(quote).price_hash,confirm:true})).status,409,'obsolete quote');
     const revisedHash=revised.data.revision,approval={revision:revisedHash,price_hash:repairPricing(revised.data.quote).price_hash,confirm:true};
@@ -128,7 +129,7 @@ test('a repair pays for the check of every scene it writes, and a redraw continu
     const revision='e'.repeat(64),brain={provider:'openai' as const,model:'gpt-6.2-sol'};
     const quote={brain,write:['cover'],render:['cover','party'],sources:{party:{source_key:'party.html'}},replaces:{party:randomUUID()},reused:[],
       render_identities:['a','b'],allocations:{compute:.3,coding:.2},coding_cap_per_scene:.1,render_cap_per_scene:.1,composition_cap:.2,max_usd:.5,
-      compose:true,scene_review:{version:1,rates:reserveRates('gpt-6.2-sol')}};
+      compose:true,scene_review:{version:1},drawing_rates:reserveRates('gpt-6.2-sol')};
     const actions=(q:any)=>repairPricing(q).items.map(i=>i.action);
     assert.deepEqual(actions(quote),['coding','review','render','render','compose']);
     assert.deepEqual(actions({...quote,scene_review:undefined}),['coding','render','render','compose']);
@@ -138,7 +139,7 @@ test('a repair pays for the check of every scene it writes, and a redraw continu
     const revised=await reviseRepairQuote(pool,id,revision,['party'],{provider:'anthropic',model:'claude-sonnet-4-6'});
     assert.deepEqual(revised.quote.write,['cover','party']);
     assert.equal(revised.quote.allocations.coding,.4);assert.equal(revised.quote.max_usd,.7);
-    assert.deepEqual(revised.quote.scene_review,{version:1,rates:reserveRates('claude-sonnet-4-6')});
+    assert.deepEqual([revised.quote.scene_review,revised.quote.drawing_rates],[{version:1},reserveRates('claude-sonnet-4-6')]);
 
     const app=new Hono();
     registerCreative(app,pool,{guard:async(_c,n)=>n(),prepare:r=>r});
