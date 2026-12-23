@@ -75,7 +75,7 @@ def preflight(ctx):
         signed=ctx.db.one('SELECT revision,quote FROM creative_approvals WHERE job_id=%s',(ctx.job['id'],))
         if (not signed or signed['revision']!=creative.get('revision')
                 or any(signed['quote'].get(k)!=creative.get(k)
-                       for k in ('scene_brain','writing_brain','visual_version','scene_review'))):
+                       for k in ('scene_brain','writing_brain','visual_version','scene_review','drawing_rates'))):
             raise RuntimeError('สมองเขียนฉากของงานไม่ตรงกับใบอนุมัติ ต้องขอราคาใหม่')
     provider=(approved.get('brain') if approved else scene_brain(creative))['provider']
     if (not approved or approved['write']) and not os.environ.get(KEYS[provider]):raise RuntimeError(f'{provider} ยังไม่ได้ตั้งค่าบน lemo-worker')

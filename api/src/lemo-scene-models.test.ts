@@ -48,22 +48,29 @@ test('scene brain has its own binding and rate even when the story planner stays
   assert.notEqual(q.revision,next.revision);assert.notEqual(hash(q),hash(next));assert.equal(row.model,'gpt-6.2-sol');
 });
 
-test('the owner signs the scene check together with the rates of the drawing brain, and one setting turns it off',()=>{
+test('the owner signs the scene check, and one setting turns it off',()=>{
   const row=(model:string,engine='lemo')=>({model:'gpt-6.2-sol',creative:{engine,settings:{max_usd:10,scene_brain:{provider:'anthropic',model}}}});
   const quote=(...args:Parameters<typeof row>)=>estimateCreative(row(...args),{script:[{text:'test'},{text:'test'}],sfx:[]}) as any;
   const signed=quote('claude-opus-5-6');
-  assert.deepEqual(signed.scene_review,{version:1,rates:reserveRates('claude-opus-5-6')});
-  assert.ok(signed.scene_review.rates.output>0);
+  assert.deepEqual(signed.scene_review,{version:1});
   assert.equal(signed.items.find((i:any)=>i.category==='coding').quantity,4,'the check uses the second attempt that was always priced');
-  assert.equal(quote('claude-not-priced-yet').scene_review.rates,null);
   assert.equal(quote('claude-opus-5-6','classic').scene_review,undefined);
   const before=process.env.LEMO_SCENE_REVIEW;
   try{
     process.env.LEMO_SCENE_REVIEW='off';
     const off=quote('claude-opus-5-6');
     assert.equal(JSON.stringify(off).includes('scene_review'),false);
+    assert.deepEqual(off.drawing_rates,signed.drawing_rates,'the stop before the maximum does not depend on the check');
     assert.notEqual(off.revision,signed.revision,'a quote shown with the check cannot be approved without it');
   }finally{if(before===undefined)delete process.env.LEMO_SCENE_REVIEW;else process.env.LEMO_SCENE_REVIEW=before;}
+});
+
+test('the owner signs the token prices that let the worker stop drawing before the maximum',()=>{
+  const quote=(model:string,engine='lemo')=>estimateCreative({model:'gpt-6.2-sol',creative:{engine,settings:{max_usd:10,scene_brain:{provider:'anthropic',model}}}},{script:[{text:'test'}],sfx:[]}) as any;
+  assert.deepEqual(quote('claude-opus-5-6').drawing_rates,reserveRates('claude-opus-5-6'));
+  assert.ok(quote('claude-opus-5-6').drawing_rates.output>0);
+  assert.equal(quote('claude-not-priced-yet').drawing_rates,null);
+  assert.equal(quote('claude-opus-5-6','classic').drawing_rates,undefined);
 });
 
 test('a newly listed Gemini family requires its own official image and structured-output capability card',async()=>{
