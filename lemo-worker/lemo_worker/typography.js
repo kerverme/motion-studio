@@ -89,8 +89,11 @@
       if(wide>limit){pixels=Math.max(minimum,Math.floor(pixels*limit/wide));apply();}
       if(fits && widest()>limit){
         // A label drawn for one line looks better slightly smaller than broken in two.
-        const smaller=Math.floor(pixels*limit/widest());
-        if(smaller>=minimum*.88){pixels=smaller;apply();}
+        const before=pixels;
+        pixels=Math.floor(pixels*limit/widest());apply();
+        // Hinted letters do not shrink evenly with the font size.
+        while(widest()>limit && pixels>=minimum*.88){pixels--;apply();}
+        if(pixels<minimum*.88){pixels=before;apply();}
       }
       const lines=[];
       for(const paragraph of paragraphs){
