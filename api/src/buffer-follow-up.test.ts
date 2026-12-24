@@ -1060,7 +1060,9 @@ test('a hiccup or an outage does not hide the newest posts: a clip that is in Bu
   later(t, 5 * HOUR);
   let tries = 0;
   server.before = (q) => (q.includes('posts(') && [1, 3].includes(++tries) ? down() : null);
-  assert.equal((await publish(ep, ['ig'])).status, 502, 'two hiccups hours after another');
+  const stopped = await publish(ep, ['ig']);
+  assert.equal(stopped.status, 502, 'two hiccups hours after another');
+  assert.match(stopped.body.error, /เช็กไม่ได้ว่าคลิปนี้.*3 ครั้ง.*3 ชั่วโมง.*ดูใน Buffer.*ยังไม่ได้โพสต์/);
   // Buffer may leave posts this key may not see out of a full page: what is missing from it is behind it
   buffer.resetForTests();
   hiccups = 1;
@@ -1146,8 +1148,7 @@ test('a Buffer that does not sort the list stops a publish for a few hours at mo
     assert.equal(told(), 1, 'the log tells');
     assert.equal(pauses(), pause, 'time for a hiccup to pass');
     buffer.resetForTests();
-    old(80);
-    // three hours of nothing else
+    // with the one just published it is eighty: three hours of nothing else
     assert.deepEqual(await lists(502), [true, false, true], name + ', the newest may be missing');
     assert.equal(pauses(), 2 * pause, 'just once');
     for (const _ of [1, 2, 3]) await lists(502);
@@ -1166,9 +1167,16 @@ test('a Buffer that does not sort the list stops a publish for a few hours at mo
     // and three failed publishes
     server.before = trouble;
     await lists(502);
-    later(t, 4 * HOUR);
-    assert.deepEqual(await lists(502), [true, false, true], name + ', the second time in hours');
+    later(t, 20 * HOUR);
+    assert.deepEqual(await lists(502), [true, false, true], name + ', the second time that day');
     assert.deepEqual(await lists(), [true, false, true], name + ', the third');
+    // an earlier trouble says nothing about this one
+    server.before = null;
+    await lists();
+    server.before = trouble;
+    for (const _ of [1, 2, 3]) await lists(502);
+    later(t, DAY + MIN);
+    for (const _ of [1, 2, 3]) assert.deepEqual(await lists(502), [true, false, true], name + ', a day later');
     // Buffer gives no list at all: it is not about the order
     server.before = null;
     await lists();
@@ -1192,7 +1200,8 @@ test('a Buffer that does not sort the list stops a publish for a few hours at mo
 });
 
 test('a Buffer that does not know the order stops no publish: its own list is all there is', async (t) => {
-  for (const message of ['Field "sort" is not defined by type "PostsInput".', 'Value "createdAt" does not exist in "Fields" enum.', 'Value "desc" does not exist in "Order" enum.', 'Unknown argument: direction']) {
+  for (const message of ['Field "sort" is not defined by type "PostsInput".', 'Value "createdAt" does not exist in "Fields" enum.', 'Unknown argument: direction', 'Enum "Order" cannot represent value: desc',
+    'Expected value of type "PostSortInput"', 'Argument sort has an invalid value', 'sort is not supported here']) {
     await start(t, '2026-12-10T08:00:00Z');
     await buffer.channels(true);
     for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
@@ -1213,6 +1222,28 @@ test('a Buffer that does not know the order stops no publish: its own list is al
     assert.deepEqual(await asked(fresh), ['skipped', true, false, true], message);
     t.mock.timers.reset();
     t.mock.restoreAll();
+  }
+});
+
+test('an error that only happens to name a part of the order is trouble like any other', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await buffer.channels(true);
+  for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
+  const ep = await episode();
+  server.posts.set('also-by-hand', { status: 'sent', channelId: 'ig', source: `https://media.cloudbath.co/${ep}.mp4`, createdAt: new Date().toISOString() });
+  for (const [status, message] of [
+    [500, 'Executor error during find command :: caused by :: Sort exceeded memory limit of 104857600 bytes'],
+    [200, 'Executor error during find command :: caused by :: Sort exceeded memory limit of 104857600 bytes'],
+    [200, 'select * from posts order by created_at desc - canceling statement due to statement timeout'],
+    [200, 'Cannot return null for non-nullable field Post.createdAt.'],
+    [503, 'The sorting service sent an invalid answer'],
+    [200, 'Something went wrong: invalid sort key'],
+    [200, 'Invalid request'],
+  ] as const) {
+    server.before = (q) => (q.includes('sort:') ? Response.json({ data: null, errors: [{ message }] }, { status }) : null);
+    assert.equal((await publish(ep, ['ig'])).status, 502, status + ' ' + message);
+    server.before = null;
+    assert.deepEqual((await publish(ep, ['ig'])).body.results.map((x: any) => x.status), ['skipped']);
   }
 });
 
