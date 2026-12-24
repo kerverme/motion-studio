@@ -88,6 +88,9 @@ export class BufferWaitError extends BufferError {
   }
 }
 
+// Buffer gives no list that is sure to have the newest posts, so a clip that is about to be published may be out already.
+export class BufferUnsortedError extends BufferError {}
+
 // These say something about the key or the quota, not about one post: whatever is left of a round waits for the next one.
 export function endsRound(e: unknown) {
   return e instanceof BufferAuthError || e instanceof BufferRateLimitError || e instanceof BufferWaitError || e instanceof BufferDisabledError;
@@ -320,7 +323,7 @@ export function status(now = Date.now()) {
 // For tests: forget everything learned at runtime (breaker, quota, budget, caches).
 export function resetForTests() {
   authBlock = null; refusal = null; quota = null; backgroundLog = []; lastOkAt = 0;
-  orgCache = null; chCache = null; metricsDeniedUntil = 0; metricsLeftOut.clear(); unsorted = { since: 0, times: 0 }; ownFirst = false;
+  orgCache = null; chCache = null; metricsDeniedUntil = 0; metricsLeftOut.clear(); stopped = []; ownWillDo = ownFirst = false;
 }
 
 const errorText = (errors: GqlError[]) => errors.map((e) => e.message ?? 'error').join('; ').slice(0, 500);
@@ -547,11 +550,13 @@ export type BufferPostSummary = { id: string; status: string; text?:string|null;
 // Buffer, whether it was posted from this UI, retried inside Buffer, or posted by hand.
 // When Buffer does not sort them, a list in its own order is as good if nothing can be missing from it: it is far from full
 // (Buffer may leave out posts this key may not see) or has the newest first anyway. For a publish (sure) any other has to
-// do only when it is all there is: Buffer says that it does not know the order (its answer names a part of it), or three
-// publishes in a row have got no sorted list, over three hours. Otherwise nothing could be published any more.
-// The background takes what it gets. As it may have one request only, it begins with the one it did not get to the last time.
-let unsorted = { since: 0, times: 0 }, ownFirst = false;
+// do only when it is all there is: Buffer answers that it does not know the order, or this has stopped three publishes in
+// a day, the first of them three hours ago. Its own list then does until a publish gets a sorted one again.
+// The background takes what it gets. As it may have one request only, it begins with the other list than the last time
+// until Buffer sorts one.
+let stopped: number[] = [], ownWillDo = false, ownFirst = false;
 const NEWEST_FIRST = 'sort: [{field: createdAt, direction: desc}], ', NAMES_IT = /sort|createdAt|direction|\bdesc\b/i;
+const NOT_KNOWN = /not defined|not exist|\bunknown\b|\bexpected\b|cannot represent|invalid|not supported/i; // what a GraphQL server says of an argument
 export async function recentPosts(opts: { channelIds?: string[]; statuses?: string[]; sure?: boolean } = {}): Promise<BufferPostSummary[]> {
   const org = await organization(), first = 100; // the most Buffer gives
   const st = (opts.statuses ?? ['needs_approval', 'scheduled', 'sending', 'sent', 'error']).map((s) => s.replace(/[^a-z_]/g, '')).join(', ');
@@ -567,7 +572,7 @@ export async function recentPosts(opts: { channelIds?: string[]; statuses?: stri
   for (const sort of order) {
     try {
       const posts = await list(sort);
-      if (sort) { if (opts.sure) unsorted = { since: 0, times: 0 }; ownFirst = false; return posts; }
+      if (sort) { if (opts.sure) { stopped = []; ownWillDo = false; } ownFirst = false; return posts; }
       own = posts;
       enough = posts.length < 0.8 * first || posts.every((p, i) => !i || Date.parse(p.createdAt) <= Date.parse(posts[i - 1].createdAt));
       if (enough) break;
@@ -580,9 +585,12 @@ export async function recentPosts(opts: { channelIds?: string[]; statuses?: stri
   }
   if (failed) {
     console.error('Buffer gives no list with the newest posts first, only one in its own order:', failed.message);
-    if (opts.sure && !enough && !NAMES_IT.test(failed.message)) {
-      unsorted = { since: unsorted.since || Date.now(), times: unsorted.times + 1 };
-      if (unsorted.times < 3 || Date.now() < unsorted.since + 3 * HOUR_MS) throw failed;
+    const words = failed.message, notKnown = !failed.retryable && NAMES_IT.test(words) && NOT_KNOWN.test(words) && !TROUBLE.test(words);
+    if (opts.sure && !enough && !notKnown && !ownWillDo) {
+      const now = Date.now();
+      stopped = [...stopped.filter((at) => at > now - DAY_MS), now];
+      ownWillDo = stopped.length >= 3 && now >= stopped[0] + 3 * HOUR_MS;
+      if (!ownWillDo) throw new BufferUnsortedError(words);
     }
   }
   return own;

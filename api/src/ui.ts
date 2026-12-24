@@ -66,6 +66,7 @@ function bufferFailure(e: unknown, what: string) {
   if (e instanceof buffer.BufferAuthError) return { error: `Buffer ไม่รับ API key (HTTP ${e.status}) — key หมดอายุหรือถูกยกเลิก สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่ได้โพสต์`, buffer_status: st };
   if (e instanceof buffer.BufferRateLimitError) return { error: quotaFailure(e) + ' · ยังไม่ได้โพสต์', buffer_status: st };
   if (e instanceof buffer.BufferDisabledError) return { error: bufferOffNote() + ' · ยังไม่ได้โพสต์', buffer_status: st };
+  if (e instanceof buffer.BufferUnsortedError) return { error: 'Buffer ยังไม่ให้รายการโพสต์ล่าสุด จึงเช็กไม่ได้ว่าคลิปนี้ขึ้นไปแล้วหรือยัง — ลองใหม่ได้ในอีกสักครู่ · ถ้าลองครบ 3 ครั้งและนานเกิน 3 ชั่วโมงแล้วยังเป็นแบบนี้ ระบบจะโพสต์ให้ทั้งที่เช็กได้ไม่ครบ ก่อนถึงตอนนั้นให้ดูใน Buffer ว่ายังไม่มีคลิปนี้ · ยังไม่ได้โพสต์', buffer_status: st };
   console.error('Buffer', what || 'channels', reason(e));
   const why = !(e instanceof buffer.BufferError) ? 'ระบบขัดข้อง' : e.outcomeUnknown ? 'Buffer ไม่ตอบกลับหรือขัดข้องอยู่' : `Buffer ตอบว่า “${reason(e)}”`;
   return { error: `${what && what + ': '}${why} — ลองใหม่ได้ในอีกสักครู่ · ยังไม่ได้โพสต์`, buffer_status: st };
