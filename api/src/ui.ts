@@ -378,10 +378,10 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     // Last line of defence against double posting: ask Buffer itself whether this video is already on each channel.
     let existing: buffer.BufferPostSummary[];
     try {
+      const refused = await recheckRefused(pool, id, plan.map((x) => x.ch.id));
       existing = (await buffer.recentPosts({ channelIds: plan.map((x) => x.ch.id), statuses: ['needs_approval', 'scheduled', 'sending', 'sent'] }))
-        .filter((p) => buffer.postUsesVideo(p, ep.video_url!));
+        .filter((p) => refused.includes(p.id) || buffer.postUsesVideo(p, ep.video_url!));
       if (existing.length) await reconcile(pool, id).catch(() => []);
-      await recheckRefused(pool, id, plan.map((x) => x.ch.id));
     } catch (e) {
       return c.json(bufferFailure(e, 'ตรวจโพสต์เดิมใน Buffer ไม่ได้'), 502);
     }
@@ -418,14 +418,15 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       } catch (e) {
         let status = 'failed', shown = reason(e), note = shown.slice(0, 500);
         if (e instanceof buffer.BufferError && e.outcomeUnknown) {
-          // The request left but no answer came back: the post may exist in Buffer. Keep the row 'pending' so this
-          // channel is not offered again; the next reconcile attaches the post if Buffer has it, or the owner checks
-          // Buffer and clears the row. Never resent automatically.
+          // The request left but no answer came back, or one that does not say whether the post exists. Keep the row
+          // 'pending' so this channel is not offered again; the next reconcile attaches the post if Buffer has it, or the
+          // owner checks Buffer and clears the row. Never resent automatically.
           console.error('Buffer createPost outcome unknown', logId, reason(e));
+          const said = e.said && `Buffer ตอบว่า “${e.said.slice(0, 200)}”`;
           status = 'uncertain';
-          note = 'ยังไม่รู้ผล: Buffer ไม่ตอบกลับตอนส่งโพสต์ ระบบจะหาโพสต์นี้ใน Buffer ให้';
-          shown = 'Buffer ไม่ตอบกลับ — ยังไม่รู้ว่าโพสต์แล้วหรือยัง ตรวจใน Buffer ก่อน แล้วค่อยล้างสถานะค้าง';
-          stop = 'ยังไม่ได้ส่ง เพราะ Buffer ไม่ตอบกลับในช่องก่อนหน้า — ลองใหม่ภายหลัง';
+          note = `ยังไม่รู้ผล: ${said || 'Buffer ไม่ตอบกลับตอนส่งโพสต์'} ระบบจะหาโพสต์นี้ใน Buffer ให้`;
+          shown = `${said || 'Buffer ไม่ตอบกลับ'} — ยังไม่รู้ว่าโพสต์แล้วหรือยัง ตรวจใน Buffer ก่อน แล้วค่อยล้างสถานะค้าง`;
+          stop = `ยังไม่ได้ส่ง เพราะ Buffer ${said ? 'ตอบไม่ชัด' : 'ไม่ตอบกลับ'}ในช่องก่อนหน้า — ลองใหม่ภายหลัง`;
         } else if (e instanceof buffer.BufferRateLimitError) {
           // Buffer would refuse the other channels too. What was sent stays sent; publishing again sends only the rest.
           note = `โควตาคำขอ${e.window ? QUOTA_ROUND[e.window] : ''}ของ Buffer หมด ยังไม่มีอะไรถูกส่งไป Buffer`;
@@ -490,7 +491,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   app.post('/app/api/publications/:id/clear', requireUi, async (c) => {
     const n = Number(c.req.param('id'));
     if (!Number.isInteger(n)) return c.json({ error: 'bad id' }, 400);
-    const r = await pool.query("UPDATE publish_log SET status='failed', error='ไม่ได้คำตอบจาก Buffer และล้างสถานะค้างเองแล้ว' WHERE id=$1 AND status='pending' RETURNING id", [n]);
+    const r = await pool.query("UPDATE publish_log SET status='failed', error='ไม่ได้คำตอบที่ชัดจาก Buffer และล้างสถานะค้างเองแล้ว' WHERE id=$1 AND status='pending' RETURNING id", [n]);
     return c.json({ ok: r.rowCount === 1 });
   });
 

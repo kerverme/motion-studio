@@ -30,7 +30,7 @@ type Span = '15m' | '24h' | '30d';
 export const SHAPES = ['null-data', 'partial', 'no-path', 'partial-no-path'] as const;
 export type Shape = typeof SHAPES[number];
 const SPAN_MS: Record<Span, number> = { '15m': 15 * MIN, '24h': DAY, '30d': 30 * DAY };
-export type FakePost = { status: string; channelId?: string; text?: string; dueAt?: string | null; sentAt?: string | null; externalLink?: string | null; metrics?: any[]; source?: string; thumbnail?: string; error?: string };
+export type FakePost = { status: string; createdAt?: string; channelId?: string; text?: string; dueAt?: string | null; sentAt?: string | null; externalLink?: string | null; metrics?: any[]; source?: string; thumbnail?: string; error?: string };
 export const DENIED = 'Account is not allowed to perform this action'; // what production receives for posts of a channel that is gone
 export class FakeBuffer {
   limits: Record<Span, number> = { '15m': 150, '24h': 600, '30d': 3000 };
@@ -92,15 +92,18 @@ export class FakeBuffer {
     if (q.includes('createPost(')) {
       const id = 'made-' + ++this.made, due = q.match(/dueAt: "([^"]+)"/)?.[1];
       const now = /mode: shareNow/.test(q);
-      this.posts.set(id, { status: now ? 'sent' : 'scheduled', channelId: q.match(/channelId: "([^"]+)"/)![1], source: q.match(/url: "([^"]+)"/)![1],
+      this.posts.set(id, { status: now ? 'sent' : 'scheduled', createdAt: new Date().toISOString(), channelId: q.match(/channelId: "([^"]+)"/)![1], source: q.match(/url: "([^"]+)"/)![1],
         dueAt: now ? null : due ?? new Date(Date.now() + 5 * HOUR).toISOString(), sentAt: now ? new Date().toISOString() : null });
       return { data: { createPost: { post: { id, status: now ? 'sending' : 'scheduled', dueAt: this.posts.get(id)!.dueAt } } } };
     }
     if (q.includes('posts(')) {
       const wanted = q.match(/status: \[([^\]]*)\]/)![1].split(',').map((s) => s.trim()), only = q.match(/channelIds: (\[[^\]]*\])/)?.[1];
-      const nodes = [...this.posts].map(([id, p]) => ({ id, status: this.view(id, p, false).status, text: p.text ?? 'ทดสอบ', channelId: p.channelId ?? 'ig', createdAt: new Date().toISOString(),
-        assets: [{ source: p.source ?? '', thumbnail: p.thumbnail ?? null }] }));
-      return { data: { posts: { edges: nodes.filter((n) => wanted.includes(n.status) && (!only || JSON.parse(only).includes(n.channelId))).map((node) => ({ node })) } } };
+      const nodes = [...this.posts].map(([id, p]) => ({ id, status: this.view(id, p, false).status, text: p.text ?? 'ทดสอบ', channelId: p.channelId ?? 'ig', createdAt: p.createdAt ?? new Date().toISOString(),
+        assets: [{ source: p.source ?? '', thumbnail: p.thumbnail ?? null }] })).filter((n) => wanted.includes(n.status) && (!only || JSON.parse(only).includes(n.channelId)));
+      // Buffer does not say which come first when it is not told
+      nodes.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      if (q.includes('sort: [{field: createdAt, direction: desc}]')) nodes.reverse();
+      return { data: { posts: { edges: nodes.slice(0, Number(q.match(/first: (\d+)/)![1])).map((node) => ({ node })) } } };
     }
     // lookups: `post` or any number of aliases. The field cannot be null, so one refused post empties the whole answer.
     const asked = lookups(q), data: Record<string, unknown> = {}, errors: any[] = [];
@@ -135,8 +138,8 @@ export async function episode(handoffAge = '0 days') {
 // A post already sent to Buffer: one row in publish_log, and the same post in the stand-in.
 export async function post(id: string, p: FakePost & { row?: Record<string, unknown> }) {
   const { row = {}, ...rest } = p;
-  server.posts.set(id, rest);
   const ago = (v: unknown) => (typeof v === 'number' ? new Date(Date.now() - v).toISOString() : v);
+  server.posts.set(id, { createdAt: ago(row.created_at ?? DAY) as string, ...rest });
   const all: Record<string, unknown> = { episode_id: await episode('60 days'), channel_id: 'ig', service: 'instagram', mode: 'addToQueue', status: 'sent', buffer_post_id: id,
     post_status: rest.status, due_at: rest.dueAt ?? null, ...row };
   all.checked_at = ago(all.checked_at); all.created_at = ago(all.created_at ?? DAY);
@@ -145,11 +148,13 @@ export async function post(id: string, p: FakePost & { row?: Record<string, unkn
 }
 export const rowOf = async (id: string) => (await query('SELECT status, post_status, external_link, due_at, checked_at, metrics FROM publish_log WHERE buffer_post_id=$1', [id])).rows[0];
 
+export let looks: (() => void)[] = []; // what publishing wants to do 5 seconds later
 export async function start(t: TestContext, at: string, env: Record<string, string> = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at) });
-  // Publishing looks at its new posts 5 seconds later. That look is left out here: it would run inside a later test.
+  // Publishing looks at its new posts 5 seconds later. A test has to do that itself: it would run inside a later one.
+  looks = [];
   const wait = globalThis.setTimeout;
-  t.mock.method(globalThis, 'setTimeout', ((f: () => void, ms?: number, ...args: []) => (ms === 5000 ? 0 : wait(f, ms, ...args))) as typeof setTimeout);
+  t.mock.method(globalThis, 'setTimeout', ((f: () => void, ms?: number, ...args: []) => (ms === 5000 ? looks.push(f) : wait(f, ms, ...args))) as typeof setTimeout);
   const logs = { error: t.mock.method(console, 'error', () => {}), log: t.mock.method(console, 'log', () => {}) };
   for (const [k, v] of Object.entries(env)) process.env[k] = v;
   t.after(() => { for (const k of Object.keys(env)) delete process.env[k]; });

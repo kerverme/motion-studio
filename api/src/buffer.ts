@@ -52,8 +52,9 @@ function lit(v: unknown, key = ''): string {
 
 // outcomeUnknown: the request left this process but no usable answer came back (timeout, dropped connection, HTTP 5xx,
 // unreadable 2xx). For createPost that means the post may exist in Buffer, so it must not be offered again until checked.
+// said: Buffer's own words, when it did answer.
 export class BufferError extends Error {
-  constructor(message: string, public status?: number, public retryable = false, public outcomeUnknown = false) {
+  constructor(message: string, public status?: number, public retryable = false, public outcomeUnknown = false, public said = '') {
     super(message);
   }
 }
@@ -208,8 +209,9 @@ function readQuota(h: Headers, now: number): boolean {
     if (left == null) return [];
     const policy = policies.find((p) => p.name === x.name);
     const window = windowOf(policy?.num('w') ?? null, x.name), limit = policy?.num('q') ?? null;
-    // credits never lift the 15-minute limit; numbers smaller than the credits cannot include them
-    const bought = window === '15m' || left < credits || (limit != null && limit <= credits) ? 0 : credits;
+    // credits never lift the 15-minute limit; numbers well below the credits cannot include them (the two may be counted a
+    // request or so apart)
+    const bought = window === '15m' || left < credits - 10 || (limit != null && limit <= credits) ? 0 : credits;
     const at = parseReset(reset == null ? null : String(reset), now, window ? LENGTH_MS[window] : undefined);
     return [{ window, limit: limit == null ? null : limit - bought, remaining: Math.max(0, left - bought), resetAt: at != null && at >= now ? at : now + lookAgainMs(window) }];
   }).sort((a, b) => lookAgainMs(a.window) - lookAgainMs(b.window));
@@ -292,7 +294,10 @@ export type BufferState = 'disabled' | 'not_configured' | 'unchecked' | 'connect
 // One status for the API and the UI. Makes no request.
 export function status(now = Date.now()) {
   const iso = (t: number) => new Date(t).toISOString();
-  const f = flag(), wait = backgroundWait(now), windows = (quota?.windows ?? []).filter((w) => w.resetAt > now); // past its reset a number says nothing
+  // Buffer's reset time is when the oldest request leaves the window, often minutes away. With the time it was read, a number
+  // is worth showing for longer than that; "nothing left" is not.
+  const shown = (w: Window) => w.resetAt > now || (w.remaining > 0 && now < quota!.seenAt + Math.min(DAY_MS, w.window ? LENGTH_MS[w.window] : lookAgainMs(null)));
+  const f = flag(), wait = backgroundWait(now), windows = (quota?.windows ?? []).filter(shown);
   const base = {
     enabled: enabled(), flag: f, configured: configured(), metrics_available: metricsAvailable(now),
     last_ok_at: lastOkAt ? iso(lastOkAt) : null,
@@ -315,19 +320,26 @@ export function status(now = Date.now()) {
 // For tests: forget everything learned at runtime (breaker, quota, budget, caches).
 export function resetForTests() {
   authBlock = null; refusal = null; quota = null; backgroundLog = []; lastOkAt = 0;
-  orgCache = null; chCache = null; metricsDeniedUntil = 0; metricsLeftOut.clear();
+  orgCache = null; chCache = null; metricsDeniedUntil = 0; metricsLeftOut.clear(); unsortedUntil = 0;
 }
 
 const errorText = (errors: GqlError[]) => errors.map((e) => e.message ?? 'error').join('; ').slice(0, 500);
+const withCodes = (errors: GqlError[]) => errors.map((e) => errorText([e]) + (e.extensions?.code ? ` [${e.extensions.code}]` : '')).join('; ').slice(0, 500); // for the log
 // Whether an error is Buffer's decision, which stays the same when asked again, rather than something that went wrong on
-// its side. By its code where there is one (UNAUTHORIZED, FORBIDDEN, NOT_FOUND, UNEXPECTED, …), else by its words.
-const NO_ACCESS = /not allowed|not authori[sz]ed|unauthori[sz]ed|forbidden|permission|denied|not found/i;
+// its side. By a code that says so (UNAUTHORIZED, FORBIDDEN, NOT_FOUND, …), else by its words.
+const ACCESS = /not allowed|not authori[sz]ed|unauthori[sz]ed|forbidden|permission|denied/i;
+const GONE = /not[ _]?found|could not find|does not exist|no longer exists/i, NO_ACCESS = new RegExp(`${ACCESS.source}|${GONE.source}`, 'i');
+const TROUBLE = /UNEXPECTED|INTERNAL|UNAVAILABLE|TIMEOUT|GATEWAY|timed out|try again|went wrong|unknown error|network error|socket hang up|ECONN|(status|http|code|error)\W{0,3}5\d\d\b/i;
+const RULE = /invalid|required|too (long|many|large|short)|limit|not supported|unsupported|must (be|have|contain|not)|duplicate|exceed/i;
+// a GraphQL server gives INTERNAL_SERVER_ERROR to every error without a code of its own, "not allowed" included
+const codeOf = (e: GqlError) => String(e.extensions?.code ?? '').replace(/^INTERNAL_SERVER_ERROR$/i, '');
 function saysNo(e: GqlError) {
-  const code = String(e.extensions?.code ?? ''), words = e.message ?? '';
-  if (/^(UNAUTH|FORBIDDEN|NOT_FOUND|BAD_|INVALID|GRAPHQL_)/i.test(code)) return true;
-  if (/UNEXPECTED|INTERNAL|UNAVAILABLE|TIMEOUT/i.test(code + ' ' + words) || /timed out|try again|went wrong/i.test(words)) return false;
-  return NO_ACCESS.test(words) || /invalid|required|does not exist|too (long|many|large|short)|limit/i.test(words);
+  const code = codeOf(e), words = e.message ?? '';
+  if (/^(UNAUTH|FORBIDDEN|NOT_?FOUND|LIMIT|INVALID|BAD_(REQUEST|USER_INPUT)|GRAPHQL_)/i.test(code) || ACCESS.test(words)) return true;
+  return !TROUBLE.test(code + ' ' + words) && (GONE.test(words) || RULE.test(words));
 }
+// "Not found" about the post itself, not about the channel it was for.
+const saysGone = (e: GqlError) => saysNo(e) && GONE.test(codeOf(e) + ' ' + e.message) && !/channel|profile|account|organi[sz]ation/i.test(e.message ?? '');
 
 // Sends one GraphQL document and returns Buffer's answer: data, errors, or both. No answer, an unreadable one, a refused
 // key and a used-up quota throw. usable: errors that are an answer even when they come with HTTP 5xx.
@@ -359,7 +371,7 @@ async function ask<T>(query: string, tries = 1, usable: (errors: GqlError[]) => 
       if (r.status === 401 || r.status === 403) { noteRejected(r.status, now); throw new BufferAuthError(r.status); }
       if (r.ok) noteAccepted(now, quotaRead);
       if (!body) throw new BufferError(`Buffer returned HTTP ${r.status} (not JSON)`, r.status, down, unknown);
-      if ((down && !usable(errors)) || (!errors.length && (!r.ok || !body.data))) throw new BufferError(errors.length ? errorText(errors) : `Buffer HTTP ${r.status}`, r.status, down, unknown);
+      if ((down && !usable(errors)) || (!errors.length && (!r.ok || !body.data))) throw new BufferError(errorText(errors) || `Buffer HTTP ${r.status}`, r.status, down, unknown, errorText(errors));
       return { data: body.data ?? null, errors, status: r.status };
     } catch (e) {
       if (i >= tries || !(e instanceof BufferError) || !e.retryable || background.getStore()?.once) throw e;
@@ -432,7 +444,7 @@ export function buildInput(p: PostRequest) {
 }
 
 export function buildMutation(p: PostRequest) {
-  return `mutation { createPost(input: ${lit(buildInput(p))}) { ... on PostActionSuccess { post { id status dueAt } } ... on MutationError { message } } }`;
+  return `mutation { createPost(input: ${lit(buildInput(p))}) { __typename ... on PostActionSuccess { post { id status dueAt } } ... on MutationError { message } } }`;
 }
 
 export type PostInfo = {
@@ -452,31 +464,37 @@ const metricsLeftOut = new Map<string, number>();
 // Buffer counts requests, not posts, and takes up to 30 aliases in one document.
 export const LOOKUP_BATCH = 25;
 //  - post null: Buffer accepted the key and answered, without any error, that there is no such post;
-//  - failed: Buffer's error about this one post (final: its decision, not a passing failure);
-//  - lost: no usable answer to the request, so nothing is known about the post. This ends the lookups.
-export type PostAnswer = { id: string; post: PostInfo | null } | { id: string; failed: string; final: boolean } | { id: string; lost: string };
+//  - failed: Buffer's error about this one post (final: its decision, not a passing failure; gone: it says "not found");
+//  - lost: no usable answer to the request, so nothing is known about the post (named: by an error, which may mean that
+//    Buffer fails at this one). This ends the lookups.
+export type PostAnswer = { id: string; post: PostInfo | null } | { id: string; failed: string; final: boolean; gone: boolean } | { id: string; lost: string; named: boolean };
 const lookup = (ids: string[], metrics: Set<string>) => `query { ${ids.map((id, i) => `p${i}: post(input: {id: ${JSON.stringify(id)}}) {`
   + ` id status text sentAt dueAt externalLink error { message }${metrics.has(id) ? ' metrics { type value unit } metricsUpdatedAt' : ''} }`).join(' ')} }`;
 
 // Asks Buffer about posts, LOOKUP_BATCH in one request, and yields the answers as they come in. Posts of different groups
-// never share a request. At most maxRequests are sent; a post that was not yielded has not been asked about. A rejected
-// key and a used-up quota throw (endsRound).
+// never share a request. At most maxRequests are sent; nothing is known about a post that was not yielded. A rejected key
+// and a used-up quota throw (endsRound).
 // One refused post can empty the answer about all others, so the refused one is set aside and the rest is asked again. An
 // error that names no post counts as the refusal of one of them only when it speaks of access; else the request failed.
-export async function* lookupPosts(groups: string[][], maxRequests: number): AsyncGenerator<PostAnswer> {
+export async function* lookupPosts(groups: string[][], maxRequests: number, tries = 2): AsyncGenerator<PostAnswer> {
   const todo: { ids: string[]; plain?: boolean }[] = [];
   for (const ids of groups) for (let i = 0; i < ids.length; i += LOOKUP_BATCH) todo.push({ ids: ids.slice(i, i + LOOKUP_BATCH) });
   const refused = new Set<string>(); // posts whose metrics Buffer would not give in this run
   let metricsRead = false;
+  // Posts named by an answer that told nothing about any post, with Buffer's words. It fails at these, or at everything and
+  // names some: asking about the others tells.
+  const suspects = new Map<string, string>();
+  const blamed = () => [...suspects].map(([id, failed]): PostAnswer => ({ id, failed, final: false, gone: false }));
   for (let sent = 0; todo.length && sent < maxRequests; sent++) {
     const { ids: batch, plain } = todo.shift()!, now = Date.now();
     const asked = new Set(plain || !metricsAvailable(now) ? [] : batch.filter((id) => now >= (metricsLeftOut.get(id) ?? 0)));
+    const lost = (why: string) => [...new Set([...suspects.keys(), ...batch])].map((id): PostAnswer => ({ id, lost: why, named: suspects.has(id) }));
     let data: Record<string, PostInfo | null> | null, errors: GqlError[];
     try {
-      ({ data, errors } = await ask<Record<string, PostInfo | null>>(lookup(batch, asked), 2, (errors) => errors.some((e) => e.path?.length || NO_ACCESS.test(e.message ?? ''))));
+      ({ data, errors } = await ask<Record<string, PostInfo | null>>(lookup(batch, asked), tries, (errors) => errors.some((e) => e.path?.length || NO_ACCESS.test(e.message ?? ''))));
     } catch (e) {
-      if (endsRound(e) || !(e instanceof BufferError)) throw e;
-      for (const id of batch) yield { id, lost: e.message };
+      if (endsRound(e) || !(e instanceof BufferError)) { yield* blamed(); throw e; }
+      yield* lost(e.message);
       return;
     }
     const about = (i: number) => errors.find((e) => e.path?.[0] === 'p' + i);
@@ -495,37 +513,53 @@ export async function* lookupPosts(groups: string[][], maxRequests: number): Asy
       metricsDeniedUntil = now + DAY_MS;
       for (const id of refused) metricsLeftOut.delete(id); // it was not about these posts
     }
+    const named = batch.filter((_, i) => about(i)), decides = named.length ? saysNo : (e: GqlError) => NO_ACCESS.test(e.message ?? '');
+    if (!found.length && !(errors.length ? errors.some(decides) : batch.some((_, i) => data?.['p' + i] !== undefined))) { // nothing about any post
+      const first = !suspects.size;
+      for (const [i, id] of batch.entries()) { const why = about(i); if (why) suspects.set(id, withCodes([why])); }
+      const others = batch.filter((id) => !suspects.has(id));
+      if (first && suspects.size && others.length) { todo.unshift({ ids: others, plain }); continue; }
+      yield* lost(withCodes(errors) || 'no answer');
+      return;
+    }
+    yield* blamed();
+    suspects.clear();
     const rest: string[] = [];
     for (const [i, id] of batch.entries()) {
       const post = data?.['p' + i], why = about(i);
       if (post) yield { id, post };
-      else if (why) yield { id, failed: errorText([why]), final: saysNo(why) };
+      else if (why) yield { id, failed: withCodes([why]), final: saysNo(why), gone: saysGone(why) };
       else if (post === null && !errors.length) yield { id, post: null };
       else rest.push(id);
     }
     if (!rest.length) continue;
     if (rest.length < batch.length) { todo.unshift({ ids: rest }); continue; }
-    const why = errorText(errors) || 'no answer';
-    if (!errors.some((e) => NO_ACCESS.test(e.message ?? ''))) {
-      for (const id of rest) yield { id, lost: why };
-      return;
-    }
-    if (rest.length === 1) yield { id: rest[0], failed: why, final: true };
-    else todo.unshift({ ids: rest.slice(0, Math.ceil(rest.length / 2)) }, { ids: rest.slice(Math.ceil(rest.length / 2)) }); // the errors do not say which post
+    // no access, and the errors do not say to which post
+    if (rest.length === 1) yield { id: rest[0], failed: withCodes(errors), final: true, gone: false };
+    else todo.unshift({ ids: rest.slice(0, Math.ceil(rest.length / 2)) }, { ids: rest.slice(Math.ceil(rest.length / 2)) });
   }
 }
 const METRICS_REFUSED = /scope|insight|metric|analytics|\bplan\b/i, MAYBE_METRICS = new RegExp(METRICS_REFUSED.source + '|permission|forbidden|not authori[sz]ed', 'i');
 
 export type BufferPostSummary = { id: string; status: string; text?:string|null; channelId: string; createdAt: string; assets: { source?: string | null; thumbnail?: string | null }[] };
 
-// Recent posts of the organisation (optionally per channel). Used to detect a clip that is already in Buffer,
-// whether it was posted from this UI, retried inside Buffer, or posted by hand.
+// Recent posts of the organisation (optionally per channel), the newest first. Used to detect a clip that is already in
+// Buffer, whether it was posted from this UI, retried inside Buffer, or posted by hand.
+// The order must never stand in the way of a publish: when Buffer turns the list down, whatever it says, it is asked for
+// again in Buffer's own order, and so for a day.
+let unsortedUntil = 0;
 export async function recentPosts(opts: { channelIds?: string[]; statuses?: string[]; first?: number } = {}): Promise<BufferPostSummary[]> {
   const org = await organization();
   const st = (opts.statuses ?? ['needs_approval', 'scheduled', 'sending', 'sent', 'error']).map((s) => s.replace(/[^a-z_]/g, '')).join(', ');
   const ch = opts.channelIds?.length ? `, channelIds: ${JSON.stringify(opts.channelIds)}` : '';
-  const q = `query { posts(first: ${opts.first ?? 100}, input: {organizationId: ${JSON.stringify(org.id)}, filter: {status: [${st}]${ch}}}) { edges { node { id status text channelId createdAt assets { source thumbnail } } } } }`;
-  const d = await gql<{ posts: { edges: { node: BufferPostSummary }[] } }>(q, 2);
+  const list = (sort: string) => gql<{ posts: { edges: { node: BufferPostSummary }[] } }>(`query { posts(first: ${opts.first ?? 100}, input: {organizationId: ${JSON.stringify(org.id)}, ${sort}`
+    + `filter: {status: [${st}]${ch}}}) { edges { node { id status text channelId createdAt assets { source thumbnail } } } } }`, 2);
+  const sorted = Date.now() >= unsortedUntil;
+  const d = await list(sorted ? 'sort: [{field: createdAt, direction: desc}], ' : '').catch((e) => {
+    if (!sorted || !(e instanceof BufferError) || (e.outcomeUnknown && !e.said) || endsRound(e)) throw e;
+    unsortedUntil = Date.now() + DAY_MS;
+    return list('');
+  });
   return d.posts.edges.map((e) => ({ ...e.node, status: String(e.node.status || '').toLowerCase() }));
 }
 
@@ -541,10 +575,13 @@ export function postUsesVideo(p: BufferPostSummary, videoUrl: string) {
 }
 
 export async function createPost(p: PostRequest): Promise<{ id: string; status?: string; dueAt?: string | null }> {
-  const { data, errors, status } = await ask<{ createPost?: { post?: { id: string; status?: string; dueAt?: string | null }; message?: string } | null }>(buildMutation(p));
+  const { data, errors, status } = await ask<{ createPost?: { __typename?: string; post?: { id: string; status?: string; dueAt?: string | null }; message?: string } | null }>(buildMutation(p));
   const made = data?.createPost;
   if (made?.post) return made.post; // it exists, even when Buffer could not tell one of its fields
-  // Only a clear "no" means that nothing was posted. An error inside the result comes after the post was made.
-  const no = !!made?.message || (status >= 400 && status !== 408) || (errors.length > 0 && errors.every((e) => saysNo(e) && e.path?.[1] == null));
-  throw new BufferError(made?.message || errorText(errors) || 'Buffer gave no result', status, false, !no);
+  // Only a clear "no" means that nothing was posted. Buffer's own trouble comes in the form of a refusal as well (as an
+  // UnexpectedError, or in the words of its old API), and an error inside the result comes after the post was made.
+  const no = made?.message ? saysNo({ message: made.message, extensions: { code: made.__typename } }) || !(/^Unexpected/.test(made.__typename ?? '') || TROUBLE.test(made.message))
+    : (status >= 400 && status !== 408) || (errors.length > 0 && errors.every((e) => saysNo(e) && e.path?.[1] == null));
+  const said = made?.message || errorText(errors);
+  throw new BufferError(said || 'Buffer gave no result', status, false, !no, said);
 }

@@ -14,7 +14,8 @@ let running = false;
 const RECONCILE_EVERY_MS = 6 * HOUR_MS, LOST_PUBLISH_EVERY_MS = 30 * MIN_MS;
 // Live posts are asked about together, so that they share requests.
 const ANALYTICS_EVERY_MS = 6 * HOUR_MS;
-// Most lookup requests in one round; what is left is still due in the next one.
+// Most lookup requests in one round; what is left is still due in the next one. One more may show whether Buffer answers,
+// and a manual refresh spends one more on each channel with posts that Buffer refuses to show, or some when it shows them again.
 const LOOKUPS_BACKGROUND = 6, LOOKUPS_MANUAL = 10;
 let lastReconcileAt = 0, lastAnalyticsAt = 0;
 let listing = { failures: 0, notBefore: 0 };
@@ -22,24 +23,27 @@ let goesFirst: 'listing' | 'lookups' | null = null; // what the last round had t
 // Posts left out for a while, and then asked about apart from the others: one of them can empty the answer about every
 // post in the same request. In memory only: after a restart they are found again.
 //  - final: Buffer refuses to show them, e.g. of a channel that was removed. Asked again after an hour while the post is
-//    on its way, after a day when it is live;
-//  - the others Buffer failed at: again after half an hour, or at a manual refresh.
-// Every further time doubles the wait, up to a week.
-const setApart = new Map<string, { times: number; until: number; final: boolean }>();
+//    on its way, after a day when it is live, and all of them as soon as it shows one of them again;
+//  - the others Buffer failed at: again after half an hour.
+// Every further time doubles the wait, up to a day or, for live posts, a week. A manual refresh neither waits nor makes
+// the wait longer.
+const setApart = new Map<string, { times: number; until: number; final: boolean; asked?: number }>(); // asked: by a refresh since
 function leaveOut(r: DuePost, final: boolean) {
-  const times = (setApart.get(r.buffer_post_id)?.times ?? 0) + 1, first = !final ? 30 * MIN_MS : r.post_status === 'sent' ? DAY_MS : HOUR_MS;
-  setApart.set(r.buffer_post_id, { times, final, until: Date.now() + Math.min(7 * DAY_MS, first * 2 ** (times - 1)) });
+  const times = (setApart.get(r.buffer_post_id)?.times ?? 0) + 1, live = r.post_status === 'sent', first = !final ? 30 * MIN_MS : live ? DAY_MS : HOUR_MS;
+  setApart.set(r.buffer_post_id, { times, final, until: Date.now() + Math.min(live ? 7 * DAY_MS : DAY_MS, first * 2 ** (times - 1)) });
   unanswered.delete(r.buffer_post_id);
 }
+// Posts that Buffer did not know at the last look. Once may be a hiccup, twice in a row is the end of a post.
+const missing = new Set<string>();
 // How often a post was in a request without an answer while Buffer answered others. Something in such a request may be
 // what stops it, so these posts are asked about in ever smaller groups.
 const unanswered = new Map<string, number>();
 // Buffer has not answered the background at all since then. Each pause is as long as the silence so far, so an outage
-// costs a handful of requests. The next request it accepts ends this, the owner's too.
-let silence: { since: number; until: number; accepted: number } | null = null;
+// costs a handful of requests. The next request it accepts ends this, the owner's too. tried: posts asked about in vain.
+let silence: { since: number; until: number; accepted: number; tried: string[] } | null = null;
 export function resetSyncForTests() {
   lastReconcileAt = 0; lastAnalyticsAt = 0; running = false; listing = { failures: 0, notBefore: 0 }; goesFirst = null;
-  setApart.clear(); unanswered.clear(); silence = null;
+  setApart.clear(); unanswered.clear(); missing.clear(); silence = null;
 }
 
 // Posts worth asking Buffer about. Database only: no request is made to decide this.
@@ -49,11 +53,12 @@ export function resetSyncForTests() {
 //  - live but without a link yet: every hour for 3 hours, then every 6 hours for a day;
 //  - refused by the platform in the last 14 days (may be retried inside Buffer): every 6 hours;
 //  - live posts, for analytics (withLive): once a day for 90 days;
-//  - a manual refresh: every post that is still live in Buffer, and what was refused or gone in the last 14 days.
+//  - a manual refresh: whatever is still live in Buffer, and what was refused or gone in the last 14 days.
+// Those on their way come first, then the live ones that have not been looked at for longest.
 async function duePosts(pool: pg.Pool, force: boolean, limit: number, withLive: boolean) {
-  const out = [...setApart].filter(([, x]) => Date.now() < x.until && (x.final || !force)).map(([id]) => id);
+  const out = [...setApart].filter(([, x]) => !force && Date.now() < x.until).map(([id]) => id);
   return (await pool.query(`
-    SELECT id, episode_id, buffer_post_id, post_status, status AS row_status FROM (
+    SELECT id, episode_id, channel_id, buffer_post_id, post_status, status AS row_status FROM (
       SELECT *, COALESCE(due_at, created_at) AS planned, COALESCE(sent_at, due_at, created_at) AS live_since FROM publish_log
       WHERE buffer_post_id IS NOT NULL AND buffer_post_id <> ALL($4::text[])) p
     WHERE ($1::boolean AND status = 'sent' AND post_status IS DISTINCT FROM 'deleted')
@@ -74,7 +79,7 @@ async function duePosts(pool: pg.Pool, force: boolean, limit: number, withLive: 
     ORDER BY (post_status IS NOT DISTINCT FROM 'deleted'), (post_status IS NOT DISTINCT FROM 'sent'), checked_at NULLS FIRST, id LIMIT $2`,
     [force, limit, withLive, out])).rows as DuePost[];
 }
-type DuePost = { id: string; episode_id: string; buffer_post_id: string; post_status: string | null; row_status: string };
+type DuePost = { id: string; episode_id: string; channel_id: string; buffer_post_id: string; post_status: string | null; row_status: string };
 const onItsWay = (r: DuePost) => r.row_status === 'sent' && !['sent', 'error', 'deleted'].includes(r.post_status ?? '');
 
 // Buffer's answer about one post, written to publish_log. Returns whether the clip has news.
@@ -130,19 +135,22 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
   if (silence && buffer.accepted() !== silence.accepted) silence = null;
   if (!force && silence && now < silence.until - MIN_MS) return idle({ reason: 'no_answer' }); // a tick may come a little early
   running = true;
-  const changed = new Set<string>(), lost: string[] = [];
+  const changed = new Set<string>(), lost = new Map<string, boolean>(); // posts without any answer, and whether an error named them
+  let probe: string | undefined; // a post asked about only to see whether Buffer answers
   let checked = 0, failed = 0;
   let heard = false, noAnswer = false; // whether a request of this round got a usable answer, or none at all
   try {
     const lookups = force ? LOOKUPS_MANUAL : LOOKUPS_BACKGROUND, limit = opts.limit ?? lookups * buffer.LOOKUP_BATCH;
     const withLive = !force && buffer.metricsAvailable() && now - lastAnalyticsAt >= ANALYTICS_EVERY_MS;
     const rows = await duePosts(pool, force, limit, withLive);
-    const lostPublish = !force && await publishWithoutAnswer(pool);
-    const listingDue = force || (now >= listing.notBefore - MIN_MS && now - lastReconcileAt >= (lostPublish ? LOST_PUBLISH_EVERY_MS : RECONCILE_EVERY_MS));
+    const lostAt = force ? 0 : await publishWithoutAnswer(pool);
+    const listingDue = force || (now >= listing.notBefore - MIN_MS && now - lastReconcileAt >= (lostAt > now - 3 * HOUR_MS ? LOST_PUBLISH_EVERY_MS : RECONCILE_EVERY_MS));
     if (!rows.length && !listingDue) return idle({ reason: 'nothing_pending' });
-    // Whatever comes second may find the quota used up or Buffer silent, and then it goes first in the next round. Else a
-    // post on its way matters more than what was made inside Buffer, and a listing that keeps failing holds up nothing.
-    const listingFirst = force || (goesFirst ? goesFirst === 'listing' : !listing.failures && !rows.some(onItsWay));
+    // A publish without an answer that no listing has looked for yet matters most. Otherwise, whatever comes second may find
+    // the quota used up or Buffer silent, and then it goes first in the next round; else a post on its way matters more than
+    // what was made inside Buffer. A listing that keeps failing holds up nothing.
+    const listingFirst = force || (!listing.failures && lostAt > lastReconcileAt)
+      || (goesFirst ? goesFirst === 'listing' : !listing.failures && !rows.some(onItsWay));
 
     // Both return false when the round ends here.
     const list = async () => {
@@ -160,34 +168,38 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
         listing = { failures, notBefore: now + Math.min(RECONCILE_EVERY_MS, LOST_PUBLISH_EVERY_MS * 2 ** (failures - 1)) };
         console.error('reconcile', e instanceof Error ? e.message : e);
         noAnswer = e instanceof buffer.BufferError && e.outcomeUnknown;
-        return !noAnswer;
+        return force || !noAnswer; // the owner asked for the posts, and those may still be answered
       }
     };
     const lookUp = async () => {
-      const byPost = new Map(rows.map((r) => [r.buffer_post_id, r])), ids = [...byPost.keys()];
-      const times = (id: string) => unanswered.get(id) ?? 0;
-      const usual = ids.filter((id) => !setApart.has(id)).sort((a, b) => times(a) - times(b)), groups: string[][] = [];
-      if (silence && !heard && usual.length > 1) groups.push(usual.splice(0, 1)); // one post shows whether Buffer answers again
-      while (usual.length) {
-        const n = times(usual[0]), size = Math.max(1, buffer.LOOKUP_BATCH >> n);
-        groups.push(usual.splice(0, Math.min(size, usual.filter((id) => times(id) === n).length)));
-      }
-      const again = ids.filter((id) => setApart.has(id));
-      groups.push(...again.filter((id) => !setApart.get(id)!.final).map((id) => [id]), again.filter((id) => setApart.get(id)!.final));
+      const byPost = new Map(rows.map((r) => [r.buffer_post_id, r]));
+      const missed = (id: string) => unanswered.get(id) ?? 0, final = (id: string) => setApart.get(id)?.final;
       let why = '';
-      try {
-        for await (const a of buffer.lookupPosts(groups, lookups)) {
+      const look = async (groups: string[][], max: number) => {
+        // The background asks once and then about another post (below). For the owner it is worth a second try.
+        for await (const a of buffer.lookupPosts(groups, max, force ? 2 : 1)) {
           const r = byPost.get(a.id)!;
-          if ('lost' in a) { lost.push(a.id); why = a.lost; failed++; continue; }
+          if ('lost' in a) { lost.set(a.id, a.named); why = a.lost; failed++; continue; }
           heard = true;
           try {
-            if ('post' in a) {
-              if (await record(pool, r, a.post)) changed.add(r.episode_id);
+            // "Not found" about a post that is not out yet is the same as no post. One that is live may only be too old for
+            // what the plan shows.
+            if ('post' in a || (a.gone && r.post_status !== 'sent')) {
+              const post = 'post' in a ? a.post : null;
+              // the owner's refresh is taken at its word: the post was probably deleted a moment ago
+              if (post || force || missing.has(a.id)) {
+                missing.delete(a.id);
+                if (await record(pool, r, post)) changed.add(r.episode_id);
+              } else {
+                missing.add(a.id);
+                await pool.query('UPDATE publish_log SET checked_at=NULL WHERE id=$1', [r.id]);
+              }
+              if (post && final(a.id)) for (const x of setApart.values()) if (x.final) x.until = 0;
               setApart.delete(a.id); unanswered.delete(a.id);
               checked++;
               continue;
             }
-            leaveOut(r, a.final);
+            if (!force || !setApart.has(a.id)) leaveOut(r, a.final);
             console.error('post sync', a.id, a.failed);
             failed++;
             if (!a.final) continue; // it stays due
@@ -197,22 +209,61 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
           }
           await pool.query('UPDATE publish_log SET checked_at=now() WHERE id=$1', [r.id]);
         }
+      };
+      // Whether it is Buffer that gives no answer or the posts that are due: the same question about another post tells, a
+      // different one each time. Nothing is written down, and the post keeps its turn.
+      const answers = async () => {
+        probe = (await pool.query(`SELECT buffer_post_id AS id FROM publish_log WHERE buffer_post_id <> ALL($1::text[])
+          ORDER BY array_position($2::text[], buffer_post_id) NULLS FIRST, checked_at DESC NULLS LAST LIMIT 1`, [[...lost.keys(), ...setApart.keys()], silence?.tried ?? []])).rows[0]?.id;
+        if (!probe) return;
+        for await (const a of buffer.lookupPosts([[probe]], 1, 1)) {
+          if ('lost' in a) console.error('post sync', 'Buffer does not answer:', a.lost); else heard = true;
+        }
+        return heard;
+      };
+      try {
+        if (silence && !heard && !force && await answers() === false) { noAnswer = true; return false; }
+        const ids = [...byPost.keys()], refused = ids.filter(final), groups: string[][] = [];
+        // The more often there was no answer about a post, the fewer others share its request.
+        const share = (some: string[], times: (id: string) => number) => {
+          some.sort((a, b) => times(a) - times(b));
+          while (some.length) {
+            const n = times(some[0]), size = Math.max(1, buffer.LOOKUP_BATCH >> n);
+            groups.push(some.splice(0, Math.min(size, some.filter((id) => times(id) === n).length)));
+          }
+        };
+        share(ids.filter((id) => !setApart.has(id)), missed);
+        share(ids.filter((id) => final(id) === false), (id) => setApart.get(id)!.times);
+        if (!force) groups.push(refused);
+        await look(groups, lookups);
+        if (!heard && !force) await answers();
+        // For a refresh one post per channel tells whether Buffer shows the refused ones again: the newest, and the next time
+        // another one, because a post may stay refused for a reason of its own.
+        if (force) for (const channel of new Set(refused.map((id) => byPost.get(id)!.channel_id))) {
+          const asked = (id: string) => setApart.get(id)!.asked ?? 0;
+          const [one, ...others] = refused.filter((id) => byPost.get(id)!.channel_id === channel)
+            .sort((a, b) => asked(a) - asked(b) || Number(byPost.get(b)!.id) - Number(byPost.get(a)!.id));
+          if (lost.size) break;
+          setApart.get(one)!.asked = asked(one) + 1;
+          await look([[one]], 1);
+          if (!setApart.has(one)) await look([others], LOOKUPS_MANUAL);
+        }
       } catch (e) {
         // Rejected key, used-up quota, share kept for publishing or daily budget: the rest stays due for a later round.
         // checked_at is left alone, so "last checked" keeps showing the last real answer, and nothing is read as deleted.
         if (!buffer.endsRound(e)) throw e;
         return false;
       }
-      if (!lost.length) {
+      if (!lost.size) {
         if (withLive && checked + failed === byPost.size && rows.length < limit) lastAnalyticsAt = now; // every live post has had its turn
         return true;
       }
-      console.error('post sync', `no answer about ${lost.length} posts:`, why);
-      if (lost.every((id) => setApart.has(id)) || (heard && lost.length === 1)) for (const id of lost) leaveOut(byPost.get(id)!, false); // it is these Buffer fails at
-      else {
-        if (!heard) noAnswer = true;
-        // one of these may be what stops the request; a single post without an answer lets another one try first next time
-        if (heard || lost.length === 1) for (const id of lost) unanswered.set(id, times(id) + 1);
+      console.error('post sync', `no answer about ${lost.size} posts:`, why);
+      if (!heard) { noAnswer = true; return false; }
+      // Buffer answers, so it fails at one of these posts, or at those it named
+      if (!force) for (const [id, named] of lost) {
+        if (named || lost.size === 1 || setApart.has(id)) leaveOut(byPost.get(id)!, false);
+        else unanswered.set(id, missed(id) + 1);
       }
       return false;
     };
@@ -228,9 +279,10 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
     };
     await (force ? round() : buffer.inBackground(round, !!silence));
     if (heard) silence = null;
-    else if (!force && noAnswer && (silence || lost.length)) {
-      const since = silence?.since ?? now;
-      silence = { since, until: now + Math.min(6 * HOUR_MS, now - since), accepted: buffer.accepted() };
+    else if (!force && noAnswer && (silence || lost.size)) {
+      const since = silence?.since ?? now, inVain = [...lost.keys(), ...(probe ? [probe] : [])];
+      silence = { since, until: now + Math.min(6 * HOUR_MS, now - since), accepted: buffer.accepted(),
+        tried: [...(silence?.tried ?? []).filter((id) => !inVain.includes(id)), ...inVain] };
     }
   } finally {
     running = false;
@@ -238,9 +290,10 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
   return { checked, failed, changed: [...changed], ...(noAnswer && !heard ? { no_answer: true } : {}), metrics_available: buffer.metricsAvailable(), buffer_status: buffer.status() };
 }
 
-// A publish of the last 3 hours whose answer from Buffer never came back: only a listing can tell whether the post exists.
-async function publishWithoutAnswer(pool: pg.Pool) {
-  return !!(await pool.query("SELECT 1 FROM publish_log WHERE status='pending' AND buffer_post_id IS NULL AND created_at > now() - interval '3 hours' LIMIT 1")).rowCount;
+// When the latest publish was made whose answer from Buffer never came back, or 0. Only a listing can tell whether the post exists.
+async function publishWithoutAnswer(pool: pg.Pool): Promise<number> {
+  const at = (await pool.query("SELECT max(created_at) AS at FROM publish_log WHERE status='pending' AND buffer_post_id IS NULL AND created_at > now() - interval '30 days'")).rows[0].at;
+  return at ? new Date(at).getTime() : 0;
 }
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
@@ -370,17 +423,13 @@ export async function reconcile(pool: pg.Pool, onlyEpisode?: string, withinDays?
 }
 
 // Before a clip is published again on channels whose platform refused it: the refused posts may have been retried inside
-// Buffer since, and then they are out. Throws when Buffer does not say. A post it refuses to show does not hold up anything.
-export async function recheckRefused(pool: pg.Pool, episodeId: string, channelIds: string[]) {
-  const rows = (await pool.query(`SELECT id, episode_id, buffer_post_id, post_status, status AS row_status FROM publish_log f
+// Buffer since, and then they are out. Returns these posts. Buffer may fail at one of them for good, and that must not hold
+// up the clip: the list of what is out, which is asked for next, shows it too.
+export async function recheckRefused(pool: pg.Pool, episodeId: string, channelIds: string[]): Promise<string[]> {
+  const rows = (await pool.query(`SELECT id, episode_id, channel_id, buffer_post_id, post_status, status AS row_status FROM publish_log f
     WHERE episode_id = $1 AND channel_id = ANY($2::text[]) AND status = 'failed' AND buffer_post_id IS NOT NULL AND post_status IS DISTINCT FROM 'deleted'
       AND NOT EXISTS (SELECT 1 FROM publish_log l WHERE l.episode_id = f.episode_id AND l.channel_id = f.channel_id AND l.status IN ('pending', 'sent'))`, [episodeId, channelIds])).rows as DuePost[];
-  const open = new Map(rows.map((r) => [r.buffer_post_id, r]));
-  for await (const a of buffer.lookupPosts([[...open.keys()]], LOOKUPS_MANUAL)) {
-    if ('lost' in a) throw new buffer.BufferError(a.lost, undefined, false, true);
-    if ('failed' in a && !a.final) throw new buffer.BufferError(a.failed, undefined, false, true);
-    if ('post' in a) await record(pool, open.get(a.id)!, a.post);
-    open.delete(a.id);
-  }
-  if (open.size) throw new buffer.BufferError('Buffer did not say what became of an earlier post', undefined, false, true);
+  const byPost = new Map(rows.map((r) => [r.buffer_post_id, r]));
+  for await (const a of buffer.lookupPosts([[...byPost.keys()]], LOOKUPS_MANUAL, 1)) if ('post' in a) await record(pool, byPost.get(a.id)!, a.post);
+  return [...byPost.keys()];
 }

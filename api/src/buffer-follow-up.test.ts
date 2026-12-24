@@ -3,7 +3,7 @@
 // and a hiccup costs neither the status of a post for hours nor the quota.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DAY, HOUR, MIN, app, askedIds, buffer, count, episode, headers, later, lookups, pool, post, publish, query, rowOf, server, start, status, syncPosts, useUp } from '../tests/buffer-stand-in.js';
+import { DAY, HOUR, MIN, SHAPES, app, askedIds, buffer, count, episode, headers, later, looks, lookups, pool, post, publish, query, rowOf, server, start, status, syncPosts, useUp } from '../tests/buffer-stand-in.js';
 import type { TestContext } from 'node:test';
 
 const down = () => new Response('upstream error', { status: 502 });
@@ -30,11 +30,11 @@ test('a refused post that was retried inside Buffer: publishing the clip again d
   await refusedPost('refused', other);
   assert.deepEqual((await publish(other, ['tt'])).body.results.map((x: any) => x.status), ['sent']);
 
-  // Buffer does not say what became of the first one: nothing is posted
+  // Buffer does not answer: nothing is posted
   const third = await episode();
   await refusedPost('unknown', third);
   server.queries = [];
-  server.before = (q) => (q.includes('post(input') ? down() : null);
+  server.before = (q) => (/posts?\(/.test(q) ? down() : null);
   const res = await publish(third, ['tt', 'ig']);
   assert.equal(res.status, 502);
   assert.match(res.body.error, /ยังไม่ได้โพสต์/);
@@ -44,6 +44,22 @@ test('a refused post that was retried inside Buffer: publishing the clip again d
   server.before = null;
   server.denied = new Set(['unknown']);
   assert.deepEqual((await publish(third, ['tt'])).body.results.map((x: any) => x.status), ['sent']);
+});
+
+test('a refused post Buffer cannot say anything about: its list of what is out decides, and the clip is not stuck', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  const about = (message: string, code?: string) => (alias: string) => Response.json({ data: null, errors: [{ message, path: [alias], ...(code ? { extensions: { code } } : {}) }] });
+  for (const [i, answer] of [down, about('An unexpected error occurred', 'UNEXPECTED'), about('Could not find post')].entries()) {
+    const ep = await episode(), other = await episode();
+    await refusedPost('refused' + i, ep);
+    await refusedPost('retried' + i, other);
+    Object.assign(server.posts.get('retried' + i)!, { status: 'sent', error: undefined });
+    server.before = (q) => { const x = lookups(q)[0]; return x ? answer(x.alias) : null; }; // the list still works
+    assert.deepEqual((await publish(ep, ['tt', 'ig'])).body.results?.map((x: any) => x.status), ['sent', 'sent'], 'answer ' + i);
+    assert.deepEqual((await publish(other, ['tt', 'ig'])).body.results?.map((x: any) => x.status), ['skipped', 'sent'], 'answer ' + i);
+    assert.deepEqual((await rowsOf(other))[0], { channel_id: 'tt', status: 'sent', post_status: 'sent', buffer_post_id: 'retried' + i, error: null });
+    server.before = null;
+  }
 });
 
 test('a refused post that was retried inside Buffer: a manual refresh and the listing both notice', async (t) => {
@@ -119,6 +135,12 @@ test('only a clear "no" from Buffer means that nothing was posted', async (t) =>
     'a result of an unknown kind': () => Response.json({ data: { createPost: {} } }),
     'HTTP 408': () => new Response('Request Timeout', { status: 408 }),
     'HTTP 200 without JSON': () => new Response('<html>'),
+    'its own trouble in the form of a refusal': () => Response.json({ data: { createPost: { __typename: 'UnexpectedError', message: 'Could not create the post' } } }),
+    'the same without its type': () => Response.json({ data: { createPost: { message: 'An unexpected error occurred. Please try again later.' } } }),
+    'its old API did not answer it': () => Response.json({ data: { createPost: { __typename: 'RestProxyError', message: 'Request failed with status code 502' } } }),
+    'the network in between did not': () => Response.json({ data: { createPost: { __typename: 'RestProxyError', message: 'Request failed with status code 522' } } }),
+    'its old API does not know': () => Response.json({ data: { createPost: { __typename: 'RestProxyError', message: 'An unknown error occurred' } } }),
+    'a gateway in between': errors([{ message: 'Bad gateway', path: ['createPost'], extensions: { code: 'BAD_GATEWAY' } }]),
   })) assert.deepEqual(await send(answer), { said: 'uncertain not_sent', row: 'pending', sent: 1 }, name);
   for (const [name, answer] of Object.entries({
     'the refusal Buffer documents': () => Response.json({ data: { createPost: { message: 'Video is too long for this channel' } } }),
@@ -126,7 +148,31 @@ test('only a clear "no" from Buffer means that nothing was posted', async (t) =>
     'a code that says no': errors([{ message: 'Nope', extensions: { code: 'NOT_FOUND' } }]),
     'HTTP 400': errors([{ message: 'Syntax Error: Expected Name' }], 400),
     'HTTP 413': () => new Response('Payload Too Large', { status: 413 }),
+    'a refusal that asks to try again': () => Response.json({ data: { createPost: { __typename: 'InvalidInputError', message: 'Unexpected format. Convert the video and try again' } } }),
+    'a refusal passed on from its old API': () => Response.json({ data: { createPost: { __typename: 'RestProxyError', message: 'Video is too long' } } }),
+    'another one': () => Response.json({ data: { createPost: { __typename: 'RestProxyError', message: "You can't post this here" } } }),
+    'a rule of the platform': errors([{ message: 'Reels must be between 3 and 90 seconds long.', path: ['createPost'] }]),
+    'a file it does not take': errors([{ message: 'Media filetype not supported', path: ['createPost'], extensions: { code: 'INTERNAL_SERVER_ERROR' } }]),
+    'a clear reason with that code': errors([{ message: 'Invalid post: the video is too long', path: ['createPost'], extensions: { code: 'INTERNAL_SERVER_ERROR' } }]),
+    'not allowed, with the code a GraphQL server gives to anything': errors([{ message: 'Account is not allowed to perform this action', path: ['createPost'], extensions: { code: 'INTERNAL_SERVER_ERROR' } }]),
   })) assert.deepEqual(await send(answer), { said: 'failed failed', row: 'failed', sent: 2 }, name);
+  assert.match(buffer.buildMutation({ channel: { id: 'ig', name: 'x', service: 'instagram' }, text: '', videoUrl: '', mode: 'shareNow' }), /\{ __typename /, 'Buffer is asked which of them it is');
+});
+
+test('an unclear answer: the owner reads what Buffer said about the post, and it stays with the clip', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  const error = { message: 'Reels must be between 3 and 90 seconds long.', extensions: { code: 'UNEXPECTED' } };
+  for (const answer of [() => Response.json({ data: { createPost: { __typename: 'UnexpectedError', message: error.message } } }),
+    () => Response.json({ data: null, errors: [error] }), () => Response.json({ errors: [error] }, { status: 500 })]) {
+    const ep = await episode();
+    server.before = (q) => (q.includes('createPost(') ? answer() : null);
+    const { body } = await publish(ep, ['ig', 'fb']);
+    assert.deepEqual(body.results.map((x: any) => x.status), ['uncertain', 'not_sent']);
+    const [row] = await rowsOf(ep);
+    for (const words of [body.results[0].error, row.error]) assert.match(words, /ยังไม่(แน่|รู้).*“Reels must be between 3 and 90 seconds long\.”|“Reels must be between 3 and 90 seconds long\.”.*ยังไม่(แน่|รู้)/);
+    assert.match(body.results[0].error, /ตรวจใน Buffer/);
+    assert.doesNotMatch(body.results.map((x: any) => x.error).join(' '), /ไม่ตอบกลับ/, 'it did answer');
+  }
 });
 
 test('a post Buffer accepted is never written down as failed, even when the database is away at that moment', async (t) => {
@@ -194,12 +240,16 @@ test('one lost answer delays the status of a post by one round, not by hours', a
   server.before = (q) => (q.includes('post(input') ? down() : null);
   const r: any = await syncPosts(pool);
   assert.equal(r.checked, 0);
-  assert.equal(count('post(input'), 2, 'a read is tried twice, then the round ends');
+  assert.equal(count('post(input'), 2, 'one more post is asked about, then the round ends');
   assert.deepEqual([(await rowOf('new')).post_status, (await rowOf('new')).checked_at], ['sending', before], 'no answer is not a look');
   server.before = null;
   await tick(t);
   assert.equal((await rowOf('new')).post_status, 'sent');
   assert.equal(await withNumbers(), 31, 'nor do the others wait for tomorrow');
+  // a refresh asks a second time at once
+  let n = 0;
+  server.before = (q) => (q.includes('post(input') && !n++ ? down() : null);
+  assert.equal((await syncPosts(pool, { force: true }) as any).checked, 31);
 });
 
 test('Buffer is down for two hours: a handful of requests, and the sync catches up afterwards', async (t) => {
@@ -220,16 +270,73 @@ test('Buffer is down for two hours: a handful of requests, and the sync catches 
   assert.ok(server.queries.length <= 12, server.queries.length + ' requests to catch up');
 });
 
-test('Buffer is down for three days: the sync is back within six hours after that', async (t) => {
+test('Buffer fails at every post and names one or all of them: no post is blamed, and the requests of the day last', async (t) => {
+  const error = (alias: string) => ({ message: 'Internal server error', path: [alias], extensions: { code: 'INTERNAL_SERVER_ERROR' } });
+  for (const [shape, answer] of Object.entries({
+    'one error empties the answer': (asked: string[]) => ({ data: null, errors: [error(asked[0])] }),
+    'an error for each': (asked: string[]) => ({ data: Object.fromEntries(asked.map((a) => [a, null])), errors: asked.map(error) }),
+  })) {
+    const logs = await start(t, '2026-12-10T08:00:00Z');
+    for (let i = 0; i < 40; i++) await post('w' + i, { status: 'sent', row: { post_status: 'sending', created_at: 90 * MIN, checked_at: 20 * MIN } });
+    server.before = (q) => (q.includes('post(input') ? Response.json(answer(lookups(q).map((x) => x.alias))) : null);
+    await syncPosts(pool);
+    await tick(t, 11);
+    assert.ok(count('post(input') <= 7, `${shape}: ${count('post(input')} lookups in two hours`);
+    assert.equal(logs.error.mock.calls.filter((c) => /^w\d/.test(String(c.arguments[1]))).length, 0, shape + ': no post is blamed');
+    server.before = null;
+    let known = 0;
+    for (let i = 1; i <= 9 && !known; i++) { await tick(t); if ((await query("SELECT count(*)::int AS n FROM publish_log WHERE post_status='sent'")).rows[0].n === 40) known = i * 10; }
+    assert.ok(known && known <= 70, `${shape}: all 40 known ${known} minutes later`);
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('one channel fails inside Buffer for a day: its posts share their requests', async (t) => {
   await start(t, '2026-12-10T08:00:00Z');
-  await post('w', { status: 'sent', row: { post_status: 'sending', created_at: 20 * MIN, checked_at: 20 * MIN } });
-  server.before = down;
+  await buffer.channels(true);
+  for (let i = 0; i < 9; i++) {
+    await post('tt' + i, { status: 'sent', channelId: 'tt', row: { channel_id: 'tt', post_status: 'sending', created_at: 4 * HOUR, checked_at: 7 * HOUR } });
+    await post('ig' + i, { status: 'sent', row: { post_status: 'sending', created_at: 4 * HOUR, checked_at: 7 * HOUR } });
+  }
+  server.before = (q) => {
+    const bad = lookups(q).filter((x) => x.id.startsWith('tt'));
+    if (!bad.length) return null;
+    const { data } = server.resolve(q);
+    for (const x of bad) data[x.alias] = null;
+    return Response.json({ data, errors: bad.map((x) => ({ message: 'Internal server error', path: [x.alias] })) }, { headers: server.headers() });
+  };
   await syncPosts(pool);
-  await tick(t, 3 * 144);
-  assert.ok(server.queries.length <= 25, server.queries.length + ' requests in three days');
-  server.before = null;
-  await tick(t, 37);
-  assert.equal((await rowOf('w')).post_status, 'sent');
+  assert.equal((await query("SELECT count(*)::int AS n FROM publish_log WHERE post_status='sent'")).rows[0].n, 9, 'the others are read at once');
+  await tick(t, 144);
+  const spent = server.queries.filter((q) => lookups(q).some((x) => x.id.startsWith('tt'))).length;
+  assert.ok(spent <= 26, spent + ' requests about them in a day');
+  // it works again, but for one post, which now breaks every request it is in
+  server.before = (q) => (lookups(q).some((x) => x.id === 'tt3') ? down() : null);
+  await tick(t, 144);
+  assert.equal((await query("SELECT count(*)::int AS n FROM publish_log WHERE post_status='sent'")).rows[0].n, 17);
+});
+
+test('Buffer is down for three days: the sync is back within six hours after that', async (t) => {
+  for (const [checked_at, refused] of [[20 * MIN], [null], [20 * MIN, true]] as const) { // the only post: looked at before, never, or one Buffer would not show
+    await start(t, '2026-12-10T08:00:00Z');
+    await post('w', { status: 'sent', row: { post_status: 'sending', created_at: 20 * MIN, checked_at } });
+    if (refused) {
+      server.denied.add('w');
+      await syncPosts(pool);
+      server.denied.clear();
+      later(t, 10 * MIN);
+    }
+    server.before = down;
+    await syncPosts(pool);
+    await tick(t, 3 * 144);
+    assert.ok(server.queries.length <= 25, server.queries.length + ' requests in three days');
+    server.before = null;
+    await tick(t, 37);
+    assert.equal((await rowOf('w')).post_status, 'sent');
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
 });
 
 test('the owner reaching Buffer ends the pause at once; a manual refresh never waits', async (t) => {
@@ -247,6 +354,28 @@ test('the owner reaching Buffer ends the pause at once; a manual refresh never w
   assert.equal((await rowOf('w')).post_status, 'sent');
 });
 
+test('a refresh in vain does not make the pause of the background longer', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await buffer.channels(true);
+  await episode();
+  await post('older', { status: 'sent', row: { post_status: 'deleted', created_at: 20 * DAY, checked_at: 19 * DAY } });
+  server.posts.delete('older');
+  for (const id of ['old1', 'old2']) await post(id, { status: 'sent', row: { channel_id: id, external_link: 'https://social.test/' + id, created_at: 10 * DAY, checked_at: DAY } });
+  server.denied = new Set(['old1', 'old2']); // their channels were removed
+  await syncPosts(pool);
+  await post('w', { status: 'sent', row: { post_status: 'sending', created_at: 20 * MIN, checked_at: 20 * MIN } });
+  server.before = down;
+  later(t, 10 * MIN);
+  await syncPosts(pool); // 08:10, then 08:20, 08:30, 08:50, 09:30 and 10:50
+  await tick(t, 15);
+  server.queries = [];
+  await syncPosts(pool, { force: true });
+  assert.ok(server.queries.length <= 4, 'the list and the posts, twice each');
+  server.before = null;
+  await tick(t);
+  assert.equal((await rowOf('w')).post_status, 'sent');
+});
+
 test('a listing that keeps failing is asked for ever less often and does not hold up the lookups', async (t) => {
   for (const answer of [down, () => Response.json({ data: null, errors: [{ message: 'Internal server error' }] })]) {
     await start(t, '2026-12-10T08:00:00Z');
@@ -258,11 +387,10 @@ test('a listing that keeps failing is asked for ever less often and does not hol
     assert.ok(count('posts(') <= 12, count('posts(') + ' listings in a day');
     assert.ok(server.queries.length <= 24, server.queries.length + ' requests in a day');
     assert.equal((await rowOf('soon')).post_status, 'sent');
-    if (answer !== down) { // Buffer does answer: a manual refresh still reads the posts
-      await post('new', { status: 'sent', row: { post_status: 'sending', created_at: MIN, checked_at: MIN } });
-      assert.equal((await syncPosts(pool, { force: true }) as any).no_answer, undefined);
-      assert.equal((await rowOf('new')).post_status, 'sent');
-    }
+    // a manual refresh still reads the posts
+    await post('new', { status: 'sent', row: { post_status: 'sending', created_at: MIN, checked_at: MIN } });
+    assert.equal((await syncPosts(pool, { force: true }) as any).no_answer, undefined);
+    assert.equal((await rowOf('new')).post_status, 'sent');
     t.mock.timers.reset();
     t.mock.restoreAll();
   }
@@ -273,13 +401,65 @@ test('one post that breaks every request it is in costs the others only a few ro
   for (let i = 0; i < 25; i++) await post('p' + i, { status: 'sent', row: { created_at: 5 * DAY, checked_at: 2 * DAY } });
   server.before = (q) => (lookups(q).some((x) => x.id === 'p24') ? new Response('', { status: 500 }) : null);
   await syncPosts(pool);
-  await tick(t, 36);
-  assert.equal(await withNumbers(), 24, 'all others have been read within six hours');
+  await tick(t, 2);
+  assert.equal(await withNumbers(), 24, 'all others have been read within twenty minutes');
+  await tick(t, 34);
   server.queries = [];
   await tick(t, 7 * 144);
   const alone = server.queries.filter((q) => lookups(q).some((x) => x.id === 'p24'));
   assert.ok(alone.every((q) => lookups(q).length === 1), 'it is asked about on its own');
   assert.ok(alone.length <= 14, `${alone.length} requests for it in a week`);
+});
+
+test('posts Buffer fails at, the only ones due through the night, are not taken for an outage', async (t) => {
+  const named = (asked: string[]) => Response.json({ data: null, errors: asked.map((a) => ({ message: 'An unexpected error occurred', path: [a], extensions: { code: 'UNEXPECTED' } })) });
+  let answers = 0;
+  const firstNamed = (asked: string[]) => (answers++ ? down() : named(asked));
+  for (const answer of [down, named, firstNamed]) for (const slot of [6, 12]) for (const n of [1, 2]) { // hours until the next post goes out
+    await start(t, '2026-12-10T16:00:00Z');
+    answers = 0;
+    await post('live', { status: 'sent', row: { external_link: 'https://social.test/live', created_at: 5 * DAY, checked_at: HOUR } });
+    for (let i = 0; i < n; i++) await post('bad' + i, { status: 'scheduled', dueAt: new Date().toISOString(), row: { created_at: DAY, checked_at: HOUR } });
+    await post('next', { status: 'scheduled', dueAt: new Date(Date.now() + slot * HOUR).toISOString(), row: { created_at: HOUR, checked_at: MIN } });
+    server.before = (q) => { const bad = lookups(q).filter((l) => l.id.startsWith('bad')); return bad.length ? answer(bad.map((x) => x.alias)) : null; };
+    await syncPosts(pool);
+    await tick(t, 2);
+    if (answer !== down) assert.equal(askedIds().filter((id) => id.startsWith('bad')).length, n, 'Buffer has said which ones: they are left alone for half an hour');
+    await tick(t, slot * 6);
+    assert.equal((await rowOf('next')).post_status, 'sent', `${n} broken, known within 20 minutes, ${slot} hours later`);
+    assert.ok(server.queries.length <= 16 * n, `${server.queries.length} requests, ${n} broken`);
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('posts Buffer fails at and names in one answer do not cost the others theirs', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  for (let i = 0; i < 40; i++) await post('p' + i, { status: 'sent', row: { created_at: 5 * DAY, checked_at: 2 * DAY } });
+  const bad = new Set(['p3', 'p7', 'p11', 'p30']); // three in the first request, one in the second
+  server.before = (q) => {
+    const named = lookups(q).filter((x) => bad.has(x.id));
+    return named.length ? Response.json({ data: null, errors: named.map((x) => ({ message: 'Internal server error', path: [x.alias] })) }) : null;
+  };
+  await syncPosts(pool);
+  assert.deepEqual([await withNumbers(), server.queries.length], [36, 4]);
+  await tick(t, 144);
+  assert.ok(server.queries.length <= 24, server.queries.length + ' requests in a day');
+  bad.clear();
+  await tick(t, 144);
+  assert.equal(await withNumbers(), 40);
+});
+
+test('after an outage the first post asked about may be a broken one: another one is asked about each time', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  for (const [i, id] of ['broken', 'good', 'due'].entries()) await post(id, { status: 'sent', row: { external_link: 'https://social.test/' + id, created_at: 5 * DAY, checked_at: (i + 1) * HOUR } });
+  await query("UPDATE publish_log SET post_status='sending', external_link=NULL, due_at=now() WHERE buffer_post_id='due'");
+  server.before = down;
+  await syncPosts(pool);
+  await tick(t, 6);
+  server.before = (q) => (lookups(q).some((x) => x.id === 'broken') ? down() : null);
+  await tick(t, 18);
+  assert.equal((await rowOf('due')).post_status, 'sent');
 });
 
 test('the sync may send one request a day: lookups and the listing take turns', async (t) => {
@@ -291,6 +471,40 @@ test('the sync may send one request a day: lookups and the listing take turns', 
   await tick(t, 8 * 144);
   assert.ok(server.queries.length <= 10, server.queries.length + ' requests in eight days');
   assert.ok(count('post(input') >= 3 && count('posts(') >= 2, `${count('post(input')} lookups, ${count('posts(')} listings`);
+});
+
+test('one request a day: a publish without an answer is looked for before anything else', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await post('w', { status: 'scheduled', dueAt: '2026-12-30T08:00:00Z', row: { created_at: HOUR, checked_at: DAY } });
+  useUp(2450, 25 * DAY);
+  await syncPosts(pool);
+  for (let i = 0; i < 3; i++) {
+    await tick(t, 60);
+    const ep = await episode();
+    let made = 0;
+    server.before = (q) => { if (!q.includes('createPost(') || made++) return null; server.resolve(q); throw new TypeError('fetch failed'); };
+    assert.deepEqual((await publish(ep, ['ig'])).body.results.map((x: any) => x.status), ['uncertain']);
+    await tick(t, 144);
+    assert.deepEqual((await rowsOf(ep)).map((r) => r.status), ['sent'], `publish ${i + 1}: found within a day`);
+  }
+  // one that never reached Buffer does not keep the lookups from their turn
+  server.before = (q) => { if (q.includes('createPost(')) throw new TypeError('fetch failed'); return null; };
+  await publish(await episode(), ['ig']);
+  server.queries = [];
+  await tick(t, 6 * 144);
+  assert.ok(count('post(input') >= 2 && count('posts(') >= 2, `${count('post(input')} lookups, ${count('posts(')} listings`);
+});
+
+test('one request a day: a post Buffer fails at does not hold up the others for good', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  for (const id of ['bad', 'w']) await post(id, { status: 'sending', row: { created_at: 30 * MIN, checked_at: 30 * MIN } });
+  useUp(2450, 25 * DAY);
+  server.before = (q) => { const x = lookups(q).find((l) => l.id === 'bad'); return x ? Response.json({ data: null, errors: [{ message: 'Internal server error', path: [x.alias] }] }, { headers: server.headers() }) : null; };
+  await buffer.organization();
+  Object.assign(server.posts.get('w')!, { status: 'sent' });
+  await syncPosts(pool);
+  await tick(t, 4 * 144);
+  assert.equal((await rowOf('w')).post_status, 'sent');
 });
 
 test('one request a day: the numbers of live posts get their turn as well', async (t) => {
@@ -341,30 +555,147 @@ test('a post made inside Buffer: its link is there a round after the listing fou
 });
 
 test('a passing error about one post: half an hour, or the next manual refresh', async (t) => {
-  await start(t, '2026-12-10T08:00:00Z');
-  const hiccup = (id: string) => { let n = 0; server.before = (q) => { const x = lookups(q).find((l) => l.id === id); return x && !n++ ? Response.json({ data: null, errors: [{ message: 'Internal server error', path: [x.alias] }] }) : null; }; };
-  for (const id of ['a', 'b']) await post(id, { status: 'sent', row: { post_status: 'sending', created_at: 4 * HOUR, checked_at: 7 * HOUR } });
-  hiccup('a');
-  await syncPosts(pool);
-  assert.deepEqual([(await rowOf('a')).post_status, (await rowOf('b')).post_status], ['sending', 'sent']);
-  await syncPosts(pool, { force: true });
-  assert.equal((await rowOf('a')).post_status, 'sent', 'a refresh asks again');
-  await post('c', { status: 'sent', row: { post_status: 'sending', created_at: 4 * HOUR, checked_at: 7 * HOUR } });
-  hiccup('c');
-  await syncPosts(pool);
-  assert.equal((await rowOf('c')).post_status, 'sending');
-  await tick(t, 3);
-  assert.equal((await rowOf('c')).post_status, 'sent');
+  for (const empties of [true, false]) { // whether the error costs the others in the same request their answer
+    await start(t, '2026-12-10T08:00:00Z');
+    const due = (id: string) => post(id, { status: 'sent', row: { post_status: 'sending', created_at: 4 * HOUR, checked_at: 7 * HOUR } });
+    const hiccup = (id: string) => {
+      let n = 0;
+      server.before = (q) => {
+        const x = lookups(q).find((l) => l.id === id);
+        if (!x || n++) return null;
+        return Response.json({ data: empties ? null : { ...server.resolve(q).data, [x.alias]: null }, errors: [{ message: 'Internal server error', path: [x.alias] }] });
+      };
+    };
+    for (const id of ['a', 'b']) await due(id);
+    hiccup('a');
+    await syncPosts(pool);
+    assert.deepEqual([(await rowOf('a')).post_status, (await rowOf('b')).post_status], ['sending', 'sent']);
+    await syncPosts(pool, { force: true });
+    assert.equal((await rowOf('a')).post_status, 'sent', 'a refresh asks again');
+    for (const id of empties ? ['c'] : ['c', 'd']) await due(id);
+    hiccup('c');
+    await syncPosts(pool);
+    assert.equal((await rowOf('c')).post_status, 'sending');
+    await tick(t, 3);
+    assert.equal((await rowOf('c')).post_status, 'sent');
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
 });
 
-test('a post Buffer refuses is recognised whatever the HTTP status of the answer', async (t) => {
-  for (const code of [200, 400, 500]) {
-    await start(t, '2026-12-10T08:00:00Z');
+test('a post Buffer refuses is recognised whatever the HTTP status or the code of the answer', async (t) => {
+  const words = 'Account is not allowed to perform this action';
+  for (const [code, message, extensions] of [[200, words], [400, words], [500, words], [200, words, { code: 'INTERNAL_SERVER_ERROR' }], [200, 'Nope', { code: 'FORBIDDEN' }]] as const) {
+    const logs = await start(t, '2026-12-10T08:00:00Z');
     for (let i = 0; i < 6; i++) await post('p' + i, { status: 'sent', row: { created_at: 5 * DAY, checked_at: 2 * DAY } });
-    server.before = (q) => { const x = lookups(q).find((l) => l.id === 'p2'); return x ? Response.json({ data: null, errors: [{ message: 'Account is not allowed to perform this action', path: [x.alias] }] }, { status: code }) : null; };
+    server.before = (q) => { const x = lookups(q).find((l) => l.id === 'p2'); return x ? Response.json({ data: null, errors: [{ message, path: [x.alias], extensions }] }, { status: code }) : null; };
     await syncPosts(pool);
     assert.equal(await withNumbers(), 5, 'HTTP ' + code);
     assert.equal(server.queries.length, 2);
+    assert.deepEqual(logs.error.mock.calls.map((c) => c.arguments), [['post sync', 'p2', message + (extensions ? ` [${extensions.code}]` : '')]], 'the log tells why, with the code that decided it');
+    await tick(t, 120);
+    assert.equal(server.queries.length, 2, 'a refusal is not asked about again within the day');
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('a post on its way that Buffer refuses to show: asked about again an hour later, and at least once a day', async (t) => {
+  for (const [hours, within] of [[0, 1], [6 * 24, 30]]) {
+    await start(t, '2026-12-10T08:00:00Z');
+    await post('w', { status: 'sent', row: { post_status: 'sending', created_at: 5 * MIN, checked_at: 5 * MIN } });
+    server.denied.add('w');
+    await syncPosts(pool);
+    for (let press = 0; press < 5; press++) await syncPosts(pool, { force: true }); // this does not make it longer
+    await tick(t, hours * 6);
+    server.denied.clear();
+    await tick(t, within * 6);
+    assert.equal((await rowOf('w')).post_status, 'sent', `refused for ${hours} hours`);
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('posts Buffer refused to show for days: a refresh asks about them all, and one that answers brings back the others', async (t) => {
+  for (const refresh of [true, false]) {
+    await start(t, '2026-12-10T08:00:00Z');
+    await post('new', { status: 'sent', channelId: 'tt', row: { channel_id: 'tt', post_status: 'sending', created_at: 5 * MIN, checked_at: 5 * MIN } });
+    for (let i = 0; i < 6; i++) await post('tt' + i, { status: 'sent', channelId: 'tt', row: { channel_id: 'tt', external_link: 'https://social.test/tt' + i, created_at: 10 * DAY, checked_at: DAY } });
+    server.denied = new Set(server.posts.keys()); // the channel has lost its connection
+    await syncPosts(pool);
+    await tick(t, 3.5 * 144); // the live ones are next asked about on the seventh day
+    assert.equal(await withNumbers(), 0);
+    server.denied.clear(); // the owner has repaired it
+    if (refresh) assert.equal((await syncPosts(pool, { force: true }) as any).checked, 7);
+    else await tick(t, 144 + 72);
+    assert.deepEqual([(await rowOf('new')).post_status, await withNumbers()], ['sent', 7], refresh ? 'after a refresh' : 'within a day and a half');
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('a repaired channel, one post of which stays refused: a refresh brings back the others', async (t) => {
+  for (const shape of SHAPES) for (const still of ['tt0', 'tt8', 'new']) {
+    await start(t, '2026-12-10T08:00:00Z');
+    server.shape = shape;
+    for (let i = 0; i < 9; i++) for (const channel_id of ['ig', 'tt']) {
+      await post(channel_id + i, { status: 'sent', channelId: channel_id, row: { channel_id, external_link: 'https://social.test/' + channel_id + i, created_at: 10 * DAY, checked_at: DAY } });
+    }
+    await post('new', { status: 'sent', channelId: 'tt', row: { channel_id: 'tt', post_status: 'sending', created_at: 5 * MIN, checked_at: 5 * MIN } });
+    server.denied = new Set([...server.posts.keys()].filter((id) => !id.startsWith('ig')));
+    await syncPosts(pool);
+    await tick(t, 3 * 144);
+    server.denied = new Set([still]);
+    server.queries = [];
+    let checked = (await syncPosts(pool, { force: true }) as any).checked;
+    if (still === 'new') { // the post it asked about to find out is the one that stays refused: the next time it is another one
+      assert.equal(count('post(input'), 2);
+      checked = (await syncPosts(pool, { force: true }) as any).checked;
+    }
+    assert.equal(checked, 18, `${shape}, all but ${still}`);
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('a refresh asks once per channel about refused posts, whoever has found them', async (t) => {
+  for (const force of [false, true]) {
+    await start(t, '2026-12-10T08:00:00Z');
+    await episode();
+    await buffer.channels(true);
+    for (let i = 0; i < 20; i++) await post('p' + i, { status: 'sent', row: { external_link: 'https://social.test/p' + i, created_at: 10 * DAY, checked_at: DAY } });
+    for (let i = 0; i < 12; i++) await post('gone' + i, { status: 'sent', row: { channel_id: i % 2 ? 'old1' : 'old2', external_link: 'https://social.test/g' + i, created_at: 10 * DAY, checked_at: DAY } });
+    for (let i = 0; i < 12; i++) server.denied.add('gone' + i);
+    for (let i = 0; i < 3; i++) { later(t, 10 * MIN); await syncPosts(pool, { force }); }
+    assert.equal(await withNumbers(), 20);
+    for (let press = 0; press < 6; press++) {
+      server.queries = [];
+      later(t, MIN);
+      await syncPosts(pool, { force: true });
+      assert.ok(server.queries.length <= 4, `${server.queries.length} requests: a listing, the live posts and one for each of two channels`);
+    }
+    server.queries = [];
+    server.denied.clear();
+    await tick(t, 2 * 144);
+    assert.equal(await withNumbers(), 32, 'seen again two days later');
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('a request that fails as a whole: finding out whether Buffer is down does not take more than one more', async (t) => {
+  for (const code of [400, 200]) {
+    await start(t, '2026-12-10T08:00:00Z');
+    for (let i = 0; i < 30; i++) await post('live' + i, { status: 'sent', row: { external_link: 'https://social.test/' + i, created_at: 5 * DAY, checked_at: 2 * DAY } });
+    server.before = (q) => (q.includes('post(input') ? Response.json({ errors: [{ message: 'Cannot query field "metricsUpdatedAt" on type "Post".', extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } }] }, { status: code }) : null);
+    await syncPosts(pool);
+    assert.deepEqual(server.queries.map((q) => lookups(q).length), [25, 25, 1], 'with and without numbers, then one more post');
+    await tick(t);
+    assert.equal(server.queries.length, 4);
+    server.before = null;
+    await tick(t, 6);
+    assert.equal(status().metrics_available, true);
+    assert.equal(await withNumbers(), 30);
     t.mock.timers.reset();
     t.mock.restoreAll();
   }
@@ -486,6 +817,64 @@ test('one "no such post" is not the last word', async (t) => {
   assert.deepEqual([(await rowOf('older')).post_status, (await rowOf('listed')).post_status], ['sent', 'sent']);
 });
 
+test('a passing "not found" about a waiting post does not take it off the page', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await post('w', { status: 'scheduled', dueAt: '2026-12-12T08:00:00Z', row: { created_at: 2 * DAY, checked_at: 13 * HOUR } });
+  const real = server.posts.get('w')!, missing = (q: string) => { const x = lookups(q).find((l) => l.id === 'w'); return x ? Response.json({ data: null, errors: [{ message: 'Post not found', path: [x.alias], extensions: { code: 'NOT_FOUND' } }] }) : null; };
+  for (const once of [() => { server.before = missing; }, () => { server.posts.delete('w'); }]) {
+    once();
+    await syncPosts(pool);
+    assert.equal((await rowOf('w')).post_status, 'scheduled', 'asked again before it counts');
+    server.before = null;
+    server.posts.set('w', real);
+    server.queries = [];
+    await tick(t);
+    assert.deepEqual([askedIds(), (await rowOf('w')).post_status], [['w'], 'scheduled']);
+    later(t, 13 * HOUR);
+  }
+  // twice in a row, a round apart: it was deleted inside Buffer, and nobody asks about it any more
+  server.posts.delete('w');
+  await syncPosts(pool);
+  await tick(t);
+  assert.equal((await rowOf('w')).post_status, 'deleted');
+  server.queries = [];
+  await tick(t, 100);
+  assert.ok(!askedIds().includes('w'));
+});
+
+test('"not found" as an error means the same as no post, and says nothing about one that is live', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  const hidden = new Set<string>();
+  server.before = (q) => { const x = lookups(q).find((l) => hidden.has(l.id)); return x ? Response.json({ data: null, errors: [{ message: 'Post not found', path: [x.alias], extensions: { code: 'NOT_FOUND' } }] }) : null; };
+  const id = (await publish(await episode(), ['ig'], 'shareNow')).body.results[0].buffer_post_id;
+  hidden.add(id); // not known to Buffer yet, and the owner presses refresh right away
+  await syncPosts(pool, { force: true });
+  hidden.clear();
+  await tick(t);
+  assert.equal((await rowOf(id)).post_status, 'sent', 'the next round asks again');
+  await post('dropped', { status: 'scheduled', dueAt: '2026-12-10T09:00:00Z', row: { created_at: 2 * DAY, checked_at: 13 * HOUR } });
+  await post('old', { status: 'sent', row: { external_link: 'https://social.test/old', created_at: 40 * DAY, checked_at: DAY } }); // the Free plan shows 30 days
+  hidden.add('dropped').add('old');
+  for (const id of hidden) server.posts.delete(id); // the list does not show them either
+  later(t, 6 * HOUR);
+  await syncPosts(pool);
+  await tick(t);
+  assert.deepEqual([(await rowOf('dropped')).post_status, (await rowOf('old')).post_status], ['deleted', 'sent']);
+  server.queries = [];
+  await tick(t, 144);
+  assert.ok(!askedIds().includes('dropped'));
+  assert.equal((await rowOf('old')).post_status, 'sent', 'however often Buffer says so');
+  // only when it is about the post: its channel may be missing, or everything
+  for (const [i, error] of [(path: string[]) => ({ message: 'Channel not found', path }), () => ({ message: 'Not found' }), (path: string[]) => ({ message: 'You are not allowed to see this', path })].entries()) {
+    await post('w' + i, { status: 'scheduled', dueAt: new Date().toISOString(), row: { created_at: DAY, checked_at: 13 * HOUR } });
+    server.before = (q) => { const x = lookups(q).find((l) => l.id === 'w' + i); return x ? Response.json({ data: null, errors: [error([x.alias])] }) : null; };
+    await syncPosts(pool);
+    await tick(t, 7);
+    assert.ok(askedIds().filter((id) => id === 'w' + i).length >= 2);
+    assert.equal((await rowOf('w' + i)).post_status, 'scheduled');
+  }
+});
+
 test('"post now": the first full round after it knows the result', async (t) => {
   for (const wait of [1, 4, 6, 9]) { // minutes between the last round and the publish
     await start(t, '2026-12-10T08:00:00Z');
@@ -525,6 +914,9 @@ test('numbers in Buffer’s headers that cannot be true do not stop the sync for
   // credits that are not part of the numbers are not taken out of them
   const month = (await read({ ratelimit: '"30d";r=2900;t=5000', ...policy, 'buffer-ratelimit-credits': '5000' })).quota.windows[0];
   assert.deepEqual([month.remaining, month.limit], [2900, 3000]);
+  // numbers that were counted a request later than the credits still include them
+  const spent = (await read({ ratelimit: '"30d";r=4998;t=864000', 'ratelimit-policy': '"30d";q=8000;w=2592000', 'buffer-ratelimit-credits': '5000' }));
+  assert.deepEqual([spent.quota.windows[0].remaining, spent.quota.windows[0].limit, spent.background_wait?.until], [0, 3000, '2027-01-03T10:00:00.000Z']);
   // the refusal Buffer documents for its other limits
   server.before = () => Response.json({ errors: [{ message: 'Slow down', extensions: { code: 'RATE_LIMIT_EXCEEDED', retryAfterSeconds: 90 } }] });
   buffer.resetForTests();
@@ -575,4 +967,67 @@ test('a post found by the listing needs no other request when its channel is kno
   await syncPosts(pool);
   assert.deepEqual((await query("SELECT channel_name, service, status FROM publish_log WHERE buffer_post_id='by-hand'")).rows, [{ channel_name: 'Test instagram', service: 'instagram', status: 'sent' }]);
   assert.equal(count('channels('), 0);
+});
+
+test('the newest posts come first in the list of what is out, whatever order Buffer would choose', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await buffer.channels(true);
+  for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
+  const ep = await episode();
+  server.posts.set('also-by-hand', { status: 'sent', channelId: 'ig', source: `https://media.cloudbath.co/${ep}.mp4`, createdAt: new Date().toISOString() });
+  assert.deepEqual((await publish(ep, ['ig'])).body.results.map((x: any) => x.status), ['skipped']);
+  assert.equal(count('posts('), count('sort:'));
+});
+
+test('a Buffer that will not sort the list does not stop a publish, and is asked to again a day later', async (t) => {
+  const errors = (message: string, code: string) => ({ errors: [{ message, extensions: { code } }] });
+  for (const [name, answer] of Object.entries({
+    'it says so': () => Response.json(errors('Field "sort" is not defined by type "PostsInput".', 'GRAPHQL_VALIDATION_FAILED'), { status: 400 }),
+    'it says something else': () => Response.json({ data: null, ...errors('An unexpected error occurred', 'UNEXPECTED') }),
+    'the same with HTTP 500': () => Response.json(errors('Internal server error', 'INTERNAL_SERVER_ERROR'), { status: 500 }),
+    'it says nothing': () => new Response('Bad Request', { status: 400 }),
+  })) {
+    await start(t, '2026-12-10T08:00:00Z');
+    await buffer.channels(true);
+    server.before = (q) => (q.includes('sort:') ? answer() : null);
+    const lists = async () => {
+      server.queries = [];
+      assert.deepEqual((await publish(await episode(), ['ig'])).body.results.map((x: any) => x.status), ['sent'], name);
+      return server.queries.filter((q) => q.includes('posts(')).map((q) => q.includes('sort:'));
+    };
+    assert.equal((await lists()).at(-1), false);
+    assert.deepEqual(await lists(), [false], 'not tried each time');
+    later(t, 25 * HOUR);
+    server.before = null;
+    assert.deepEqual(await lists(), [true]);
+    // without any answer it is not about the order
+    server.before = (q) => (q.includes('posts(') ? down() : null);
+    server.queries = [];
+    assert.equal((await publish(await episode(), ['ig'])).status, 502);
+    assert.equal(count('posts('), count('sort:'));
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('the look five seconds after publishing asks only about what Buffer has not just said', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await buffer.channels(true);
+  const now = async (tell: boolean) => {
+    server.before = tell ? null : (q) => {
+      if (!q.includes('createPost(')) return null;
+      const { data } = server.resolve(q);
+      delete data.createPost.post.status;
+      return Response.json({ data }, { headers: server.headers() });
+    };
+    const id = (await publish(await episode(), ['ig'], 'shareNow')).body.results[0].buffer_post_id;
+    server.queries = [];
+    later(t, 5000);
+    looks.pop()!();
+    for (let i = 0; i < 40 && (await rowOf(id)).post_status !== 'sent'; i++) await new Promise((r) => setTimeout(r, 10));
+    return [askedIds(), (await rowOf(id)).post_status, id];
+  };
+  const [asked, state, id] = await now(false);
+  assert.deepEqual([asked, state], [[id], 'sent']);
+  assert.deepEqual((await now(true)).slice(0, 2), [[], 'sending'], 'the next round asks');
 });

@@ -111,6 +111,24 @@ test('an accepted answer without a word about the quota leaves the background wa
   assert.equal((await syncPosts(pool) as any).checked, 1);
 });
 
+test('the numbers stay on the page with their time: the oldest request leaving the window does not make them wrong', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  useUp(600, 5 * MIN); // the window frees its first requests in five minutes
+  await buffer.organization();
+  later(t, 3 * HOUR);
+  const shown = () => (status().quota?.windows ?? []).map((w: any) => [w.window, w.remaining]);
+  assert.deepEqual(shown(), [['24h', 599], ['30d', 2399]], 'the 15-minute number is long past');
+  assert.equal(status().quota.seen_at, '2026-12-10T08:00:00.000Z');
+  later(t, DAY);
+  assert.deepEqual(shown(), [], 'a day later they are');
+  // an empty window that has moved on is not shown as empty
+  useUp(2999, 5 * MIN);
+  await buffer.channels(true);
+  assert.deepEqual(shown().at(-1), ['30d', 0]);
+  later(t, 10 * MIN);
+  assert.ok(!shown().some(([w]: any) => w === '30d'));
+});
+
 test('the documented header forms are read: names of any kind, any order, and the older single window', async (t) => {
   await start(t, '2026-12-24T10:00:00Z');
   const read = async (h: Record<string, string>) => {
@@ -242,14 +260,14 @@ test('no answer to a lookup: the round ends, nothing is concluded, the next roun
   server.before = (q) => (q.includes('post(input') ? new Response('upstream error', { status: 502 }) : null);
   const r: any = await syncPosts(pool);
   assert.equal(r.checked, 0);
+  assert.deepEqual(server.queries.map((q) => lookups(q).length), [25, 1], 'one more post, to see whether it is Buffer; the next batch is not sent');
   assert.equal(r.failed, 25);
-  assert.equal(count('post(input'), 2, 'the read is tried twice, the next batch is not sent');
   assert.equal((await rowOf('w0')).post_status, 'sending');
   server.before = null;
   server.queries = [];
   later(t, 10 * MIN);
   assert.equal((await syncPosts(pool) as any).checked, 30);
-  assert.deepEqual(server.queries.map((q) => lookups(q).length), [1, 25, 4], 'one post first, to see whether Buffer answers again');
+  assert.deepEqual(server.queries.map((q) => lookups(q).length), [1, 25, 5], 'one post first, to see whether Buffer answers again');
 });
 
 test('metrics Buffer will not give are learned once; a refusal of one post is not mistaken for that', async (t) => {
@@ -376,6 +394,12 @@ test('a publish whose answer was lost is looked for every half hour, not only ev
   const row = (await query('SELECT status, buffer_post_id FROM publish_log WHERE episode_id=$1', [ep])).rows[0];
   assert.deepEqual(row, { status: 'sent', buffer_post_id: 'made-1' });
   assert.equal(count('createPost('), 1);
+  // one that never reached Buffer: every half hour for three hours, then as often as any listing
+  server.before = (q) => { if (q.includes('createPost(')) throw new TypeError('fetch failed'); return null; };
+  assert.equal((await publish(await episode(), ['ig'])).body.results[0].status, 'uncertain');
+  server.queries = [];
+  for (let i = 0; i < 144; i++) { later(t, 10 * MIN); await syncPosts(pool); }
+  assert.ok(count('posts(') >= 8 && count('posts(') <= 11, count('posts(') + ' listings in a day');
 });
 
 test('HTTP 5xx on createPost is an unknown outcome even when the answer is a GraphQL error', async (t) => {

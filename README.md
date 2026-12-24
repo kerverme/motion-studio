@@ -132,21 +132,28 @@ Backups: `GET /app/api/export` (JSON of episodes, scripts, sources, handoffs, pu
 
 * Whatever the owner starts (publishing, the channel list, a manual refresh) is always sent. A refused request costs nothing, and it goes through again as soon
   as Buffer allows it, e.g. right after buying API credits in Buffer. A refused publish is never sent again by itself.
-* Only a clear "no" from Buffer makes a publish *failed*. Without one the post may exist: the channel stays taken, and the sync looks for the post every half hour
-  for three hours, then every six. Publishing again where the platform refused the first post asks Buffer about that post first, because it may have been retried inside Buffer.
+* Only a clear "no" from Buffer makes a publish *failed*. Without one the post may exist: the page shows what Buffer said, the channel stays taken, and the sync
+  looks for the post every half hour for three hours, then every six. Publishing again where the platform refused the first post asks Buffer about that post first,
+  because it may have been retried inside Buffer.
 * The background sync asks about up to 25 posts in one request, and only about posts that are due: a waiting post twice a day until its time, then every 10 minutes
-  for half an hour, every 20 minutes for three hours and every 6 hours after that; live posts once a day for their metrics. That is some 5 to 25 requests a day.
+  for half an hour, every 20 minutes for three hours and every 6 hours after that; live posts once a day for their metrics, and in their first day until they
+  have a link. In a simulation that was 3 to 15 requests on a day without new posts, 12 to 29 with one clip on three channels and 15 to 39 with two;
+  the higher numbers are for TikTok posts that never get a link and for days on which refused posts are asked about.
 * It waits when Buffer refuses a request (until the time Buffer gave) and at its own daily budget. When a window is down to the share left for publishing it makes
-  one request a day. It does not spend API credits; only its first request after a restart may cost one, because the quota is not known yet.
+  only a few requests a day, for a publish without an answer first. It does not spend API credits; only its first request after a restart may cost one, because the quota
+  is not known yet.
 * When Buffer does not answer, the pauses grow with the length of the silence, up to 6 hours. They end as soon as Buffer answers a request of the owner.
-* Posts that Buffer refuses to show (e.g. of a removed channel) are asked about apart from the others, a day later and then ever less often, at least weekly.
+  A question about one other post tells an outage from a post that Buffer fails at; such a post is asked about apart from the others.
+* Posts that Buffer refuses to show (e.g. of a removed channel) are asked about apart from the others: an hour later while they are on their way, a day later when
+  they are live, and then ever less often, at least weekly. A manual refresh asks about one of them per channel. As soon as Buffer shows one, all are asked about again.
+* "No such post" counts when Buffer says it twice in a row, or in answer to a manual refresh.
 * The **สถิติ** tab shows what is left of the quota and until when the sync waits. The numbers come from Buffer's answers and are kept in memory, so they are empty after a restart.
 
 ### Analytics and Notion (v3)
 
 * Every 10 minutes motion-api asks Buffer about the posts that are due (see above): status (`scheduled`/`sent`/`error`), live link and metrics
   (views, reach, impressions, reactions, comments, shares, saves, engagement rate; Buffer refreshes them about daily and needs the
-  API key's `insightsRead` scope). A manual refresh asks about every live post, and about those that were refused or gone in the last 14 days. Snapshots go to `metric_snapshots`; the **สถิติ** tab shows totals per platform, per clip and cumulative views over time.
+  API key's `insightsRead` scope). A manual refresh asks about up to 100 posts: those on their way, those refused or gone in the last 14 days, and the live ones that have not been looked at for longest. Snapshots go to `metric_snapshots`; the **สถิติ** tab shows totals per platform, per clip and cumulative views over time.
 * `NOTION_TOKEN` (internal integration connected to the "Motion Studio Episodes" database; optional `NOTION_DATABASE_ID`) makes motion-api keep one row per
   episode up to date: Used checkbox, Status, Platforms, Published At, Post Links, Views/Reactions/Comments/Shares, Metrics Updated, Video URL.
   Rows are found by Episode number, created when missing, synced right after publishing or moving a clip, every 5 minutes for new rows and every 6 hours in full.
