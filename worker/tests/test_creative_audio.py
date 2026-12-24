@@ -1,6 +1,9 @@
-import base64, unittest
+import base64, json, unittest
 from unittest.mock import patch
-from motion_worker import eleven
+import requests
+from urllib3.exceptions import MaxRetryError, NewConnectionError, ReadTimeoutError
+from motion_worker import config, eleven
+from motion_worker.creative_ledger import ProviderBusy, RefusedCall, UnusableReply
 
 
 class CreativeAudioTests(unittest.TestCase):
@@ -29,6 +32,73 @@ class CreativeAudioTests(unittest.TestCase):
             self.assertEqual(post.call_args.args[1]['model_id'],'eleven_text_to_sound_v3');self.assertEqual(meta['duration'],1)
             with self.assertRaises(eleven.ElevenError):eleven.sound_effect('wood tap',1,model_id='eleven_text_to_sound_v3',loop=True)
             self.assertEqual(post.call_count,1)
+
+    def failure(self,outcome,ask=lambda:eleven.music('calm',5000)):
+        """The error after exactly one request that ends like this."""
+        if isinstance(outcome,tuple):
+            status,body=outcome;outcome=requests.Response()
+            outcome.status_code=status;outcome._content=body if isinstance(body,bytes) else json.dumps(body).encode()
+            outcome.headers.update({'request-id':'receipt','character-cost':'12'})
+        with patch.object(config,'ELEVENLABS_API_KEY','fixture'),patch.object(requests,'post',side_effect=[outcome]) as post:
+            with self.assertRaises(eleven.ElevenError) as caught:ask()
+            post.assert_called_once()
+        self.assertRegex(str(caught.exception),'^ElevenLabs ')
+        return caught.exception
+
+    def test_an_error_answer_means_that_nothing_was_made(self):
+        for status,body,words in [
+                (401,{'detail':{'status':'quota_exceeded','message':'This request exceeds your quota.'}},'HTTP 401: This request exceeds your quota.*เติมเครดิต'),
+                (402,{'detail':{'type':'payment_required','code':'payment_issue','message':'Payment failed'}},'HTTP 402: Payment failed.*เติมเครดิต'),
+                (401,{'detail':{'status':'invalid_api_key','message':'Invalid API key'}},'HTTP 401: Invalid API key.*ELEVENLABS_API_KEY'),
+                (400,{'detail':'Voice not found'},'HTTP 400: Voice not found'),
+                (422,{'detail':[{'loc':['body','text'],'msg':'field required'}]},'HTTP 422: field required'),
+                (404,b'<html>',r'\(HTTP 404\)'),(400,{'detail':[]},r'\(HTTP 400\)'),(400,['unexpected'],r'\(HTTP 400\)')]:
+            with self.subTest(status=status,body=body):
+                error=self.failure((status,body))
+                self.assertRegex(str(error),words)
+                self.assertIsInstance(error,RefusedCall);self.assertNotIsInstance(error,ProviderBusy)
+                self.assertEqual(error.status,status)
+
+    def test_a_provider_text_never_brings_a_key_or_an_address_to_the_owner(self):
+        text=str(self.failure((401,{'detail':{'message':'Key sk_1234567890 (sk-live-1) is wrong, see https://elevenlabs.io/app?token=1 '+'a'*40}})))
+        self.assertNotRegex(text,'sk[-_]|https|token|a{24}')
+        self.assertRegex(text,'Key … .* is wrong, see')
+
+    def test_a_request_that_could_not_be_taken_may_be_sent_again(self):
+        unopened=NewConnectionError(None,'refused')
+        for outcome in [(429,{'detail':{'status':'system_busy','message':'The system is busy'}}),requests.ConnectTimeout(),
+                        requests.ConnectionError(MaxRetryError(None,'/v1',unopened))]:
+            with self.subTest(outcome=outcome):self.assertIsInstance(self.failure(outcome),ProviderBusy)
+
+    def test_an_answer_that_never_arrived_may_have_been_billed(self):
+        for outcome,words in [((500,b'<html>'),'HTTP 500'),((503,{'detail':'overloaded'}),'HTTP 503'),((408,b''),'HTTP 408'),(requests.ReadTimeout(),'เกินเวลา'),
+                              (requests.ConnectionError(MaxRetryError(None,'/v1',ReadTimeoutError(None,'/v1','late'))),'การเชื่อมต่อขาด'),
+                              (requests.exceptions.ChunkedEncodingError('cut'),'การเชื่อมต่อขาด'),(requests.ConnectionError(),'การเชื่อมต่อขาด')]:
+            with self.subTest(outcome=outcome):
+                error=self.failure(outcome)
+                self.assertIsInstance(error,eleven.ElevenUnknownOutcome)
+                self.assertNotIsInstance(error,(RefusedCall,UnusableReply))
+                self.assertRegex(str(error),words+'.*ไม่ส่งซ้ำ')
+
+    def test_audio_that_cannot_be_used_keeps_its_receipt(self):
+        speech=lambda:eleven.tts_with_timestamps('ฝัน','voice-original')
+        broken=[{**self.fixture(),**change} for change in ({'audio_base64':''},{'audio_base64':'!'},{'audio_base64':None},{'normalized_alignment':None},
+                                                          {'voice_segments':[]},{'voice_segments':['x']})]
+        for body,ask in [*[(b,speech) for b in broken],([],speech),(b'<html>',speech),(b'',lambda:eleven.music('calm',5000)),
+                         (b'',lambda:eleven.sound_effect('tap',1))]:
+            with self.subTest(body=body):
+                error=self.failure((200,body),ask)
+                self.assertIsInstance(error,UnusableReply)
+                self.assertEqual((error.receipt,error.usage['character_cost']),('receipt',12))
+
+    def test_a_request_that_cannot_be_sent_is_never_sent(self):
+        with patch.object(requests,'post') as post:
+            for ask in (lambda:eleven.tts_with_timestamps('ฝัน',''),lambda:eleven.tts_with_timestamps('ฝ'*2001,'voice-original'),
+                        lambda:eleven.sound_effect('tap',31),lambda:eleven.sound_effect('tap',1,model_id='other')):
+                with self.assertRaises(eleven.ElevenNotSent):ask()
+            with patch.object(config,'ELEVENLABS_API_KEY',''),self.assertRaisesRegex(eleven.ElevenNotSent,'ELEVENLABS_API_KEY'):eleven.music('calm',5000)
+            post.assert_not_called()
+        self.assertIsInstance(self.failure(requests.exceptions.InvalidHeader('value')),eleven.ElevenNotSent)
 
 
 if __name__=='__main__':unittest.main()

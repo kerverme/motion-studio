@@ -1,10 +1,11 @@
 import {randomUUID} from 'node:crypto';
 import type pg from 'pg';
+import {beforeDrawing,voiceQuote,RESUME} from './voice-retry.js';
 
 // This exact reservation represents our own Classic renderer, not a provider POST.
 const LOCAL_RENDER="call_key='classic-render-v1' AND provider='infrastructure' AND model='classic' AND category='compute'";
 
-export async function retryCreativeJob(pool:pg.Pool,id:string,inspectionOnly=false):Promise<{ok:boolean;id?:string;resumed?:boolean;status?:string;error?:string}>{
+export async function retryCreativeJob(pool:pg.Pool,id:string,inspectionOnly=false):Promise<{ok:boolean;id?:string;resumed?:boolean;status?:string;error?:string;needs_voice_approval?:boolean}>{
   const cl=await pool.connect();
   try{
     await cl.query('BEGIN');
@@ -32,11 +33,21 @@ export async function retryCreativeJob(pool:pg.Pool,id:string,inspectionOnly=fal
     const classic=job.kind==='episode'&&job.package?.creative?.engine==='classic';
     const inspectable=job.kind==='lemo'&&!job.stage_results?.TYPOGRAPHY_REPAIR&&!job.stage_results?.CAPTION_REPAIR;
     if(inspectionOnly&&!inspectable)throw Error('ขั้นตรวจนี้รองรับงานเรนเดอร์ฉาก Lemo เท่านั้น');
+    if(!inspectionOnly&&await voiceQuote(cl,job)){
+      await cl.query('ROLLBACK');
+      return {ok:false,needs_voice_approval:true,error:'ElevenLabs อาจคิดเงินคำขอทำเสียงก่อนหน้านี้แล้ว เปิดคลิปนี้เพื่อดูราคาและยืนยันก่อนขอเสียงใหม่'};
+    }
+    const waitsForVoice=inspectable&&beforeDrawing(job);
+    if(inspectionOnly&&waitsForVoice&&job.stage)throw Error('คลิปนี้หยุดก่อนขั้นวาด จึงไม่มีคำขอวาดให้ตรวจ กดทำต่อได้เลย');
     if(inspectable){
       const ids=[id,job.package.creative.reference_job].filter(Boolean);
       const ambiguous=inspectionOnly?null:await cl.query("SELECT 1 FROM creative_calls WHERE job_id=ANY($1::uuid[]) AND provider='executor' AND status IN ('started','uncertain','reserved') LIMIT 1",[ids]);
       const repair=job.stage_results?.LEMO_REPAIR,approved=job.stage_results?.LEMO_RECOVERY?.state==='approved'&&repair?.approval_id;
       const currentAmbiguity=approved&&!inspectionOnly?await cl.query("SELECT 1 FROM creative_calls WHERE repair_id=$1 AND status IN ('reserved','started','uncertain') LIMIT 1",[repair.approval_id]):null;
+      if(waitsForVoice&&!inspectionOnly&&!ambiguous?.rowCount){
+        await cl.query(RESUME,[id]);
+        await cl.query('COMMIT');return {ok:true,id,resumed:true,status:'NEW'};
+      }
       const safeResume=approved&&!currentAmbiguity?.rowCount&&!/AmbiguousCall|Matching paid asset/.test(job.error||'');
       if(inspectionOnly||(!safeResume&&(ambiguous?.rowCount||job.stage_results?.LEMO_RECOVERY||/AmbiguousCall|Matching paid asset/.test(job.error||'')))){
         // The worker now runs storage/receipt inspection only, including a parent cache owner.

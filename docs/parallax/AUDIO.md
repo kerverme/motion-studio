@@ -2,7 +2,7 @@
 
 ## Production controls
 
-The approved board determines every spoken character and requested sound. The worker uses the existing ElevenLabs client and Studio billing ledger. It never calls a video generation model. Each external POST has one attempt. An unknown response requires reconciliation, even if a worker restarts. The worker keeps separate content-addressed files for each speech segment, its alignment, effects, ambience and the score. A subsequent quote can reuse earlier matching receipts from the same draft. Changes to camera or transitions do not change narration content.
+The approved board determines every spoken character and requested sound. The worker uses the existing ElevenLabs client and Studio billing ledger. It never calls a video generation model. Each external POST has one attempt. An unknown response requires reconciliation, even if a worker restarts. A request that ElevenLabs refused is recorded as free, and the job shows the reason. The worker keeps separate content-addressed files for each speech segment, its alignment, effects, ambience and the score. A subsequent quote can reuse earlier matching receipts from the same draft. Changes to camera or transitions do not change narration content.
 
 | Approved unit | Invocation | Scope |
 |---|---|---|

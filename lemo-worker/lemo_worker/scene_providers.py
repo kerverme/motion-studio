@@ -5,7 +5,7 @@ import re
 import time
 from html.parser import HTMLParser
 import requests
-from motion_worker.creative_ledger import RefusedCall, UnusableReply
+from motion_worker.creative_ledger import ProviderBusy, RefusedCall, UnusableReply
 
 SCHEMA = {'type': 'object', 'properties': {'html': {'type': 'string'}, 'description': {'type': 'string'}},
           'required': ['html', 'description'], 'additionalProperties': False}
@@ -24,10 +24,6 @@ ADAPTIVE = {'claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1', 'claude
 # so the deepest levels get room for both.
 DEEP_OUTPUT = {'xhigh': 40000, 'max': 64000}
 STREAM_SECONDS = 1800
-
-
-class ProviderBusy(RefusedCall):
-    """Rate limited or overloaded. The same approved request may be sent again later."""
 
 
 def check_accepted(reply, provider):

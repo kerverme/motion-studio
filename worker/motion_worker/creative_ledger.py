@@ -17,6 +17,10 @@ class RefusedCall(RuntimeError):
     """The provider did not start this request, or it was never sent. Nothing ran and nothing was billed."""
 
 
+class ProviderBusy(RefusedCall):
+    """Rate limited, overloaded or not reachable. The same approved request may be sent again later."""
+
+
 class UnusableReply(RuntimeError):
     """The provider finished and billed this request, but its answer cannot be used."""
 
@@ -113,7 +117,10 @@ class Ledger:
                 composing = provider == 'infrastructure' and model == 'ffmpeg' and key.startswith('lemo-composition-')
                 if not (coding or rendering or composing):
                     raise RuntimeError('คำขออยู่นอกใบอนุมัติซ่อม')
-            rows = c.execute('SELECT category,sum(coalesce(actual_usd,reserved_usd)) AS cost FROM creative_calls WHERE job_id=%s AND repair_id IS NOT DISTINCT FROM %s GROUP BY category', (self.job['id'],repair_id)).fetchall()
+            # The owner accepted a lost voice request as an extra cost, so the request that replaces it takes over its share.
+            rows = c.execute("""SELECT category,sum(coalesce(actual_usd,reserved_usd)) AS cost FROM creative_calls c
+                WHERE job_id=%s AND repair_id IS NOT DISTINCT FROM %s AND NOT (provider='elevenlabs'
+                AND EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)) GROUP BY category""", (self.job['id'],repair_id)).fetchall()
             used = {r['category']: float(r['cost']) for r in rows}
             if sum(used.values()) + cap > float(approval['max_usd']) + 1e-8 or used.get(category, 0) + cap > float(approval['allocations'].get(category, 0)) + 1e-8:
                 raise RuntimeError('Approved job/category budget exhausted')

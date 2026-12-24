@@ -1606,8 +1606,11 @@ async function classicDraftView(body,d,refresh){
     try{
       const job=await api('/app/api/creative/jobs/'+d.job_id);
       const stages={NEW:'รอคิวผลิต',GENERATING_AUDIO:'กำลังสร้างเสียงพากย์และเสียงประกอบ',BUILDING_TIMELINE:'กำลังจัดจังหวะภาพและเสียง',RENDERING:'กำลังประกอบวิดีโอ',QUALITY_CHECK:'กำลังตรวจคุณภาพคลิป',UPLOADING_DRIVE:'กำลังบันทึกคลิป',READY_TO_POST:'ผลิตเสร็จแล้ว พร้อมให้ตรวจและนำไปใช้',CANCELLED:'ยกเลิกการผลิตแล้ว',FAILED:'ตรวจข้อผิดพลาดแล้วทำต่อจากส่วนที่บันทึกไว้ได้'};
-      const action=(label,path)=>h('button',{class:'btn',on:{click:async function(){if(this.disabled)return;this.disabled=true;error.textContent='';try{await api(path,{method:'POST'});await refresh();}catch(e){error.textContent=e.message;this.disabled=false;}}}},label);
-      put(production,h('h3',{},job.status==='READY_TO_POST'?'คลิปพร้อมใช้':job.status==='FAILED'?'ผลิตยังไม่สำเร็จ':job.status==='CANCELLED'?'ยกเลิกการผลิตแล้ว':'กำลังผลิตคลิป'),h('progress',{value:job.progress||0,max:1}),h('p',{},job.error||(['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?stages[job.status]:stages[job.stage]||stages[job.status])||'กำลังดำเนินการ'),clipCostPanel(job.costs||d.costs),job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),job.status==='FAILED'?action('ทำต่อจากส่วนที่บันทึกไว้','/app/api/creative/jobs/'+d.job_id+'/retry'):!['READY_TO_POST','CANCELLED'].includes(job.status)?action('ยกเลิกงาน','/app/api/creative/jobs/'+d.job_id+'/cancel'):'');
+      const path='/app/api/creative/jobs/'+d.job_id;
+      const send=async(button,route,body)=>{if(button.disabled)return;button.disabled=true;error.textContent='';try{await api(path+route,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});await refresh();}catch(e){error.textContent=e.message;button.disabled=false;}};
+      const action=(label,route)=>h('button',{class:'btn',on:{click:function(){send(this,route);}}},label);
+      const voice=job.voice_quote;
+      put(production,h('h3',{},job.status==='READY_TO_POST'?'คลิปพร้อมใช้':job.status==='FAILED'?'ผลิตยังไม่สำเร็จ':job.status==='CANCELLED'?'ยกเลิกการผลิตแล้ว':'กำลังผลิตคลิป'),h('progress',{value:job.progress||0,max:1}),h('p',{},job.error||(['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?stages[job.status]:stages[job.stage]||stages[job.status])||'กำลังดำเนินการ'),clipCostPanel(job.costs||d.costs),job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),voice?voiceQuotePanel(voice,function(){send(this,'/approve-voice',{revision:voice.revision,confirm:true});}):job.status==='FAILED'?action('ทำต่อจากส่วนที่บันทึกไว้','/retry'):!['READY_TO_POST','CANCELLED'].includes(job.status)?action('ยกเลิกงาน','/cancel'):'');
     }catch(e){put(production,h('p',{class:'err',role:'alert'},e.message),h('button',{class:'btn',on:{click:refresh}},'โหลดสถานะอีกครั้ง'));}
   }else if(d.status==='ready')await classicCostDialog(production,d.id);
 }
@@ -2085,6 +2088,16 @@ function lemoSceneReviews(reviewed,assets){
       h('p',{class:'sub'},r.problem||r.description||''),sheet(r.before,'ฉาก '+seg+' ก่อนตรวจ'),sheet(r.after,'ฉาก '+seg+' หลังแก้'))));
 }
 
+// ElevenLabs may have billed a request whose audio never arrived. Asking again costs extra, so the owner accepts that price first.
+function voiceQuotePanel(quote,confirm){
+  return h('div',{class:'lemo-recovery'},h('h3',{},'ขอเสียงใหม่ '+quote.requests+' คำขอ'),
+    h('p',{class:'warn'},'ElevenLabs อาจคิดเงินคำขอเดิมไปแล้วโดยไม่มีไฟล์ที่ใช้ได้ การขอใหม่จึงอาจเป็นการจ่ายซ้ำเฉพาะช่วงที่ขาด'),
+    h('p',{},'เสียงช่วงที่ทำเสร็จแล้วใช้ไฟล์เดิม ไม่ขอใหม่'),
+    h('strong',{},'วงเงินเพิ่มสูงสุด '+clipMoney(quote.max_usd)),
+    h('p',{class:'sub'},'ยอดจริงขึ้นกับการใช้งานในบัญชี ElevenLabs'),
+    h('button',{class:'btn primary',on:{click:confirm}},'ยืนยันวงเงินและขอเสียงใหม่'));
+}
+
 function lemoJobTracker(production,d,close){
   const path='/app/api/creative/jobs/'+encodeURIComponent(d.job_id);
   const heading=h('h3',{},'กำลังอ่านสถานะงาน…');
@@ -2186,7 +2199,7 @@ function lemoJobTracker(production,d,close){
     scene.hidden=!sceneText;
     cost.hidden=!t.pending_costs;
     cost.textContent=t.pending_costs?'ยังไม่ทราบยอดเรียกเก็บจริง '+t.pending_costs+' คำขอ':'';
-    const key=JSON.stringify([t.action,job.status,report,job.costs]);
+    const key=JSON.stringify([t.action,job.status,report,job.costs,job.voice_quote]);
     if(controlsKey!==key){
       controlsKey=key;
       const recovery=h('div',{class:'lemo-recovery'});
@@ -2196,8 +2209,9 @@ function lemoJobTracker(production,d,close){
       if(report?.render_request)recovery.append(h('details',{},h('summary',{},'ข้อมูลสำหรับตรวจ executor'),h('code',{},JSON.stringify({job_id:report.owner,call_id:report.call_id,request_hash:report.request_hash,render_request:report.render_request}))));
       if(report?.verified?.reused?.length)recovery.append(h('p',{class:'sub'},'ตรวจไฟล์ฉากเดิมแล้ว · '+report.verified.reused.join(', ')));
       if(t.action==='approve'&&report?.quote)appendQuote(recovery,report);
+      if(t.action==='approve_voice')recovery.append(voiceQuotePanel(job.voice_quote,()=>mutate('approve-voice',{revision:job.voice_quote.revision,confirm:true})));
       if(!cancelled&&(t.action==='inspect'||t.action==='retry')){
-        const label=t.phase==='inspecting'?'ตรวจคำขอเดิมและไฟล์อีกครั้ง':'ซ่อมต่อจากจุดที่บันทึกไว้';
+        const label=t.phase==='inspecting'?'ตรวจคำขอเดิมและไฟล์อีกครั้ง':t.action==='retry'?'ทำต่อจากจุดที่บันทึกไว้':'ซ่อมต่อจากจุดที่บันทึกไว้';
         recovery.append(h('button',{class:'btn primary',on:{click:()=>mutate(t.action)}},label));
       }
       if(!['READY_TO_POST','CANCELLED','FAILED'].includes(job.status))recovery.append(h('button',{class:'btn',on:{click:()=>mutate('cancel')}},'ยกเลิกงาน'));
@@ -2789,7 +2803,7 @@ function patchJob(c, j){
   const se = (j.events||[]).filter(e=>e.status===j.status && /started$/.test(e.message)).pop(); c.stageStart = se ? +new Date(se.created_at) : 0;
   if (!c.clock){ c.clock = h('div',{class:'clock'}); c.sub.before(c.clock); }
   c.sub.replaceChildren('ลองแล้ว '+j.attempts+' จาก '+j.max_attempts+' ครั้ง', j.error ? h('div',{style:'color:var(--bad)'},String(j.error).slice(0,280)) : '');
-  c.act.replaceChildren(...(lemo&&j.draft_id?[h('button',{class:'btn primary',on:{click:()=>openDraft(j.draft_id)}},bad?'ตรวจฉากและซ่อมเฉพาะส่วน':'ดูฉากและความคืบหน้า')]:bad ? [j.kind==='text_video' ? h('button',{class:'btn primary',on:{click:()=>openTextVideo(j.text_video_plan_id)}},'ตรวจราคาซ่อมเฉพาะส่วน') : h('button',{class:'btn primary',on:{click:async()=>{ try{ await api('/app/api/jobs/'+j.id+'/retry',{method:'POST'}); toast('เริ่มทำต่อจากขั้นที่ค้างแล้ว'); load(); }catch(x){ toast(x.message); } }}},'ทำต่อจากขั้นที่ค้าง')] : []));
+  c.act.replaceChildren(...(lemo&&j.draft_id?[h('button',{class:'btn primary',on:{click:()=>openDraft(j.draft_id)}},bad?'ตรวจฉากและซ่อมเฉพาะส่วน':'ดูฉากและความคืบหน้า')]:bad ? [j.kind==='text_video' ? h('button',{class:'btn primary',on:{click:()=>openTextVideo(j.text_video_plan_id)}},'ตรวจราคาซ่อมเฉพาะส่วน') : h('button',{class:'btn primary',on:{click:async()=>{ try{ await api('/app/api/jobs/'+j.id+'/retry',{method:'POST'}); toast('เริ่มทำต่อจากขั้นที่ค้างแล้ว'); load(); }catch(x){ toast(x.message); if(x.body?.needs_voice_approval&&j.draft_id)openDraft(j.draft_id); } }}},'ทำต่อจากขั้นที่ค้าง')] : []));
   c.bar.classList.toggle('bad', bad); c.bar.classList.remove('indet');
 }
 function patchDraft(c, d){
