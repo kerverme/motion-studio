@@ -4,6 +4,7 @@ from pathlib import Path
 import requests
 from psycopg.types.json import Jsonb
 from motion_worker.creative_ledger import cache_key, cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
+from .previous import redraw_request
 from .scene_providers import SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
 from .typography import LEGACY_VERSION, ROLES_VERSION, VERSION
@@ -153,8 +154,9 @@ def scene_request(ctx, scene, duration, attempt=0, error=None, spent=None):
     creative=ctx.pkg['creative'];selection=creative['selection'];brain=scene_brain(creative)
     references=ctx.db.q('SELECT name,look,reference_image,image_hash FROM creative_job_references WHERE job_id=%s ORDER BY reference_id',(ctx.job['id'],))
     spec=style_spec(selection['selected']['id'])
-    first=(getattr(ctx,'r',{}).get('LEMO_RENDER') or {}).get('scenes',[])[:1]
-    canonical=first[0]['source_key'] if first and first[0]['seg']!=scene['seg'] else None
+    opening=selection['plan']['scenes'][0]['seg']
+    drawn=[done for done in (getattr(ctx,'r',{}).get('LEMO_RENDER') or {}).get('scenes',[]) if done['seg']==opening]
+    canonical=drawn[0]['source_key'] if drawn and scene['seg']!=opening else None
     payload={'upstream':LOCK['commit'],'style':selection['selected']['id'],'style_library':style_library(),'direction_hash':digest(spec),'identity':selection['plan']['identity'],
              'delivery':DELIVERIES.get(creative.get('typography_version'),LEGACY_DELIVERY),'canonical_source':canonical,
              'scene':scene,'script':ctx.pkg['script'],'duration':duration,'attempt':attempt,'error':error,
@@ -167,7 +169,8 @@ def scene_request(ctx, scene, duration, attempt=0, error=None, spent=None):
     if rewrite:
         problem=('แก้การเริ่มฉากให้ window.render เรียกได้และ window.READY เป็น true หลัง MotionText.ready ก่อนเริ่มเรนเดอร์'
                  if rewrite.get('failed_prepared_sha256') else 'ลดงานวาดต่อเฟรมให้เรนเดอร์ฉากนี้ทันภายในเวลาที่กำหนด')
-        payload['repair']={'source_key':rewrite['source_key'],'sha256':rewrite['sha256'],'error':problem}
+        note=(payload['repair'] or {}).get('note')
+        payload['repair']={'source_key':rewrite['source_key'],'sha256':rewrite['sha256'],'error':problem,**({'note':note} if note else {})}
         payload['nonce']=repair_quote['replaces'][scene['seg']]
     spent=spent or repair_quote.get('spent',{}).get(scene['seg'])
     if spent:
@@ -245,11 +248,6 @@ def attempt_cap(ctx):
 def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=False, spent=None):
     if attempt not in (0,1):raise RuntimeError('Coding repair budget exhausted')
     brain,references,spec,payload=scene_request(ctx,scene,duration,attempt,error,spent)
-    def generate(reservation):
-        code,usage,response_id=response(ctx,reservation,partial(scene_prompt,ctx,spec,payload),references)
-        usable(brain['provider'],validate_source,code['html'],usage,response_id)
-        key=save_source(ctx,scene,brain,payload,code)
-        return {'source_key':key,'description':code['description'],'usage':usage,'provider_id':response_id,'asset_keys':[key],'provenance':provenance(brain,spec,references)}
     # An earlier version of this clip may have got no usable answer to this same request and then paid for a good one,
     # with its second attempt or with a repair that the owner approved.
     for call in ctx.db.q("""SELECT c.id,c.result->>'unusable' AS reason FROM creative_calls c WHERE c.job_id<>%s AND c.call_key=%s
@@ -261,6 +259,13 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
             try:paid=generate_scene(ctx,scene,duration,number,reason,inspect_only=True,spent=replaced)
             except (AmbiguousCall,UnusableReply):continue
             if paid:return paid
+    # Reading the earlier movie can fail, so it happens before the request is reserved.
+    redraw=[] if inspect_only else redraw_request(ctx,payload['repair'])
+    def generate(reservation):
+        code,usage,response_id=response(ctx,reservation,partial(scene_prompt,ctx,spec,payload),[*references,*redraw])
+        usable(brain['provider'],validate_source,code['html'],usage,response_id)
+        key=save_source(ctx,scene,brain,payload,code)
+        return {'source_key':key,'description':code['description'],'usage':usage,'provider_id':response_id,'asset_keys':[key],'provenance':provenance(brain,spec,references)}
     if inspect_only:return saved_scene(ctx,brain['model'],payload,generate)
     return cached_call(ctx,'coding',brain['model'],payload,attempt_cap(ctx),generate)
 

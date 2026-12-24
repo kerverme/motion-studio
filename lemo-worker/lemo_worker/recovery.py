@@ -19,6 +19,7 @@ from motion_worker.creative_ledger import AmbiguousCall, CallInProgress, Unusabl
 from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
 from .coding import DRAWING_SHARE, attempts, drawing_costs, generate_scene, in_progress
+from .previous import in_plan_order, take_over
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .review import final_source
 from .scene_providers import scene_brain
@@ -169,7 +170,7 @@ def executor_state(ctx, call, value, identity, duration, seg, payload=None):
 def scene_result(ctx,seg,identity,source,result):
     return {'seg':seg,'identity':identity,'source_key':source['source_key'],'video_key':result['artifacts']['video.mp4'],
             'previews':[result['artifacts'][f'preview-{i}.png'] for i in range(3)],
-            'typography_version':ctx.pkg['creative'].get('typography_version',LEGACY_VERSION),
+            'typography_version':source.get('typography_version') or ctx.pkg['creative'].get('typography_version',LEGACY_VERSION),
             'metadata':result['usage'],'provenance':source.get('provenance',{})}
 
 
@@ -219,7 +220,8 @@ def inspect_job(ctx):
     if voice.returncode or not voice.stdout.strip():
         raise ValueError('อ่านเสียงบรรยายจาก checkpoint เดิมไม่ได้')
     T = json.loads(Path(timeline_path).read_text())
-    done = {s['seg']: s for s in ctx.r.get('LEMO_RENDER', {}).get('scenes', [])}
+    specs = list(scene_specs(ctx, T))
+    done, codes = take_over(ctx, specs)
     prior = ctx.r.get('LEMO_REPAIR', {}).get('quote', {})
     quote = {'brain': prior.get('brain') or scene_brain(creative), 'sources': {}, 'replaces': {}, 'render': [], 'render_identities': [],
              'write': [], 'reused': [], 'narration_key': audio['narration_key'], 'timeline_key': timeline['timeline_key'],
@@ -227,7 +229,7 @@ def inspect_job(ctx):
     lineage = [str(ctx.job['id'])]
     if creative.get('reference_job'):lineage.append(str(creative['reference_job']))
     calls_seen, lost = set(), []
-    for _, scene, duration, identity in scene_specs(ctx, T):
+    for _, scene, duration, identity in specs:
         seg = scene['seg']
         saved = done.get(seg)
         if saved and saved['identity'] == identity:
@@ -243,7 +245,9 @@ def inspect_job(ctx):
             quote['reused'].append(seg)
             continue
         previous=prior.get('replaces',{}).get(seg)
-        source, spent = prior.get('sources', {}).get(seg), prior.get('spent', {}).get(seg)
+        # An approval that pays for new code of this scene has replaced the code of the earlier version.
+        source = prior.get('sources', {}).get(seg) or (None if seg in prior.get('write', []) else codes.get(seg))
+        spent = prior.get('spent', {}).get(seg)
         if not source:
             try:
                 source = saved_source(ctx,scene,duration,identity,previous,lineage)
@@ -289,9 +293,9 @@ def inspect_job(ctx):
                     done[seg]=scene_result(ctx,seg,identity,source,result)
                     if ctx.job.get('status') == 'CANCELLED':
                         done[seg].update(executor_call_id=str(call['id']), request_hash=call['request_hash'])
-                        ctx.r['LEMO_RENDER'] = {'scenes': list(done.values())}
+                        ctx.r['LEMO_RENDER'] = in_plan_order(ctx, done)
                     else:
-                        ctx.db.save_stage(ctx.job, 'LEMO_RENDER', {'scenes': list(done.values())})
+                        ctx.db.save_stage(ctx.job, 'LEMO_RENDER', in_plan_order(ctx, done))
                     quote['reused'].append(seg)
                     continue
                 assigned=ctx.db.one("""SELECT a.job_id,d.id AS draft_id FROM lemo_replaced_calls r
@@ -306,7 +310,7 @@ def inspect_job(ctx):
                 quote['replaces'][seg] = previous  # The approved replacement was never submitted.
             # Bind a new quote to the exact scene HTML after local preparation.
             # Completed clips and unsettled calls above keep their historical identity.
-            prepared=prepare_source(Path(source_path).read_text(),creative.get('typography_version',LEGACY_VERSION))
+            prepared=prepare_source(Path(source_path).read_text(),source.get('typography_version') or creative.get('typography_version',LEGACY_VERSION))
             prepared_hash=hashlib.sha256(prepared.encode()).hexdigest()
             quote['sources'][seg]['prepared_sha256']=prepared_hash
             rejected=prior.get('rewrite_sources',{}).get(seg,{})
@@ -351,12 +355,16 @@ def inspect_job(ctx):
         # A changed source/image or a lost cache row must not turn a completed
         # payment for this lineage into a new render offer.
         verified = {done[seg]['identity'] for seg in quote['reused']}
+        wanted = {identity for *_, identity in specs}
         settled = ctx.db.q("""SELECT id,job_id,render_request FROM creative_calls c
             WHERE job_id=ANY(%s::uuid[]) AND provider='executor' AND model='canvas2d'
             AND category='compute' AND status IN ('complete','reconciled')
             AND NOT EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)""", (lineage,))
         for call in settled:
-            if str(call['id']) not in calls_seen and (call['render_request'] or {}).get('identity') not in verified:
+            identity = (call['render_request'] or {}).get('identity')
+            if str(call['job_id']) != str(ctx.job['id']) and identity and identity not in wanted:
+                continue  # The version before this one made another picture there.
+            if str(call['id']) not in calls_seen and identity not in verified:
                 return {'state':'unknown','call_id':str(call['id']),'owner':str(call['job_id']),
                         'message':'พบคำขอ executor ที่จบแล้ว แต่ยังยืนยันไฟล์กับฉากเดิมไม่ได้'}
     alloc = creative['allocations']
@@ -418,7 +426,7 @@ def confirm_replacement(ctx, authorization, *, only_seg=None):
             return False
         source=quote['sources'].get(seg) or quote['rewrite_sources'][seg]
         done[seg]=scene_result(ctx,seg,identity,source,result)
-        ctx.db.save_stage(ctx.job,'LEMO_RENDER',{'scenes':list(done.values())})
+        ctx.db.save_stage(ctx.job,'LEMO_RENDER',in_plan_order(ctx,done))
         restored=True
     if restored:
         record_inspection(ctx)

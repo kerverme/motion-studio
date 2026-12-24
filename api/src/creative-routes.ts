@@ -3,13 +3,17 @@ import type {Hono,Context,Next} from 'hono';
 import type pg from 'pg';
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
-import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,KEPT_TYPOGRAPHY,hash} from './creative.js';
+import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,hash} from './creative.js';
+import {continuation,finishedScenes,lastDrawn,pictureSource,sceneStates,startingPoint} from './scene-reuse.js';
 import {brainFor,sceneCatalog,SceneBrain} from './lemo-scene-models.js';
 import {approveLemoRepair,reviseRepairQuote,repairPricing} from './lemo-repair-approval.js';
 import {lemoTracking} from './lemo-tracking.js';
 import {retryCreativeJob} from './creative-retry.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 
+// `redraw:false` takes a request back while the new version is not approved yet.
+const SceneRequest=z.object({seg:z.string().min(1).max(100),note:z.string().trim().max(500).optional()}).strict();
+const RedrawRequest=z.union([SceneRequest.extend({redraw:z.literal(false).optional()}).strict(),z.object({scenes:z.array(SceneRequest).min(1).max(100)}).strict()]);
 // A request the owner approved a replacement for stays open in the ledger, but nothing waits for it any more.
 const UNRESOLVED=`c.status IN ('reserved','started','uncertain') AND NOT EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)`;
 
@@ -32,8 +36,13 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
         compute:r.creative.engine==='lemo'?'Canvas2D':'Classic'
       };
       // Derived reporting data is never part of an approval or its signature.
-      const costs=quoteCosts(r,{...q,items:q.items.map(i=>({...i,model:models[i.category]}))});
-      return c.json({...q,costs,quote_hash:hash(q),gates:releaseGates()});
+      const drawn=r.creative.engine==='lemo'?await lastDrawn(pool,r.creative):null;
+      const next={...pkg,creative:{...r.creative,visual_version:q.visual_version}},requests=drawn&&continuation(next,drawn).scene_repairs;
+      const scenes=drawn?sceneStates(next,drawn).map(s=>({...s,note:requests![s.seg]?.note})):undefined;
+      const attempts=2*(scenes||[]).filter(s=>s.state!=='kept').length;
+      const costs=quoteCosts(r,{...q,items:q.items.map(i=>({...i,model:models[i.category],
+        ...(scenes&&i.category==='coding'?{units:attempts,estimated_usd:i.estimated_usd&&i.estimated_usd*attempts/i.quantity}:{})}))});
+      return c.json({...q,costs,...(scenes?{scenes}:{}),quote_hash:hash(q),gates:releaseGates()});
     }catch(e){return c.json({error:String(e)},422);}
   });
   app.patch('/app/api/creative/:id',g,async c=>{
@@ -110,9 +119,9 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       const approval=(await cl.query('INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,unknown_ack) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[r.id,q.revision,JSON.stringify(q),JSON.stringify(b.allocations),b.max_usd,b.unknown_ack])).rows[0];
       pkg.creative={...r.creative,approval_id:approval.id,revision:q.revision,allocations:b.allocations,max_usd:b.max_usd,rates:rates(),planning_usage:r.usage,model:r.model,reasoning:r.reasoning};
       if(r.creative.engine==='lemo'){
-        const reference=r.creative.reference_job?(await cl.query("SELECT coalesce(stage_results#>>'{TYPOGRAPHY_REPAIR,version}',package#>>'{creative,typography_version}') AS typography FROM jobs WHERE id=$1",[r.creative.reference_job])).rows[0]:null;
-        pkg.creative.typography_version=KEPT_TYPOGRAPHY.includes(reference?.typography)?reference.typography:LEMO_TYPOGRAPHY_VERSION;
+        const drawn=await lastDrawn(cl,r.creative);
         pkg.creative.visual_version=q.visual_version;
+        Object.assign(pkg.creative,drawn?continuation(pkg,drawn):{typography_version:LEMO_TYPOGRAPHY_VERSION});
         pkg.creative.character_notes=r.storyboard.character_notes;
         pkg.creative.writing_brain=q.writing_brain;
         pkg.creative.scene_review=q.scene_review;
@@ -134,23 +143,50 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     }catch(e){await cl.query('ROLLBACK');return c.json({error:String(e)},409);}finally{cl.release();}
   });
   app.post('/app/api/creative/:id/regenerate-scene',g,async c=>{
-    const r=await rowFor(c.req.param('id')),b=await c.req.json();
-    if(r?.creative?.parallax||r?.creative?.engine!=='lemo'||!r.creative.selection?.plan.scenes.some((s:any)=>s.seg===b.seg))return c.json({error:'Unknown Lemo scene'},422);
-    if(r.job_id){
-      const unresolved=await pool.query(`SELECT 1 FROM creative_calls c WHERE c.job_id=ANY($1::uuid[]) AND ${UNRESOLVED} LIMIT 1`,[[r.job_id,r.creative.reference_job].filter(Boolean)]);
-      if(unresolved.rowCount)return c.json({error:'กรุณาซ่อมต่อจากจุดที่บันทึกไว้ เพื่อตรวจผลคำขอเดิมก่อนสร้างฉากใหม่'},409);
-    }
-    // Immutable old job/package; a new reviewable draft reuses audio and other scene caches.
-    const failed=r.job_id?(await pool.query("SELECT error,package#>>'{creative,visual_version}' AS visual_version,stage_results FROM jobs WHERE id=$1",[r.job_id])).rows[0]:null;
-    // Continue from the code behind the scene in the clip. A scene that never rendered has only its newest code,
-    // and a repair that failed its own proof is not that.
-    const stages=failed?.stage_results||{},rendered=stages.LEMO_RENDER?.scenes?.find((s:any)=>s.seg===b.seg&&s.source_key);
-    const newest=r.job_id&&!rendered?(await pool.query(`SELECT storage_key AS source_key FROM assets WHERE job_id=$1 AND kind='lemo_source'
-      AND meta->>'seg'=$2 AND storage_key IS DISTINCT FROM $3 ORDER BY id DESC LIMIT 1`,[r.job_id,b.seg,stages.LEMO_REVIEW?.[b.seg]?.rejected??null])).rows[0]:null;
-    const creative={...r.creative,reference_visual_version:r.job_id?Number(failed?.visual_version||1):r.creative.reference_visual_version,scene_repairs:{...r.creative.scene_repairs,[b.seg]:{error:failed?.error,source_key:(rendered??newest)?.source_key}},reference_job:r.job_id||r.creative.reference_job,scene_nonces:{...r.creative.scene_nonces,[b.seg]:randomUUID()}};
-    const copy=(await pool.query(`INSERT INTO drafts(topic,note,status,parent_id,model,reasoning,story_mode,source_text,characters,storyboard,draft,research,research_job_id,creative,narration_style,narration_custom,presenter_kind,director_version,presentation_version,usage)
-      VALUES($1,$2,'ready',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,[r.topic,r.note,r.id,r.model,r.reasoning,r.story_mode,r.source_text,JSON.stringify(r.characters||[]),JSON.stringify(r.storyboard),JSON.stringify(r.draft),JSON.stringify(r.research||[]),r.research_job_id||r.id,JSON.stringify(creative),r.narration_style,r.narration_custom,r.presenter_kind,r.director_version,r.presentation_version,JSON.stringify(r.usage||{})])).rows[0];
-    return c.json({id:copy.id,requires_approval:true},201);
+    const input=RedrawRequest.safeParse(await c.req.json().catch(()=>null));
+    if(!input.success)return c.json({error:'บอกสิ่งที่ต้องแก้ได้ไม่เกิน 500 ตัวอักษร'},422);
+    const b=input.data,wanted='scenes' in b?b.scenes:[b],cl=await pool.connect();
+    const refuse=async(error:string,status:409|422=409)=>{await cl.query('ROLLBACK');return c.json({error},status);};
+    try{
+      await cl.query('BEGIN');const r=(await cl.query(STUDIO_DRAFT_BY_ID + ' FOR UPDATE',[c.req.param('id')])).rows[0];
+      const planned:string[]=r?.creative?.engine==='lemo'&&!r.creative.parallax?(r.creative.selection?.plan.scenes||[]).map((s:any)=>s.seg):[];
+      if(!wanted.every(({seg})=>planned.includes(seg)))return await refuse('Unknown Lemo scene',422);
+      // A version that is not approved yet collects every request. A produced one stays as it is, so it gets a new draft.
+      const open=r.status==='ready'&&!r.job_id&&r.creative.reference_job;
+      if(!r.job_id&&!open)return await refuse('ฉากนี้ยังไม่เคยผลิต แก้รายละเอียดฉากแล้วยืนยันผลิตได้เลย');
+      if(!open){
+        const unresolved=await cl.query(`SELECT 1 FROM creative_calls c WHERE c.job_id=ANY($1::uuid[]) AND ${UNRESOLVED} LIMIT 1`,[[r.job_id,r.creative.reference_job].filter(Boolean)]);
+        if(unresolved.rowCount)return await refuse('กรุณาซ่อมต่อจากจุดที่บันทึกไว้ เพื่อตรวจผลคำขอเดิมก่อนสร้างฉากใหม่');
+      }
+      const source=open?(await cl.query('SELECT id,error,package,stage_results FROM jobs WHERE id=$1',[open])).rows[0]:await pictureSource(cl,r.job_id);
+      if(!source)return await refuse('ไม่พบเวอร์ชันก่อนของคลิปนี้');
+      const before=source.package?.creative||{},drawn=(await lastDrawn(cl,{...r.creative,reference_job:source.id}))!;
+      const nonces={...r.creative.scene_nonces},repairs={...r.creative.scene_repairs};
+      const restore=(target:any,saved:any,seg:string)=>{if(saved?.[seg]===undefined)delete target[seg];else target[seg]=saved[seg];};
+      if('redraw' in b&&b.redraw===false){
+        if(!open)return await refuse('ยกเลิกได้เฉพาะเวอร์ชันที่ยังไม่ยืนยันผลิต');
+        restore(nonces,before.scene_nonces,b.seg);restore(repairs,before.scene_repairs,b.seg);
+      }else for(const {seg,note} of wanted){
+        // Continue from the code behind the scene in the clip. A scene that never rendered has only its newest code,
+        // and a repair that failed its own proof is not that.
+        const job=drawn.get(seg)!,seen=finishedScenes(job).get(seg),newest=seen?.source_key?seen:(await cl.query(`SELECT storage_key AS source_key FROM assets WHERE job_id=$1 AND kind='lemo_source'
+          AND meta->>'seg'=$2 AND storage_key IS DISTINCT FROM $3 ORDER BY id DESC LIMIT 1`,[job.id,seg,job.stage_results?.LEMO_REVIEW?.[seg]?.rejected??null])).rows[0];
+        // What the owner asked for stays until a picture answers it or new words replace it.
+        const start=startingPoint(job,seg),waiting=nonces[seg]===before.scene_nonces?.[seg]?start:repairs[seg];
+        nonces[seg]=randomUUID();
+        repairs[seg]={...(newest?{error:source.error?.startsWith(`Scene ${seg} failed`)?source.error:undefined,source_key:newest.source_key,video_key:seen?.video_key}:start),
+          note:note||waiting?.note};
+      }
+      const creative={...r.creative,reference_job:source.id,reference_visual_version:Number(before.visual_version||1),scene_nonces:nonces,scene_repairs:repairs};
+      if(open){
+        await cl.query('UPDATE drafts SET creative=$2,updated_at=now() WHERE id=$1',[r.id,JSON.stringify(creative)]);
+        await cl.query('COMMIT');return c.json({id:r.id,requires_approval:true});
+      }
+      // Immutable old job/package; a new reviewable draft reuses audio and every unchanged scene.
+      const copy=(await cl.query(`INSERT INTO drafts(topic,note,status,parent_id,model,reasoning,story_mode,source_text,characters,storyboard,draft,research,research_job_id,creative,narration_style,narration_custom,presenter_kind,director_version,presentation_version,usage)
+        VALUES($1,$2,'ready',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,[r.topic,r.note,r.id,r.model,r.reasoning,r.story_mode,r.source_text,JSON.stringify(r.characters||[]),JSON.stringify(r.storyboard),JSON.stringify(r.draft),JSON.stringify(r.research||[]),r.research_job_id||r.id,JSON.stringify(creative),r.narration_style,r.narration_custom,r.presenter_kind,r.director_version,r.presentation_version,JSON.stringify(r.usage||{})])).rows[0];
+      await cl.query('COMMIT');return c.json({id:copy.id,requires_approval:true},201);
+    }catch(e){await cl.query('ROLLBACK');throw e;}finally{cl.release();}
   });
   app.get('/app/api/creative/jobs/:id',g,async c=>{
     const r=(await pool.query(`SELECT id,kind,status,stage,progress,error,result,stage_results,qa_report,attempts,updated_at,

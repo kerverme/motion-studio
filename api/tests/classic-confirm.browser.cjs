@@ -7,6 +7,7 @@ const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];new vm.Script(script)
 const code=script.slice(0,script.lastIndexOf('\nstart();'));
 const fixture={id:'classic-test',status:'ready',model:'gpt-6.1-sol',reasoning:'high',draft:{title_th:'คนชื่อกร ใครจ่ายบิล?'},storyboard:{script:[{id:'one',text:'คนชื่อกร กินข้าวด้วยกัน'}]},creative:{engine:'classic',settings:{mode:'auto',locked:false,max_usd:3},selection:{selected:{id:'rubber-hose',score:.9,reasons:['เหมาะกับเรื่อง'],confidence:.9},alternatives:[],low_confidence:false,plan:{identity:{palette:['#123456','#abcdef'],direction:'การ์ตูนเรื่องเดียวกัน'},scenes:[{seg:'one',objective:'เปิดเรื่อง',composition:'สามคนนั่งโต๊ะ',camera:'ภาพกว้าง',location:'ร้านอาหาร',characters:['กร'],events:[{action:'ยกมือ'}],sound:{decision:'effects',reason:'เสียงบิล',cues:[{id:'tap',word:'กร',duration:.5,prompt:'short tap'}]}}]}}}};
 const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknown:['narration','sfx','compute'],planning_usage:{input_tokens:20,output_tokens:10},items:[{category:'planning',quantity:0,estimated_usd:0},{category:'narration',quantity:670,estimated_usd:null},{category:'sfx',quantity:4.5,estimated_usd:null},{category:'compute',quantity:1,estimated_usd:null}],classic_approval:{available:true,max_usd:3,allocations:{narration:1,sfx:1,compute:1},unknown_ack_required:true,style_ack_required:false}};
+const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screenshot({path:path.join(process.env.PLANNER_SCREENSHOT_DIR,name),...options});
 (async()=>{
  const browser=await driver.launch({executablePath:process.env.CHROME_BIN,headless:true,env:{...process.env,MOZ_DISABLE_CONTENT_SANDBOX:'1'}}),results=[];
  async function test(name,fn){const context=await browser.newContext({viewport:{width:1200,height:900}});await context.route('**/*',r=>r.request().isNavigationRequest()?r.fulfill({contentType:'text/html',body:'<!doctype html><html><body></body></html>'}):r.abort());const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));try{await page.goto('https://studio.test/');await page.setContent('<!doctype html><html><head><style>'+html.match(/<style>([\s\S]*?)<\/style>/)[1]+'</style></head><body><div id="root"></div><div id="test-target"></div></body></html>');await page.addScriptTag({content:fs.readFileSync(path.join(__dirname,'../src/trend-search-ui.js'),'utf8')});await page.addScriptTag({content:code});await page.evaluate(({fixture,quote})=>{window.fixture=fixture;window.quote=quote;window.calls=[];window.opened=[];window.estimateCount=0;window.approvalCount=0;api=async(path,opts={})=>{calls.push({path,method:opts.method||'GET',body:opts.body?JSON.parse(opts.body):undefined});if(path.endsWith('/estimate')){estimateCount++;return structuredClone(quote);}if(path.endsWith('/approve')){approvalCount++;return {id:'one-job'};}if(path.endsWith('/capabilities'))return {styles:[]};return {};};window.openStudioDraft=openDraft;openDraft=id=>opened.push(id);load=async()=>{};}, {fixture,quote});await fn(page);assert.deepEqual(errors,[]);results.push(name);console.log('PASS '+name);}finally{await context.close();}}
@@ -93,7 +94,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.equal(await panel.getByText(/คำตอบเดิมของฉาก scope/).count(),0);
   assert.ok(await panel.getByRole('button',{name:'ยืนยันวงเงินและซ่อมงานที่เหลือ',exact:true}).isEnabled());
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  if(process.env.PLANNER_SCREENSHOT_DIR)await p.screenshot({path:path.join(process.env.PLANNER_SCREENSHOT_DIR,'lemo-repair-quote.png')});
+  await shot(p,'lemo-repair-quote.png');
  });
  await test('The job drawer shows what the drawing brain saw and decided for every scene',async p=>{
   await p.setViewportSize({width:390,height:844});
@@ -117,7 +118,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   await p.waitForFunction(()=>reads>1);
   assert.equal(await reviews.evaluate(el=>el.open),true);
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  if(process.env.PLANNER_SCREENSHOT_DIR)await p.screenshot({path:path.join(process.env.PLANNER_SCREENSHOT_DIR,'lemo-scene-reviews.png'),fullPage:true});
+  await shot(p,'lemo-scene-reviews.png',{fullPage:true});
  });
  await test('Classic opens directly with a summary, no visible fields, and one duplicate-safe confirmation',async p=>{
   await p.evaluate(()=>creativeDraftView(document.getElementById('test-target'),fixture,async()=>{}));const target=p.locator('#test-target');
@@ -304,6 +305,127 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   await p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}).click();
   assert.ok(await p.getByLabel('สไตล์หลัก',{exact:true}).isVisible());
   assert.ok(await p.getByLabel('บทฉาก one',{exact:true}).isVisible());
+ });
+ await test('A finished Lemo clip takes a note for one scene and opens its new version',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.status='submitted';fixture.job_id='done-job';
+   const answer=api;
+   api=async(path,opts={})=>{const r=await answer(path,opts);if(path.endsWith('/regenerate-scene'))return {id:'new-version'};if(path.includes('/jobs/'))throw Error('อ่านไม่ได้');return r;};
+   return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});
+  });
+  await p.locator('summary').filter({hasText:'สั่งวาดฉากใหม่'}).click();
+  assert.equal(await p.getByLabel('บทฉาก one',{exact:true}).isDisabled(),true,'the finished clip itself cannot change');
+  const note=p.getByLabel('สิ่งที่ต้องแก้ one',{exact:true});
+  assert.equal(await note.getAttribute('maxlength'),'500');
+  await note.fill('ป้ายชื่อบังหน้าแว่น');
+  await note.scrollIntoViewIfNeeded();
+  await shot(p,'lemo-redraw-note.png');
+  await p.getByRole('button',{name:'วาดฉากนี้ใหม่ในเวอร์ชันใหม่…',exact:true}).evaluate(b=>{b.click();b.click();});
+  await p.waitForFunction(()=>opened.length);
+  assert.deepEqual(await p.evaluate(()=>[opened,calls.filter(c=>c.method==='POST')]),
+   [['new-version'],[{path:'/app/api/creative/classic-test/regenerate-scene',method:'POST',body:{scenes:[{seg:'one',note:'ป้ายชื่อบังหน้าแว่น'}]}}]]);
+ });
+ await test('A new Lemo version lists what it draws, collects more requests and takes one back before approval',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.creative.reference_job='done-job';
+   const plan=fixture.creative.selection.plan,script=fixture.storyboard.script;
+   for(const seg of ['two','three','four']){plan.scenes.push({...structuredClone(plan.scenes[0]),seg});script.push({...script[0],id:seg});}
+   quote.lemo_approval=quote.classic_approval;quote.gates={enabled:true};
+   quote.scenes=[{seg:'one',state:'kept'},{seg:'two',state:'requested',note:'ป้ายชื่อบังหน้าแว่น'},{seg:'three',state:'edited'},{seg:'four',state:'kept'}];
+   const answer=api;
+   api=async(path,opts={})=>{const r=await answer(path,opts);return path.endsWith('/regenerate-scene')?{id:fixture.id}:r;};
+   const target=document.getElementById('test-target');
+   window.open_=()=>{target.replaceChildren();return creativeDraftView(target,fixture,open_);};
+   return open_();
+  });
+  const list=p.getByRole('region',{name:'ฉากในเวอร์ชันนี้'}),confirm=p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true});
+  assert.match(await list.innerText(),/วาดใหม่ 2 จาก 4 ฉาก[^]*ฉาก 2 · วาดใหม่ตามที่ขอ: «ป้ายชื่อบังหน้าแว่น»[^]*ฉาก 3 · วาดใหม่ เพราะบท[^]*ฉาก 1, ฉาก 4 ใช้ภาพเดิม ไม่เสียค่าวาด/);
+  assert.equal(await list.evaluate(el=>Boolean(el.compareDocumentPosition(document.querySelector('.btn.primary'))&Node.DOCUMENT_POSITION_FOLLOWING)),true,'before the button that spends');
+  await shot(p,'lemo-version-scenes.png');
+  await list.getByRole('button',{name:'ยกเลิกวาดใหม่ two'}).click();
+  await p.waitForFunction(()=>estimateCount===2);
+  await list.getByRole('button',{name:'วาดใหม่ทุกฉาก'}).click();
+  await p.waitForFunction(()=>estimateCount===3);
+  await p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}).click();
+  await p.getByLabel('สิ่งที่ต้องแก้ four',{exact:true}).fill('สีจืดไป');
+  assert.ok(await confirm.isEnabled(),'typing a note changes nothing that is on sale');
+  await p.getByRole('button',{name:'วาดฉากนี้ใหม่',exact:true}).nth(3).click();
+  await p.waitForFunction(()=>estimateCount===4);
+  await p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}).click();
+  await p.getByLabel('บทฉาก one',{exact:true}).fill('คนชื่อกร กินข้าวคนเดียว');
+  await p.getByRole('button',{name:'วาดฉากนี้ใหม่',exact:true}).first().click();
+  assert.deepEqual(await p.evaluate(()=>[opened,calls.filter(c=>c.method==='POST').map(c=>c.body)]),
+   [[],[{seg:'two',redraw:false},{scenes:[{seg:'one'},{seg:'four'}]},{scenes:[{seg:'four',note:'สีจืดไป'}]}]],'an unsaved edit must be saved first');
+  assert.ok(await p.getByText('บันทึกการแก้ไขก่อนสั่งวาดฉากใหม่').isVisible());
+  assert.equal(await p.evaluate(()=>approvalCount),0);
+ });
+ await test('What the owner typed about a Lemo scene is neither lost nor ignored',async p=>{
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.creative.reference_job='done-job';
+   const plan=fixture.creative.selection.plan,script=fixture.storyboard.script;
+   for(const seg of ['two','three']){plan.scenes.push({...structuredClone(plan.scenes[0]),seg});script.push({...script[0],id:seg});}
+   quote.lemo_approval=quote.classic_approval;quote.gates={enabled:true};
+   quote.scenes=[{seg:'one',state:'kept'},{seg:'two',state:'requested'},{seg:'three',state:'kept'}];
+   const target=document.getElementById('test-target'),levels={'gpt-6.1-sol':['low','medium','high']};let failing=true;
+   const answer=api;
+   api=async(path,opts={})=>{const r=await answer(path,opts);if(path.endsWith('/scene-models'))return {openai:{status:'ready',levels,drawing_defaults:{},writing:{status:'ready',levels}}};if(!path.endsWith('/regenerate-scene'))return r;if(failing){failing=false;throw Error('เครือข่ายขัดข้อง');}return {id:fixture.id};};
+   window.open_=()=>{target.replaceChildren();return creativeDraftView(target,fixture,open_);};
+   return open_();
+  });
+  const note=seg=>p.getByLabel('สิ่งที่ต้องแก้ '+seg,{exact:true}),confirm=p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true});
+  const details=p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}),sent=()=>p.evaluate(()=>calls.filter(c=>c.path.endsWith('/regenerate-scene')).map(c=>c.body));
+  await details.click();
+  await note('one').fill('ป้ายบังหน้า');await note('three').fill('  ');
+  await p.getByLabel('บทฉาก one',{exact:true}).fill('คนชื่อกร กินข้าวคนเดียว');
+  await p.getByRole('button',{name:'บันทึกการแก้ไข',exact:true}).click();
+  await p.waitForFunction(()=>estimateCount===2);
+  // The page was built again. The note is still there, and production waits until it is sent or deleted.
+  await confirm.click();
+  await p.getByRole('alert').filter({hasText:'ฉาก 1 มีข้อความที่ยังไม่ได้สั่งวาด'}).waitFor();
+  assert.ok(await note('one').isVisible());assert.equal(await note('one').inputValue(),'ป้ายบังหน้า');
+  assert.equal(await p.evaluate(()=>approvalCount),0);
+  // Any redraw button sends it along. A failed request loses nothing.
+  const three=p.getByRole('button',{name:'วาดฉากนี้ใหม่',exact:true}).nth(2),both=[{seg:'one',note:'ป้ายบังหน้า'},{seg:'three'}];
+  await three.click();await p.getByText('เครือข่ายขัดข้อง').waitFor();
+  assert.equal(await note('one').inputValue(),'ป้ายบังหน้า');
+  await three.click();await p.waitForFunction(()=>estimateCount===3);
+  assert.deepEqual(await sent(),[{scenes:both},{scenes:both}]);
+  await details.click();assert.equal(await note('one').inputValue(),'','it was sent');
+  await confirm.click();await p.waitForFunction(()=>approvalCount===1);
+ });
+ await test('What the owner types while a Lemo request is on its way stays for the new version',async p=>{
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.status='submitted';fixture.job_id='done-job';
+   const plan=fixture.creative.selection.plan,script=fixture.storyboard.script;
+   for(const seg of ['two','three']){plan.scenes.push({...structuredClone(plan.scenes[0]),seg});script.push({...script[0],id:seg});}
+   quote.lemo_approval=quote.classic_approval;quote.gates={enabled:true};quote.scenes=[];
+   const answer=api,target=document.getElementById('test-target');
+   api=async(path,opts={})=>{
+    if(path.includes('/jobs/'))throw Error('อ่านไม่ได้');
+    const r=await answer(path,opts);
+    if(!path.endsWith('/regenerate-scene'))return r;
+    await new Promise(resolve=>{window.arrive=resolve;});
+    return {id:'new-version'};
+   };
+   window.version=()=>{target.replaceChildren();return creativeDraftView(target,{...fixture,id:'new-version',status:'ready',job_id:null,creative:{...fixture.creative,reference_job:'done-job'}},async()=>{});};
+   return creativeDraftView(target,fixture,async()=>{});
+  });
+  const note=seg=>p.getByLabel('สิ่งที่ต้องแก้ '+seg,{exact:true}),details=name=>p.locator('summary').filter({hasText:name});
+  await details('สั่งวาดฉากใหม่').click();
+  await note('one').fill('ป้ายบังหน้า');await note('two').fill('สีจืดไป');
+  await p.getByRole('button',{name:'วาดฉากนี้ใหม่ในเวอร์ชันใหม่…',exact:true}).first().click();
+  await p.waitForFunction(()=>window.arrive);
+  await note('two').fill('สีจืดไป เห็นมือไม่ชัด');await note('three').fill('ตัวหนังสือเล็ก');
+  await p.evaluate(()=>arrive());await p.waitForFunction(()=>opened.length);
+  await p.evaluate(()=>version());
+  await details('ปรับบท สไตล์ และรายละเอียดฉาก').click();
+  assert.deepEqual([await note('one').inputValue(),await note('two').inputValue(),await note('three').inputValue()],['','สีจืดไป เห็นมือไม่ชัด','ตัวหนังสือเล็ก']);
+  // They were not part of the request, so production waits for them.
+  await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).click();
+  await p.getByRole('alert').filter({hasText:'ฉาก 2, 3 มีข้อความที่ยังไม่ได้สั่งวาด'}).waitFor();
+  assert.equal(await p.evaluate(()=>approvalCount),0);
  });
  await test('Lemo with disabled production gates shows the draft without allowing a paid submission',async p=>{
   await p.evaluate(()=>{
