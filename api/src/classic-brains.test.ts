@@ -10,8 +10,8 @@ delete process.env.FIRECRAWL_API_KEY;
 const {plannerAdapters} = await import('./studio.js');
 const {documentedModels, levels, checkEffort} = await import('./lemo-effort.js');
 const {parseClassicBrains, draftBrains, addStage, drawingHandoff, brainSummary, modelLabel, sameClassicBrains} = await import('./classic-brains.js');
-const {geminiContents, geminiUsage, geminiRequest, adaptiveThinking, boundThinking} = await import('./planner-providers.js');
-const {turnCost, quoteCosts, completedCosts, THB_PER_USD} = await import('./clip-costs.js');
+const {geminiContents, geminiUsage, geminiRequest, adaptiveThinking, boundThinking, thinksByDefault} = await import('./planner-providers.js');
+const {turnCost, quoteCosts, completedCosts, modelPricing, THB_PER_USD} = await import('./clip-costs.js');
 const {checkpointSubmission} = await import('./classic-recovery.js');
 const {createSceneCatalog} = await import('./lemo-scene-models.js');
 
@@ -73,6 +73,18 @@ test('every documented provider × model × reasoning level reaches the request 
   }
   assert.ok(combos > 200, `swept ${combos} combinations`);
   assert.equal(levels('anthropic', 'claude-opus-5-5', 'drawing', 'classic').includes('light'), false, 'Light is not a documented level');
+});
+
+test('Claude 5.6 can write and draw: every level, always-on thinking with the history check, and a list price', () => {
+  const prices = {'claude-opus-5-6': {input: 4, output: 20, cache_read: .2, cache_write: 5}, 'claude-sonnet-5-6': {input: 2, output: 10, cache_read: .1, cache_write: 2.5}};
+  for (const [model, price] of Object.entries(prices)) {
+    assert.ok(documentedModels('anthropic').includes(model), model + ' takes part in the request sweep above');
+    for (const role of roles) for (const planner of ['lemo', 'classic'] as const)
+      assert.deepEqual(levels('anthropic', model, role, planner), ['low', 'medium', 'high', 'xhigh', 'max', 'auto']);
+    assert.deepEqual([adaptiveThinking(model), boundThinking(model), thinksByDefault(model)], [true, true, true]);
+    assert.deepEqual(modelPricing(model), price);
+  }
+  assert.equal(brainSummary({provider: 'anthropic', model: 'claude-opus-5-6', reasoning: 'high'}), 'Claude · Opus 5.6 · High');
 });
 
 test('roles get their own stable tools; forced steps use each provider’s native or documented form', async () => {

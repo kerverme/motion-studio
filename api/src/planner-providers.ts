@@ -12,18 +12,19 @@ export const OUTPUT_LIMITS={
 // Exact IDs that accept thinking {type:'adaptive'} (Claude 4.6 and later families).
 // Older or unknown IDs omit the field and keep the provider default.
 const ADAPTIVE=new Set(['claude-fable-5-2','claude-mythos-5-2','claude-fable-5-1','claude-mythos-5-1','claude-fable-5','claude-mythos-5',
-  'claude-opus-5-5','claude-opus-5','claude-opus-4-8','claude-opus-4-7','claude-opus-4-6','claude-sonnet-5-5','claude-sonnet-5',
-  'claude-sonnet-4-6','claude-haiku-5-5']);
+  'claude-opus-5-6','claude-opus-5-5','claude-opus-5','claude-opus-4-8','claude-opus-4-7','claude-opus-4-6',
+  'claude-sonnet-5-6','claude-sonnet-5-5','claude-sonnet-5','claude-sonnet-4-6','claude-haiku-5-5']);
 export const adaptiveThinking=(model:string)=>ADAPTIVE.has(model);
 // These models check that a replayed thinking block belongs to an unchanged prefix. Studio
 // asks the API to drop a block that no longer matches (beta thinking-binding-controls-2026-08-01)
 // instead of failing the request; the visible tool calls and results stay in the transcript.
-const BOUND=new Set(['claude-fable-5-2','claude-mythos-5-2','claude-fable-5-1','claude-mythos-5-1','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5']);
+const BOUND=new Set(['claude-fable-5-2','claude-mythos-5-2','claude-fable-5-1','claude-mythos-5-1','claude-opus-5-6','claude-opus-5-5',
+  'claude-sonnet-5-6','claude-sonnet-5-5','claude-haiku-5-5']);
 export const boundThinking=(model:string)=>BOUND.has(model);
 // These models think even when a request omits `thinking`, and reject a forced tool_choice
 // while thinking (HTTP 400). Studio asks for the tool in text instead.
 const THINKS=new Set(['claude-fable-5-2','claude-mythos-5-2','claude-fable-5-1','claude-mythos-5-1','claude-fable-5','claude-mythos-5',
-  'claude-opus-5-5','claude-opus-5','claude-sonnet-5-5','claude-sonnet-5','claude-haiku-5-5']);
+  'claude-opus-5-6','claude-opus-5-5','claude-opus-5','claude-sonnet-5-6','claude-sonnet-5-5','claude-sonnet-5','claude-haiku-5-5']);
 export const thinksByDefault=(model:string)=>THINKS.has(model);
 
 // Tool calls of a Claude reply. A reply that stopped at max_tokens can end inside its last

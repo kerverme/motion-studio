@@ -53,6 +53,8 @@ const OPENAI_URL = (env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/
 const GEMINI_URL = (env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
 const MODEL = PROVIDER === 'openai' ? DEFAULT_OPENAI_MODEL : env.MOTION_LLM_MODEL || 'claude-opus-5-5';
 const ANTHROPIC_MODELS = [
+  {id: 'claude-opus-5-6', label: 'Claude Opus 5.6'},
+  {id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6'},
   {id: 'claude-opus-5-5', label: 'Claude Opus 5.5'},
   {id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5'},
 ];
