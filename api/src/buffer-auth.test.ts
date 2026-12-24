@@ -65,6 +65,9 @@ const rowsOf = async (ep: string) =>
 // Start each test from a known clock with the breaker closed (any accepted call closes it).
 async function start(t: TestContext, at: string) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at) });
+  // Publishing looks at its new posts 5 seconds later. That look is left out here: it would run inside a later test.
+  const wait = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', ((f: () => void, ms?: number, ...args: []) => (ms === 5000 ? 0 : wait(f, ms, ...args))) as typeof setTimeout);
   const logs = { error: t.mock.method(console, 'error', () => {}), log: t.mock.method(console, 'log', () => {}) };
   reply = accepting;
   buffer.resetForTests();

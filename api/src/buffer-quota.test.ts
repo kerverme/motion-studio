@@ -29,6 +29,8 @@ const headers = { authorization: 'Bearer test-owner', 'content-type': 'applicati
 
 // ---- the stand-in for Buffer
 type Span = '15m' | '24h' | '30d';
+const SHAPES = ['null-data', 'partial', 'no-path', 'partial-no-path'] as const;
+type Shape = typeof SHAPES[number];
 const SPAN_MS: Record<Span, number> = { '15m': 15 * MIN, '24h': DAY, '30d': 30 * DAY };
 type FakePost = { status: string; channelId?: string; text?: string; dueAt?: string | null; sentAt?: string | null; externalLink?: string | null; metrics?: any[]; source?: string };
 const DENIED = 'Account is not allowed to perform this action'; // what production receives for posts of a channel that is gone
@@ -40,7 +42,7 @@ class FakeBuffer {
   refused = 0;
   posts = new Map<string, FakePost>();
   denied = new Set<string>();
-  shape: 'null-data' | 'partial' | 'no-path' = 'null-data'; // how one refused lookup shows up in a shared answer
+  shape: Shape = 'null-data';   // how one refused lookup shows up in a shared answer
   headerStyle: 'windows' | 'none' = 'windows';
   before: ((q: string) => Response | null) | null = null;
   made = 0;
@@ -105,8 +107,8 @@ class FakeBuffer {
       data[alias] = p ? this.view(id, p, q.includes('metrics {')) : null;
     }
     if (!errors.length) return { data };
-    if (this.shape === 'partial') return { data, errors };
-    return { data: null, errors: [this.shape === 'no-path' ? { message: errors[0].message } : errors[0]] };
+    const told = this.shape.endsWith('no-path') ? [{ message: errors[0].message }] : errors;
+    return this.shape.startsWith('partial') ? { data, errors: told } : { data: null, errors: told.slice(0, 1) };
   }
 }
 const CHANNELS = [['ig', 'instagram'], ['fb', 'facebook'], ['tt', 'tiktok']] as const;
@@ -141,6 +143,9 @@ const rowOf = async (id: string) => (await query('SELECT status, post_status, ex
 
 async function start(t: TestContext, at: string, env: Record<string, string> = {}) {
   t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at) });
+  // Publishing looks at its new posts 5 seconds later. That look is left out here: it would run inside a later test.
+  const wait = globalThis.setTimeout;
+  t.mock.method(globalThis, 'setTimeout', ((f: () => void, ms?: number, ...args: []) => (ms === 5000 ? 0 : wait(f, ms, ...args))) as typeof setTimeout);
   const logs = { error: t.mock.method(console, 'error', () => {}), log: t.mock.method(console, 'log', () => {}) };
   for (const [k, v] of Object.entries(env)) process.env[k] = v;
   t.after(() => { for (const k of Object.keys(env)) delete process.env[k]; });
@@ -260,6 +265,11 @@ test('an accepted answer without a word about the quota leaves the background wa
   server.counted = [];
   await app.request('/app/api/channels?refresh=1', { headers });
   assert.equal(status().state, 'connected');
+  // nor does an answer that has room in the other windows and says nothing about the one that was refused
+  server.before = () => Response.json({ data: { channels: [] } }, { headers: { ratelimit: '"15m";r=149;t=900, "24h";r=599;t=86400' } });
+  await app.request('/app/api/channels?refresh=1', { headers });
+  server.before = null;
+  assert.deepEqual(status().quota.windows.map((w: any) => w.window), ['15m', '24h']);
   server.queries = [];
   assert.equal((await syncPosts(pool) as any).reason, 'quota');
   assert.equal(server.queries.length, 0);
@@ -357,7 +367,7 @@ test('one request asks about up to 25 posts', async (t) => {
   assert.equal((await rowOf('w7')).external_link, 'https://social.test/w7', 'every answer lands on its own post');
 });
 
-for (const shape of ['null-data', 'partial', 'no-path'] as const) {
+for (const shape of SHAPES) {
   test(`a post Buffer refuses does not cost the others their answer (${shape})`, async (t) => {
     const logs = await start(t, '2026-12-10T08:00:00Z');
     server.shape = shape;
@@ -368,7 +378,7 @@ for (const shape of ['null-data', 'partial', 'no-path'] as const) {
     const rows = (await query('SELECT buffer_post_id AS id, status, post_status, metrics FROM publish_log ORDER BY id')).rows;
     assert.equal(rows.filter((r) => r.metrics?.views === 5).length, 10, 'all others were answered');
     for (const id of ['p3', 'p8']) assert.deepEqual(rows.find((r) => r.id === id), { id, status: 'sent', post_status: 'sent', metrics: null }, 'nothing is concluded about the refused ones');
-    assert.ok(server.queries.length <= { 'null-data': 4, partial: 2, 'no-path': 14 }[shape] + 1, `${server.queries.length} requests`);
+    assert.ok(server.queries.length <= { 'null-data': 4, partial: 2, 'no-path': 14, 'partial-no-path': 5 }[shape] + 1, `${server.queries.length} requests`);
     assert.equal(logs.error.mock.calls.filter((c) => String(c.arguments[0]) === 'post sync').length, 2);
 
     // from then on they are asked about on their own: a day later, then ever less often, at least weekly
@@ -473,15 +483,24 @@ test('what Buffer says about a new post never turns a sent post into a failed on
 
 test('numbers of live posts are read together, once a day', async (t) => {
   await start(t, '2026-12-10T00:05:00Z');
-  for (let i = 0; i < 60; i++) await post('live' + i, { status: 'sent', row: { created_at: 5 * DAY, checked_at: 2 * DAY - i * 20 * MIN } }); // last read at 60 different times
+  // last read at 60 different times, so that they fall due one after the other
+  const read = new Map<string, number>();
+  for (let i = 0; i < 60; i++) { await post('live' + i, { status: 'sent', row: { created_at: 5 * DAY, checked_at: i * 20 * MIN } }); read.set('live' + i, Date.now() - i * 20 * MIN); }
   const perDay: number[] = [];
+  let longest = 0;
   for (let day = 0; day < 4; day++) {
-    server.queries = [];
-    for (let i = 0; i < 144; i++) { await syncPosts(pool); later(t, 10 * MIN); }
-    perDay.push(count('post(input'));
-    assert.equal(new Set(askedIds()).size, 60, 'every live post is refreshed each day');
+    let n = 0;
+    for (let i = 0; i < 144; i++) {
+      server.queries = [];
+      await syncPosts(pool);
+      n += server.queries.length;
+      for (const id of askedIds()) { longest = Math.max(longest, Date.now() - read.get(id)!); read.set(id, Date.now()); }
+      later(t, 10 * MIN);
+    }
+    perDay.push(n);
   }
   assert.ok(perDay.every((n) => n <= 6), 'requests a day for 60 posts: ' + perDay.join(', '));
+  assert.ok(longest <= 27 * HOUR, `the longest time between two readings of a post: ${longest / HOUR} hours`);
 });
 
 test('a quota that runs out while publishing: Buffer is not asked for the remaining channels, nothing is sent twice', async (t) => {
