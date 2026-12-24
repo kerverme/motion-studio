@@ -89,7 +89,7 @@ function tokens(model:string,u:Usage,planner=false){
 function illustrationRate(resolution:string){
   return resolution==='1K'||resolution==='2K'?IMAGE_USD[resolution]:null;
 }
-function audioRate(category:string,model:string){
+export function audioRate(category:string,model:string){
   if(category==='narration'&&['eleven_v4','eleven_v3','eleven_multilingual_v2'].includes(model))return .08/1000;
   if(['ambience','sfx'].includes(category)&&['eleven_text_to_sound_v2','eleven_text_to_sound_v3'].includes(model))return .12/60;
   if(category==='music'&&model==='music_v1')return .15/60;
@@ -141,7 +141,9 @@ function report(){
       const u=c.usage||{},key=c.call_key.split(':')[0];
       const category=c.category==='images'?({main:'main',reference:'references',pack:'layers',layer:'layers'} as Record<string,string>)[key]||'images':
         c.category==='sfx'&&key==='ambience'?'ambience':c.category;
-      const actual=amount(c.actual_usd),verified=actual!=null;
+      // The ledger frees a request that the provider refused. No invoice confirms that zero.
+      const refused=c.call_key.includes(':refused:');
+      const actual=amount(c.actual_usd),verified=actual!=null&&!refused;
       let units=1,unit='ครั้ง',estimate:number|null=null,note='';
       if(category==='compute'&&n(u.wall_seconds)>0){units=n(u.wall_seconds);unit='วินาที';}
       const complete=['complete','reconciled'].includes(c.status);
@@ -177,6 +179,7 @@ function report(){
         }else if(n(u.character_cost)>0){units=n(u.character_cost);unit='เครดิต';}
       }
       if(!complete&&!verified){estimate=null;note='รอตรวจผลคำขอ';}
+      if(refused)note='ผู้ให้บริการไม่รับคำขอนี้';
       add(category,c.model,units,unit,actual??estimate,verified?'':note,'recorded',verified);
     }
   }

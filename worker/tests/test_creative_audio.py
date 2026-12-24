@@ -78,7 +78,8 @@ class CreativeAudioTests(unittest.TestCase):
                 error=self.failure(outcome)
                 self.assertIsInstance(error,eleven.ElevenUnknownOutcome)
                 self.assertNotIsInstance(error,(RefusedCall,UnusableReply))
-                self.assertRegex(str(error),words+'.*ไม่ส่งซ้ำ')
+                self.assertRegex(str(error),words+'.*คิดเงินไปแล้ว')
+                self.assertNotIn('ไม่ส่งซ้ำ',str(error),'an old job without a ledger does ask again')
 
     def test_audio_that_cannot_be_used_keeps_its_receipt(self):
         speech=lambda:eleven.tts_with_timestamps('ฝัน','voice-original')
@@ -96,7 +97,9 @@ class CreativeAudioTests(unittest.TestCase):
             for ask in (lambda:eleven.tts_with_timestamps('ฝัน',''),lambda:eleven.tts_with_timestamps('ฝ'*2001,'voice-original'),
                         lambda:eleven.sound_effect('tap',31),lambda:eleven.sound_effect('tap',1,model_id='other')):
                 with self.assertRaises(eleven.ElevenNotSent):ask()
-            with patch.object(config,'ELEVENLABS_API_KEY',''),self.assertRaisesRegex(eleven.ElevenNotSent,'ELEVENLABS_API_KEY'):eleven.music('calm',5000)
+            for key in ('','“fixture”','fixture\n','fix\nture'):
+                with self.subTest(key=key),patch.object(config,'ELEVENLABS_API_KEY',key),self.assertRaisesRegex(eleven.ElevenNotSent,'ELEVENLABS_API_KEY') as caught:eleven.music('calm',5000)
+                self.assertNotIn('fix',str(caught.exception))
             post.assert_not_called()
         self.assertIsInstance(self.failure(requests.exceptions.InvalidHeader('value')),eleven.ElevenNotSent)
 

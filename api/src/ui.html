@@ -1609,8 +1609,8 @@ async function classicDraftView(body,d,refresh){
       const path='/app/api/creative/jobs/'+d.job_id;
       const send=async(button,route,body)=>{if(button.disabled)return;button.disabled=true;error.textContent='';try{await api(path+route,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});await refresh();}catch(e){error.textContent=e.message;button.disabled=false;}};
       const action=(label,route)=>h('button',{class:'btn',on:{click:function(){send(this,route);}}},label);
-      const voice=job.voice_quote;
-      put(production,h('h3',{},job.status==='READY_TO_POST'?'คลิปพร้อมใช้':job.status==='FAILED'?'ผลิตยังไม่สำเร็จ':job.status==='CANCELLED'?'ยกเลิกการผลิตแล้ว':'กำลังผลิตคลิป'),h('progress',{value:job.progress||0,max:1}),h('p',{},job.error||(['READY_TO_POST','CANCELLED','FAILED'].includes(job.status)?stages[job.status]:stages[job.stage]||stages[job.status])||'กำลังดำเนินการ'),clipCostPanel(job.costs||d.costs),job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),voice?voiceQuotePanel(voice,function(){send(this,'/approve-voice',{revision:voice.revision,confirm:true});}):job.status==='FAILED'?action('ทำต่อจากส่วนที่บันทึกไว้','/retry'):!['READY_TO_POST','CANCELLED'].includes(job.status)?action('ยกเลิกงาน','/cancel'):'');
+      const voice=job.voice_quote,finished=['READY_TO_POST','CANCELLED','FAILED'].includes(job.status);
+      put(production,h('h3',{},job.status==='READY_TO_POST'?'คลิปพร้อมใช้':job.status==='FAILED'?'ผลิตยังไม่สำเร็จ':job.status==='CANCELLED'?'ยกเลิกการผลิตแล้ว':'กำลังผลิตคลิป'),h('progress',{value:job.progress||0,max:1}),h('p',{},job.error?job.error+(finished?'':' · ระบบจะลองใหม่เอง'):(finished?stages[job.status]:stages[job.stage]||stages[job.status])||'กำลังดำเนินการ'),clipCostPanel(job.costs||d.costs),job.result?.video_url?h('video',{controls:true,src:job.result.video_url,style:'max-width:100%;max-height:500px'}):'',h('button',{class:'btn',on:{click:refresh}},'ตรวจสถานะอีกครั้ง'),voice?voiceQuotePanel(voice,function(){send(this,'/approve-voice',{revision:voice.revision,confirm:true});}):job.status==='FAILED'?action('ทำต่อจากส่วนที่บันทึกไว้','/retry'):!['READY_TO_POST','CANCELLED'].includes(job.status)?action('ยกเลิกงาน','/cancel'):'');
     }catch(e){put(production,h('p',{class:'err',role:'alert'},e.message),h('button',{class:'btn',on:{click:refresh}},'โหลดสถานะอีกครั้ง'));}
   }else if(d.status==='ready')await classicCostDialog(production,d.id);
 }
@@ -2093,6 +2093,7 @@ function voiceQuotePanel(quote,confirm){
   return h('div',{class:'lemo-recovery'},h('h3',{},'ขอเสียงใหม่ '+quote.requests+' คำขอ'),
     h('p',{class:'warn'},'ElevenLabs อาจคิดเงินคำขอเดิมไปแล้วโดยไม่มีไฟล์ที่ใช้ได้ การขอใหม่จึงอาจเป็นการจ่ายซ้ำเฉพาะช่วงที่ขาด'),
     h('p',{},'เสียงช่วงที่ทำเสร็จแล้วใช้ไฟล์เดิม ไม่ขอใหม่'),
+    quote.estimated_usd!=null?h('p',{},'ประมาณการ ≈ '+clipMoney(quote.estimated_usd)):null,
     h('strong',{},'วงเงินเพิ่มสูงสุด '+clipMoney(quote.max_usd)),
     h('p',{class:'sub'},'ยอดจริงขึ้นกับการใช้งานในบัญชี ElevenLabs'),
     h('button',{class:'btn primary',on:{click:confirm}},'ยืนยันวงเงินและขอเสียงใหม่'));
@@ -2795,15 +2796,15 @@ function patchJob(c, j){
   c.state.className = 'state '+(bad?'bad':'wait'); c.state.textContent = bad ? (STAGE[j.status]+' ที่ขั้น '+(STAGE[j.stage]||j.stage||'')) : (STAGE[j.status]||j.status);
   const textVideo=j.kind==='text_video',lemo=j.kind==='lemo', videoLabel=({h3_max:'H3 Max',grok_15:'Grok Imagine Video 1.5'})[j.video_model]||j.video_model||'โมเดลวิดีโอ';
   const activity=lemo&&st==='RENDERING'?'Lemo กำลังใช้สมองที่เลือกสร้างภาพเคลื่อนไหว และเรนเดอร์ทีละฉาก':textVideo&&st==='RENDERING'?'fal.ai กำลังสร้างวิดีโอทีละช็อต โดยใช้เฟรมท้ายต่อฉากถัดไป':(WHO[st]||st);
-  const paused=lemo?'หยุดแล้ว · เปิดรายละเอียดเพื่อตรวจภาพและซ่อมเฉพาะฉาก ระบบเก็บเสียงและส่วนที่สำเร็จแล้วไว้':textVideo?'หยุดแล้ว · ตรวจข้อผิดพลาดและราคาซ่อมเฉพาะส่วนก่อนทำต่อ ระบบเก็บส่วนที่สำเร็จแล้วไว้':'หยุดแล้ว — กด "ทำต่อจากขั้นที่ค้าง" ได้ ระบบใช้ผลที่ทำเสร็จแล้วต่อ ไม่เสียเครดิตเสียงซ้ำ';
+  const paused=lemo?'หยุดแล้ว · เปิดรายละเอียดเพื่อตรวจภาพและซ่อมเฉพาะฉาก ระบบเก็บเสียงและส่วนที่สำเร็จแล้วไว้':textVideo?'หยุดแล้ว · ตรวจข้อผิดพลาดและราคาซ่อมเฉพาะส่วนก่อนทำต่อ ระบบเก็บส่วนที่สำเร็จแล้วไว้':j.open_voice?'หยุดแล้ว · เปิดคลิปเพื่อดูราคาและยืนยันก่อนขอเสียงใหม่ ระบบเก็บเสียงที่ทำเสร็จแล้วไว้':'หยุดแล้ว — กด "ทำต่อจากขั้นที่ค้าง" ได้ ระบบใช้ผลที่ทำเสร็จแล้วต่อ ไม่เสียเครดิตเสียงซ้ำ';
   c.who.replaceChildren(h('div',{},bad?paused:activity),
     h('small',{},'สคริปต์เขียนโดย: '+whoWrote(j.draft_model,j.draft_reasoning)+' · เสียงพากย์: ElevenLabs · '+(lemo?'ภาพ: Lemo Creative Motion':textVideo?'วิดีโอ: fal.ai · '+videoLabel:'ภาพ: โค้ด (ไม่ใช้ AI สร้างภาพ)')));
   setFeed(c, (j.events||[]).map(e=>({k:e.id, t:tm(e.created_at), m:e.message, lv:e.level})));
   c.created = +new Date(j.created_at); c.ended = bad ? +new Date(j.updated_at) : 0;
   const se = (j.events||[]).filter(e=>e.status===j.status && /started$/.test(e.message)).pop(); c.stageStart = se ? +new Date(se.created_at) : 0;
   if (!c.clock){ c.clock = h('div',{class:'clock'}); c.sub.before(c.clock); }
-  c.sub.replaceChildren('ลองแล้ว '+j.attempts+' จาก '+j.max_attempts+' ครั้ง', j.error ? h('div',{style:'color:var(--bad)'},String(j.error).slice(0,280)) : '');
-  c.act.replaceChildren(...(lemo&&j.draft_id?[h('button',{class:'btn primary',on:{click:()=>openDraft(j.draft_id)}},bad?'ตรวจฉากและซ่อมเฉพาะส่วน':'ดูฉากและความคืบหน้า')]:bad ? [j.kind==='text_video' ? h('button',{class:'btn primary',on:{click:()=>openTextVideo(j.text_video_plan_id)}},'ตรวจราคาซ่อมเฉพาะส่วน') : h('button',{class:'btn primary',on:{click:async()=>{ try{ await api('/app/api/jobs/'+j.id+'/retry',{method:'POST'}); toast('เริ่มทำต่อจากขั้นที่ค้างแล้ว'); load(); }catch(x){ toast(x.message); if(x.body?.needs_voice_approval&&j.draft_id)openDraft(j.draft_id); } }}},'ทำต่อจากขั้นที่ค้าง')] : []));
+  c.sub.replaceChildren('ลองแล้ว '+j.attempts+' จาก '+j.max_attempts+' ครั้ง', j.error ? h('div',{style:'color:var(--bad)'},String(j.error).slice(0,280)+(bad?'':' · ระบบจะลองใหม่เอง')) : '');
+  c.act.replaceChildren(...(lemo&&j.draft_id?[h('button',{class:'btn primary',on:{click:()=>openDraft(j.draft_id)}},bad?'ตรวจฉากและซ่อมเฉพาะส่วน':'ดูฉากและความคืบหน้า')]:bad ? [j.kind==='text_video' ? h('button',{class:'btn primary',on:{click:()=>openTextVideo(j.text_video_plan_id)}},'ตรวจราคาซ่อมเฉพาะส่วน') : j.open_voice&&j.draft_id ? h('button',{class:'btn primary',on:{click:()=>openDraft(j.draft_id)}},'ดูราคาขอเสียงใหม่') : h('button',{class:'btn primary',on:{click:async()=>{ try{ await api('/app/api/jobs/'+j.id+'/retry',{method:'POST'}); toast('เริ่มทำต่อจากขั้นที่ค้างแล้ว'); load(); }catch(x){ toast(x.message); } }}},'ทำต่อจากขั้นที่ค้าง')] : []));
   c.bar.classList.toggle('bad', bad); c.bar.classList.remove('indet');
 }
 function patchDraft(c, d){

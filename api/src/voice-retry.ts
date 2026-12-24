@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import {audioRate} from './clip-costs.js';
 import {hash} from './creative.js';
 
 // An ElevenLabs request whose answer was lost or cannot be used. It may have been billed, so nobody sends it again
@@ -19,10 +20,17 @@ export function beforeDrawing(job:{stage:string|null;stage_results:Stages}):bool
 /** What the owner has to accept before a stopped clip may ask for the same audio once more. */
 export async function voiceQuote(db:pg.Pool|pg.PoolClient,job:{id:string;status:string;stage_results:Stages}){
   if(job.status!=='FAILED'||job.stage_results?.GENERATING_AUDIO?.narration_key)return null;
-  const {rows}=await db.query(`SELECT c.id,c.status,c.reserved_usd FROM creative_calls c WHERE c.job_id=$1 AND ${OPEN_VOICE} ORDER BY c.id`,[job.id]);
+  // The voice step reserved this part of the budget for this part of the script, so the share tells how much text or sound is missing.
+  const {rows}=await db.query(`SELECT c.id,c.status,c.category,c.model,c.reserved_usd,
+      (SELECT (item->>'quantity')::numeric*c.reserved_usd/nullif((a.allocations->>c.category)::numeric,0) FROM creative_approvals a,
+         jsonb_array_elements(CASE jsonb_typeof(a.quote->'items') WHEN 'array' THEN a.quote->'items' END) item
+       WHERE a.job_id=c.job_id AND item->>'category'=c.category AND c.category IN ('narration','sfx') LIMIT 1) AS units
+    FROM creative_calls c WHERE c.job_id=$1 AND ${OPEN_VOICE} ORDER BY c.id`,[job.id]);
   if(!rows.length)return null;
   const max_usd=rows.reduce((sum,call)=>sum+Number(call.reserved_usd),0);
-  return {revision:hash({job:job.id,calls:rows.map(({id,status})=>({id,status})),max_usd}),requests:rows.length,max_usd,calls:rows.map(call=>call.id as string)};
+  const usual=rows.map(call=>call.units==null?NaN:(audioRate(call.category,call.model)??NaN)*Number(call.units));
+  const estimated_usd=usual.every(Number.isFinite)?Math.round(usual.reduce((sum,usd)=>sum+usd,0)*1e6)/1e6:null;
+  return {revision:hash({job:job.id,calls:rows.map(({id,status})=>({id,status})),max_usd}),requests:rows.length,max_usd,estimated_usd,calls:rows.map(call=>call.id as string)};
 }
 
 export async function approveVoice(pool:pg.Pool,id:string,revision:string){

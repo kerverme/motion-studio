@@ -3,7 +3,9 @@ import json, shutil, subprocess
 from functools import partial
 from pathlib import Path
 from . import audio, eleven, rendering, timeline
-from .creative_ledger import ProviderBusy, cache_key, cached_call, digest
+from .creative_ledger import AmbiguousCall, ProviderBusy, cache_key, cached_call, digest, publish
+
+ELSEWHERE = 'ElevenLabs กำลังทำเสียงช่วงเดียวกันนี้ให้คลิปอื่น · เมื่อคลิปนั้นได้ไฟล์แล้ว คลิปนี้ใช้ไฟล์เดียวกันได้โดยไม่จ่ายซ้ำ'
 
 
 def current_request(ctx, category, model, payload):
@@ -18,23 +20,33 @@ def current_request(ctx, category, model, payload):
         if saved and saved['result'].get('complete'):
             return request
         # No ElevenLabs request waits longer than ten minutes for its answer.
-        call = ctx.db.one("""SELECT c.id,c.job_id=%s AS own,c.status,c.result ? 'unusable' AS unusable,
+        call = ctx.db.one("""SELECT c.id,c.job_id=%s AS own,c.status IN ('complete','reconciled') AS answered,c.result,c.result ? 'unusable' AS unusable,
               EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id) AS replaced,
-              j.locked_until>now() OR c.updated_at>now()-interval '11 minutes' AS fresh
-            FROM creative_calls c JOIN jobs j ON j.id=c.job_id WHERE c.call_key=%s ORDER BY own DESC,c.created_at LIMIT 1""", (ctx.job['id'], key))
-        answered = call and call['status'] in ('complete', 'reconciled')
-        if not call or call['own'] and answered and not call['replaced']:
+              c.status='started' AND c.updated_at>now()-interval '11 minutes' AS running
+            FROM creative_calls c WHERE c.call_key=%s ORDER BY own DESC,c.created_at LIMIT 1""", (ctx.job['id'], key))
+        if not call:
             return request
-        if call['own'] and not call['replaced']:
-            raise eleven.ElevenUnknownOutcome('ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงครั้งก่อนกลับมา · อาจทำเสียงและคิดเงินไปแล้ว ระบบจึงไม่ส่งซ้ำเอง')
-        if not call['own'] and not call['unusable'] and (answered or call['status'] == 'started' and call['fresh']):
-            raise ProviderBusy('ElevenLabs กำลังทำเสียงช่วงเดียวกันนี้ให้คลิปอื่น · รอใช้ไฟล์เดียวกันโดยไม่จ่ายซ้ำ')
+        if call['replaced']:
+            pass  # The owner accepted a new request in its place.
+        elif call['own']:
+            if call['answered']:
+                return request
+            raise eleven.ElevenUnknownOutcome('ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงครั้งก่อนกลับมา · อาจทำเสียงและคิดเงินไปแล้ว')
+        elif call['answered'] and not call['unusable']:
+            # The other clip has this audio, but its worker stopped before it could share it.
+            publish(ctx, key, None, lambda: call['result'])
+            return request
+        elif call['running']:
+            raise ProviderBusy(ELSEWHERE)
         request = {**payload, 'nonce': str(call['id'])}
 
 
 def approved_audio(ctx, category, model, payload, cap, generate):
     request = current_request(ctx, category, model, payload)
-    return cached_call(ctx, category, model, request, cap, partial(generate, request))
+    try:
+        return cached_call(ctx, category, model, request, cap, partial(generate, request))
+    except AmbiguousCall as error:  # Another clip claimed the same audio after this look.
+        raise ProviderBusy(ELSEWHERE) from error
 
 
 def playing_time(path, meta):
