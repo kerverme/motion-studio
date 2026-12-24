@@ -320,7 +320,7 @@ export function status(now = Date.now()) {
 // For tests: forget everything learned at runtime (breaker, quota, budget, caches).
 export function resetForTests() {
   authBlock = null; refusal = null; quota = null; backgroundLog = []; lastOkAt = 0;
-  orgCache = null; chCache = null; metricsDeniedUntil = 0; metricsLeftOut.clear(); unsortedUntil = 0;
+  orgCache = null; chCache = null; metricsDeniedUntil = 0; metricsLeftOut.clear(); unsorted = { since: 0, times: 0 }; ownFirst = false;
 }
 
 const errorText = (errors: GqlError[]) => errors.map((e) => e.message ?? 'error').join('; ').slice(0, 500);
@@ -545,22 +545,47 @@ export type BufferPostSummary = { id: string; status: string; text?:string|null;
 
 // Recent posts of the organisation (optionally per channel), the newest first. Used to detect a clip that is already in
 // Buffer, whether it was posted from this UI, retried inside Buffer, or posted by hand.
-// The order must never stand in the way of a publish: when Buffer turns the list down, whatever it says, it is asked for
-// again in Buffer's own order, and so for a day.
-let unsortedUntil = 0;
-export async function recentPosts(opts: { channelIds?: string[]; statuses?: string[]; first?: number } = {}): Promise<BufferPostSummary[]> {
-  const org = await organization();
+// When Buffer does not sort them, a list in its own order is as good if nothing can be missing from it: it is far from full
+// (Buffer may leave out posts this key may not see) or has the newest first anyway. For a publish (sure) any other has to
+// do only when it is all there is: Buffer says that it does not know the order (its answer names a part of it), or three
+// publishes in a row have got no sorted list, over three hours. Otherwise nothing could be published any more.
+// The background takes what it gets. As it may have one request only, it begins with the one it did not get to the last time.
+let unsorted = { since: 0, times: 0 }, ownFirst = false;
+const NEWEST_FIRST = 'sort: [{field: createdAt, direction: desc}], ', NAMES_IT = /sort|createdAt|direction|\bdesc\b/i;
+export async function recentPosts(opts: { channelIds?: string[]; statuses?: string[]; sure?: boolean } = {}): Promise<BufferPostSummary[]> {
+  const org = await organization(), first = 100; // the most Buffer gives
   const st = (opts.statuses ?? ['needs_approval', 'scheduled', 'sending', 'sent', 'error']).map((s) => s.replace(/[^a-z_]/g, '')).join(', ');
   const ch = opts.channelIds?.length ? `, channelIds: ${JSON.stringify(opts.channelIds)}` : '';
-  const list = (sort: string) => gql<{ posts: { edges: { node: BufferPostSummary }[] } }>(`query { posts(first: ${opts.first ?? 100}, input: {organizationId: ${JSON.stringify(org.id)}, ${sort}`
-    + `filter: {status: [${st}]${ch}}}) { edges { node { id status text channelId createdAt assets { source thumbnail } } } } }`, 2);
-  const sorted = Date.now() >= unsortedUntil;
-  const d = await list(sorted ? 'sort: [{field: createdAt, direction: desc}], ' : '').catch((e) => {
-    if (!sorted || !(e instanceof BufferError) || (e.outcomeUnknown && !e.said) || endsRound(e)) throw e;
-    unsortedUntil = Date.now() + DAY_MS;
-    return list('');
-  });
-  return d.posts.edges.map((e) => ({ ...e.node, status: String(e.node.status || '').toLowerCase() }));
+  const list = async (sort: string) => {
+    const d = await gql<{ posts: { edges: { node: BufferPostSummary }[] } }>(`query { posts(first: ${first}, input: {organizationId: ${JSON.stringify(org.id)}, ${sort}`
+      + `filter: {status: [${st}]${ch}}}) { edges { node { id status text channelId createdAt assets { source thumbnail } } } } }`);
+    return d.posts.edges.map((e) => ({ ...e.node, status: String(e.node.status || '').toLowerCase() }));
+  };
+  const order = !background.getStore() ? [NEWEST_FIRST, '', NEWEST_FIRST] : ownFirst ? ['', NEWEST_FIRST] : [NEWEST_FIRST, ''];
+  if (!background.getStore() || !backgroundWait()) ownFirst = !!order[0];
+  let own: BufferPostSummary[] = [], enough = false, failed: BufferError | null = null;
+  for (const sort of order) {
+    try {
+      const posts = await list(sort);
+      if (sort) { if (opts.sure) unsorted = { since: 0, times: 0 }; ownFirst = false; return posts; }
+      own = posts;
+      enough = posts.length < 0.8 * first || posts.every((p, i) => !i || Date.parse(p.createdAt) <= Date.parse(posts[i - 1].createdAt));
+      if (enough) break;
+    } catch (e) {
+      if (own.length && e instanceof BufferWaitError) break;
+      if (!sort || endsRound(e) || !(e instanceof BufferError)) throw e;
+      failed = e;
+      if (e.retryable && !own.length) await new Promise((res) => setTimeout(res, 1500));
+    }
+  }
+  if (failed) {
+    console.error('Buffer gives no list with the newest posts first, only one in its own order:', failed.message);
+    if (opts.sure && !enough && !NAMES_IT.test(failed.message)) {
+      unsorted = { since: unsorted.since || Date.now(), times: unsorted.times + 1 };
+      if (unsorted.times < 3 || Date.now() < unsorted.since + 3 * HOUR_MS) throw failed;
+    }
+  }
+  return own;
 }
 
 // Buffer may re-host the video (TikTok), so also look for our URL inside the thumbnail link it generates.

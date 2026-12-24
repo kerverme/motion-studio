@@ -3,7 +3,7 @@
 // and a hiccup costs neither the status of a post for hours nor the quota.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { DAY, HOUR, MIN, SHAPES, app, askedIds, buffer, count, episode, headers, later, looks, lookups, pool, post, publish, query, rowOf, server, start, status, syncPosts, useUp } from '../tests/buffer-stand-in.js';
+import { DAY, HOUR, MIN, SHAPES, app, askedIds, buffer, count, episode, headers, later, looks, lookups, pool, post, publish, query, resetSyncForTests, rowOf, server, start, status, syncPosts, useUp } from '../tests/buffer-stand-in.js';
 import type { TestContext } from 'node:test';
 
 const down = () => new Response('upstream error', { status: 502 });
@@ -292,6 +292,37 @@ test('Buffer fails at every post and names one or all of them: no post is blamed
   }
 });
 
+test('only the numbers of live posts are down: that is an outage as well, whatever Buffer says about other posts', async (t) => {
+  for (const kind of ['refused by the platform', 'deleted']) {
+    await start(t, '2026-12-10T08:00:00Z');
+    for (let i = 0; i < 40; i++) await post('live' + i, { status: 'sent', row: { external_link: 'https://social.test/' + i, created_at: (5 + i) * DAY, checked_at: 21 * HOUR } });
+    // looked at last, and without numbers
+    const row = { created_at: 3 * DAY, checked_at: HOUR };
+    if (kind === 'deleted') { await post('other', { status: 'sent', row: { ...row, post_status: 'deleted' } }); server.posts.delete('other'); }
+    else await post('other', { status: 'error', error: 'video refused', row: { ...row, status: 'failed' } });
+    server.before = (q) => (lookups(q).some((x) => x.metrics && x.id.startsWith('live')) ? new Response('gateway timeout', { status: 504 }) : null);
+    await syncPosts(pool);
+    await tick(t, 17);
+    assert.ok(server.queries.length <= 12, `${kind}: ${server.queries.length} requests in three hours`);
+    server.before = null;
+    await tick(t, 24);
+    assert.equal(await withNumbers(), 40, kind);
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('a key that may not read numbers: the sync is back after an outage, though a restart has made it forget that', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  for (let i = 0; i < 5; i++) await post('live' + i, { status: 'sent', row: { external_link: 'https://social.test/' + i, created_at: 5 * DAY, checked_at: 2 * HOUR } });
+  await post('w', { status: 'scheduled', dueAt: '2026-12-10T09:00:00Z', row: { created_at: HOUR, checked_at: MIN } });
+  server.before = down;
+  await tick(t, 12);
+  server.before = (q) => (q.includes('metrics {') ? Response.json({ data: null, errors: [{ message: 'Insights scope required', extensions: { code: 'FORBIDDEN' } }] }) : null);
+  await tick(t, 12);
+  assert.equal((await rowOf('w')).post_status, 'sent', 'two hours later at the latest');
+});
+
 test('one channel fails inside Buffer for a day: its posts share their requests', async (t) => {
   await start(t, '2026-12-10T08:00:00Z');
   await buffer.channels(true);
@@ -518,6 +549,18 @@ test('one request a day: the numbers of live posts get their turn as well', asyn
   assert.ok(count('post(input') >= 3 && count('posts(') >= 2, `${count('post(input')} lookups, ${count('posts(')} listings`);
 });
 
+test('a few requests a day: old posts Buffer refuses to show do not hold up the news about a new clip', async (t) => {
+  await start(t, '2027-01-03T06:00:00Z');
+  for (let i = 0; i < 10; i++) { await post('no' + i, { status: 'sent', row: { created_at: 20 * DAY, checked_at: 12 * DAY } }); server.denied.add('no' + i); }
+  server.counted = Array.from({ length: 2950 }, (_, i) => Date.now() - 30 * DAY + i * DAY / 150); // 150 requests become free each day
+  for (let day = 0; day < 3; day++) {
+    const { body } = await publish(await episode(), ['ig'], 'shareNow');
+    server.queries = [];
+    await tick(t, 144);
+    assert.equal((await rowOf(body.results[0].buffer_post_id)).post_status, 'sent', `clip ${day + 1}, a day later`);
+  }
+});
+
 test('an owner who uses Buffer every day does not cost the sync its daily look', async (t) => {
   await start(t, '2026-12-10T08:00:00Z');
   await post('w', { status: 'scheduled', dueAt: '2026-12-20T08:00:00Z', row: { created_at: HOUR, checked_at: HOUR } });
@@ -607,7 +650,10 @@ test('a post on its way that Buffer refuses to show: asked about again an hour l
     server.denied.add('w');
     await syncPosts(pool);
     for (let press = 0; press < 5; press++) await syncPosts(pool, { force: true }); // this does not make it longer
-    await tick(t, hours * 6);
+    server.queries = [];
+    await tick(t, 4);
+    assert.deepEqual(askedIds(), [], 'not within the hour');
+    await tick(t, Math.max(0, hours * 6 - 4));
     server.denied.clear();
     await tick(t, within * 6);
     assert.equal((await rowOf('w')).post_status, 'sent', `refused for ${hours} hours`);
@@ -691,7 +737,7 @@ test('a request that fails as a whole: finding out whether Buffer is down does n
     await syncPosts(pool);
     assert.deepEqual(server.queries.map((q) => lookups(q).length), [25, 25, 1], 'with and without numbers, then one more post');
     await tick(t);
-    assert.equal(server.queries.length, 4);
+    assert.deepEqual(server.queries.slice(3).map((q) => lookups(q).map((x) => x.metrics)), [[true], [false]], 'in the pause: one post, with and without numbers');
     server.before = null;
     await tick(t, 6);
     assert.equal(status().metrics_available, true);
@@ -979,35 +1025,281 @@ test('the newest posts come first in the list of what is out, whatever order Buf
   assert.equal(count('posts('), count('sort:'));
 });
 
-test('a Buffer that will not sort the list does not stop a publish, and is asked to again a day later', async (t) => {
-  const errors = (message: string, code: string) => ({ errors: [{ message, extensions: { code } }] });
-  for (const [name, answer] of Object.entries({
-    'it says so': () => Response.json(errors('Field "sort" is not defined by type "PostsInput".', 'GRAPHQL_VALIDATION_FAILED'), { status: 400 }),
-    'it says something else': () => Response.json({ data: null, ...errors('An unexpected error occurred', 'UNEXPECTED') }),
-    'the same with HTTP 500': () => Response.json(errors('Internal server error', 'INTERNAL_SERVER_ERROR'), { status: 500 }),
-    'it says nothing': () => new Response('Bad Request', { status: 400 }),
-  })) {
+test('a hiccup or an outage does not hide the newest posts: a clip that is in Buffer already is not posted again', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await buffer.channels(true);
+  for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
+  for (const [name, answer] of Object.entries({ 'without words': down, 'with some': () => Response.json({ data: null, errors: [{ message: 'Internal server error' }] }) })) {
+    const ep = await episode();
+    server.posts.set('also-by-hand-' + name, { status: 'sent', channelId: 'ig', source: `https://media.cloudbath.co/${ep}.mp4`, createdAt: new Date().toISOString() });
+    server.before = (q) => (q.includes('posts(') ? answer() : null);
+    assert.equal((await publish(ep, ['ig'])).status, 502, name);
+    server.before = null;
+    assert.deepEqual((await publish(ep, ['ig'])).body.results.map((x: any) => x.status), ['skipped'], 'after an outage ' + name);
+  }
+  const ep = await episode();
+  server.posts.set('also-by-hand', { status: 'sent', channelId: 'ig', source: `https://media.cloudbath.co/${ep}.mp4`, createdAt: new Date().toISOString() });
+  let hiccups = 1;
+  server.before = (q) => (q.includes('posts(') && hiccups-- > 0 ? down() : null);
+  assert.deepEqual((await publish(ep, ['ig'])).body.results.map((x: any) => x.status), ['skipped'], 'a hiccup');
+  // it fails at the newest twice, but not at the list in between, which is no substitute, not even right after a restart
+  for (const answer of [down, () => Response.json({ data: null, errors: [{ message: 'Internal server error' }] })]) {
+    buffer.resetForTests();
+    let tries = 0;
+    server.before = (q) => (q.includes('posts(') && [1, 3].includes(++tries) ? answer() : null);
+    assert.equal((await publish(ep, ['ig'])).status, 502, 'two hiccups');
+    assert.deepEqual((await publish(ep, ['ig'])).body.results.map((x: any) => x.status), ['skipped'], 'and then none');
+  }
+  // nor when the background had the same bad luck hours before: two hiccups are no trouble that lasts
+  buffer.resetForTests();
+  await buffer.channels(true);
+  server.before = (q) => (q.includes('sort:') ? down() : null);
+  server.queries = [];
+  await tick(t, 40);
+  assert.ok(count('sort:') && count('posts(') > count('sort:'), 'the background got the other list');
+  later(t, 5 * HOUR);
+  let tries = 0;
+  server.before = (q) => (q.includes('posts(') && [1, 3].includes(++tries) ? down() : null);
+  assert.equal((await publish(ep, ['ig'])).status, 502, 'two hiccups hours after another');
+  // Buffer may leave posts this key may not see out of a full page: what is missing from it is behind it
+  buffer.resetForTests();
+  hiccups = 1;
+  server.before = (q) => {
+    if (!q.includes('posts(')) return null;
+    if (hiccups-- > 0) return down();
+    const all = server.resolve(q);
+    if (!q.includes('sort:')) all.data.posts.edges.splice(0, 10);
+    return Response.json(all);
+  };
+  assert.deepEqual((await publish(ep, ['ig'])).body.results.map((x: any) => x.status), ['skipped'], 'a page with gaps');
+  // the quota runs out before the newest can be asked for again: nothing is posted on the strength of the other list
+  const quota = () => Response.json({ errors: [{ message: 'Too many requests', extensions: { code: 'RATE_LIMIT_EXCEEDED', window: '15m' } }] }, { status: 429, headers: { 'Retry-After': '60' } });
+  let lists = 0;
+  buffer.resetForTests();
+  server.before = (q) => (q.includes('posts(') ? [down, () => null, quota][lists++]() : null);
+  const refused = await publish(ep, ['ig']);
+  assert.equal(refused.status, 502);
+  assert.match(refused.body.error, /จำกัดจำนวนคำขอ/);
+  assert.equal(lists, 3);
+  assert.equal(count('createPost('), 0);
+});
+
+test('after an outage Buffer is asked for the newest posts again, even when it fails at them once more', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await buffer.channels(true);
+  const ep = await episode();
+  for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
+  server.posts.get('by-hand-149')!.source = `https://media.cloudbath.co/${ep}.mp4`;
+  const lists = async (ticks: number) => { server.queries = []; await tick(t, ticks); return server.queries.filter((q) => q.includes('posts(')).map((q) => q.includes('sort:')); };
+  server.before = (q) => (q.includes('posts(') ? down() : null);
+  await syncPosts(pool);
+  let refusals = 1;
+  server.before = (q) => (q.includes('sort:') && refusals-- > 0 ? Response.json({ data: null, errors: [{ message: 'An unexpected error occurred' }] }) : null);
+  assert.deepEqual(await lists(4), [false, true]);
+  assert.equal((await rowsOf(ep)).length, 1, 'what is in the other list is seen');
+  assert.deepEqual(await lists(36), [true], 'six hours later');
+});
+
+test('a publish whose answer got lost in an outage is found right after it, however many posts there are and however few requests', async (t) => {
+  for (const few of [false, true]) {
     await start(t, '2026-12-10T08:00:00Z');
     await buffer.channels(true);
-    server.before = (q) => (q.includes('sort:') ? answer() : null);
-    const lists = async () => {
-      server.queries = [];
-      assert.deepEqual((await publish(await episode(), ['ig'])).body.results.map((x: any) => x.status), ['sent'], name);
-      return server.queries.filter((q) => q.includes('posts(')).map((q) => q.includes('sort:'));
-    };
-    assert.equal((await lists()).at(-1), false);
-    assert.deepEqual(await lists(), [false], 'not tried each time');
-    later(t, 25 * HOUR);
+    if (!few) for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
+    const ep = await episode();
+    server.before = (q) => { if (q.includes('createPost(')) server.resolve(q); return /createPost\(|posts?\(/.test(q) && server.posts.has('made-1') ? down() : null; };
+    assert.equal((await publish(ep, ['ig'])).body.results[0].status, 'uncertain');
+    await tick(t, 30);
+    assert.equal((await rowsOf(ep))[0].status, 'pending');
+    if (few) useUp(2450, 25 * DAY); // one request a day for the background from now on
     server.before = null;
-    assert.deepEqual(await lists(), [true]);
-    // without any answer it is not about the order
-    server.before = (q) => (q.includes('posts(') ? down() : null);
-    server.queries = [];
-    assert.equal((await publish(await episode(), ['ig'])).status, 502);
-    assert.equal(count('posts('), count('sort:'));
+    later(t, few ? DAY : 6 * HOUR); // the longest pause, or so long that Buffer has not sorted a list for a day
+    await tick(t, 2);
+    assert.deepEqual((await rowsOf(ep)).map((r) => [r.status, r.buffer_post_id]), [['sent', 'made-1']], few ? 'one request a day' : 'many posts');
     t.mock.timers.reset();
     t.mock.restoreAll();
   }
+});
+
+test('a Buffer that does not sort the list stops a publish for a few hours at most, and only when a post may be missing from its own list', async (t) => {
+  const errors = (message: string, code: string) => ({ errors: [{ message, extensions: { code } }] });
+  for (const [name, [pause, answer]] of Object.entries<[number, () => Response]>({
+    'it says something': [0, () => Response.json({ data: null, ...errors('An unexpected error occurred', 'UNEXPECTED') })],
+    'it says nothing': [0, () => new Response('Bad Request', { status: 400 })],
+    'it fails at it': [1, () => Response.json(errors('Internal server error', 'INTERNAL_SERVER_ERROR'), { status: 500 })],
+    'it does not answer': [1, () => { throw new TypeError('fetch failed'); }],
+  })) {
+    const logs = await start(t, '2026-12-10T08:00:00Z');
+    await buffer.channels(true);
+    const lists = async (expected: string | number = 'sent', clip?: string) => {
+      server.queries = [];
+      const { status, body } = await publish(clip ?? await episode(), ['ig']);
+      assert.equal(body.results?.[0].status ?? status, expected, name);
+      return server.queries.filter((q) => q.includes('posts(')).map((q) => q.includes('sort:'));
+    };
+    const told = () => logs.error.mock.calls.filter((c) => /newest posts first/.test(String(c.arguments[0]))).length;
+    const pauses = () => (globalThis.setTimeout as any).mock.calls.filter((c: any) => c.arguments[1] === 1500).length;
+    const old = (n: number) => { for (let i = 0; i < n; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() }); };
+    const trouble = (q: string) => (q.includes('sort:') ? answer() : null);
+    server.before = trouble;
+    old(79);
+    assert.deepEqual(await lists(), [true, false], name + ', nothing is missing from a list that is far from full');
+    assert.equal(told(), 1, 'the log tells');
+    assert.equal(pauses(), pause, 'time for a hiccup to pass');
+    buffer.resetForTests();
+    old(80);
+    // three hours of nothing else
+    assert.deepEqual(await lists(502), [true, false, true], name + ', the newest may be missing');
+    assert.equal(pauses(), 2 * pause, 'just once');
+    for (const _ of [1, 2, 3]) await lists(502);
+    later(t, 3 * HOUR - MIN);
+    assert.deepEqual(await lists(502), [true, false, true], name + ', nearly three hours later');
+    later(t, 2 * MIN);
+    assert.deepEqual(await lists(), [true, false, true], name + ', three hours later');
+    later(t, 3 * DAY);
+    assert.deepEqual(await lists(), [true, false, true], name + ', days later');
+    server.before = null;
+    assert.deepEqual(await lists(), [true], name + ', and now it does');
+    server.before = trouble;
+    for (const _ of [1, 2, 3]) assert.deepEqual(await lists(502), [true, false, true], name + ', the time starts anew');
+    server.before = null;
+    await lists();
+    // and three failed publishes
+    server.before = trouble;
+    await lists(502);
+    later(t, 4 * HOUR);
+    assert.deepEqual(await lists(502), [true, false, true], name + ', the second time in hours');
+    assert.deepEqual(await lists(), [true, false, true], name + ', the third');
+    // Buffer gives no list at all: it is not about the order
+    server.before = null;
+    await lists();
+    const before = told();
+    server.before = (q) => (q.includes('posts(') ? answer() : null);
+    for (const _ of [1, 2, 3]) assert.deepEqual(await lists(502), [true, false], name);
+    assert.equal(told(), before);
+    later(t, 4 * HOUR);
+    server.before = trouble;
+    assert.deepEqual(await lists(502), [true, false, true], name + ', an outage is no proof');
+    // its own order has the newest first anyway
+    server.before = (q) => trouble(q) ?? (q.includes('posts(') ? Response.json(server.resolve(q.replace('filter:', 'sort: [{field: createdAt, direction: desc}], filter:'))) : null);
+    buffer.resetForTests();
+    assert.deepEqual(await lists(), [true, false], name + ', the newest come first');
+    const clip = await episode();
+    server.posts.set('also-by-hand', { status: 'sent', channelId: 'ig', source: `https://media.cloudbath.co/${clip}.mp4`, createdAt: new Date().toISOString() });
+    assert.deepEqual((await lists('skipped', clip)).slice(0, 2), [true, false], name + ', and are looked at');
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('a Buffer that does not know the order stops no publish: its own list is all there is', async (t) => {
+  for (const message of ['Field "sort" is not defined by type "PostsInput".', 'Value "createdAt" does not exist in "Fields" enum.', 'Value "desc" does not exist in "Order" enum.', 'Unknown argument: direction']) {
+    await start(t, '2026-12-10T08:00:00Z');
+    await buffer.channels(true);
+    for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
+    let answers = Infinity;
+    server.before = (q) => (q.includes('sort:') && answers-- > 0 ? Response.json({ errors: [{ message, extensions: { code: 'GRAPHQL_VALIDATION_FAILED' } }] }, { status: 400 }) : null);
+    const asked = async (ep: string) => {
+      server.queries = [];
+      const { body } = await publish(ep, ['ig']);
+      return [body.results.map((x: any) => x.status).join(), ...server.queries.filter((q) => q.includes('posts(')).map((q) => q.includes('sort:'))].slice(0, 4);
+    };
+    assert.deepEqual(await asked(await episode()), ['sent', true, false, true], message);
+    const old = await episode(), fresh = await episode();
+    server.posts.get('by-hand-149')!.source = `https://media.cloudbath.co/${old}.mp4`;
+    server.posts.set('also-by-hand', { status: 'sent', channelId: 'ig', source: `https://media.cloudbath.co/${fresh}.mp4`, createdAt: new Date().toISOString() });
+    assert.equal((await asked(old))[0], 'skipped', 'what is in it counts');
+    // saying so once and sorting the next moment is no "no"
+    answers = 1;
+    assert.deepEqual(await asked(fresh), ['skipped', true, false, true], message);
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('a Buffer that sorts for the background but not for a publish does not stop publishing for good', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await buffer.channels(true);
+  for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
+  const ep = await episode();
+  server.before = (q) => (q.includes('sort:') && q.includes('channelIds') ? down() : null);
+  for (const _ of [1, 2]) {
+    server.queries = [];
+    await tick(t, 40);
+    assert.ok(count('sort:'), 'the background goes on');
+    assert.equal((await publish(ep, ['ig'])).status, 502);
+  }
+  await tick(t, 40);
+  assert.deepEqual((await publish(ep, ['ig'])).body.results.map((x: any) => x.status), ['sent']);
+});
+
+test('after a restart the only request of the day may be spent on something else: the newest posts are asked for in the next', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await buffer.channels(true);
+  for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
+  const ep = await episode();
+  server.before = (q) => { if (!q.includes('createPost(')) return null; server.resolve(q); return down(); };
+  assert.equal((await publish(ep, ['ig'])).body.results[0].status, 'uncertain');
+  server.before = null;
+  useUp(2450, 25 * DAY); // one request a day for the background
+  buffer.resetForTests();
+  resetSyncForTests();
+  for (const asked of ['organizations', 'sort:']) {
+    server.queries = [];
+    await tick(t, 2);
+    assert.deepEqual(server.queries.map((q) => q.includes(asked)), [true], asked);
+    later(t, DAY);
+  }
+  assert.equal((await rowsOf(ep))[0].status, 'sent');
+});
+
+test('while Buffer does not sort, one request a day is enough to find a publish whose answer got lost, or a clip posted by hand', async (t) => {
+  for (const byHand of [false, true]) {
+    await start(t, '2026-12-10T08:00:00Z');
+    await buffer.channels(true);
+    useUp(2450, 25 * DAY); // one request a day for the background
+    await buffer.channels(true);
+    server.before = (q) => { if (q.includes('sort:')) return down(); if (!q.includes('createPost(')) return null; server.resolve(q); return down(); };
+    const ep = await episode();
+    if (byHand) {
+      await post('earlier', { status: 'sent', row: { channel_name: 'Test instagram', created_at: 40 * DAY, checked_at: HOUR } });
+      server.posts.set('made-1', { status: 'sent', channelId: 'ig', source: `https://media.cloudbath.co/${ep}.mp4` });
+      later(t, DAY);
+      await tick(t, 2); // finds out that Buffer does not sort
+      assert.equal(count('sort:'), 1);
+    } else assert.equal((await publish(ep, ['ig'])).body.results[0].status, 'uncertain');
+    server.queries = [];
+    const days = byHand ? 3 : 1; // a clip posted by hand takes turns with the numbers of the live posts
+    for (let i = 0; i < days; i++) { later(t, DAY); await tick(t, 2); }
+    assert.equal(server.queries.length, days);
+    assert.deepEqual((await rowsOf(ep)).map((r) => [r.status, r.buffer_post_id]), [['sent', 'made-1']], byHand ? 'posted by hand' : 'answer lost');
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test('with one request a day the two lists take turns: a post that Buffer\'s own order hides is found once Buffer sorts again', async (t) => {
+  await start(t, '2026-12-10T08:00:00Z');
+  await buffer.channels(true);
+  for (let i = 0; i < 150; i++) server.posts.set('by-hand-' + i, { status: 'sent', channelId: 'ig', createdAt: new Date(Date.now() - DAY - i * HOUR).toISOString() });
+  const ep = await episode(), other = await episode();
+  server.posts.get('by-hand-149')!.source = `https://media.cloudbath.co/${other}.mp4`;
+  server.before = (q) => { if (!q.includes('createPost(')) return null; server.resolve(q); return down(); };
+  assert.equal((await publish(ep, ['ig'])).body.results[0].status, 'uncertain');
+  useUp(2450, 25 * DAY);
+  await buffer.channels(true);
+  server.before = (q) => (q.includes('sort:') ? down() : null);
+  const lists: boolean[] = [];
+  for (let day = 1; day < 12 && lists.length < 5; day++) {
+    if (lists.length === 3) server.before = null;
+    server.queries = [];
+    later(t, DAY);
+    await tick(t, 2);
+    assert.equal(server.queries.length, 1);
+    lists.push(...server.queries.filter((q) => q.includes('posts(')).map((q) => q.includes('sort:')));
+    assert.equal((await rowsOf(other)).length, lists.length < 2 ? 0 : 1, 'what is in the list is seen');
+    assert.equal((await rowsOf(ep))[0].status, lists.length < 5 ? 'pending' : 'sent', 'day ' + day);
+  }
+  assert.deepEqual(lists, [true, false, true, false, true]);
 });
 
 test('the look five seconds after publishing asks only about what Buffer has not just said', async (t) => {
