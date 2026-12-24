@@ -3,7 +3,7 @@ import type {Hono,Context,Next} from 'hono';
 import type pg from 'pg';
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
-import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,hash} from './creative.js';
+import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,KEPT_TYPOGRAPHY,hash} from './creative.js';
 import {brainFor,sceneCatalog,SceneBrain} from './lemo-scene-models.js';
 import {approveLemoRepair,reviseRepairQuote,repairPricing} from './lemo-repair-approval.js';
 import {lemoTracking} from './lemo-tracking.js';
@@ -109,7 +109,9 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       const episode=(await cl.query("INSERT INTO episodes(topic,title_th,status) VALUES($1,$2,'NEW') RETURNING id",[r.topic,pkg.title_th])).rows[0];
       const approval=(await cl.query('INSERT INTO creative_approvals(draft_id,revision,quote,allocations,max_usd,unknown_ack) VALUES($1,$2,$3,$4,$5,$6) RETURNING id',[r.id,q.revision,JSON.stringify(q),JSON.stringify(b.allocations),b.max_usd,b.unknown_ack])).rows[0];
       pkg.creative={...r.creative,approval_id:approval.id,revision:q.revision,allocations:b.allocations,max_usd:b.max_usd,rates:rates(),planning_usage:r.usage,model:r.model,reasoning:r.reasoning};
-      if(r.creative.engine==='lemo'){pkg.creative.typography_version=LEMO_TYPOGRAPHY_VERSION;
+      if(r.creative.engine==='lemo'){
+        const reference=r.creative.reference_job?(await cl.query("SELECT coalesce(stage_results#>>'{TYPOGRAPHY_REPAIR,version}',package#>>'{creative,typography_version}') AS typography FROM jobs WHERE id=$1",[r.creative.reference_job])).rows[0]:null;
+        pkg.creative.typography_version=KEPT_TYPOGRAPHY.includes(reference?.typography)?reference.typography:LEMO_TYPOGRAPHY_VERSION;
         pkg.creative.visual_version=q.visual_version;
         pkg.creative.character_notes=r.storyboard.character_notes;
         pkg.creative.writing_brain=q.writing_brain;

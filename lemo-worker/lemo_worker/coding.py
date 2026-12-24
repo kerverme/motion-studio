@@ -6,9 +6,11 @@ from psycopg.types.json import Jsonb
 from motion_worker.creative_ledger import cache_key, cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
 from .scene_providers import SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
-from .typography import LEGACY_VERSION, VERSION
+from .typography import LEGACY_VERSION, ROLES_VERSION, VERSION
 
-DELIVERY={'version':4,'typography':VERSION,'width':1080,'height':1920,'fps':30,'layout':'full_bleed_portrait','subtitle_safe_bottom':0.2}
+DELIVERY={'version':5,'typography':VERSION,'width':1080,'height':1920,'fps':30,'layout':'full_bleed_portrait','subtitle_safe_bottom':0.2}
+# A clip keeps the request it was approved with, so that saved scenes stay found.
+DELIVERIES={VERSION:DELIVERY,ROLES_VERSION:{**DELIVERY,'version':4,'typography':ROLES_VERSION}}
 LEGACY_DELIVERY={**DELIVERY,'version':3,'typography':LEGACY_VERSION}
 # The rest of the approved maximum is for voice and sound effects, whose real price the ledger does not know.
 DRAWING_SHARE=.9
@@ -154,7 +156,7 @@ def scene_request(ctx, scene, duration, attempt=0, error=None, spent=None):
     first=(getattr(ctx,'r',{}).get('LEMO_RENDER') or {}).get('scenes',[])[:1]
     canonical=first[0]['source_key'] if first and first[0]['seg']!=scene['seg'] else None
     payload={'upstream':LOCK['commit'],'style':selection['selected']['id'],'style_library':style_library(),'direction_hash':digest(spec),'identity':selection['plan']['identity'],
-             'delivery':DELIVERY if creative.get('typography_version')==VERSION else LEGACY_DELIVERY,'canonical_source':canonical,
+             'delivery':DELIVERIES.get(creative.get('typography_version'),LEGACY_DELIVERY),'canonical_source':canonical,
              'scene':scene,'script':ctx.pkg['script'],'duration':duration,'attempt':attempt,'error':error,
              'nonce':creative.get('scene_nonces',{}).get(scene['seg']),
              'repair':creative.get('scene_repairs',{}).get(scene['seg']),
@@ -214,6 +216,13 @@ For a match cut align the outgoing anchor with the next opening and the incoming
 ending (same normalized position, scale, palette and direction of movement). Keep labels off that anchor.
 Place data marks on quiet, contrasting ground. Mask busy textures behind charts and key props.
 Keep Thai marks within the safe area and leave separation between text, faces and chart annotations.'''
+    if payload['delivery']['typography'] == VERSION:
+        prompt += '''
+Never guess how large a text will be: the runtime raises every size to its role floor. Before you draw a tag, sign,
+button, bubble, card or table cell, call MotionText.measureRole(ctx,text,{role,size,maxWidth}) inside window.render with
+the options you will pass to drawRole. It returns {width,height,lines,size} in the current canvas units. Draw the shape
+from that box plus padding, centered on the text's x and y (with align 'left', x is the left edge), and leave room for it
+beside its neighbors. Lines break at spaces first: put a space between the phrases of a longer text, never inside a name.'''
     if payload['error']:
         prompt+='\nYour previous answer for this scene could not be used: '+payload['error']+'\nReturn one complete scene with shorter code that avoids this problem.'
     return prompt

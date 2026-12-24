@@ -4,9 +4,10 @@ from html.parser import HTMLParser
 from pathlib import Path
 from engine.core import FD
 
-VERSION = 'all-text-kanit-v2'
+VERSION = 'all-text-kanit-v3'
+ROLES_VERSION = 'all-text-kanit-v2'
 LEGACY_VERSION = 'all-text-kanit-v1'
-REPAIR_VERSIONS = {LEGACY_VERSION, VERSION}
+REPAIR_VERSIONS = {LEGACY_VERSION, ROLES_VERSION, VERSION}
 MARKER = 'motion-trusted-typography'
 
 
