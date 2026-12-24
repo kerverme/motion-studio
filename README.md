@@ -135,6 +135,10 @@ Backups: `GET /app/api/export` (JSON of episodes, scripts, sources, handoffs, pu
 * Only a clear "no" from Buffer makes a publish *failed*. Without one the post may exist: the page shows what Buffer said, the channel stays taken, and the sync
   looks for the post every half hour for three hours, then every six. Publishing again where the platform refused the first post asks Buffer about that post first,
   because it may have been retried inside Buffer.
+* Before a clip is sent it is compared with the newest 100 posts on the chosen channels, because it may have been posted inside Buffer. When Buffer does not give
+  that list, nothing is published. A list in Buffer's own order is as good when nothing can be missing from it: fewer than 80 posts, or the newest first anyway.
+  Any other has to do only when Buffer says that it does not know the order, or when three publishes in a row, over three hours, have got no sorted list.
+  The log then says `Buffer gives no list with the newest posts first`.
 * The background sync asks about up to 25 posts in one request, and only about posts that are due: a waiting post twice a day until its time, then every 10 minutes
   for half an hour, every 20 minutes for three hours and every 6 hours after that; live posts once a day for their metrics, and in their first day until they
   have a link. In a simulation that was 3 to 15 requests on a day without new posts, 12 to 29 with one clip on three channels and 15 to 39 with two;

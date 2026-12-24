@@ -379,7 +379,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     let existing: buffer.BufferPostSummary[];
     try {
       const refused = await recheckRefused(pool, id, plan.map((x) => x.ch.id));
-      existing = (await buffer.recentPosts({ channelIds: plan.map((x) => x.ch.id), statuses: ['needs_approval', 'scheduled', 'sending', 'sent'] }))
+      existing = (await buffer.recentPosts({ channelIds: plan.map((x) => x.ch.id), statuses: ['needs_approval', 'scheduled', 'sending', 'sent'], sure: true }))
         .filter((p) => refused.includes(p.id) || buffer.postUsesVideo(p, ep.video_url!));
       if (existing.length) await reconcile(pool, id).catch(() => []);
     } catch (e) {

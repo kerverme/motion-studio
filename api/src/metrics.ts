@@ -14,7 +14,7 @@ let running = false;
 const RECONCILE_EVERY_MS = 6 * HOUR_MS, LOST_PUBLISH_EVERY_MS = 30 * MIN_MS;
 // Live posts are asked about together, so that they share requests.
 const ANALYTICS_EVERY_MS = 6 * HOUR_MS;
-// Most lookup requests in one round; what is left is still due in the next one. One more may show whether Buffer answers,
+// Most lookup requests in one round; what is left is still due in the next one. One or two more may show whether Buffer answers,
 // and a manual refresh spends one more on each channel with posts that Buffer refuses to show, or some when it shows them again.
 const LOOKUPS_BACKGROUND = 6, LOOKUPS_MANUAL = 10;
 let lastReconcileAt = 0, lastAnalyticsAt = 0;
@@ -154,9 +154,9 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
 
     // Both return false when the round ends here.
     const list = async () => {
-      const before = buffer.accepted(), run = () => reconcile(pool, undefined, force ? undefined : 30);
+      const before = buffer.accepted();
       try {
-        for (const id of await (force || !listing.failures ? run() : buffer.inBackground(run, true))) changed.add(id);
+        for (const id of await reconcile(pool, undefined, force ? undefined : 30)) changed.add(id);
         lastReconcileAt = now;
         listing = { failures: 0, notBefore: 0 };
         if (buffer.accepted() > before) heard = true; // without a recent clip it asks nothing
@@ -211,12 +211,14 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
         }
       };
       // Whether it is Buffer that gives no answer or the posts that are due: the same question about another post tells, a
-      // different one each time. Nothing is written down, and the post keeps its turn.
+      // different one each time, and rather a live one, because only those have numbers and Buffer may fail at just these.
+      // Nothing is written down, and the post keeps its turn.
       const answers = async () => {
         probe = (await pool.query(`SELECT buffer_post_id AS id FROM publish_log WHERE buffer_post_id <> ALL($1::text[])
-          ORDER BY array_position($2::text[], buffer_post_id) NULLS FIRST, checked_at DESC NULLS LAST LIMIT 1`, [[...lost.keys(), ...setApart.keys()], silence?.tried ?? []])).rows[0]?.id;
+          ORDER BY array_position($2::text[], buffer_post_id) NULLS FIRST, (post_status IS NOT DISTINCT FROM 'sent') DESC, checked_at DESC NULLS LAST LIMIT 1`, [[...lost.keys(), ...setApart.keys()], silence?.tried ?? []])).rows[0]?.id;
         if (!probe) return;
-        for await (const a of buffer.lookupPosts([[probe]], 1, 1)) {
+        // during a pause a second request is worth it: Buffer may have answered the first, only not with the numbers
+        for await (const a of buffer.lookupPosts([[probe]], silence ? 2 : 1, 1)) {
           if ('lost' in a) console.error('post sync', 'Buffer does not answer:', a.lost); else heard = true;
         }
         return heard;
@@ -232,7 +234,9 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
             groups.push(some.splice(0, Math.min(size, some.filter((id) => times(id) === n).length)));
           }
         };
-        share(ids.filter((id) => !setApart.has(id)), missed);
+        // Posts on their way and live ones do not share a request until one of them is set apart: Buffer may refuse to show
+        // several of the live ones, and an answer may tell no more than which one it refuses first.
+        for (const way of [true, false]) share(ids.filter((id) => !setApart.has(id) && onItsWay(byPost.get(id)!) === way), missed);
         share(ids.filter((id) => final(id) === false), (id) => setApart.get(id)!.times);
         if (!force) groups.push(refused);
         await look(groups, lookups);
