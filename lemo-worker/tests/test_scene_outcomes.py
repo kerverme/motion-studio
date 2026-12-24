@@ -88,7 +88,7 @@ class LemoJob(unittest.TestCase):
                                                   'ANTHROPIC_API_KEY': 'fixture', 'OPENAI_API_KEY': 'fixture'}))
         self.enterContext(patch.object(coding, 'style_spec', return_value='fixture'))
         self.enterContext(patch.object(coding.time, 'sleep'))
-        self.enterContext(patch.object(render, 'compose_video', return_value={'final_key': 'final.mp4'}))
+        self.composer = self.enterContext(patch.object(render, 'compose_video', return_value={'final_key': 'final.mp4'}))
         self.enterContext(patch.object(pipeline, 'stage_audio', side_effect=AssertionError('duplicate narration')))
         self.enterContext(patch.object(pipeline, 'stage_qa', return_value={'ok': True}))
         self.enterContext(patch.object(pipeline, 'stage_upload', return_value={'video_url': 'final.mp4'}))
@@ -526,3 +526,52 @@ class SceneOutcomes(LemoJob):
         for call in self.drawing():
             self.db.q("INSERT INTO creative_cache(cache_key,category,result) VALUES(%s,'coding',%s)", (call['call_key'], Jsonb({'owner': self.job})))
         self.assertEqual(self.inspect()['quote']['write'], ['cover'])
+
+
+class InterruptedComposition(LemoJob):
+    """Joining finished scenes is the worker's own work. Nobody bills it, so it can always be done again."""
+    def movie(self, spec, path):
+        super().movie(spec, path)
+        film(path)
+
+    def compositions(self):
+        return self.db.q("SELECT id,status,reserved_usd FROM creative_calls WHERE job_id=%s AND provider='infrastructure'", (self.job,))
+
+    def test_a_worker_that_stops_while_composing_leaves_the_clip_to_the_next_one(self):
+        self.start()
+        self.brain.return_value = drawn()
+        self.composer.side_effect = [KeyboardInterrupt(), {'final_key': 'final.mp4'}]
+        with self.assertRaises(KeyboardInterrupt):
+            self.work()
+        self.assertEqual([call['status'] for call in self.compositions()], ['started'])
+        # Nobody released the job. The next worker takes it when the lease has run out.
+        self.db.q('UPDATE jobs SET locked_until=now()-interval \'1 second\' WHERE id=%s', (self.job,))
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        self.assertEqual((self.brain.call_count, self.renderer.call_count, self.composer.call_count), (1, 1, 2))
+        self.assertEqual([call['status'] for call in self.compositions()], ['complete'])
+
+    def test_a_failed_composition_needs_no_new_scene(self):
+        self.start()
+        self.brain.return_value = drawn()
+        self.composer.side_effect = [RuntimeError('ffmpeg failed'), {'final_key': 'final.mp4'}]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        report = self.inspect()
+        self.assertEqual((report['quote']['write'], report['quote']['render'], report['quote']['reused']), ([], [], ['cover']))
+        self.approve(report)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        self.assertEqual((self.brain.call_count, self.renderer.call_count, self.composer.call_count), (1, 1, 2))
+        # The composition that was approved with the clip is finished, not paid for a second time.
+        self.assertEqual([(call['status'], float(call['reserved_usd'])) for call in self.compositions()], [('complete', .25)])
+
+    def test_a_worker_that_lost_the_job_cannot_compose_it_again(self):
+        self.start()
+        self.brain.return_value = drawn()
+
+        def taken_over(*_):
+            self.db.q('UPDATE jobs SET locked_until=now()-interval \'1 second\' WHERE id=%s', (self.job,))
+            self.assertIsNotNone(main.claim_job(self.db, 'next worker'))
+            raise RuntimeError('ffmpeg failed')
+        self.composer.side_effect = taken_over
+        self.work()
+        first = self.db.one('SELECT status,error,locked_by FROM jobs WHERE id=%s', (self.job,))
+        self.assertEqual((first['status'], first['error'], first['locked_by']), ('RENDERING', None, 'next worker'))

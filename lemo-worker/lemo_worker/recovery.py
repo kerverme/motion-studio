@@ -341,8 +341,8 @@ def inspect_job(ctx):
         AND c.status IN ('reserved','started','uncertain') AND NOT EXISTS
         (SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)""", (lineage,))
     for call in outstanding:
-        if str(call['id']) in calls_seen or str(call['id']) in lost:
-            continue
+        if str(call['id']) in calls_seen or str(call['id']) in lost or call['provider'] == 'infrastructure':
+            continue  # The last one is an interrupted composition. It is done again with the finished scenes.
         if call['category'] == 'coding' and not in_progress(ctx, call):
             # The request changed since then, for example with the drawing library. Its answer fits no scene.
             lost.append(str(call['id']))

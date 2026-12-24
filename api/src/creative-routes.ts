@@ -15,7 +15,8 @@ import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 const SceneRequest=z.object({seg:z.string().min(1).max(100),note:z.string().trim().max(500).optional()}).strict();
 const RedrawRequest=z.union([SceneRequest.extend({redraw:z.literal(false).optional()}).strict(),z.object({scenes:z.array(SceneRequest).min(1).max(100)}).strict()]);
 // A request the owner approved a replacement for stays open in the ledger, but nothing waits for it any more.
-const UNRESOLVED=`c.status IN ('reserved','started','uncertain') AND NOT EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)`;
+// Nor does anything wait for the worker's own interrupted composition.
+const UNRESOLVED=`c.status IN ('reserved','started','uncertain') AND c.provider<>'infrastructure' AND NOT EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)`;
 
 export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:Next)=>Promise<any>,prepare:(row:any)=>any,signAsset?:(key:string)=>Promise<string|null>}){
   const g=deps.guard;

@@ -37,6 +37,12 @@ def local_classic_render(job, key, provider, model, category):
                 ('classic-render-v1', 'infrastructure', 'classic', 'compute'))
 
 
+def local_composition(job, key, provider, model, category):
+    """The Lemo worker joins finished scenes itself. No provider runs or bills it, so it can be done again."""
+    return (job.get('kind') == 'lemo' and key.startswith('lemo-composition-')
+            and (provider, model, category) == ('infrastructure', 'ffmpeg', 'compute'))
+
+
 def settled_result(row):
     """The result of a finished call. An answer that could not be used is replayed as such, never requested again."""
     reason = (row['result'] or {}).get('unusable')
@@ -89,6 +95,9 @@ class Ledger:
                     # Reclaim inside the job lock. A competing caller sees started
                     # and cannot render concurrently or allocate another budget.
                     return c.execute("UPDATE creative_calls SET status='started',error=NULL,updated_at=now() WHERE id=%s AND status='reserved' RETURNING *", (old['id'],)).fetchone()
+                if claim and local_composition(job, old['call_key'], old['provider'], old['model'], old['category']):
+                    # This worker holds the job, so whoever started the composition has stopped or lost it.
+                    return c.execute("UPDATE creative_calls SET status='started',error=NULL,updated_at=now() WHERE id=%s RETURNING *", (old['id'],)).fetchone()
                 if old['provider']=='openai' and old.get('provider_id') and old['status'] in ('started','uncertain'):
                     return old  # coding adapter resumes GET of this saved response, never POST
                 if old['provider']=='fal' and old.get('provider_id') and old['status'] in ('started','uncertain'):
