@@ -138,6 +138,29 @@ class AudioTest(unittest.TestCase):
             self.assertNotIn('secret',str(err.exception))
             say.assert_called_once()
 
+    def test_a_refusal_is_told_to_the_owner_instead_of_kept_as_an_unknown_charge(self):
+        self.ctx.settings['music']=False
+        refused=audio.eleven.ElevenRejected('ElevenLabs ไม่รับคำขอทำเสียงนี้ (HTTP 401)',status=401)
+        for error,expected in ((refused,audio.eleven.ElevenRejected),(audio.eleven.ElevenUnknownOutcome('secret'),RuntimeError)):
+            with patch.dict(sys.modules,{'lemo_worker.parallax.billing':SimpleNamespace(paid=lambda *args:args[-1]())}), \
+                 patch.object(audio.eleven,'tts_with_timestamps',side_effect=error), self.assertRaises(expected) as err:
+                audio.prepare_audio(self.ctx)
+            self.assertNotIn('secret',str(err.exception))
+
+    def test_a_clip_and_a_trial_name_why_elevenlabs_gave_no_audio(self):
+        from lemo_worker.parallax import production, trial
+        refused=audio.eleven.ElevenRejected('ElevenLabs ไม่รับคำขอทำเสียงนี้ (HTTP 402)',status=402)
+        saved=[]
+        db=SimpleNamespace(one=lambda sql,_:{'stage':'audio'} if 'SELECT stage' in sql else None,
+                           q=lambda _,args:saved.append(args) or [args],event=lambda *_:None)
+        job={'id':'job','episode_id':None,'kind':'lemo_director','stage_results':{'LEMO_ACTIVITY':{'claimed_at':'now'}}}
+        with patch.object(production,'live',side_effect=refused):
+            production.run(SimpleNamespace(db=db,job=job))
+        self.assertEqual(saved[0][:2],('FAILED','audio · '+str(refused)))
+        lost=audio.eleven.ElevenUnknownOutcome('ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงนี้กลับมา')
+        for error,reason in ((refused,'http_402'),(lost,str(lost)),(audio.eleven.unusable('ไม่มีไฟล์',{}),'invalid_audio')):
+            self.assertEqual(trial._reason(error),reason)
+
     def test_caption_pages_word_phrase_and_off(self):
         self.fixture()
         clock = audio.timeline(self.ctx)

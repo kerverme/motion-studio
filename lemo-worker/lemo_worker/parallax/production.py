@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from psycopg.types.json import Jsonb
 from motion_worker import config
-from motion_worker.creative_ledger import AmbiguousCall, digest
+from motion_worker.creative_ledger import AmbiguousCall, RefusedCall, digest
 from motion_worker.db import ClaimLost, lemo_claim_guard
 from motion_worker.storage import sha256_file
 from ..scene_providers import KEYS
@@ -309,6 +309,8 @@ def run(ctx):
         if isinstance(e,ValueError) and stage in ('visual_qa','render','painting') and re.fullmatch(
                 r'(?:l(?:[1-9]|1[0-2]): |main: |composite misalignment|invalid |unsafe |excessive |black render|Depth groups|Invalid art)[a-zA-Z0-9 :.,%–-]{1,130}',str(e)):
             message+=' · '+str(e)
+        if isinstance(e,RefusedCall):
+            message=stage+' · '+str(e)
         if isinstance(e,images.ImageProviderError):
             message+=' · '+e.code
             if e.code=='rate_limited':

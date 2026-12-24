@@ -13,6 +13,7 @@ import wave
 import numpy as np
 
 from motion_worker import audio as pcm, eleven, timeline as timing
+from motion_worker.creative_ledger import RefusedCall
 from motion_worker.storage import sha256_file
 
 SR = pcm.SR
@@ -43,6 +44,8 @@ def _asset(ctx, name, model, category, payload, units, make):
     def generate():
         try:
             response = make()
+        except RefusedCall:
+            raise  # Nothing was made, so nothing waits for the owner's check. Its text is written for the owner.
         except Exception:
             # Keep response bodies, prompts and credentials out of job errors.
             raise RuntimeError('ElevenLabs outcome unknown, reconcile before retry') from None

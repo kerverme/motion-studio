@@ -233,3 +233,64 @@ test('the real working list and owner detail agree through a repair, including f
     assert.equal((await read()).phase,'complete');
   }finally{await pool.end();}
 });
+
+test('a lost voice request is priced and accepted once for either engine, and everything else continues for free',
+  {skip:!process.env.LEMO_TEST_DATABASE_URL},async()=>{
+  process.env.MOTION_UI_PASSWORD='fixture-only';
+  const {registerUi}=await import('./ui.js'),{retryCreativeJob}=await import('./creative-retry.js');
+  const pool=new pg.Pool({connectionString:process.env.LEMO_TEST_DATABASE_URL});
+  const app=new Hono();
+  const {requireUi}=registerUi(app,pool,{API_TOKEN:'fixture',retryJob:id=>retryCreativeJob(pool,id)});
+  registerCreative(app,pool,{guard:requireUi,prepare:r=>r});
+  const headers={authorization:'Bearer fixture','content-type':'application/json'};
+  const jobs='/app/api/creative/jobs/';
+  const send=async(path:string,body?:object)=>{const r=await app.request(path,{method:'POST',headers,body:JSON.stringify(body||{})});return {status:r.status,body:await r.json() as any};};
+  const listed=async(job:string)=>(await (await app.request('/app/api/working',{headers})).json() as any).jobs.find((x:any)=>x.id===job);
+  try{
+    assert.equal((await pool.query('SELECT current_database() AS n')).rows[0].n,'lemo_test');
+    for(const [kind,engine] of [['lemo','lemo'],['episode','classic']]){
+      const job=randomUUID(),stages={LEMO_RECOVERY:{state:'unknown'},LEMO_RECOVERY_INCIDENT:{error:'first reason'},KEPT:{key:'saved'}};
+      await pool.query(`INSERT INTO jobs(id,kind,status,stage,package,stage_results,error,attempts) VALUES($1,$2,'FAILED','GENERATING_AUDIO',$3,$4,'fixture',3)`,
+        [job,kind,JSON.stringify({creative:{engine,selection:{plan:{scenes:[]}}}}),JSON.stringify(stages)]);
+      const add=async(status:string,result:object|null,usd:number,provider='elevenlabs')=>(await pool.query(`INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status,result)
+        VALUES($1,$2,$3,'eleven_v4','narration','fixture',$4,$5,$6) RETURNING id`,[job,randomUUID(),provider,usd,status,result&&JSON.stringify(result)])).rows[0].id;
+      const read=async()=>(await (await app.request(jobs+job,{headers})).json() as any);
+      await add('complete',{audio_key:'good.mp3'},.4);await add('reconciled',null,.2);
+      assert.equal((await read()).voice_quote,null);
+      const open=[await add('uncertain',null,.03),await add('complete',{unusable:'ElevenLabs ทำเสียงให้แล้วแต่ใช้ไม่ได้'},.02)];
+      const quote=(await read()).voice_quote;
+      assert.deepEqual([quote.requests,quote.max_usd,[...quote.calls].sort()],[2,.05,[...open].sort()]);
+      const shown=await listed(job);
+      assert.equal(shown.open_voice,true);if(kind==='lemo')assert.equal(shown.tracking.action,'approve_voice');
+      // Neither the button in the clip nor the one in the working list may ask ElevenLabs again by itself.
+      for(const path of [jobs+job+'/retry','/app/api/jobs/'+job+'/retry']){
+        const refused=await send(path);
+        assert.equal(refused.status,409);assert.match(refused.body.error,/ElevenLabs.*ยืนยัน/);
+      }
+      const approve=(body:object)=>send(jobs+job+'/approve-voice',body),accept={revision:quote.revision,confirm:true};
+      assert.deepEqual((await Promise.all([{revision:quote.revision},{...accept,confirm:false},{...accept,extra:1},{}].map(approve))).map(r=>r.status),[422,422,422,422]);
+      const third=await add('started',null,.01);
+      assert.equal((await approve(accept)).status,409,'the price changed after the owner saw it');
+      await pool.query('DELETE FROM creative_calls WHERE id=$1',[third]);
+      const clicks=await Promise.all([1,2,3].map(()=>approve(accept)));
+      assert.deepEqual(clicks.map(r=>[r.status,r.body.duplicate??r.body.status]).sort(),[[200,'NEW'],[200,true],[200,true]].sort());
+      const {rows:[row]}=await pool.query('SELECT status,error,attempts,stage_results FROM jobs WHERE id=$1',[job]);
+      assert.deepEqual(row,{status:'NEW',error:null,attempts:0,stage_results:{KEPT:{key:'saved'}}});
+      const {rows:accepted}=await pool.query('SELECT r.call_id,a.quote FROM lemo_replaced_calls r JOIN lemo_repair_approvals a ON a.id=r.approval_id WHERE a.job_id=$1',[job]);
+      assert.deepEqual(accepted.map(r=>r.call_id).sort(),[...open].sort());assert.equal(accepted[0].quote.max_usd,.05);
+      // Stopped again, now without an open request: the free button works, and accepting the old price again changes nothing.
+      await pool.query("UPDATE jobs SET status='FAILED' WHERE id=$1",[job]);
+      assert.equal((await approve(accept)).body.duplicate,true);
+      assert.equal((await read()).voice_quote,null);assert.equal((await listed(job)).open_voice,false);
+      assert.equal((await send(jobs+job+'/retry')).body.status,'NEW');
+      // An open request of another provider still blocks a Classic clip. ElevenLabs has nothing to do with it.
+      if(kind==='episode'){
+        await pool.query("UPDATE jobs SET status='FAILED' WHERE id=$1",[job]);await add('uncertain',null,.1,'gemini');
+        const blocked=await send(jobs+job+'/retry');assert.equal(blocked.status,409);assert.doesNotMatch(blocked.body.error,/ElevenLabs/);assert.equal((await listed(job)).open_voice,false);
+      }
+    }
+    const parallax=randomUUID();
+    await pool.query("INSERT INTO jobs(id,kind,status,package) VALUES($1,'lemo_director','FAILED','{\"creative\":{\"engine\":\"parallax\"}}')",[parallax]);
+    assert.equal((await send(jobs+parallax+'/approve-voice',{revision:'0'.repeat(64),confirm:true})).status,409);
+  }finally{await pool.end();}
+});

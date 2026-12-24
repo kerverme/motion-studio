@@ -179,8 +179,9 @@ def _reason(error):
     if isinstance(error, images.ImageProviderError):
         return error.code
     if isinstance(error, eleven.ElevenError):
-        status = re.search(r'HTTP (\d{3})', str(error))
-        return 'http_' + status[1] if status else 'invalid_audio'
+        if error.status:
+            return f'http_{error.status}'
+        return str(error) if isinstance(error, (eleven.ElevenNotSent, eleven.ElevenUnknownOutcome)) else 'invalid_audio'
     if isinstance(error, ValueError):
         if str(error).startswith('composite misalignment'):
             return 'layer_misalignment'

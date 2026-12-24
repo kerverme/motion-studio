@@ -9,14 +9,15 @@ import {brainFor,sceneCatalog,SceneBrain} from './lemo-scene-models.js';
 import {approveLemoRepair,reviseRepairQuote,repairPricing} from './lemo-repair-approval.js';
 import {lemoTracking} from './lemo-tracking.js';
 import {retryCreativeJob} from './creative-retry.js';
+import {approveVoice,voiceQuote} from './voice-retry.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 
 // `redraw:false` takes a request back while the new version is not approved yet.
 const SceneRequest=z.object({seg:z.string().min(1).max(100),note:z.string().trim().max(500).optional()}).strict();
 const RedrawRequest=z.union([SceneRequest.extend({redraw:z.literal(false).optional()}).strict(),z.object({scenes:z.array(SceneRequest).min(1).max(100)}).strict()]);
 // A request the owner approved a replacement for stays open in the ledger, but nothing waits for it any more.
-// Nor does anything wait for the worker's own interrupted composition.
-const UNRESOLVED=`c.status IN ('reserved','started','uncertain') AND c.provider<>'infrastructure' AND NOT EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)`;
+// Nor does anything wait for the worker's own interrupted composition, or for a lost voice request: a new version pays for its own voice.
+const UNRESOLVED=`c.status IN ('reserved','started','uncertain') AND c.provider NOT IN ('infrastructure','elevenlabs') AND NOT EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)`;
 
 export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:Next)=>Promise<any>,prepare:(row:any)=>any,signAsset?:(key:string)=>Promise<string|null>}){
   const g=deps.guard;
@@ -200,15 +201,16 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     const summary=r.kind==='lemo' && c.req.query('view')==='tracking';
     const calls=(await pool.query(summary?'SELECT actual_usd,status FROM creative_calls WHERE job_id=$1':
       'SELECT call_key,provider,model,category,reserved_usd,actual_usd,status,usage,provider_id FROM creative_calls WHERE job_id=$1 ORDER BY created_at',[r.id])).rows;
-    const tracking=r.kind==='lemo'?lemoTracking({...r,planned_scenes:r.creative.selection?.plan?.scenes,
+    const voice_quote=r.kind==='lemo_director'?null:await voiceQuote(pool,r);
+    const tracking=r.kind==='lemo'?lemoTracking({...r,planned_scenes:r.creative.selection?.plan?.scenes,open_voice:!!voice_quote,
       pending_costs:calls.filter(call=>call.actual_usd==null && ['started','uncertain','complete'].includes(call.status)).length}):undefined;
     const records=(await pool.query(summary?"SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1 AND kind IN ('preview','scene_proof') ORDER BY id":
       'SELECT id,kind,storage_key,meta FROM assets WHERE job_id=$1',[r.id])).rows;
     const assets=await Promise.all(records.map(async a=>({...a,url:deps.signAsset?await deps.signAsset(a.storage_key):null})));
     const costs=r.status==='READY_TO_POST'?(await costsByJob(pool,[r.id])).get(r.id):undefined;
-    if(summary)return c.json({id:r.id,status:r.status,tracking,costs,stage_results:{LEMO_RECOVERY:recovery,LEMO_REVIEW:r.stage_results?.LEMO_REVIEW},
+    if(summary)return c.json({id:r.id,status:r.status,tracking,voice_quote,costs,stage_results:{LEMO_RECOVERY:recovery,LEMO_REVIEW:r.stage_results?.LEMO_REVIEW},
       result:r.status==='READY_TO_POST'?r.result:null,assets});
-    return c.json({...r,tracking,calls,assets,costs});
+    return c.json({...r,tracking,voice_quote,calls,assets,costs});
   });
   app.post('/app/api/creative/jobs/:id/cancel',g,async c=>{
     const r=await pool.query("UPDATE jobs SET status='CANCELLED',updated_at=now() WHERE id=$1 AND package ? 'creative' AND kind<>'lemo_director' AND status NOT IN ('READY_TO_POST','CANCELLED') RETURNING id",[c.req.param('id')]);
@@ -232,6 +234,12 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     const input=z.object({revision:z.string().regex(/^[a-f0-9]{64}$/),price_hash:z.string().regex(/^[a-f0-9]{64}$/),confirm:z.literal(true)}).strict().safeParse(await c.req.json().catch(()=>null));
     if(!input.success)return c.json({error:'กรุณายืนยันใบราคาซ่อม'},422);
     try{return c.json(await approveLemoRepair(pool,c.req.param('id'),input.data.revision,input.data.price_hash));}
+    catch(e){return c.json({error:e instanceof Error?e.message:String(e)},409);}
+  });
+  app.post('/app/api/creative/jobs/:id/approve-voice',g,async c=>{
+    const input=z.object({revision:z.string().regex(/^[a-f0-9]{64}$/),confirm:z.literal(true)}).strict().safeParse(await c.req.json().catch(()=>null));
+    if(!input.success)return c.json({error:'กรุณายืนยันราคาคำขอเสียงใหม่'},422);
+    try{return c.json(await approveVoice(pool,c.req.param('id'),input.data.revision));}
     catch(e){return c.json({error:e instanceof Error?e.message:String(e)},409);}
   });
   for(const [route,repairStage,version,versionField] of [
