@@ -20,7 +20,8 @@ def current_request(ctx, category, model, payload):
         if saved and saved['result'].get('complete'):
             return request
         # No ElevenLabs request waits longer than ten minutes for its answer.
-        call = ctx.db.one("""SELECT c.id,c.job_id=%s AS own,c.status IN ('complete','reconciled') AS answered,c.result,c.result ? 'unusable' AS unusable,
+        call = ctx.db.one("""SELECT c.id,c.job_id=%s AS own,c.result,c.result ? 'unusable' AS unusable,
+              c.status IN ('complete','reconciled') AND c.result IS NOT NULL AS answered,
               EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id) AS replaced,
               c.status='started' AND c.updated_at>now()-interval '11 minutes' AS running
             FROM creative_calls c WHERE c.call_key=%s ORDER BY own DESC,c.created_at LIMIT 1""", (ctx.job['id'], key))

@@ -377,6 +377,13 @@ class VoiceOutcomes(LemoJob):
         self.finish()
         self.assertEqual(self.asked, self.lines)
 
+    def test_a_request_that_was_closed_by_hand_without_a_file_shares_nothing(self):
+        first = self.clip()
+        self.stop(requests.ReadTimeout())
+        self.db.q("UPDATE creative_calls SET status='reconciled' WHERE job_id=%s AND provider='elevenlabs'", (first,))
+        self.clip(self.lines)
+        self.finish()
+
     def test_audio_that_another_clip_lost_is_made_once_and_shared(self):
         first = self.clip()
         self.stop(requests.ReadTimeout())
