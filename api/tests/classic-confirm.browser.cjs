@@ -114,12 +114,12 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   await p.setViewportSize({width:390,height:844});
   const reason='ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงนี้กลับมา (รอคำตอบเกินเวลา) · อาจทำเสียงและคิดเงินไปแล้ว ระบบจึงไม่ส่งซ้ำเอง';
   for(const engine of ['lemo','classic']){
-    await stoppedVoice(p,engine,reason,{revision:'a'.repeat(64),requests:1,max_usd:.0421});
+    await stoppedVoice(p,engine,reason,{revision:'a'.repeat(64),requests:1,max_usd:.0421,estimated_usd:.0061});
     const target=p.locator('#test-target'),accept=target.getByRole('button',{name:'ยืนยันวงเงินและขอเสียงใหม่',exact:true});
     await accept.waitFor();
     assert.ok(await target.getByText(reason,{exact:true}).isVisible());
     const text=await target.innerText();
-    assert.match(text,/ขอเสียงใหม่ 1 คำขอ[\s\S]*อาจเป็นการจ่ายซ้ำ[\s\S]*ใช้ไฟล์เดิม[\s\S]*วงเงินเพิ่มสูงสุด \$0\.0421 · ฿1\.43/);
+    assert.match(text,/ขอเสียงใหม่ 1 คำขอ[\s\S]*อาจเป็นการจ่ายซ้ำ[\s\S]*ใช้ไฟล์เดิม[\s\S]*ประมาณการ ≈ \$0\.0061 · ฿0\.21[\s\S]*วงเงินเพิ่มสูงสุด \$0\.0421 · ฿1\.43/);
     assert.equal(await target.getByRole('button',{name:/ทำต่อจาก|ซ่อมต่อจาก|ตรวจคำขอเดิม/}).count(),0,'no button may ask again without the price');
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await shot(p,'voice-quote-'+engine+'.png');
@@ -127,6 +127,10 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
     await accept.waitFor({state:'detached'});
     assert.deepEqual(await p.evaluate(()=>posts),[['approve-voice',{revision:'a'.repeat(64),confirm:true}]]);
   }
+  // Music has no usual price before its length is known. The limit alone is still enough to decide.
+  await stoppedVoice(p,'lemo',reason,{revision:'a'.repeat(64),requests:1,max_usd:.0421,estimated_usd:null});
+  await p.locator('#test-target').getByText('วงเงินเพิ่มสูงสุด $0.0421 · ฿1.43',{exact:true}).waitFor();
+  assert.equal(await p.locator('#test-target').getByText(/ประมาณการ|รอราคา/).count(),0);
  });
  await test('A refused voice request shows the reason of ElevenLabs and one free button',async p=>{
   await p.setViewportSize({width:390,height:844});

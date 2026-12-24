@@ -2093,6 +2093,7 @@ function voiceQuotePanel(quote,confirm){
   return h('div',{class:'lemo-recovery'},h('h3',{},'ขอเสียงใหม่ '+quote.requests+' คำขอ'),
     h('p',{class:'warn'},'ElevenLabs อาจคิดเงินคำขอเดิมไปแล้วโดยไม่มีไฟล์ที่ใช้ได้ การขอใหม่จึงอาจเป็นการจ่ายซ้ำเฉพาะช่วงที่ขาด'),
     h('p',{},'เสียงช่วงที่ทำเสร็จแล้วใช้ไฟล์เดิม ไม่ขอใหม่'),
+    quote.estimated_usd!=null?h('p',{},'ประมาณการ ≈ '+clipMoney(quote.estimated_usd)):null,
     h('strong',{},'วงเงินเพิ่มสูงสุด '+clipMoney(quote.max_usd)),
     h('p',{class:'sub'},'ยอดจริงขึ้นกับการใช้งานในบัญชี ElevenLabs'),
     h('button',{class:'btn primary',on:{click:confirm}},'ยืนยันวงเงินและขอเสียงใหม่'));

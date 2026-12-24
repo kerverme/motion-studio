@@ -80,7 +80,9 @@ class VoiceOutcomes(LemoJob):
                    scene_nonces={line['id']: str(uuid.uuid4()) for line in script})
         self.db.q("UPDATE jobs SET stage_results='{}',package=package||%s WHERE id=%s", (Jsonb(
             {'script': script, 'voice': {'voice_id': 'thai', 'model_id': 'eleven_v4', 'language_code': 'th'}, **package}), self.job))
-        self.db.q('UPDATE creative_approvals SET allocations=%s,max_usd=1.6 WHERE job_id=%s', (Jsonb(ALLOCATIONS), self.job))
+        items = [{'category': 'narration', 'quantity': sum(map(len, self.lines))}, {'category': 'music', 'quantity': 1},
+                 {'category': 'sfx', 'quantity': sum(effect['duration'] for effect in package.get('sfx', []))}]
+        self.db.q('UPDATE creative_approvals SET allocations=%s,max_usd=1.6,quote=quote||%s WHERE job_id=%s', (Jsonb(ALLOCATIONS), Jsonb({'items': items}), self.job))
         return self.job
 
     def voice(self, job=None):
@@ -190,6 +192,7 @@ class VoiceOutcomes(LemoJob):
                 original = self.voice()[1]
                 self.assertEqual((original['status'], quote['requests']), ('uncertain', 1))
                 self.assertAlmostEqual(quote['max_usd'], float(original['reserved_usd']))
+                self.assertAlmostEqual(quote['estimated_usd'], len(self.lines[1]) * .08 / 1000, 6)
                 self.assertEqual(self.accept({'revision': '0' * 64}).status_code, 409)
                 self.assertEqual(self.accept(quote).json(), {'id': self.job, 'status': 'NEW'})
                 self.assertEqual(self.accept(quote).json(), {'id': self.job, 'duplicate': True})
@@ -272,9 +275,13 @@ class VoiceOutcomes(LemoJob):
             self.stop(None, None, refused(401, QUOTA))
             self.resume()
             self.stop(requests.ReadTimeout())
-            self.accept(self.quote()).raise_for_status()
+            quote = self.quote()
+            self.assertAlmostEqual(quote['estimated_usd'], .12 / 60)
+            self.accept(quote).raise_for_status()
             self.stop(None, requests.ReadTimeout())
-            self.accept(self.quote()).raise_for_status()
+            quote = self.quote()
+            self.assertIsNone(quote['estimated_usd'], 'the length of the music is not known yet')
+            self.accept(quote).raise_for_status()
             self.finish()
         self.assertEqual(self.asked, [*self.lines, *[effect['prompt']] * 3, *[tune['prompt']] * 2])
 
