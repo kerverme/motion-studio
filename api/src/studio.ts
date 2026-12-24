@@ -27,6 +27,7 @@ import { BudgetedFirecrawl, PgResearchBudget, ResearchBudgetError } from './fire
 import { PgSpendStore, SpendGuard, SpendCapError, firecrawlUsdPerCredit, guardedFirecrawl, parseSpendCap, spendMoney, type SpendProvider, type SpendStore } from './planner-spend.js';
 import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchEvidence, webObservedAt, type Seen, type SourceVerification, type WebEvidence } from './source-evidence.js';
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
+import { HOOK_CHARS, HOOK_SECS, LEMO_CPS, MAX_STORY_RETURNS, REHOOK_SECS, STORY_LIMITS, storyFeedback, storyNotes, storyProblems, type StoryProblem } from './story-gate.js';
 import { draftRequest } from './draft-request.js';
 import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS } from './studio-draft-queries.js';
 import { NARRATION_STYLES, SOURCE_TEXT_LIMIT, SOURCE_READ_LIMIT, parseNarration, parseSourceText, narrationPrompt, sourceMaterialBlock, readSourceMaterial } from './narration.js';
@@ -40,8 +41,9 @@ import {hash as creativeHash} from './creative.js';
 import {drawingDefault,drawingOptions,checkEffort} from './lemo-effort.js';
 import {plannerProvider,brainFor,sceneCatalog,classicCatalog,keys as PROVIDER_KEYS} from './lemo-scene-models.js';
 import {parseClassicBrains,draftBrains,sameClassicBrains,sameModel,addStage,drawingHandoff,brainSummary,modelLabel,PROVIDER_LABELS,type Brain,type BrainProvider,type ClassicBrainsT,type StageName,type StageUsage} from './classic-brains.js';
-import {OUTPUT_LIMITS,adaptiveThinking,boundThinking,geminiTools,geminiContents,geminiUsage,geminiRequest,imagePart} from './planner-providers.js';
+import {OUTPUT_LIMITS,adaptiveThinking,boundThinking,thinksByDefault,claudeToolUses,geminiTools,geminiContents,geminiUsage,geminiRequest,imagePart} from './planner-providers.js';
 import {modelPricing,turnCost,THB_PER_USD} from './clip-costs.js';
+import {readClaudeStream} from './anthropic-stream.js';
 
 const env = process.env;
 const ANTHROPIC_URL = (env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '');
@@ -52,6 +54,8 @@ const OPENAI_URL = (env.OPENAI_BASE_URL || 'https://api.openai.com').replace(/\/
 const GEMINI_URL = (env.GEMINI_BASE_URL || 'https://generativelanguage.googleapis.com').replace(/\/$/, '');
 const MODEL = PROVIDER === 'openai' ? DEFAULT_OPENAI_MODEL : env.MOTION_LLM_MODEL || 'claude-opus-5-5';
 const ANTHROPIC_MODELS = [
+  {id: 'claude-opus-5-6', label: 'Claude Opus 5.6'},
+  {id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6'},
   {id: 'claude-opus-5-5', label: 'Claude Opus 5.5'},
   {id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5'},
 ];
@@ -100,8 +104,6 @@ export const FORMATS: Record<string, { th: string; how: string }> = {
 const BEATS = ['hook', 'rehook', 'info', 'payoff', 'cta'] as const;
 const VOICE_SPEED = 1.12; // owner's rule: a brisker voice (ElevenLabs speed, 0.7-1.2)
 const CPS = 12 * VOICE_SPEED; // estimated Thai narration speed (characters per second); 12 at normal pace
-const HOOK_SECS = 5;     // owner's rule: the hook lands within the first 5 seconds
-const REHOOK_SECS = 15;  // and a new hook at least every 15 seconds
 export const ICONS = ['baby', 'battery', 'bolt', 'book', 'brain', 'bulb', 'calendar', 'car', 'cart', 'cat', 'chart', 'chart_down', 'check', 'clock', 'coffee', 'coin',
   'cross', 'down', 'exclaim', 'eye', 'fire', 'fitness', 'food', 'game', 'globe', 'health', 'heart', 'hot', 'house', 'money', 'moon', 'music', 'people', 'person',
   'phone', 'pin', 'plane', 'question', 'rain', 'school', 'sleep', 'star', 'sun', 'thai_flag', 'trash', 'tree', 'trophy', 'up', 'warning', 'water', 'wifi'];
@@ -207,9 +209,10 @@ async function claude(body: any) {
       method: 'POST',
       headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
         ...(body.thinking?.block_binding ? { 'anthropic-beta': 'thinking-binding-controls-2026-08-01' } : {}) },
-      body: JSON.stringify(body),
+      body: JSON.stringify({...body, stream: true}),
       signal: AbortSignal.timeout(600_000),
     });
+    if (r.ok && (r.headers.get('content-type') || '').includes('text/event-stream')) return readClaudeStream(r.body);
     const j: any = await r.json().catch(() => ({}));
     if (r.status === 429 && i < 4) {
       const wait = Number(r.headers.get('retry-after') || 0) * 1000 || 5000 * (i + 1);
@@ -250,7 +253,7 @@ function sceneRepairPrompt(repairs: { seg: string; problem: string }[]) {
 // which research tools are usable right now (changes during a draft when Firecrawl runs out of credits or the web search budget is spent)
 // brains: the draft stores its own Classic brain pair (creative.classic_brains). Only those drafts use the
 // role-aware request shape below; older drafts and the Lemo writer keep the base requests unchanged.
-type Active = { planner?:BrainProvider; brains?: boolean; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean };
+type Active = { planner?:BrainProvider; brains?: boolean; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean; parallax?: boolean };
 const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' || (a.planner??PROVIDER) !== 'openai').filter(t => ['submit_episode','plan_story','revise_story',...ARTWORK_TOOLS.map(x=>x.name)].includes(t.name) || (t.name === 'read_source_material' ? !!a.source : t.name === 'read_page' ? !!env.OPENAI_API_KEY : t.name === 'openai_search' && !a.drawing && a.ws)).filter(t=>!a.lemo||!ARTWORK_TOOLS.some(x=>x.name===t.name)).map(t => {
   if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...t.input_schema.properties,creative:CreativePlanToolSchema},required:[...(t.input_schema.required||[]),'creative']}};
   if (t.name !== 'submit_episode') return t;
@@ -310,18 +313,25 @@ function anthropicConversation(system: string, messages: any[], model: string, a
   return {
     async turn(force, focused, allowed) {
       if (!active.brains) {
-        // Drafts without a saved brain pair (older Classic drafts, the Lemo writer) send exactly the base request.
+        // Drafts without a saved brain pair (older Classic drafts, the Lemo writer) send the base request.
+        // Models that always think (Claude Opus 5.5 and later) get room for reasoning plus a complete
+        // plan, are asked for a required tool in text, and drop a replayed thinking block whose prefix changed.
+        const thinks = thinksByDefault(model);
+        const note = force && thinks ? forcedNote(force) : null;
+        if (note && !focused) appendNote(messages, note);
         const msgs = JSON.parse(JSON.stringify(focused ?? messages));
+        if (note && focused) appendNote(msgs, note);
         const last = msgs[msgs.length - 1];
         if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
         last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
         const level=active.drawing ? active.drawingEffort ?? effort : effort;
-        const resp = await request({ model, ...(level&&level!=='auto'?{output_config:{effort:level}}:{}), max_tokens: 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
-          ...(force ? { tool_choice: { type: 'tool', name: force } } : {}) });
+        const resp = await request({ model, ...(thinks && boundThinking(model) ? { thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } } } : {}),
+          ...(level&&level!=='auto'?{output_config:{effort:level}}:{}), max_tokens: thinks ? OUTPUT_LIMITS.anthropic[stageFor(active, role)] : 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
+          ...(force && !thinks ? { tool_choice: { type: 'tool', name: force } } : {}) });
         messages.push({ role: 'assistant', content: resp.content });
         const u = resp.usage || {};
         return {
-          uses: (resp.content || []).filter((b: any) => b.type === 'tool_use').map((b: any) => ({ id: b.id, name: b.name, input: b.input })),
+          uses: claudeToolUses(resp),
           usage: { input_tokens: Number(u.input_tokens || 0), output_tokens: Number(u.output_tokens || 0), cache_read_input_tokens: Number(u.cache_read_input_tokens || 0), cache_creation_input_tokens: Number(u.cache_creation_input_tokens || 0) },
         };
       }
@@ -343,7 +353,7 @@ function anthropicConversation(system: string, messages: any[], model: string, a
       last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
       const resp = await request({ model, ...(adaptiveThinking(model) ? { thinking: { type: 'adaptive', ...(boundThinking(model) ? { block_binding: { prefix_mismatch_behavior: 'drop_block' } } : {}) } } : {}),
         ...(level && level !== 'auto' ? { output_config: { effort: level } } : {}), max_tokens: OUTPUT_LIMITS.anthropic[stageFor(active, role)], system: sys, tools, messages: msgs });
-      const uses: ToolUse[] = (resp.content || []).filter((b: any) => b.type === 'tool_use').map((b: any) => ({ id: b.id, name: b.name, input: b.input }));
+      const uses: ToolUse[] = claudeToolUses(resp);
       side = !!focused && uses.length > 0;
       if (!focused) messages.push({ role: 'assistant', content: resp.content });
       if (!focused && !uses.length && resp.stop_reason === 'max_tokens') messages.push({ role: 'user', content: 'Your last answer was cut off. Keep reasoning shorter and call the tool now.' });
@@ -448,7 +458,7 @@ function openaiConversation(system: string, input: any[], model: string, effort:
       input.push(...out);
       const uses: ToolUse[] = out.filter((o) => o.type === 'function_call').map((o) => {
         let args: any = {};
-        try { args = JSON.parse(o.arguments || '{}'); } catch { args = { __invalid_json: String(o.arguments || '').slice(0, 200) }; }
+        try { args = JSON.parse(o.arguments || '{}'); } catch { args = resp.status === 'incomplete' ? { __truncated: true } : { __invalid_json: String(o.arguments || '').slice(0, 200) }; }
         return { id: o.call_id, name: o.name, input: args };
       });
       if (resp.status === 'incomplete' && !out.some((o) => o.type === 'function_call')) {
@@ -489,8 +499,10 @@ export function systemPrompt(a: Active, mode: 'name_story' | 'general' = 'name_s
 - Never invent numbers. If something cannot be found, build the story from what you did find, or present it explicitly as an assumption
   (claims kind "assumption", and say "สมมติ" in the narration and on screen). A "what if" scenario must be built on real conditions you found.
 - Sources may only be URLs you actually retrieved. Prefer 3–7 strong sources.`;
-  const narration = `## Retention rules (the owner's standing rules — checked automatically; narration runs at about ${CPS} Thai characters per second)
-- HOOK in the first ${HOOK_SECS} seconds: segment 1 has beat "hook", ≤ ${HOOK_SECS * CPS} characters, and grabs attention immediately
+  // Lemo scripts are checked at their measured rate. Classic and Parallax keep their own estimate.
+  const measured = a.lemo && !a.parallax;
+  const narration = `## Retention rules (the owner's standing rules — checked automatically; narration runs at about ${measured ? `${LEMO_CPS} Thai characters per second without spaces` : `${CPS} Thai characters per second`})
+- HOOK in the first ${HOOK_SECS} seconds: segment 1 has beat "hook", ≤ ${measured ? HOOK_CHARS : HOOK_SECS * CPS} characters, and grabs attention immediately
   (a provocative question, a shocking number, a bold claim, or a mini-cliffhanger). No greetings, no "วันนี้เราจะมาดู…".
 - RE-HOOK at least every ${REHOOK_SECS} seconds: mark segments that pull attention back with beat "rehook" (a new question, twist, "แต่เดี๋ยวก่อน…",
   surprising number, quiz, cliffhanger, reveal tease, pattern interrupt). The gap between the start of one hook/rehook and the next must be
@@ -498,7 +510,7 @@ export function systemPrompt(a: Active, mode: 'name_story' | 'general' = 'name_s
   and make something appear on their FIRST words (e.g. a headline timed to the first word) so the screen changes exactly when the re-hook is spoken.
 - END with interaction: the last segment has beat "cta" and asks a specific question viewers want to answer in the comments
   (a choice, a guess, their own experience, a name to research next), and its scene is an outro or puts that question on screen.
-- Other beats: "info" (facts), "payoff" (the answer/reveal).
+- Other beats: "info" (facts), "payoff" (the answer/reveal).${measured ? '\n' + STORY_LIMITS : ''}
 Tone: curious, playful, clear, never preachy; facts must stay accurate. Avoid medical/legal/financial advice beyond what sources say, politics
 taking sides, and content about private individuals.
 
@@ -510,10 +522,13 @@ taking sides, and content about private individuals.
   const captions = `## Captions
 captions: facebook, instagram, tiktok, youtube (title-style, ≤ 90 chars), twitter (≤ 260 chars). Thai, hook + the quiz question or key fact,
 one short "อ้างอิง:" line naming the main sources and years, 5–8 hashtags including #จะเกิดอะไรขึ้นถ้า #รู้หรือไม่ (instagram/tiktok may have more).`;
+  // The best clip answers an uncounted nickname this way. Ending on "nobody knows" gives viewers no answer at all.
+  const uncountedName = `If nobody publishes a count (nicknames are not registered), say so in one phrase and give ONE assumption with simple arithmetic from a sourced population figure ("สมมติเล่นๆ ถ้าคนไทยทุกหนึ่งพันคน มี X หนึ่งคน"): say "สมมติ" in the narration and on screen and record it as a claim of kind "assumption". Then let viewers guess a related figure you can cite, reveal it as the payoff (or use the payoff of the requested story) and close by asking for a friend's name. "Unknown" is never the payoff.`;
   if (a.lemo) {
     const opening=mode==='general'
       ? 'Open on the actual topic. A character-free explanation is valid. Names of authors and experts are attribution.'
-      : 'Open with คนชื่อ X ในประเทศไทย มีกี่คน using the requested name. Give the newest verified count or explain honestly that it is unknown; cite the source year and never invent a count. Continue into the requested story.';
+      : a.parallax ? 'Open with คนชื่อ X ในประเทศไทย มีกี่คน using the requested name. Give the newest verified count or explain honestly that it is unknown; cite the source year and never invent a count. Continue into the requested story.'
+      : `Open with คนชื่อ X ในประเทศไทย มีกี่คน using the requested name, answer it and continue into the requested story. Use the newest official count when one exists and cite its source year; never present an invented count as fact. ${uncountedName}`;
     return `You plan Thai short films for "${SERIES_TAG}". Today is ${todayIso()} (Thai year ${be}). Design a 45–75 second 1080×1920 film.
 ${research}
 For sources[].published use the actual publication date or year. If none can be verified, use a different dated source or remove the unsupported factual claim. Never substitute its access date. Use empty sources for clearly fictional stories with no factual claims. For health content verify original sources, distinguish personal advice from medical facts, and preserve uncertainty.
@@ -564,8 +579,8 @@ If the owner picked saved characters (see below) they come first in cast: cast[0
 The clip OPENS with that question, then the story follows:
 - segment 1 (beat "hook"): the question itself, e.g. "คนชื่อ X ในประเทศไทย มีกี่คน?" — it must contain the name and the word "ประเทศไทย".
 - segment 2: the answer — how many people in Thailand have that name (or rank/share if only that exists). This number is research: search with OpenAI Web Search for the NEWEST data (official registry/DOPA statistics,
-  national name rankings, news, academic work), take the latest year available, and cite it in sources with its "published" year. Never invent a count. If no official count is published, say so honestly in the narration
-  ("ไม่มีสถิติทางการ แต่ข้อมูลล่าสุดบอกว่า…"), give only what the source supports (rank, share, a stated estimate), and record it as a claim of kind "assumption".
+  national name rankings, news, academic work), take the latest year available, and cite it in sources with its "published" year. Never present an invented count as fact.
+  ${uncountedName}
 - then continue into the story/topic with the usual formats, re-hooks and CTA. A claim in "claims" must mention the name and cover the count.
 Optional "cover": {"name": (default cast[0].name), "line": (≤ 28 chars, the bottom hook line on the cover; default = the title)}.
 Show the main character BIG in the opening custom scene with c.person(cast[0].name as a literal string, ..., size=240 or larger) and a headline with the question,
@@ -636,7 +651,7 @@ ${captions}
 3. After plan_story succeeds, draw ONE small asset per turn. Call draw_character once per cast member, save_art once for shared helpers, then draw_scene once per shot. Never write the whole episode's artwork in one response. Work is checkpointed after each asset; reuse saved assets and only change the broken one.
    Keep each frame cheap to draw: favor a small number of shapes and bounded loops. Avoid repetitive background detail or expensive effects on every frame.
 4. Call submit_episode with narration and metadata (sources,claims,captions,music etc), OMIT script/cast/scenes/art because saved narration and artwork are assembled by the server. For corrections to existing narration or shots, call revise_story with ONLY the affected segment IDs and changed fields, then draw only its reported missing scenes. Omitted segments keep their exact saved narration and shot details. Do not rewrite unchanged shots or append notes such as \"keep the saved drawing\" to their action fields. Use plan_story again only for structural changes (adding, removing or reordering segments), copying all unchanged fields exactly. Repair a character's appearance with draw_character; its shared portrait is reused across scenes and must pass preview review again.
-A real retrieved source is required for factual context. If no nickname counts are available, state that honestly; read_page remains available to verify supporting context (e.g. population data or monkeys), and fiction must stay labelled as fiction. Do not erase sources or redesign art merely to repair metadata. Do not continue broad web research after planning. When a source fails provenance, read_page opens the exact URL via the available provider; do not invent a replacement URL.
+A real retrieved source is required for factual context. If no nickname counts are available, state that honestly and label any estimate as an assumption; read_page remains available to verify supporting context (e.g. population data or monkeys), and fiction must stay labelled as fiction. Do not erase sources or redesign art merely to repair metadata. Do not continue broad web research after planning. When a source fails provenance, read_page opens the exact URL via the available provider; do not invent a replacement URL.
 5. Inspect the preview frames sent after submission and repair individual assets with draw_character/draw_scene/save_art. Resubmit metadata without reprinting all drawings. The worker renders all scenes; inspect its preview images against the original references and narration. Correct likeness, composition and action before resubmitting. Only inspected, successfully rendered art can become ready.
 Reply only through tools.`;
   if (mode === 'general') {
@@ -1427,7 +1442,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       checkEffort(brains.writing,'writing','classic');
       checkEffort(brains.drawing,'drawing','classic');
     } else if(drawingEffort)checkEffort({provider:planner,model:row.model,reasoning:drawingEffort},'drawing');
-    const active: Active = { planner, ...(brains ? {brains: true} : {}), drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo' };
+    const active: Active = { planner, ...(brains ? {brains: true} : {}), drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo',...(row.creative?.parallax?{parallax:true}:{}) };
     const researchJob = row.research_job_id || row.id;
     const fcStore = new PgResearchBudget(pool);
     const fc = new BudgetedFirecrawl(fcStore,{apiKey:env.FIRECRAWL_API_KEY || '',baseUrl:FIRECRAWL_URL});
@@ -1539,6 +1554,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let pendingReview = '';
     let submits = 0;
     let rejectedLemoSubmits = 0;
+    // Story check for a Lemo script written in this run. A saved storyboard, Parallax and a checkpoint
+    // from before the check have no count, so they are never sent back.
+    let story: {returns: number; pending: boolean} | null = saved ? saved.story ?? null :
+      active.lemo && !parallax && !storyboard ? {returns: 0, pending: false} : null;
     const toolFailures = new Map<string, Map<string, { turn: number; count: number }>>();
     let pendingImages: { text: string; images: string[] } | null = null;
     let lastPreview: { key: string; result: NonNullable<Awaited<ReturnType<typeof artCheck>>> } | undefined;
@@ -1613,6 +1632,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         creative:row.creative,trendContext:row.trend_context,sourceCompacted,verificationCalls,
         attemptedVerification:[...attemptedVerification],sourceReviewTurn,sourceReviewEvidence,reviewedArt,
         submits,rejectedLemoSubmits,sceneRepairs,classicSubmit,recheckMetadata,needsFirstSubmit,toolFailures:[...toolFailures].map(([key,values])=>[key,[...values]]),
+        ...(story?{story}:{}),
         ...(separate?{drawing:drawState,visualReview,drawingReview,lastRole}:{})};
       checkpoint={version:1,provider:planner,turn,state,calls,...(checkpoint.turn===turn && checkpoint.wait?{wait:checkpoint.wait}:{})};
       if (row.status==='queued') {
@@ -1691,7 +1711,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if (!localSubmit && !Object.hasOwn(checkpoint.calls,callKey)) {
         const repairNote = mustRepair ? `ซ่อมฉากที่วาดไม่ผ่าน: ${sceneRepairs.map(repair => repair.seg).join(', ')}` : '';
         const step = repairNote || (role === 'drawing' && inspecting ? 'สมองวาดฉากตรวจภาพตัวอย่าง' : role === 'writing' && storyboard ? 'สมองเขียนบทส่งข้อมูลประกอบตอน' :
-          storyboard ? active.lemo ? 'ตรวจบทและสไตล์ Lemo ก่อนอนุมัติผลิต' : `วาดทีละส่วน (${artwork.cast.length} ตัวละคร · ${artwork.scenes.length}/${storyboard.shots.length} ฉาก · reasoning ${role === 'drawing' ? drawer!.reasoning : drawingEffort ?? useEffort ?? 'auto'})` : 'ค้นข้อมูล/วางบท');
+          storyboard ? active.lemo ? story?.pending ? 'แก้โครงเรื่องตามจุดที่ตรวจพบ' : 'ตรวจบทและสไตล์ Lemo ก่อนอนุมัติผลิต' : `วาดทีละส่วน (${artwork.cast.length} ตัวละคร · ${artwork.scenes.length}/${storyboard.shots.length} ฉาก · reasoning ${role === 'drawing' ? drawer!.reasoning : drawingEffort ?? useEffort ?? 'auto'})` : 'ค้นข้อมูล/วางบท');
         await log(id, `รอบที่ ${turn + 1}: ${step} (${separate ? (role === 'drawing' ? 'สมองวาดฉาก ' : 'สมองเขียนบท ') + brainSummary(turnBrain) : model})`);
       }
       lastRole = role;
@@ -1762,6 +1782,19 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       }
       toolFailures.delete('empty-scene-repair');
       const results: any[] = [];
+      // Parallel calls in one answer use up one return. Late in the turn or token budget the story is taken
+      // as written, because a forced submit follows and the metadata may need repairs of its own.
+      const storyReturns = story?.returns ?? MAX_STORY_RETURNS;
+      const canReturnStory = storyReturns < MAX_STORY_RETURNS && turn < MAX_TURNS - 10 && inputTokens() < MAX_INPUT_TOKENS * 0.6;
+      const returnStory = async (toolUseId: string, problems: StoryProblem[]) => {
+        story = {returns: storyReturns + 1, pending: true};
+        await log(id, `ตรวจโครงเรื่อง Lemo พบ ${problems.length} จุดที่ต้องแก้ · ส่งกลับให้สมองเขียนบทแก้ครั้งที่ ${story.returns} จาก ${MAX_STORY_RETURNS}: ${storyNotes(problems)}`);
+        results.push({type:'tool_result',tool_use_id:toolUseId,is_error:true,returned:true,content:storyFeedback(problems)});
+      };
+      const acceptStory = async (problems: StoryProblem[]) => {
+        story = {...story!, pending: false};
+        if (problems.length) await log(id, `โครงเรื่อง Lemo ยังเหลือ ${problems.length} จุดที่ควรตรวจก่อนอนุมัติผลิต: ${storyNotes(problems)}`);
+      };
       // Separate brains: notes for the brain that did not make this turn's call.
       const writerNotes: string[] = [], drawerNotes: string[] = [];
       let reviewText = '';
@@ -1771,6 +1804,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         try {
           if (sceneRepairs.length && u.name !== 'draw_scene') throw new Error(sceneRepairPrompt(sceneRepairs));
           if (!offeredTools.has(u.name)) throw new Error(`Tool unavailable for this step. Choose one of: ${[...offeredTools].join(', ')}`);
+          if (u.input?.__truncated) {
+            await log(id, `คำสั่ง ${u.name} ของโมเดลยาวเกินขีดจำกัดคำตอบจึงถูกตัด · ไม่ได้ใช้ส่วนที่ขาด ขอให้ส่งใหม่แบบกระชับ`);
+            throw new Error(`Your ${u.name} call was cut off at the output limit before its arguments were complete, so nothing was saved. Think briefly, keep every text field concise, and send the complete ${u.name} call again.`);
+          }
           if (!u.input || typeof u.input !== 'object' || Array.isArray(u.input) || u.input.__invalid_json !== undefined) {
             throw new Error('Tool arguments must be a valid JSON object. Correct the arguments and call this tool again.');
           }
@@ -1875,6 +1912,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             const referenceProblem = referencePresenterProblem(plan, recurringCharacter, reqChars[0]?.name);
             if (referenceProblem) throw new Error(referenceProblem);
             if(row.creative){
+              if(!plan.creative)throw new Error('creative: Required. Include the complete creative object in plan_story, as its schema describes.');
               const selection=chooseStyle(plan.creative,row.creative.settings,plan.script);
               row.creative={...row.creative,settings:row.creative.settings.locked?{...row.creative.settings,mode:'manual',manual_style:selection.selected.id}:row.creative.settings,selection};
               await db.query('UPDATE drafts SET creative=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify(row.creative)]);
@@ -1891,7 +1929,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             await db.query("UPDATE drafts SET storyboard=$2, status='writing', updated_at=now() WHERE id=$1 AND removed_at IS NULL", [id, JSON.stringify(storyboard)]);
             compactSource();
             if (active.lemo) {
+              const problems = story ? storyProblems(storyboard.script) : [];
+              if (problems.length && canReturnStory) { await returnStory(u.id, problems); continue; }
               await log(id, `บันทึกบทและแผนภาพ Lemo ${storyboard.shots.length} ฉากแล้ว · พร้อมตรวจข้อมูลประกอบบท`);
+              if (story) await acceptStory(problems);
               results.push({type:'tool_result',tool_use_id:u.id,content:JSON.stringify({
                 status:'saved',instruction:'Submit the saved story using submit_episode with title_th, angle, sources, claims and captions. Rendering starts after owner approval.',
               })});
@@ -1904,7 +1945,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               const missingCharacters = requiredNames.filter(name=>!savedCharacters.includes(name));
               if (separate && drawConv) drawConv.say('STORYBOARD UPDATE from the writing brain. Keep saved assets that still match; draw only what is missing or changed. ' +
                 JSON.stringify({storyboard,missing_scenes:missingScenes,missing_characters:missingCharacters,saved_scenes:savedScenes,saved_characters:savedCharacters}));
+              // Advice only, and only while it is free to follow: a changed beat discards that scene's drawing, and a
+              // separate writer reads this result after the drawing brain has finished.
+              const advisePayoff = !separate && !savedScenes.length && !storyboard.script.some(line => line.beat === 'payoff');
               results.push({type:'tool_result',tool_use_id:u.id,content:JSON.stringify({status:'saved',saved_scenes:savedScenes,missing_scenes:missingScenes,saved_characters:savedCharacters,missing_characters:missingCharacters,shared_art_saved:!!(artwork.art_saved || artwork.art),
+                ...(advisePayoff ? {note:'Advice, not a requirement: no segment has beat "payoff". Viewers stay for the answer, so retag the segment that gives it, or rewrite one as the answer or reveal, with revise_story before drawing.'} : {}),
                 instruction:separate ? `Saved. The drawing brain (${brainSummary(drawer!)}) draws the missing assets next; do not draw. Studio asks you for the episode metadata when the artwork is complete. Use revise_story for partial narration or shot changes; do not restate unchanged shots.` :
                   'Keep saved scenes, portraits and helpers. Draw only reported missing assets, one at a time, then submit metadata only. Use revise_story for further partial narration or shot repairs; do not restate unchanged shots. All affected art must pass preview review again.'})});
             }
@@ -1912,6 +1957,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             needsFirstSubmit = false;
             if (!storyboard) { results.push({type:'tool_result',tool_use_id:u.id,is_error:true,content:'First call plan_story with the complete narration and shots. Do not draw before planning.'}); continue; }
             if(row.creative?.engine==='lemo'){
+              if(story?.pending){
+                const problems=storyProblems(storyboard.script);
+                if(canReturnStory){await returnStory(u.id,problems);continue;}
+                await acceptStory(problems);
+              }
               const d={...u.input,script:storyboard.script,storyboard,research_seen:[...seen.values()]};
               prepareCreative({...row,storyboard,draft:d});
               if(row.creative.parallax){
@@ -1929,7 +1979,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               const issues = parsed.error.issues.slice(0, 15).map((i) => `${i.path.join('.')}: ${i.message}`);
               await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id,JSON.stringify(issues)]);
               await log(id, 'รูปแบบร่างต้องแก้: '+issues.slice(0,3).join(' · ').slice(0,300));
-              results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: `Fix these metadata fields only; do NOT re-plan or redraw saved assets. Narration comes from the saved storyboard. If sources is empty, use read_page to retrieve a relevant real source and ground at least one factual claim; keep unknown name counts explicitly unknown and do not invent citations.\n- ${issues.join('\n- ')}` });
+              results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: `Fix these metadata fields only; do NOT re-plan or redraw saved assets. Narration comes from the saved storyboard. If sources is empty, use read_page to retrieve a relevant real source and ground at least one factual claim; record an estimated name count as kind "assumption" and do not invent citations.\n- ${issues.join('\n- ')}` });
               continue;
             }
             const checkpoint = Artwork.safeParse({art:parsed.data.art,art_saved:artwork.art_saved,cast:parsed.data.cast,scenes:parsed.data.scenes});
@@ -2064,7 +2114,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           use.name === 'draw_character' ? use.input?.character?.name :
           use.name === 'read_page' ? use.input?.url : '';
         const key = JSON.stringify([use.name,target]);
-        if (!result.is_error) { toolFailures.delete(key); continue; }
+        if (!result.is_error || result.returned) { toolFailures.delete(key); continue; }
         // Measurements vary between previews even when the same scenes keep failing.
         const reason = result.content.replace(/(drawing is slow \()\d+( ms per frame\))/g, '$1…$2');
         const history = toolFailures.get(key) ?? new Map<string, {turn:number; count:number}>();
@@ -2075,6 +2125,14 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         toolFailures.set(key,history);
         if (active.lemo && use.name === 'submit_episode') rejectedLemoSubmits++;
         if (count >= 3 || rejectedLemoSubmits >= 7) {
+          // Failed repairs of a returned story must not cost the draft a plan that is already valid: take that one.
+          if (story?.pending && use.name !== 'submit_episode') {
+            story = {...story, returns: MAX_STORY_RETURNS};
+            await acceptStory(storyProblems(storyboard!.script));
+            needsFirstSubmit = true; toolFailures.delete(key);
+            result.content += ' Studio keeps the last complete plan as written. Submit its episode metadata now.';
+            continue;
+          }
           const detail = `${use.name} · ${result.content.slice(0, 900)}`;
           if (!sceneRepairs.length) await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify([detail])]);
           const stop = count >= 3 ? 'พบข้อผิดพลาดเดิม 3 รอบ' : 'ส่งข้อมูลร่างแล้ว 7 ครั้งยังไม่ผ่าน';

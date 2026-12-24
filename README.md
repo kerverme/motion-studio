@@ -177,6 +177,10 @@ New motion-api variables: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` (required for pr
 * **Retention rules, enforced:** segment 1 is the hook and lasts ≤ 5 s (≤ 60 Thai characters at ~12 chars/s); a `hook`/`rehook`
   beat at least every 15 s, and each one must put something new on screen within its first words; the last segment is a `cta`
   that asks viewers something to answer in the comments. The owner's own edits only produce warnings for these rules.
+* **Lemo scripts** get these rules when the planner writes them (`api/src/story-gate.ts`), measured at 10.5 characters/s without
+  spaces, plus a `payoff` after the opening, no digits in narration and no segment over 12 s (a longer scene can hit the 300 s
+  render limit). A script with problems goes back to the writer at most twice; then it is saved and the draft log lists what is
+  left. Clips under 25 s only keep the digit and length rules. Parallax, saved drafts and owner edits are not checked.
 * **Cast:** each episode defines its characters (10 hairstyles, hair/skin/clothes colours, glasses, accessories); Tum keeps his look.
 * **Sets:** city, room, classroom, park, beach, office, night, brick, kitchen. New layouts: chat (phone), versus (VS cards), scale.
 * Text on screen drops characters the Kanit font cannot draw (emoji), so nothing renders as an empty box.

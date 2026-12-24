@@ -10,8 +10,8 @@ delete process.env.FIRECRAWL_API_KEY;
 const {plannerAdapters} = await import('./studio.js');
 const {documentedModels, levels, checkEffort} = await import('./lemo-effort.js');
 const {parseClassicBrains, draftBrains, addStage, drawingHandoff, brainSummary, modelLabel, sameClassicBrains} = await import('./classic-brains.js');
-const {geminiContents, geminiUsage, geminiRequest, adaptiveThinking, boundThinking} = await import('./planner-providers.js');
-const {turnCost, quoteCosts, completedCosts, THB_PER_USD} = await import('./clip-costs.js');
+const {geminiContents, geminiUsage, geminiRequest, adaptiveThinking, boundThinking, thinksByDefault} = await import('./planner-providers.js');
+const {turnCost, quoteCosts, completedCosts, modelPricing, THB_PER_USD} = await import('./clip-costs.js');
 const {checkpointSubmission} = await import('./classic-recovery.js');
 const {createSceneCatalog} = await import('./lemo-scene-models.js');
 
@@ -73,6 +73,18 @@ test('every documented provider × model × reasoning level reaches the request 
   }
   assert.ok(combos > 200, `swept ${combos} combinations`);
   assert.equal(levels('anthropic', 'claude-opus-5-5', 'drawing', 'classic').includes('light'), false, 'Light is not a documented level');
+});
+
+test('Claude 5.6 can write and draw: every level, always-on thinking with the history check, and a list price', () => {
+  const prices = {'claude-opus-5-6': {input: 4, output: 20, cache_read: .2, cache_write: 5}, 'claude-sonnet-5-6': {input: 2, output: 10, cache_read: .1, cache_write: 2.5}};
+  for (const [model, price] of Object.entries(prices)) {
+    assert.ok(documentedModels('anthropic').includes(model), model + ' takes part in the request sweep above');
+    for (const role of roles) for (const planner of ['lemo', 'classic'] as const)
+      assert.deepEqual(levels('anthropic', model, role, planner), ['low', 'medium', 'high', 'xhigh', 'max', 'auto']);
+    assert.deepEqual([adaptiveThinking(model), boundThinking(model), thinksByDefault(model)], [true, true, true]);
+    assert.deepEqual(modelPricing(model), price);
+  }
+  assert.equal(brainSummary({provider: 'anthropic', model: 'claude-opus-5-6', reasoning: 'high'}), 'Claude · Opus 5.6 · High');
 });
 
 test('roles get their own stable tools; forced steps use each provider’s native or documented form', async () => {
@@ -310,4 +322,36 @@ test('the Classic catalog lists models from each official API and verifies keys 
   await assert.rejects(catalog.verifyClassic({provider: 'anthropic', model: 'claude-opus-4-1', reasoning: 'high'}, 'drawing'), /ระดับการคิด|ไม่รองรับ|ใช้/);
   await assert.rejects(catalog.verifyClassic({provider: 'openai', model: 'gpt-6.3-astra', reasoning: 'auto'}, 'writing'));
   assert.ok(seen.every(host => ['api.openai.com', 'api.anthropic.com'].includes(host)));
+});
+
+test('Lemo writer on Claude Opus 5.5 (no saved brain pair): room for a long plan, no forced tool_choice, bound thinking', async () => {
+  // Claude Opus 5.5 thinks on every request and rejects a forced tool_choice (HTTP 400).
+  const messages: any[] = [{role: 'user', content: 'start'}];
+  const bodies: any[] = [];
+  const lemo: any = {fc: false, ws: false, creative: true, lemo: true};
+  const claude = plannerAdapters.anthropic('system', messages, 'claude-opus-5-5', lemo, async (b: any) => { bodies.push(JSON.parse(JSON.stringify(b)));
+    return {id: 'msg_lemo', stop_reason: 'tool_use', content: [{type: 'thinking', thinking: '', signature: 's'}, {type: 'tool_use', id: 'toolu_s', name: 'submit_episode', input: {}}], usage: {}}; }, 'medium');
+  await claude.turn('submit_episode', undefined, new Set(['submit_episode']));
+  assert.equal(bodies[0].tool_choice, undefined, 'no forced tool_choice');
+  assert.match(JSON.stringify(bodies[0].messages), /Studio requires the submit_episode tool/);
+  assert.ok(bodies[0].max_tokens >= 32000, 'thinking and a complete plan_story fit in one reply');
+  assert.deepEqual(bodies[0].thinking, {type: 'adaptive', block_binding: {prefix_mismatch_behavior: 'drop_block'}});
+  assert.equal(bodies[0].output_config.effort, 'medium');
+});
+
+test('a Claude reply cut off at max_tokens marks its last tool call as incomplete (both adapters)', async () => {
+  // A real cut-off reply: the tool input holds only the fields completed before the limit.
+  const cut = {id: 'msg_cut', stop_reason: 'max_tokens', content: [{type: 'thinking', thinking: '', signature: 's'},
+    {type: 'tool_use', id: 'toolu_cut', name: 'plan_story', input: {script: [{id: 'a', text: 'x'}]}}], usage: {output_tokens: 16000}};
+  for (const active of [{fc: false, ws: false, creative: true, lemo: true}, {brains: true, fc: false, ws: false, creative: true}] as any[]) {
+    const conv = plannerAdapters.anthropic('system', [{role: 'user', content: 'start'}], 'claude-opus-5-5', active, async () => cut, 'medium', active.brains ? 'writing' : 'single');
+    const {uses} = await conv.turn();
+    assert.equal(uses.length, 1);
+    assert.equal(uses[0].name, 'plan_story');
+    assert.equal(uses[0].input.__truncated, true, 'Studio does not run a partial plan');
+  }
+  // A complete reply keeps its input.
+  const ok = {...cut, stop_reason: 'tool_use'};
+  const conv = plannerAdapters.anthropic('system', [{role: 'user', content: 'start'}], 'claude-opus-5-5', {fc: false, ws: false} as any, async () => ok, 'medium');
+  assert.deepEqual((await conv.turn()).uses[0].input, {script: [{id: 'a', text: 'x'}]});
 });

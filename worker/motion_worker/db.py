@@ -25,7 +25,7 @@ def connect():
 class DB:
     def __init__(self):
         self.conn = connect()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
 
     def q(self, sql, args=None):
         with self.lock:
@@ -46,7 +46,7 @@ class DB:
     # ---------------------------------------------------------------- jobs
     def claim(self, worker):
         return self.one(
-            """UPDATE jobs SET locked_by=%s, locked_until=now() + interval '10 minutes', attempts=attempts+1, updated_at=now()
+            """UPDATE jobs SET locked_by=%s, locked_until=now() + interval '10 minutes', attempts=attempts+1, error=NULL, updated_at=now()
                WHERE id = (SELECT id FROM jobs WHERE status NOT IN ('READY_TO_POST','FAILED','CANCELLED')
                            AND kind NOT IN ('lemo','lemo_director')
                            AND (locked_until IS NULL OR locked_until < now())

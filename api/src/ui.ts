@@ -13,6 +13,7 @@ import * as notion from './notion.js';
 import { analytics, syncPosts, reconcile } from './metrics.js';
 import {IS_STUDIO_DRAFT,DRAFT_SCENE_PROGRESS} from './studio-draft-queries.js';
 import {lemoTracking} from './lemo-tracking.js';
+import {OPEN_VOICE} from './voice-retry.js';
 import {plannerStatus} from './planner-checkpoint.js';
 
 import {removalRequest, removeStudioItems} from './studio-removal.js';
@@ -272,7 +273,9 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
           'LEMO_RECOVERY_INCIDENT',j.stage_results->'LEMO_RECOVERY_INCIDENT',
           'TYPOGRAPHY_REPAIR',j.stage_results ? 'TYPOGRAPHY_REPAIR','CAPTION_REPAIR',j.stage_results ? 'CAPTION_REPAIR') END AS tracking_stages,
         CASE WHEN j.kind='lemo' THEN (SELECT count(*)::integer FROM creative_calls WHERE job_id=j.id AND actual_usd IS NULL
-          AND status IN ('started','uncertain','complete')) END AS pending_costs
+          AND status IN ('started','uncertain','complete')) END AS pending_costs,
+        j.kind IN ('lemo','episode') AND j.status='FAILED' AND j.stage_results#>>'{GENERATING_AUDIO,narration_key}' IS NULL
+          AND EXISTS(SELECT 1 FROM creative_calls c WHERE c.job_id=j.id AND ${OPEN_VOICE}) AS open_voice
       FROM jobs j LEFT JOIN episodes e ON e.id = j.episode_id LEFT JOIN drafts d ON d.job_id = j.id
       WHERE j.removed_at IS NULL AND j.kind IN ('episode','text_video','lemo','lemo_director') AND j.package#>>'{creative,engine}' IS DISTINCT FROM 'parallax_trial' AND NOT COALESCE(j.package ? 'ugc',false) AND (j.status NOT IN ('READY_TO_POST','CANCELLED')
          OR (j.status='CANCELLED' AND j.updated_at > now() - interval '2 days'))

@@ -1,25 +1,39 @@
 // Wire helpers for the Studio planner's Claude and Gemini adapters. The planner keeps
 // one provider-neutral tool list; these helpers only translate requests and receipts.
 
-// Output ceilings per request, including reasoning tokens. Claude stays below the
-// documented non-streaming size so a long reply cannot outlive the request timeout.
+// Output ceilings per request, including reasoning tokens. Claude replies are streamed, so a
+// thinking model has room for its reasoning plus a complete plan_story with the creative plan.
 export const OUTPUT_LIMITS={
   openai:{writing:24000,drawing:16000},
-  anthropic:{writing:20000,drawing:20000},
+  anthropic:{writing:32000,drawing:32000},
   gemini:{writing:24000,drawing:32000},
 } as const;
 
 // Exact IDs that accept thinking {type:'adaptive'} (Claude 4.6 and later families).
 // Older or unknown IDs omit the field and keep the provider default.
 const ADAPTIVE=new Set(['claude-fable-5-2','claude-mythos-5-2','claude-fable-5-1','claude-mythos-5-1','claude-fable-5','claude-mythos-5',
-  'claude-opus-5-5','claude-opus-5','claude-opus-4-8','claude-opus-4-7','claude-opus-4-6','claude-sonnet-5-5','claude-sonnet-5',
-  'claude-sonnet-4-6','claude-haiku-5-5']);
+  'claude-opus-5-6','claude-opus-5-5','claude-opus-5','claude-opus-4-8','claude-opus-4-7','claude-opus-4-6',
+  'claude-sonnet-5-6','claude-sonnet-5-5','claude-sonnet-5','claude-sonnet-4-6','claude-haiku-5-5']);
 export const adaptiveThinking=(model:string)=>ADAPTIVE.has(model);
 // These models check that a replayed thinking block belongs to an unchanged prefix. Studio
 // asks the API to drop a block that no longer matches (beta thinking-binding-controls-2026-08-01)
 // instead of failing the request; the visible tool calls and results stay in the transcript.
-const BOUND=new Set(['claude-fable-5-2','claude-mythos-5-2','claude-fable-5-1','claude-mythos-5-1','claude-opus-5-5','claude-sonnet-5-5','claude-haiku-5-5']);
+const BOUND=new Set(['claude-fable-5-2','claude-mythos-5-2','claude-fable-5-1','claude-mythos-5-1','claude-opus-5-6','claude-opus-5-5',
+  'claude-sonnet-5-6','claude-sonnet-5-5','claude-haiku-5-5']);
 export const boundThinking=(model:string)=>BOUND.has(model);
+// These models think even when a request omits `thinking`, and reject a forced tool_choice
+// while thinking (HTTP 400). Studio asks for the tool in text instead.
+const THINKS=new Set(['claude-fable-5-2','claude-mythos-5-2','claude-fable-5-1','claude-mythos-5-1','claude-fable-5','claude-mythos-5',
+  'claude-opus-5-6','claude-opus-5-5','claude-opus-5','claude-sonnet-5-6','claude-sonnet-5-5','claude-sonnet-5','claude-haiku-5-5']);
+export const thinksByDefault=(model:string)=>THINKS.has(model);
+
+// Tool calls of a Claude reply. A reply that stopped at max_tokens can end inside its last
+// block: when that block is a tool call, its input is incomplete and must not be run.
+export function claudeToolUses(resp:any){
+  const content:any[]=resp?.content||[];
+  return content.flatMap((b:any,i:number)=>b?.type!=='tool_use'?[]:[{id:b.id,name:b.name,
+    input:resp?.stop_reason==='max_tokens'&&i===content.length-1?{__truncated:true}:b.input}]);
+}
 
 type Tool={name:string;description:string;input_schema:any};
 export const geminiTools=(tools:Tool[])=>tools.length?[{functionDeclarations:tools.map(t=>({name:t.name,description:t.description,parametersJsonSchema:t.input_schema}))}]:undefined;
