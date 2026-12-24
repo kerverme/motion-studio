@@ -95,6 +95,30 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   if(process.env.PLANNER_SCREENSHOT_DIR)await p.screenshot({path:path.join(process.env.PLANNER_SCREENSHOT_DIR,'lemo-repair-quote.png')});
  });
+ await test('The job drawer shows what the drawing brain saw and decided for every scene',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(()=>{
+    window.reads=0;
+    const picture='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a78cAAAAASUVORK5CYII=';
+    const reviewed={cover:{verdict:'repaired',before:'before.jpg',after:'after.jpg',description:'ป้ายบังหน้าในวินาทีที่ 4 ย้ายลงมาแล้ว'},
+      party:{verdict:'kept',before:'party.jpg',description:'ภาพครบถ้วน'},scope:{verdict:'skipped',problem:'Claude ยังรับคำขอไม่ได้'}};
+    api=async()=>{reads++;return {status:'RENDERING',tracking:{phase:'rendering',title:'กำลังเรนเดอร์',detail:'กำลังสร้างเฟรม',action:'wait',terminal:false,completed_scenes:1,total_scenes:3,progress:1/3,pending_costs:0},
+      stage_results:{LEMO_REVIEW:reviewed},assets:['before.jpg','after.jpg','party.jpg'].map(key=>({kind:'scene_proof',storage_key:key,url:picture}))};};
+    const box=h('section',{class:'chars'});document.querySelector('#test-target').append(box);lemoJobTracker(box,{job_id:'lemo-job'},()=>{});
+  });
+  const reviews=p.locator('details').filter({hasText:'ผลที่สมองตรวจภาพของตัวเอง'});
+  await reviews.locator('summary').click();
+  assert.match(await reviews.locator('summary').textContent(),/แก้ 1 จาก 3 ฉาก/);
+  assert.ok(await reviews.getByText('ป้ายบังหน้าในวินาทีที่ 4 ย้ายลงมาแล้ว',{exact:true}).isVisible());
+  assert.ok(await reviews.getByText('Claude ยังรับคำขอไม่ได้',{exact:true}).isVisible());
+  assert.deepEqual(await reviews.locator('img').evaluateAll(all=>all.map(i=>i.alt)),['ฉาก cover ก่อนตรวจ','ฉาก cover หลังแก้','ฉาก party ก่อนตรวจ']);
+  // Refreshing the status must not close what the owner is reading.
+  await p.getByRole('button',{name:'ตรวจสถานะอีกครั้ง',exact:true}).click();
+  await p.waitForFunction(()=>reads>1);
+  assert.equal(await reviews.evaluate(el=>el.open),true);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  if(process.env.PLANNER_SCREENSHOT_DIR)await p.screenshot({path:path.join(process.env.PLANNER_SCREENSHOT_DIR,'lemo-scene-reviews.png'),fullPage:true});
+ });
  await test('Classic opens directly with a summary, no visible fields, and one duplicate-safe confirmation',async p=>{
   await p.evaluate(()=>creativeDraftView(document.getElementById('test-target'),fixture,async()=>{}));const target=p.locator('#test-target');
   assert.equal(await target.locator('input:visible,textarea:visible,select:visible').count(),0);assert.equal(await target.locator('input[type=checkbox]').count(),0);
@@ -274,6 +298,9 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.equal(await p.locator('#test-target input:visible,textarea:visible,select:visible').count(),0);
   assert.ok(await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).isEnabled());
   assert.equal(await p.evaluate(()=>estimateCount),1);
+  assert.equal(await p.getByText(/ดูภาพที่ตัวเองวาด/).count(),0,'this quote was made without the check');
+  await p.evaluate(()=>{document.getElementById('test-target').replaceChildren();quote.scene_review={version:1};return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});});
+  assert.match(await p.getByText(/ดูภาพที่ตัวเองวาด/).textContent(),/1 ครั้งต่อฉาก.*วงเงินเดิม/);
   await p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}).click();
   assert.ok(await p.getByLabel('สไตล์หลัก',{exact:true}).isVisible());
   assert.ok(await p.getByLabel('บทฉาก one',{exact:true}).isVisible());

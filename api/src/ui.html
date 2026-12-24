@@ -2066,6 +2066,20 @@ function showLemoMeter(bar,tracking){
   else bar.removeAttribute('aria-valuenow');
 }
 
+// What the drawing brain saw before each full render, and what it decided.
+function lemoSceneReviews(reviewed,assets){
+  const scenes=Object.entries(reviewed);
+  if(!scenes.length)return '';
+  const verdicts={kept:'ไม่ต้องแก้',repaired:'แก้แล้ว',rejected:'ใช้ฉากเดิม เพราะโค้ดที่แก้มาใช้ไม่ได้',skipped:'ข้ามการตรวจภาพ ใช้ฉากที่วาดไว้'};
+  const sheet=(key,label)=>{
+    const url=assets.find(a=>a.storage_key===key)?.url;
+    return url?h('a',{href:url,target:'_blank',rel:'noopener'},h('small',{},label),h('img',{src:url,alt:label,loading:'lazy',style:'display:block;width:100%;max-width:420px;border-radius:10px'})):'';
+  };
+  return h('details',{},h('summary',{},'ผลที่สมองตรวจภาพของตัวเอง · แก้ '+scenes.filter(([,r])=>r.verdict==='repaired').length+' จาก '+scenes.length+' ฉาก'),
+    scenes.map(([seg,r])=>h('section',{class:'chars'},h('strong',{},'ฉาก '+seg+' · '+(verdicts[r.verdict]||r.verdict)),
+      h('p',{class:'sub'},r.problem||r.description||''),sheet(r.before,'ฉาก '+seg+' ก่อนตรวจ'),sheet(r.after,'ฉาก '+seg+' หลังแก้'))));
+}
+
 function lemoJobTracker(production,d,close){
   const path='/app/api/creative/jobs/'+encodeURIComponent(d.job_id);
   const heading=h('h3',{},'กำลังอ่านสถานะงาน…');
@@ -2073,11 +2087,11 @@ function lemoJobTracker(production,d,close){
   const count=h('strong',{class:'lemo-count'}),detail=h('p',{}),scene=h('p',{class:'sub'}),cost=h('p',{class:'sub'});
   const status=h('div',{class:'lemo-status','aria-live':'polite'},heading,bar,count,detail,scene);
   const readError=h('p',{class:'err',role:'alert',hidden:true}),actionError=h('p',{class:'err',role:'alert',hidden:true});
-  const controls=h('fieldset',{class:'lemo-actions'}),media=h('div',{class:'lemo-media'});
+  const controls=h('fieldset',{class:'lemo-actions'}),media=h('div',{class:'lemo-media'}),reviews=h('div',{hidden:true});
   const feedback=h('p',{class:'sub',role:'status',hidden:true});
   const check=h('button',{class:'btn',on:{click:checkStatus}},'ตรวจสถานะอีกครั้ง');
-  put(production,status,readError,actionError,check,feedback,controls,media,cost);
-  let timer,reading,posting=false,lastTracking,controlsKey,mediaKey;
+  put(production,status,readError,actionError,check,feedback,controls,media,reviews,cost);
+  let timer,reading,posting=false,lastTracking,controlsKey,mediaKey,reviewsKey;
   let needsRead=true,uncertainPost=false,stopPolling=false,manual=false,cancelled=false,checkingFiles=false;
   function checkLabel(){
     check.textContent=manual||checkingFiles?'กำลังตรวจ…':'ตรวจสถานะอีกครั้ง';
@@ -2192,6 +2206,12 @@ function lemoJobTracker(production,d,close){
         previews.map(a=>h('a',{href:a.url,target:'_blank',rel:'noopener'},h('img',{src:a.url,alt:'เฟรมฉาก '+(a.meta?.seg||''),style:'width:120px;border-radius:10px'}))));
       media.hidden=!media.childElementCount;
     }
+    const reviewed=job.stage_results?.LEMO_REVIEW||{};
+    if(reviewsKey!==JSON.stringify(reviewed)){
+      reviewsKey=JSON.stringify(reviewed);
+      put(reviews,lemoSceneReviews(reviewed,job.assets||[]));
+      reviews.hidden=!reviews.childElementCount;
+    }
   }
   function appendQuote(recovery,report){
     const q=report.quote,fmt=clipMoney;
@@ -2203,7 +2223,7 @@ function lemoJobTracker(production,d,close){
       ...Object.entries(q.spent||{}).filter(([,answer])=>answer.reason).map(([seg,answer])=>h('p',{class:'sub'},'คำตอบเดิมของฉาก '+seg+' ใช้ไม่ได้ · '+answer.reason)),
       q.lost?.length?h('p',{class:'warn'},'คำขอเขียนฉาก '+q.lost.length+' คำขอไม่ได้รับคำตอบ ผู้ให้บริการอาจคิดเงินไปแล้ว'+(q.write.length?' ใบนี้คือวงเงินสำหรับส่งคำขอใหม่':'')):'',
       h('p',{},'เรนเดอร์ '+(q.render.join(', ')||'—')+' และประกอบคลิป · วงเงิน '+fmt(q.allocations.compute)),
-      h('strong',{},'วงเงินเพิ่มสูงสุด '+fmt(q.max_usd)),h('ul',{},(report.pricing?.items||[]).map(i=>h('li',{},({coding:'เขียนฉาก',render:'เรนเดอร์',compose:'ประกอบคลิป'}[i.action])+' '+(i.seg||'')+' · '+(i.rate?fmt(i.rate.unit_usd):'ยังไม่มีราคาต่อหน่วยที่ยืนยันได้')))),
+      h('strong',{},'วงเงินเพิ่มสูงสุด '+fmt(q.max_usd)),h('ul',{},(report.pricing?.items||[]).map(i=>h('li',{},({coding:'เขียนฉาก',review:'ตรวจภาพและแก้ฉาก',render:'เรนเดอร์',compose:'ประกอบคลิป'}[i.action])+' '+(i.seg||'')+' · '+(i.rate?fmt(i.rate.unit_usd):'ยังไม่มีราคาต่อหน่วยที่ยืนยันได้')))),
       h('p',{class:'sub'},report.pricing?.within_cap?'ยอดจริงรอใบแจ้งค่าใช้จ่ายจากผู้ให้บริการ':'ราคาที่ตรวจได้เกินวงเงินซ่อม'),confirmRepair);
     if(q.write.length||Object.keys(q.replaces).length){
       const chooser=lemoBrains({drawing:{...q.brain,reasoning:lemoLevel(q.brain,d.reasoning)},repair:true}),base=report.original_quote||q;
@@ -2366,7 +2386,9 @@ async function creativeDraftView(body,d,refresh,close){
     }}},'ยืนยันผลิตคลิป');
     put(production,h('div',{class:'lemo-summary'},
       h('div',{},h('strong',{},'สมองเขียนบท'),lemoBrainSummary(q.writing_brain||savedWriter)),
-      h('div',{},h('strong',{},'สมองวาดฉาก'),lemoBrainSummary(q.scene_brain||savedDrawing,d.reasoning))),h('p',{},approval?'วงเงินผลิตสูงสุด '+usd(approval.max_usd):'ยังไม่มีวงเงินที่อนุมัติได้'),
+      h('div',{},h('strong',{},'สมองวาดฉาก'),lemoBrainSummary(q.scene_brain||savedDrawing,d.reasoning))),
+      q.scene_review?h('p',{class:'sub'},'สมองวาดฉากจะดูภาพที่ตัวเองวาด แล้วแก้ได้ 1 ครั้งต่อฉาก ใช้วงเงินเดิม แต่ค่าวาดจริงอาจเพิ่มได้ราว 1 เท่าตัว'):'',
+      h('p',{},approval?'วงเงินผลิตสูงสุด '+usd(approval.max_usd):'ยังไม่มีวงเงินที่อนุมัติได้'),
       approval?.unknown_ack_required?h('p',{class:'sub'},'บางรายการยังไม่ทราบราคาจริง ยืนยันเพื่ออนุมัติรายการเหล่านี้ภายในวงเงินที่แสดง'):'',
       approval?.style_ack_required?h('p',{class:'warn'},'กรุณาตรวจสไตล์ที่เลือกในรายละเอียดก่อนยืนยันผลิต'):'',
       !gateOpen?h('p',{class:'err',role:'alert'},'ยังไม่เปิดให้ผลิตด้วย Lemo กรุณาให้ผู้ดูแลตรวจการตั้งค่าการผลิต แล้วเปิดร่างนี้อีกครั้ง'):'',

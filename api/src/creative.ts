@@ -139,6 +139,9 @@ export function productionApproval(row:any,quote:{items:{category:string;quantit
   const allocations=Object.fromEntries(active.map((item,index)=>[item.category,(reservations[index]+each+(index<remainder?1:0))/1e6]));
   return {...base,available:true as const,allocations};
 }
+// Two drawing attempts per scene are priced below. This lets the second one show the brain its own rendered
+// frames, so it can repair the scene once.
+const sceneReview=()=>process.env.LEMO_SCENE_REVIEW==='off'?undefined:{version:1};
 export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
   const chars=pkg.script.reduce((n:number,s:any)=>n+Array.from(s.text).length,0),sec=pkg.sfx.reduce((n:number,s:any)=>n+s.duration,0);
   const quantities:Record<string,number>={planning:0,style:0,coding:row.creative.engine==='lemo'?pkg.script.length*2:0,narration:chars,sfx:sec,music:pkg.music?.source==='generate'?1:0,compute:1,other:0};
@@ -156,7 +159,7 @@ export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
   const visualVersion=row.creative.reference_job&&row.creative.reference_visual_version!==2?1:2;
   const brains=scene_brain?{scene_brain,visual_version:visualVersion,writing_brain:row.creative.settings?.writing_brain??{
     provider:row.model?.startsWith('claude-')?'anthropic':'openai',model:row.model,reasoning:row.reasoning??'auto'
-  },brain_mode:row.creative.settings?.brain_mode??'separate',
+  },brain_mode:row.creative.settings?.brain_mode??'separate',scene_review:sceneReview(),
     // The worker adds up the real token cost with these and stops drawing before max_usd.
     drawing_rates:reserveRates(scene_brain.model)}:{};
   const quote={...brains,revision:hash({...brains,draft:row.draft,storyboard:row.storyboard,creative:row.creative,source_text:row.source_text}),items,known_total_usd:items.reduce((n,i)=>n+(i.estimated_usd||0),0),unknown:items.filter(i=>i.estimated_usd===null).map(i=>i.category),planning_usage:row.usage||{},currency:'USD'};

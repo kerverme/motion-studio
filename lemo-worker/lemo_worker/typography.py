@@ -1,5 +1,5 @@
 """Bundle trusted fonts and clean up the legacy scene text helper without an LLM call."""
-import base64, re
+import base64, json, re
 from html.parser import HTMLParser
 from pathlib import Path
 from engine.core import FD
@@ -83,6 +83,13 @@ def prepare_source(html, version=LEGACY_VERSION):
     if len(result) > 600000 or len(result.encode()) > 750000:
         raise ValueError('Scene plus trusted fonts exceeds renderer input limit')
     return result
+
+
+def proof_source(prepared, times):
+    """The prepared scene with a remapped clock: frame n of the renderer shows the scene at times[n]."""
+    end = prepared.index('</script>', prepared.index(f'<script id="{MARKER}">')) + len('</script>')
+    js = Path(__file__).with_name('proof.js').read_text().replace('__PROOF_TIMES__', json.dumps(times))
+    return prepared[:end] + f'<script>{js}</script>' + prepared[end:]
 
 
 def repair_source(html):

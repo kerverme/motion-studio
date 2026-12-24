@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import {randomUUID} from 'node:crypto';
 import {Hono} from 'hono';
-import {approveLemoRepair,repairPricing} from './lemo-repair-approval.js';
+import {approveLemoRepair,repairPricing,reviseRepairQuote} from './lemo-repair-approval.js';
 import {reserveRates} from './clip-costs.js';
 import {registerCreative} from './creative-routes.js';
 
@@ -136,6 +136,51 @@ test('an approval records the drawing requests that got no answer, and only whil
     await assert.rejects(await offer(jobs[1],quote([lost],{replaces:{cover:render}})),/งานซ่อมที่อนุมัติแล้ว/);
     assert.deepEqual(await accepted(render),[jobs[0]]);
   }finally{await pool.end();}
+});
+
+test('a repair pays for the check of every scene it writes, and a redraw continues from the picture in the clip',
+  {skip:!process.env.LEMO_TEST_DATABASE_URL},async()=>{
+  const pool=new pg.Pool({connectionString:process.env.LEMO_TEST_DATABASE_URL});
+  const native=globalThis.fetch,prev=process.env.ANTHROPIC_API_KEY;
+  try{
+    assert.equal((await pool.query('SELECT current_database() AS name')).rows[0].name,'lemo_test');
+    process.env.ANTHROPIC_API_KEY='fixture';
+    globalThis.fetch=async url=>Response.json(String(url).endsWith('/health')?{service:'lemo-worker',scene_provider_keys:{anthropic:true}}
+      :{data:[{id:'claude-sonnet-4-6'}],has_more:false});
+    const revision='e'.repeat(64),brain={provider:'openai' as const,model:'gpt-6.2-sol'};
+    const quote={brain,write:['cover'],render:['cover','party'],sources:{party:{source_key:'party.html'}},replaces:{party:randomUUID()},reused:[],
+      render_identities:['a','b'],allocations:{compute:.3,coding:.2},coding_cap_per_scene:.1,render_cap_per_scene:.1,composition_cap:.2,max_usd:.5,
+      compose:true,scene_review:{version:1},drawing_rates:reserveRates('gpt-6.2-sol')};
+    const actions=(q:any)=>repairPricing(q).items.map(i=>i.action);
+    assert.deepEqual(actions(quote),['coding','review','render','render','compose']);
+    assert.deepEqual(actions({...quote,scene_review:undefined}),['coding','render','render','compose']);
+    const id=randomUUID();
+    await pool.query("INSERT INTO jobs(id,kind,status,package,stage_results) VALUES($1,'lemo','FAILED',$2,$3)",[id,
+      JSON.stringify({creative:{engine:'lemo',max_usd:1}}),JSON.stringify({LEMO_RECOVERY:{state:'awaiting_approval',revision,quote}})]);
+    const revised=await reviseRepairQuote(pool,id,revision,['party'],{provider:'anthropic',model:'claude-sonnet-4-6'});
+    assert.deepEqual(revised.quote.write,['cover','party']);
+    assert.equal(revised.quote.allocations.coding,.4);assert.equal(revised.quote.max_usd,.7);
+    assert.deepEqual([revised.quote.scene_review,revised.quote.drawing_rates],[{version:1},reserveRates('claude-sonnet-4-6')]);
+
+    const app=new Hono();
+    registerCreative(app,pool,{guard:async(_c,n)=>n(),prepare:r=>r});
+    const redraw=async(stages:(job:string)=>any)=>{
+      const job=randomUUID();
+      await pool.query("INSERT INTO jobs(id,kind,status,package,stage_results) VALUES($1,'lemo','FAILED',$2,$3)",[job,
+        JSON.stringify({creative:{engine:'lemo',visual_version:2}}),JSON.stringify(stages(job))]);
+      for(const key of ['written.html','repaired.html'])await pool.query("INSERT INTO assets(job_id,kind,storage_key,meta) VALUES($1,'lemo_source',$2,'{\"seg\":\"cover\"}')",[job,job+key]);
+      const draft=(await pool.query("INSERT INTO drafts(topic,status,job_id,creative) VALUES('fixture','submitted',$1,$2) RETURNING id",
+        [job,JSON.stringify({engine:'lemo',settings:{},selection:{plan:{scenes:[{seg:'cover'}]}}})])).rows[0].id;
+      const reply=await app.request('/app/api/creative/'+draft+'/regenerate-scene',{method:'POST',headers:{'content-type':'application/json'},body:'{"seg":"cover"}'});
+      assert.equal(reply.status,201);
+      const next=(await pool.query('SELECT creative FROM drafts WHERE id=$1',[(await reply.json() as any).id])).rows[0];
+      return String(next.creative.scene_repairs.cover.source_key).replace(job,'');
+    };
+    assert.equal(await redraw(job=>({LEMO_RENDER:{scenes:[{seg:'cover',source_key:job+'written.html'}]}})),'written.html','the repair is newer but not in the clip');
+    assert.equal(await redraw(()=>({})),'repaired.html','an unfinished scene continues from its newest code');
+    assert.equal(await redraw(()=>({LEMO_RENDER:{scenes:[{seg:'cover',video_key:'cover.mp4'}]}})),'repaired.html','an older clip did not record which code it shows');
+    assert.equal(await redraw(job=>({LEMO_REVIEW:{cover:{verdict:'rejected',rejected:job+'repaired.html'}}})),'written.html','never from a repair that failed its proof');
+  }finally{globalThis.fetch=native;if(prev===undefined)delete process.env.ANTHROPIC_API_KEY;else process.env.ANTHROPIC_API_KEY=prev;await pool.end();}
 });
 
 test('the real working list and owner detail agree through a repair, including failure and repeated inspection',

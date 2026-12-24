@@ -186,6 +186,8 @@ test('reviewing the scene model invalidates the old production quote and leaves 
     const row=(await query('SELECT d.model,d.creative,j.package,a.quote FROM jobs j JOIN drafts d ON d.job_id=j.id JOIN creative_approvals a ON a.job_id=j.id WHERE j.id=$1',[job])).rows[0];
     assert.equal(row.model,'gpt-6.2-sol');assert.equal(row.package.creative.model,'gpt-6.2-sol');
     assert.equal(row.package.creative.visual_version,2);
+    assert.equal(row.quote.scene_review.version,1);
+    assert.deepEqual(row.package.creative.scene_review,row.quote.scene_review,'the worker compares both before it spends');
     for(const stored of [row.creative.settings.writing_brain,row.package.creative.writing_brain,row.quote.writing_brain])assert.deepEqual(stored,writer);
     for(const stored of [row.creative.settings.scene_brain,row.package.creative.scene_brain,row.quote.scene_brain])assert.deepEqual(stored,replacement);
   }finally{globalThis.fetch=oldFetch;for(const key of Object.keys(process.env))if(!(key in env))delete process.env[key];Object.assign(process.env,env);}

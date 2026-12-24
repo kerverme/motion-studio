@@ -16,10 +16,10 @@ export function repairPricing(quote:any){
   // The studio's existing canvas2d rate is per job. It cannot price one remaining scene.
   const render=rates.scene_render?.unit==='scene'?unit(rates.scene_render,'canvas2d','scene','executor'):null;
   const compose=unit(rates.composition,'ffmpeg','job','infrastructure');
-  const items=[...quote.write.map((seg:string)=>({action:'coding',seg,rate:coding})),
+  const items=[...quote.write.flatMap((seg:string)=>[{action:'coding',seg,rate:coding},...(quote.scene_review?[{action:'review',seg,rate:coding}]:[])]),
     ...quote.render.map((seg:string)=>({action:'render',seg,rate:render})),{action:'compose',seg:null,rate:compose}];
   const prices={currency:'USD',brain:quote.brain,items,known_usd:items.reduce((sum,i)=>sum+(i.rate?.unit_usd||0),0),
-    unknown:items.some(i=>!i.rate),within_cap:items.every(i=>!i.rate||i.rate.unit_usd<=({coding:quote.coding_cap_per_scene,render:quote.render_cap_per_scene,compose:quote.composition_cap} as Record<string,number>)[i.action]+1e-9)};
+    unknown:items.some(i=>!i.rate),within_cap:items.every(i=>!i.rate||i.rate.unit_usd<=({coding:quote.coding_cap_per_scene,review:quote.coding_cap_per_scene,render:quote.render_cap_per_scene,compose:quote.composition_cap} as Record<string,number>)[i.action]+1e-9)};
   return {...prices,price_hash:hash(prices)};
 }
 
@@ -58,12 +58,13 @@ export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,r
     if(!quote.write.length&&hash(brain)!==hash(base.brain))throw Error('เลือกโมเดลได้เมื่อมีฉากที่ต้องเขียน');
     quote.brain=brain;
     quote.drawing_rates=reserveRates(brain.model);
+    // As in the original approval, the second attempt lets the brain check and repair the scene it wrote.
+    const maximum=Number(job.package.creative.max_usd),requests=quote.write.length*(quote.scene_review?2:1);
     // The worker expects the next request to cost as much as the dearest one so far and stops at 90% of the approval (drawing_costs in
-    // lemo-worker/lemo_worker/coding.py). The scenes share the maximum of the draft, however many are added.
-    const maximum=Number(job.package.creative.max_usd),scenes=quote.write.length;
-    if(scenes)quote.coding_cap_per_scene=Math.min(Math.max(quote.coding_cap_per_scene,await dearestDrawing(cl,id,job.package.creative,brain)/.9),
-      (maximum-quote.allocations.compute)/scenes);
-    quote.allocations.coding=quote.coding_cap_per_scene*scenes;
+    // lemo-worker/lemo_worker/coding.py). The requests share the maximum of the draft, however many scenes are added.
+    if(requests)quote.coding_cap_per_scene=Math.min(Math.max(quote.coding_cap_per_scene,await dearestDrawing(cl,id,job.package.creative,brain)/.9),
+      (maximum-quote.allocations.compute)/requests);
+    quote.allocations.coding=quote.coding_cap_per_scene*requests;
     quote.max_usd=Math.min(maximum,quote.allocations.coding+quote.allocations.compute);
     const revised={...report,original_quote:base,revision:hash(quote),quote};
     await cl.query("UPDATE jobs SET stage_results=jsonb_set(stage_results,'{LEMO_RECOVERY}',$2::jsonb),updated_at=now() WHERE id=$1",[id,JSON.stringify(revised)]);
