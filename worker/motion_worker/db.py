@@ -25,7 +25,7 @@ def connect():
 class DB:
     def __init__(self):
         self.conn = connect()
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
 
     def q(self, sql, args=None):
         with self.lock:

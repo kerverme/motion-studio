@@ -18,12 +18,15 @@ type Action = 'inspect'|'approve'|'wait'|'none'|'retry';
 
 function failureDetail(error: string, step: string, seg: string|null): string {
   const location = seg ? 'ฉาก '+seg : 'งานนี้';
+  // The scene brain's own reason. lemo-worker writes it without links or request data.
+  if (/^(Claude|Gemini|OpenAI|หยุดวาดก่อนเกินวงเงินที่อนุมัติ|ยังไม่ได้ส่งคำขอเขียนฉากนี้) /.test(error)) return location+' · '+error;
   if (/waitForFunction.*Timeout|SceneStartupTimeout|scene.*readiness|scene.*initialization/i.test(error))
     return location+' หยุดตอนเริ่มเรนเดอร์ หน้าแสดงฉากยังไม่พร้อมสร้างเฟรม ตรวจผลคำขอเดิมก่อนซ่อม';
   if (/AmbiguousCall|Matching paid asset/.test(error))
     return location+' ยังยืนยันผลคำขอเดิมไม่ได้ ตรวจไฟล์และสถานะคำขอนั้นก่อนซ่อม';
   if (/timeout|timed out/i.test(error))
-    return location+' เกินเวลารอ ต้องตรวจผลจาก executor ก่อนทราบว่าได้ไฟล์หรือยัง';
+    return location+(step==='writing' ? ' ไม่ได้รับคำตอบจากสมองวาดฉากภายในเวลา ตรวจคำขอเดิมก่อนเขียนใหม่'
+      : ' เกินเวลารอ ต้องตรวจผลจาก executor ก่อนทราบว่าได้ไฟล์หรือยัง');
   const steps: Record<string,string> = {checking:'ตรวจผลคำขอเดิม',preparing:'เตรียมงาน',writing:'เขียนโค้ดฉาก',rendering:'เรนเดอร์',
     composing:'ประกอบคลิป',RENDERING:'เรนเดอร์',GENERATING_AUDIO:'เตรียมเสียง',BUILDING_TIMELINE:'จัดลำดับฉาก',
     QUALITY_CHECK:'ตรวจคุณภาพ',UPLOADING_DRIVE:'จัดเก็บคลิป'};

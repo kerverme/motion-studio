@@ -4,7 +4,25 @@ from psycopg.types.json import Jsonb
 
 
 class AmbiguousCall(RuntimeError):
-    pass
+    def __init__(self, message, call=None):
+        super().__init__(message)
+        self.call = call
+
+
+class CallInProgress(AmbiguousCall):
+    """The provider or another worker is still busy with this request, so its answer can still arrive."""
+
+
+class RefusedCall(RuntimeError):
+    """The provider did not start this request, or it was never sent. Nothing ran and nothing was billed."""
+
+
+class UnusableReply(RuntimeError):
+    """The provider finished and billed this request, but its answer cannot be used."""
+
+    def __init__(self, reason, usage=None, receipt=None, call_id=None):
+        super().__init__(reason)
+        self.usage, self.receipt, self.call_id = usage or {}, receipt, call_id
 
 
 def digest(value):
@@ -17,6 +35,14 @@ def local_classic_render(job, key, provider, model, category):
             and (job.get('package') or {}).get('creative', {}).get('engine') == 'classic'
             and (key, provider, model, category) ==
                 ('classic-render-v1', 'infrastructure', 'classic', 'compute'))
+
+
+def settled_result(row):
+    """The result of a finished call. An answer that could not be used is replayed as such, never requested again."""
+    reason = (row['result'] or {}).get('unusable')
+    if reason:
+        raise UnusableReply(reason, row['usage'], row['provider_id'], row['id'])
+    return row['result']
 
 
 class Ledger:
@@ -87,8 +113,15 @@ class Ledger:
 
     def execute(self, key, provider, model, category, payload, cap, call):
         row = self.reserve(key, provider, model, category, payload, cap)
+        return self.run({**row, 'call_key': key, 'provider': provider, 'model': model, 'category': category, 'reserved_usd': cap}, call)
+
+    def run(self, row, call):
         if row['status'] in ('complete', 'reconciled'):
-            return row['result']
+            return settled_result(row)
+        return self.settle(row, call)
+
+    def settle(self, row, call):
+        """Run a reserved call and record its outcome."""
         self.db.q("UPDATE creative_calls SET status='started',updated_at=now() WHERE id=%s AND status IN ('reserved','uncertain')", (row['id'],))
         try:
             result = call(row['id'])
@@ -99,15 +132,26 @@ class Ledger:
                 raise ValueError('Invalid reconciled cost')
             self.db.q("UPDATE creative_calls SET status='complete',result=%s,usage=%s,actual_usd=%s,provider_id=coalesce(%s,provider_id),updated_at=now() WHERE id=%s",
                       (Jsonb(result), Jsonb(usage), actual, result.get('provider_id'), row['id']))
-            if actual is not None and actual > cap:
-                self.db.event(self.job['id'], 'Provider actual cost exceeded reservation; further spending blocked by ledger', {'category': category}, 'error')
+            if actual is not None and actual > float(row['reserved_usd']) + 1e-8:
+                self.db.event(self.job['id'], 'Provider actual cost exceeded reservation; further spending blocked by ledger', {'category': row['category']}, 'error')
                 raise RuntimeError('Actual provider cost exceeded reserved cap')
             return result
+        except RefusedCall as error:
+            # As for a refused Parallax request: a zero-cost receipt stays and the key is free again.
+            self.db.q("""UPDATE creative_calls SET call_key=call_key||':refused:'||id::text,status='reconciled',actual_usd=0,
+                         error=%s,updated_at=now() WHERE id=%s AND status='started'""", (str(error)[:500], row['id']))
+            raise
+        except UnusableReply as error:
+            # The outcome is known, so nothing is left to check. Its cost still counts against the approval.
+            error.call_id = row['id']
+            self.db.q("""UPDATE creative_calls SET status='complete',result=%s,usage=%s,error=%s,provider_id=coalesce(%s,provider_id),
+                         updated_at=now() WHERE id=%s""", (Jsonb({'unusable': str(error)}), Jsonb(error.usage), type(error).__name__, error.receipt, row['id']))
+            raise
         except Exception as error:
             # Local Classic rendering has no external generation request to
             # reconcile. Preserve its reservation and allow the same work to
             # resume; paid provider/executor outcomes remain uncertain.
-            retryable_local = local_classic_render(self.job, key, provider, model, category)
+            retryable_local = local_classic_render(self.job, row['call_key'], row['provider'], row['model'], row['category'])
             self.db.q("UPDATE creative_calls SET status=%s,error=%s,updated_at=now() WHERE id=%s AND status='started'", ('reserved' if retryable_local else 'uncertain', type(error).__name__, row['id']))
             raise
 
@@ -116,10 +160,20 @@ def cache_key(category, model, payload):
     return digest({'contract': 1, 'category': category, 'model': model, 'payload': payload})
 
 
+def never_sent(ctx, key):
+    """Before a claim and its reservation were stored together, a cancel between the two left claims that no request ever followed."""
+    return ctx.db.one("""SELECT 1 FROM creative_cache k WHERE cache_key=%s AND created_at<now()-interval '10 minutes'
+                         AND NOT EXISTS(SELECT 1 FROM creative_calls c WHERE c.job_id::text=k.result->>'owner' AND c.call_key=k.cache_key)""", (key,))
+
+
 def inspect_cache(ctx, category, model, payload):
     key = cache_key(category, model, payload)
     hit = ctx.db.one('SELECT result FROM creative_cache WHERE cache_key=%s AND category=%s', (key, category))
     if not hit:
+        # An unusable answer keeps its ledger row but gives up the shared claim.
+        own = ctx.db.one('SELECT * FROM creative_calls WHERE job_id=%s AND call_key=%s AND request_hash=%s', (ctx.job['id'], key, digest(payload)))
+        if own and own['result']:
+            return settled_result(own), own
         return None, None
     saved = hit['result']
     if saved.get('complete'):
@@ -127,15 +181,20 @@ def inspect_cache(ctx, category, model, payload):
     call = ctx.db.one('SELECT * FROM creative_calls WHERE job_id=%s AND call_key=%s AND category=%s AND request_hash=%s',
                       (saved.get('owner'), key, category, digest(payload)))
     if call and call['status'] in ('complete','reconciled') and call['result']:
-        return call['result'], call
+        return settled_result(call), call
     if not call:
+        if never_sent(ctx, key):
+            return None, None
         raise AmbiguousCall('พบการจองเดิม แต่ยังไม่มีหลักฐานผลคำขอ ' + key)
     return None, call
 
 
 def cached_call(ctx, category, model, payload, cap, generate):
     key = cache_key(category, model, payload)
-    # Global claim prevents concurrent jobs charging for identical assets.
+    provider = payload.get('scene_brain', {}).get('provider', 'openai') if category == 'coding' else ('executor' if category == 'compute' else 'elevenlabs')
+    ledger = Ledger(ctx)
+    # Global claim prevents concurrent jobs charging for identical assets. It is stored in one transaction with its
+    # reservation: a claim that has no ledger row would block this request in every job, and nothing could release it.
     with ctx.db.lock, ctx.db.conn.transaction():
         c = ctx.db.conn
         hit = c.execute('SELECT * FROM creative_cache WHERE cache_key=%s FOR UPDATE', (key,)).fetchone()
@@ -145,13 +204,30 @@ def cached_call(ctx, category, model, payload, cap, generate):
                 return {**result, 'cache_hit': True, 'cache_key': key}
             raise RuntimeError('Cached artifact missing; restore it before requesting paid regeneration')
         if hit and hit['result'].get('owner') != str(ctx.job['id']):
-            raise AmbiguousCall('Matching paid asset is already in progress in another job')
+            if not never_sent(ctx, key):
+                raise AmbiguousCall('Matching paid asset is already in progress in another job')
+            c.execute('UPDATE creative_cache SET result=%s,created_at=now() WHERE cache_key=%s', (Jsonb({'owner': str(ctx.job['id'])}), key))
         if not hit:
             inserted = c.execute('INSERT INTO creative_cache(cache_key,category,result) VALUES(%s,%s,%s) ON CONFLICT DO NOTHING RETURNING cache_key',
                                  (key, category, Jsonb({'owner': str(ctx.job['id'])}))).fetchone()
             if not inserted:
                 raise AmbiguousCall('Matching asset claim won by another job; retry after it finishes')
-    provider = payload.get('scene_brain', {}).get('provider', 'openai') if category == 'coding' else ('executor' if category == 'compute' else 'elevenlabs')
-    result = Ledger(ctx).execute(key, provider, model, category, payload, cap, generate)
-    ctx.db.q('UPDATE creative_cache SET result=%s WHERE cache_key=%s', (Jsonb({'complete': True, 'value': result}), key))
+        row = ledger.reserve(key, provider, model, category, payload, cap)
+    result = publish(ctx, key, ctx.job['id'], lambda: ledger.run(row, generate))
     return {**result, 'cache_hit': False, 'cache_key': key}
+
+
+def publish(ctx, key, owner, run):
+    """Turn a claim into the shared asset, or drop it when its request will never produce one."""
+    try:
+        result = run()
+    except (RefusedCall, UnusableReply):
+        ctx.db.q("DELETE FROM creative_cache WHERE cache_key=%s AND result->>'owner'=%s", (key, str(owner)))
+        raise
+    ctx.db.q('UPDATE creative_cache SET result=%s WHERE cache_key=%s', (Jsonb({'complete': True, 'value': result}), key))
+    return result
+
+
+def resume_call(ctx, call, generate):
+    """Read the answer of a request the provider already accepted and stores. Never sends a new request."""
+    return publish(ctx, call['call_key'], call['job_id'], lambda: Ledger(ctx).settle(call, generate))

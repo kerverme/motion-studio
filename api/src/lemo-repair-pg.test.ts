@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import pg from 'pg';
 import {randomUUID} from 'node:crypto';
 import {Hono} from 'hono';
-import {repairPricing} from './lemo-repair-approval.js';
+import {approveLemoRepair,repairPricing} from './lemo-repair-approval.js';
+import {reserveRates} from './clip-costs.js';
 import {registerCreative} from './creative-routes.js';
 
 test('two operators inspecting an empty child ledger and approving competing repairs share one authorization',
@@ -44,8 +45,30 @@ test('two operators inspecting an empty child ledger and approving competing rep
     const forcedRevision=await post(forcedId,'repair-quote',{revision,rewrite:['meet'],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
     assert.equal(forcedRevision.status,200);assert.deepEqual(forcedRevision.data.quote.write,['cover','meet']);
     assert.deepEqual(forcedRevision.data.quote.rewrite_sources,{cover:savedCover,meet:quote.sources.meet});
+    // A quote at the real price of a request can already ask for the whole maximum of the draft. One more scene shares it.
+    const dearId=randomUUID(),dear={...forced,allocations:{compute:.3,coding:.7},coding_cap_per_scene:.7,max_usd:1};
+    await pool.query("INSERT INTO jobs(id,kind,status,package,stage_results) VALUES($1,'lemo','FAILED',$2,$3)",[dearId,
+      JSON.stringify({creative:{engine:'lemo',max_usd:1}}),JSON.stringify({LEMO_RECOVERY:{state:'awaiting_approval',revision,quote:dear}})]);
+    const shared=await post(dearId,'repair-quote',{revision,rewrite:['meet'],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
+    assert.equal(shared.status,200,shared.data.error);assert.deepEqual(shared.data.quote.write,['cover','meet']);
+    assert.deepEqual([shared.data.quote.max_usd,shared.data.quote.allocations,shared.data.quote.coding_cap_per_scene],[1,{compute:.3,coding:.7},.35]);
+    // The worker expects the next request to cost what the same model and level really cost in this job. A smaller approval could draw nothing.
+    const level=(reasoning:string)=>({provider:'anthropic',model:'claude-sonnet-4-6',reasoning}),knownId=randomUUID();
+    await pool.query("INSERT INTO jobs(id,kind,status,package,stage_results) VALUES($1,'lemo','FAILED',$2,$3)",[knownId,JSON.stringify({creative:{engine:'lemo',max_usd:1,scene_brain:level('high')}}),
+      JSON.stringify({LEMO_RECOVERY:{state:'awaiting_approval',revision,quote:{...forced,allocations:{compute:.3,coding:.2}}}})]);
+    const repair=(await pool.query('INSERT INTO lemo_repair_approvals(job_id,revision,quote) VALUES($1,$2,$3) RETURNING id',[knownId,'a'.repeat(64),JSON.stringify({brain:level('low')})])).rows[0].id;
+    for(const [output_tokens,paidBy] of [[30_000,null],[40_000,repair]])await pool.query(`INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status,usage,repair_id)
+      VALUES($1,$2,'anthropic','claude-sonnet-4-6','coding','fixture',.1,'complete',$3,$4)`,[knownId,randomUUID(),JSON.stringify({input_tokens:1000,output_tokens}),paidBy]);
+    let latest=revision;
+    for(const [reasoning,cap] of [['high',.45375/.9],['low',.60375/.9],['medium',.2]] as const){
+      const known=await post(knownId,'repair-quote',{revision:latest,rewrite:[],scene_brain:level(reasoning)});
+      assert.equal(known.status,200,known.data.error);latest=known.data.revision;
+      assert.ok(Math.abs(known.data.quote.coding_cap_per_scene-cap)<1e-9,`${reasoning}: ${known.data.quote.coding_cap_per_scene}`);
+      assert.ok(Math.abs(known.data.quote.max_usd-cap-.3)<1e-9);
+    }
     const revised=await post(child,'repair-quote',{revision,rewrite:[seg],scene_brain:{provider:'anthropic',model:'claude-sonnet-4-6'}});
     assert.equal(revised.status,200);assert.equal(revised.data.quote.max_usd,.5);
+    assert.deepEqual(revised.data.quote.drawing_rates,reserveRates('claude-sonnet-4-6'),'another brain has other prices');
     assert.deepEqual(revised.data.quote.write,['meet']);assert.equal(revised.data.quote.rewrite_sources.meet.source_key,'fixture.html');
     assert.equal((await post(child,'approve-repair',{revision,price_hash:repairPricing(quote).price_hash,confirm:true})).status,409,'obsolete quote');
     const revisedHash=revised.data.revision,approval={revision:revisedHash,price_hash:repairPricing(revised.data.quote).price_hash,confirm:true};
@@ -61,6 +84,58 @@ test('two operators inspecting an empty child ledger and approving competing rep
     assert.equal(ledger.rowCount,1);assert.equal(ledger.rows[0].quote.brain.provider,'anthropic');
     assert.equal((await pool.query('SELECT count(*) n FROM creative_calls WHERE job_id=$1',[child])).rows[0].n,'0');
   }finally{globalThis.fetch=native;if(prev===undefined)delete process.env.ANTHROPIC_API_KEY;else process.env.ANTHROPIC_API_KEY=prev;await pool.end();}
+});
+
+test('an approval records the drawing requests that got no answer, and only while they still have none',
+  {skip:!process.env.LEMO_TEST_DATABASE_URL},async()=>{
+  const pool=new pg.Pool({connectionString:process.env.LEMO_TEST_DATABASE_URL});
+  try{
+    assert.equal((await pool.query('SELECT current_database() AS name')).rows[0].name,'lemo_test');
+    const quote=(lost:string[],more={})=>({brain:{provider:'openai',model:'gpt-6.2-sol'},write:['cover'],render:['cover'],sources:{},replaces:{},reused:[],
+      render_identities:['scene-digest'],allocations:{compute:.3,coding:.1},coding_cap_per_scene:.1,render_cap_per_scene:.1,composition_cap:.2,max_usd:.4,compose:true,
+      spent:{cover:{call_id:lost[0]}},lost,...more});
+    const call=async(job:string,status:string)=>(await pool.query(`INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status)
+      VALUES($1,$2,'anthropic','claude-opus-5-6','coding','fixture',.1,$3) RETURNING id`,[job,randomUUID(),status])).rows[0].id as string;
+    const offer=async(job:string,q:any)=>{
+      const revision=randomUUID().replaceAll('-','').repeat(2);
+      await pool.query("UPDATE jobs SET status='FAILED',stage_results=stage_results||$2::jsonb WHERE id=$1",[job,JSON.stringify({LEMO_RECOVERY:{state:'awaiting_approval',revision,quote:q}})]);
+      return ()=>approveLemoRepair(pool,job,revision,repairPricing(q).price_hash);
+    };
+    const accepted=async(id:string)=>(await pool.query('SELECT a.job_id FROM lemo_replaced_calls r JOIN lemo_repair_approvals a ON a.id=r.approval_id WHERE r.call_id=$1',[id])).rows.map(r=>r.job_id);
+    const jobs=[randomUUID(),randomUUID()];
+    for(const id of jobs)await pool.query("INSERT INTO jobs(id,kind,status,package) VALUES($1,'lemo','FAILED',$2)",[id,JSON.stringify({creative:{engine:'lemo',max_usd:1}})]);
+    const lost=await call(jobs[0],'uncertain');
+    const app=new Hono();
+    registerCreative(app,pool,{guard:async(_c,n)=>n(),prepare:r=>r});
+    const draft=(await pool.query("INSERT INTO drafts(topic,status,job_id,creative) VALUES('fixture','submitted',$1,$2) RETURNING id",
+      [jobs[0],JSON.stringify({engine:'lemo',settings:{},selection:{plan:{scenes:[{seg:'cover'}]}}})])).rows[0].id;
+    const redraw=async()=>(await app.request('/app/api/creative/'+draft+'/regenerate-scene',{method:'POST',headers:{'content-type':'application/json'},body:'{"seg":"cover"}'})).status;
+    assert.equal(await redraw(),409,'a request nobody has accounted for blocks a new version');
+    const approve=await offer(jobs[0],quote([lost]));
+    // The answer turned up between the inspection and the click. The owner must see that first.
+    await pool.query("UPDATE creative_calls SET status='complete' WHERE id=$1",[lost]);
+    await assert.rejects(approve,/ผลลัพธ์ใหม่/);
+    assert.equal((await pool.query('SELECT status FROM jobs WHERE id=$1',[jobs[0]])).rows[0].status,'FAILED');
+    assert.deepEqual(await accepted(lost),[]);
+    await pool.query("UPDATE creative_calls SET status='uncertain' WHERE id=$1",[lost]);
+    await approve();
+    assert.deepEqual(await accepted(lost),[jobs[0]]);
+    assert.equal((await pool.query('SELECT status,actual_usd FROM creative_calls WHERE id=$1',[lost])).rows[0].status,'uncertain','a possible charge stays visible');
+    assert.equal(await redraw(),201,'the finished repair no longer waits for the replaced request');
+    // A later job that needed the same drawing can accept the same loss.
+    await (await offer(jobs[1],quote([lost])))();
+    assert.equal((await pool.query('SELECT status FROM jobs WHERE id=$1',[jobs[1]])).rows[0].status,'NEW');
+    // A stopped render can be handed to a newer approval of the same job, never to another job.
+    const render=(await pool.query(`INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status)
+      VALUES($1,$2,'executor','canvas2d','compute','fixture',.1,'uncertain') RETURNING id`,[jobs[0],randomUUID()])).rows[0].id;
+    const again=()=>offer(jobs[0],quote([lost],{replaces:{cover:render}}));
+    await (await again())();
+    const first=(await pool.query('SELECT approval_id FROM lemo_replaced_calls WHERE call_id=$1',[render])).rows[0].approval_id;
+    await (await again())();
+    assert.notEqual((await pool.query('SELECT approval_id FROM lemo_replaced_calls WHERE call_id=$1',[render])).rows[0].approval_id,first);
+    await assert.rejects(await offer(jobs[1],quote([lost],{replaces:{cover:render}})),/งานซ่อมที่อนุมัติแล้ว/);
+    assert.deepEqual(await accepted(render),[jobs[0]]);
+  }finally{await pool.end();}
 });
 
 test('the real working list and owner detail agree through a repair, including failure and repeated inspection',

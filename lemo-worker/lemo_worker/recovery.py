@@ -15,10 +15,10 @@ from PIL import Image
 from psycopg.types.json import Jsonb
 
 from motion_worker import pipeline
-from motion_worker.creative_ledger import AmbiguousCall, cache_key, digest, inspect_cache
+from motion_worker.creative_ledger import AmbiguousCall, CallInProgress, UnusableReply, cache_key, digest, inspect_cache
 from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
-from .coding import generate_scene
+from .coding import DRAWING_SHARE, drawing_costs, generate_scene, in_progress
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .scene_providers import scene_brain
 from .typography import LEGACY_VERSION, prepare_source
@@ -172,8 +172,19 @@ def scene_result(ctx,seg,identity,source,result):
             'metadata':result['usage'],'provenance':source.get('provenance',{})}
 
 
+def written_source(ctx, scene, duration):
+    """The saved code of a scene, from whichever approved attempt produced it."""
+    try:
+        return generate_scene(ctx,scene,duration,inspect_only=True)
+    except UnusableReply as error:
+        # A repair approves a single attempt per scene.
+        source=None if ctx.r.get('LEMO_REPAIR') else generate_scene(ctx,scene,duration,1,str(error),inspect_only=True)
+        if not source:raise
+        return source
+
+
 def saved_source(ctx, scene, duration, identity, previous, lineage):
-    source=generate_scene(ctx,scene,duration,inspect_only=True)
+    source=written_source(ctx,scene,duration)
     if source:return source
     # Pre-receipt jobs may have only the source asset + the hash of the compute payload.
     # A matching name alone cannot prove that asset was submitted to this renderer.
@@ -215,7 +226,7 @@ def inspect_job(ctx):
              'renderer_image': os.getenv('LEMO_SANDBOX_IMAGE'), 'package_hash': digest(ctx.pkg)}
     lineage = [str(ctx.job['id'])]
     if creative.get('reference_job'):lineage.append(str(creative['reference_job']))
-    calls_seen = set()
+    calls_seen, lost = set(), []
     for _, scene, duration, identity in scene_specs(ctx, T):
         seg = scene['seg']
         saved = done.get(seg)
@@ -232,7 +243,19 @@ def inspect_job(ctx):
             quote['reused'].append(seg)
             continue
         previous=prior.get('replaces',{}).get(seg)
-        source = prior.get('sources', {}).get(seg) or saved_source(ctx,scene,duration,identity,previous,lineage)
+        source, spent = prior.get('sources', {}).get(seg), prior.get('spent', {}).get(seg)
+        if not source:
+            try:
+                source = saved_source(ctx,scene,duration,identity,previous,lineage)
+            except UnusableReply as error:
+                spent = {'call_id':str(error.call_id),'reason':str(error)}
+            except CallInProgress as error:
+                return {'state':'running','seg':seg,'call_id':str(error.call['id']),'owner':str(error.call['job_id']),'message':f'{error} · {seg}'}
+            except AmbiguousCall as error:
+                if not error.call:raise
+                # Nobody can still receive this answer. Asking again is a new paid request that the owner must approve.
+                spent = {'call_id':str(error.call['id'])}
+                lost.append(spent['call_id'])
         if source:
             if not ctx.store.inspect_size(source['source_key']):raise ValueError('ไม่พบ source ที่บันทึก · ' + seg)
             source_path=ctx.path('inspection',identity,'source.html')
@@ -279,6 +302,8 @@ def inspect_job(ctx):
                             'draft_id':str(assigned['draft_id']) if assigned['draft_id'] else None,
                             'message':'คำขอนี้มีงานซ่อมที่อนุมัติแล้ว ติดตามผลจากงานซ่อมเดิม · '+seg}
                 quote['replaces'][seg] = str(call['id'])
+            elif previous:
+                quote['replaces'][seg] = previous  # The approved replacement was never submitted.
             # Bind a new quote to the exact scene HTML after local preparation.
             # Completed clips and unsettled calls above keep their historical identity.
             prepared=prepare_source(Path(source_path).read_text(),creative.get('typography_version',LEGACY_VERSION))
@@ -288,7 +313,7 @@ def inspect_job(ctx):
             if not call and rejected.get('failed_prepared_sha256')==prepared_hash:
                 return {'state':'unknown','seg':seg,'call_id':previous,
                         'message':'โค้ดที่เขียนซ่อมยังตรงกับฉากที่เริ่มวาดไม่ได้ กรุณาตรวจโค้ดฉากนี้ก่อนขอราคาใหม่ · '+seg}
-            if seg in quote['replaces']:
+            if call:
                 owner=ctx.db.one("SELECT stage_results->'LEMO_SCENE_FAILURE' AS failure FROM jobs WHERE id=%s",(call['job_id'],))
                 failure=(owner or {}).get('failure') or {}
                 if (failure.get('reason')=='scene_ready_timeout' and failure.get('seg')==seg
@@ -299,16 +324,29 @@ def inspect_job(ctx):
                     quote['write'].append(seg)
         else:
             quote['write'].append(seg)
+            if spent:quote.setdefault('spent',{})[seg]=spent
+            if previous:
+                # The approved rewrite of a stopped scene still has no code. Keep what it replaces.
+                calls_seen.add(previous)
+                quote['replaces'][seg]=previous
+                quote.setdefault('rewrite_sources',{})[seg]=prior['rewrite_sources'][seg]
         quote['render'].append(seg)
         quote['render_identities'].append(identity)
     # A changed image, source, parent or cache key must not reinterpret an outstanding call as a fresh scene.
-    outstanding = ctx.db.q("""SELECT c.id,c.provider,c.job_id FROM creative_calls c WHERE c.job_id=ANY(%s::uuid[])
+    outstanding = ctx.db.q("""SELECT c.id,c.provider,c.category,c.status,c.updated_at,c.job_id FROM creative_calls c WHERE c.job_id=ANY(%s::uuid[])
         AND c.status IN ('reserved','started','uncertain') AND NOT EXISTS
         (SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)""", (lineage,))
     for call in outstanding:
-        if str(call['id']) not in calls_seen:
-            return {'state': 'unknown', 'call_id': str(call['id']), 'owner': str(call['job_id']),
-                    'message': 'มีคำขอเดิมที่ยังผูกกับผลลัพธ์ไม่ได้ ตรวจ ledger และไฟล์ของ ' + call['provider']}
+        if str(call['id']) in calls_seen or str(call['id']) in lost:
+            continue
+        if call['category'] == 'coding' and not in_progress(ctx, call):
+            # The request changed since then, for example with the drawing library. Its answer fits no scene.
+            lost.append(str(call['id']))
+            continue
+        return {'state': 'unknown', 'call_id': str(call['id']), 'owner': str(call['job_id']),
+                'message': 'มีคำขอเดิมที่ยังผูกกับผลลัพธ์ไม่ได้ ตรวจ ledger และไฟล์ของ ' + call['provider']}
+    if lost:
+        quote['lost'] = sorted(lost)
     if ctx.job.get('status') == 'CANCELLED':
         # A changed source/image or a lost cache row must not turn a completed
         # payment for this lineage into a new render offer.
@@ -327,10 +365,22 @@ def inspect_job(ctx):
     quote['coding_cap_per_scene'] = alloc.get('coding',0)/(2*n)
     quote['render_cap_per_scene'] = alloc['compute']/(2*n)
     quote['composition_cap'] = alloc['compute']/2
-    quote['allocations'] = {'coding': len(quote['write']) * alloc.get('coding',0) / (2*n),
-                            'compute': (1 + len(quote['render'])/n) * alloc['compute']/2}
+    compute = (1 + len(quote['render'])/n) * alloc['compute']/2
+    rates = (prior or creative).get('drawing_rates')
+    if rates:
+        quote['drawing_rates'] = rates
+        # Drawing stops before its real cost passes the approved maximum. When a request really costs more than its ceiling,
+        # an approval of the ceilings would stop again after one scene. Ask for all that is left, within the draft's maximum.
+        share = (creative['max_usd'] - compute) / max(len(quote['write']), 1)
+        quote['coding_cap_per_scene'] = max(quote['coding_cap_per_scene'], min(share, drawing_costs(ctx)[1]/DRAWING_SHARE))
+    quote['allocations'] = {'coding': len(quote['write']) * quote['coding_cap_per_scene'], 'compute': compute}
     quote['max_usd'] = sum(quote['allocations'].values())
+    if rates:
+        quote['max_usd'] = min(quote['max_usd'], creative['max_usd'])  # The sum of the shares can round up past it.
     quote['compose'] = True
+    if ctx.r.get('LEMO_REPAIR'):
+        # The same work after a failed repair is a new decision, not a second click on the old one.
+        quote['follows_approval'] = ctx.r['LEMO_REPAIR']['approval_id']
     if ctx.job.get('status') == 'CANCELLED':
         # Even an identical remaining scope needs a new approval after cancellation.
         quote['cancellation_id'] = ctx.r['LEMO_RECOVERY']['cancellation_id']
@@ -341,6 +391,10 @@ def inspect_job(ctx):
 def confirm_replacement(ctx, authorization, *, only_seg=None):
     """Inspect all replacements before readiness, or the next scene before paid work."""
     quote=authorization['quote']
+    if only_seg is None:
+        # A server from before this list approves it without closing these requests, and then no new version could be made.
+        for call in quote.get('lost',[]):
+            ctx.db.q("INSERT INTO lemo_replaced_calls(call_id,approval_id) VALUES(%s,%s) ON CONFLICT DO NOTHING",(call,authorization['approval_id']))
     if not quote.get('replaces'):return True
     done={s['seg']:s for s in ctx.r.get('LEMO_RENDER',{}).get('scenes',[])}
     restored=False

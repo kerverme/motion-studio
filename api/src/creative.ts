@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {zodToJsonSchema} from 'zod-to-json-schema';
 import {SceneBrain,WritingBrain,brainFor} from './lemo-scene-models.js';
 import {checkEffort} from './lemo-effort.js';
+import {reserveRates} from './clip-costs.js';
 import {sourceKey} from './source-evidence.js';
 
 // Registry contains identifiers/metadata only, never upstream style documents.
@@ -155,7 +156,9 @@ export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
   const visualVersion=row.creative.reference_job&&row.creative.reference_visual_version!==2?1:2;
   const brains=scene_brain?{scene_brain,visual_version:visualVersion,writing_brain:row.creative.settings?.writing_brain??{
     provider:row.model?.startsWith('claude-')?'anthropic':'openai',model:row.model,reasoning:row.reasoning??'auto'
-  },brain_mode:row.creative.settings?.brain_mode??'separate'}:{};
+  },brain_mode:row.creative.settings?.brain_mode??'separate',
+    // The worker adds up the real token cost with these and stops drawing before max_usd.
+    drawing_rates:reserveRates(scene_brain.model)}:{};
   const quote={...brains,revision:hash({...brains,draft:row.draft,storyboard:row.storyboard,creative:row.creative,source_text:row.source_text}),items,known_total_usd:items.reduce((n,i)=>n+(i.estimated_usd||0),0),unknown:items.filter(i=>i.estimated_usd===null).map(i=>i.category),planning_usage:row.usage||{},currency:'USD'};
   const approval=productionApproval(row,quote);
   return {...quote,...(row.creative.engine==='lemo'?{lemo_approval:approval}:{classic_approval:approval})};

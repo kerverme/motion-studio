@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {createSceneCatalog,plannerProvider} from './lemo-scene-models.js';
 import {estimateCreative,hash} from './creative.js';
+import {reserveRates} from './clip-costs.js';
 
 test('authenticated discovery paginates, filters capabilities, refreshes and never submits content',async()=>{
   const paths:string[]=[],env={OPENAI_API_KEY:'mock',GEMINI_API_KEY:'mock',ANTHROPIC_API_KEY:'mock'};
@@ -45,6 +46,14 @@ test('scene brain has its own binding and rate even when the story planner stays
   }
   const next=estimateCreative({...row,creative:{...row.creative,settings:{...row.creative.settings,scene_brain:{provider:'gemini',model:'gemini-2.5-pro'}}}},pkg);
   assert.notEqual(q.revision,next.revision);assert.notEqual(hash(q),hash(next));assert.equal(row.model,'gpt-6.2-sol');
+});
+
+test('the owner signs the token prices that let the worker stop drawing before the maximum',()=>{
+  const quote=(model:string,engine='lemo')=>estimateCreative({model:'gpt-6.2-sol',creative:{engine,settings:{max_usd:10,scene_brain:{provider:'anthropic',model}}}},{script:[{text:'test'}],sfx:[]}) as any;
+  assert.deepEqual(quote('claude-opus-5-6').drawing_rates,reserveRates('claude-opus-5-6'));
+  assert.ok(quote('claude-opus-5-6').drawing_rates.output>0);
+  assert.equal(quote('claude-not-priced-yet').drawing_rates,null);
+  assert.equal(quote('claude-opus-5-6','classic').drawing_rates,undefined);
 });
 
 test('a newly listed Gemini family requires its own official image and structured-output capability card',async()=>{
