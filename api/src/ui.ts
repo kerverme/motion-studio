@@ -13,6 +13,7 @@ import * as notion from './notion.js';
 import { analytics, syncPosts, reconcile } from './metrics.js';
 import {IS_STUDIO_DRAFT,DRAFT_SCENE_PROGRESS} from './studio-draft-queries.js';
 import {lemoTracking} from './lemo-tracking.js';
+import {OPEN_VOICE} from './voice-retry.js';
 import {plannerStatus} from './planner-checkpoint.js';
 
 import {removalRequest, removeStudioItems} from './studio-removal.js';
@@ -256,7 +257,9 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
           'LEMO_RECOVERY_INCIDENT',j.stage_results->'LEMO_RECOVERY_INCIDENT',
           'TYPOGRAPHY_REPAIR',j.stage_results ? 'TYPOGRAPHY_REPAIR','CAPTION_REPAIR',j.stage_results ? 'CAPTION_REPAIR') END AS tracking_stages,
         CASE WHEN j.kind='lemo' THEN (SELECT count(*)::integer FROM creative_calls WHERE job_id=j.id AND actual_usd IS NULL
-          AND status IN ('started','uncertain','complete')) END AS pending_costs
+          AND status IN ('started','uncertain','complete')) END AS pending_costs,
+        j.kind IN ('lemo','episode') AND j.status='FAILED' AND j.stage_results#>>'{GENERATING_AUDIO,narration_key}' IS NULL
+          AND EXISTS(SELECT 1 FROM creative_calls c WHERE c.job_id=j.id AND ${OPEN_VOICE}) AS open_voice
       FROM jobs j LEFT JOIN episodes e ON e.id = j.episode_id LEFT JOIN drafts d ON d.job_id = j.id
       WHERE j.removed_at IS NULL AND j.kind IN ('episode','text_video','lemo','lemo_director') AND j.package#>>'{creative,engine}' IS DISTINCT FROM 'parallax_trial' AND NOT COALESCE(j.package ? 'ugc',false) AND (j.status NOT IN ('READY_TO_POST','CANCELLED')
          OR (j.status='CANCELLED' AND j.updated_at > now() - interval '2 days'))
@@ -282,10 +285,14 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     try {
       const org = await buffer.organization();
       const list = await buffer.channels(c.req.query('refresh') === '1');
-      const supported = list.filter((ch) => (buffer.SERVICES as readonly string[]).includes(buffer.normService(ch.service)))
+      const known = list.filter((ch) => (buffer.SERVICES as readonly string[]).includes(buffer.normService(ch.service)));
+      // Locked (over the plan's channel limit) and disconnected channels stay out of the panel: Buffer would refuse the post.
+      const supported = known.filter((ch) => !buffer.unavailableReason(ch))
         .map((ch) => ({ id: ch.id, name: ch.displayName || ch.name, service: buffer.normService(ch.service), avatar: ch.avatar ?? null }));
-      const missing = buffer.SERVICES.filter((s) => !supported.some((ch) => ch.service === s));
-      return c.json({ configured: true, organization: org.name, channels: supported, not_connected: missing });
+      const unavailable = known.filter((ch) => buffer.unavailableReason(ch))
+        .map((ch) => ({ id: ch.id, name: ch.displayName || ch.name, service: buffer.normService(ch.service), reason: buffer.unavailableReason(ch) }));
+      const missing = buffer.SERVICES.filter((s) => !known.some((ch) => buffer.normService(ch.service) === s));
+      return c.json({ configured: true, organization: org.name, channels: supported, not_connected: missing, unavailable });
     } catch (e) {
       return c.json({ configured: true, channels: [], error: e instanceof Error ? e.message : String(e) }, 502);
     }
@@ -334,6 +341,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       if (!ch) return c.json({ error: `unknown Buffer channel ${p.channelId}` }, 422);
       const svc = buffer.normService(ch.service);
       if (!(buffer.SERVICES as readonly string[]).includes(svc)) return c.json({ error: `${ch.service} is not supported by this tool` }, 422);
+      const blocked = buffer.unavailableReason(ch);
+      if (blocked) return c.json({ error: `${svc} · ช่องนี้${blocked === 'locked' ? 'ถูกล็อกใน Buffer (เกินจำนวนช่องของแพ็กเกจ)' : 'หลุดการเชื่อมต่อใน Buffer'} จึงโพสต์ไม่ได้ ไม่มีอะไรถูกโพสต์` }, 422);
       const issue=checkCaption(p.text,rules[svc as Platform].rules).error;
       if(issue)return c.json({error:svc+' · '+issue},422);
       plan.push({ ch, text: p.text });

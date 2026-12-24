@@ -3,7 +3,8 @@
 const env = process.env;
 const API_URL = env.BUFFER_API_URL || 'https://api.buffer.com';
 
-export type Channel = { id: string; name: string; displayName?: string | null; service: string; avatar?: string | null };
+// isLocked: still connected, but over the plan's channel limit (Buffer Free allows 3), so Buffer refuses to post to it.
+export type Channel = { id: string; name: string; displayName?: string | null; service: string; avatar?: string | null; isLocked?: boolean | null; isDisconnected?: boolean | null };
 export type PublishMode = 'shareNow' | 'addToQueue' | 'customScheduled';
 
 // The mode belongs to the delivered job, not the current global default.
@@ -79,12 +80,16 @@ let chCache: { at: number; list: Channel[] } | null = null;
 export async function channels(force = false): Promise<Channel[]> {
   if (!force && chCache && Date.now() - chCache.at < 60_000) return chCache.list;
   const org = await organization();
-  const d = await gql<{ channels: Channel[] }>(`query { channels(input: {organizationId: ${JSON.stringify(org.id)}}) { id name displayName service avatar } }`, 2);
+  const d = await gql<{ channels: Channel[] }>(`query { channels(input: {organizationId: ${JSON.stringify(org.id)}}) { id name displayName service avatar isLocked isDisconnected } }`, 2);
   chCache = { at: Date.now(), list: d.channels };
   return d.channels;
 }
 
 export const SERVICES = ['instagram', 'facebook', 'tiktok', 'twitter'] as const;
+// Why Buffer will not post to this channel, or null when it will.
+export function unavailableReason(ch: Channel): 'locked' | 'disconnected' | null {
+  return ch.isLocked ? 'locked' : ch.isDisconnected ? 'disconnected' : null;
+}
 export function normService(s: string) {
   const x = (s || '').toLowerCase();
   return x === 'x' ? 'twitter' : x;

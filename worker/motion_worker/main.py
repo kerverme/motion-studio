@@ -3,6 +3,7 @@ import json, os, signal, subprocess, sys, threading, time, traceback
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from motion_worker import config, eleven, pipeline, testpkg, audio, drive as drive_mod, text_video, reverse
+from motion_worker.creative_ledger import ProviderBusy, UnusableReply
 from motion_worker.db import DB, Heartbeat
 from motion_worker.storage import get_storage
 
@@ -98,11 +99,16 @@ def handle(db, store, job):
     return res
 
 
-def final_failure(job, e):
-    """True when the job must not be retried automatically. ElevenResendBlocked: a paid ElevenLabs request may
-    already have been charged, so only the owner may send it again (Retry), after checking ElevenLabs usage."""
-    return (isinstance(e, (text_video.ApprovalRequired, eleven.ElevenResendBlocked)) or job['attempts'] >= job['max_attempts']
-            or isinstance(e, eleven.ElevenError) and 'HTTP 4' in str(e) and '429' not in str(e))
+def failure(job, error):
+    """What the owner reads about this error, and whether the job stops instead of trying again by itself."""
+    voice = isinstance(error, (eleven.ElevenError, UnusableReply))
+    text = str(error) if voice or isinstance(error, ProviderBusy) else f'{type(error).__name__}: {error}'
+    if isinstance(error, text_video.ApprovalRequired) or job['attempts'] >= job['max_attempts']:
+        return text, True
+    if not voice or isinstance(error, ProviderBusy):
+        return text, False
+    # Another attempt can only repeat a refusal, and a request that may have been billed is never sent again by itself.
+    return text, True
 
 
 def main():
@@ -143,7 +149,8 @@ def main():
         except Exception as e:
             tb = traceback.format_exc()
             print(tb, flush=True)
-            db.fail(job, f'{type(e).__name__}: {e}', final=final_failure(job, e))
+            text, final = failure(job, e)
+            db.fail(job, text, final=final)
         finally:
             hb.stop.set()
 

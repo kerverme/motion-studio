@@ -5,6 +5,7 @@ rows as JSON like Postgres, and the bucket is a local directory.
 """
 import base64
 import collections
+import contextlib
 import copy
 import json
 import subprocess
@@ -77,6 +78,8 @@ class FakeEleven:
             raise outcome
         if isinstance(outcome, int):
             return FakeResponse(outcome, {'detail': {'status': 'fixture', 'message': f'HTTP {outcome} fixture'}})
+        if isinstance(outcome, dict):
+            return FakeResponse(200, outcome)
         if url.endswith('/v1/sound-generation'):
             return FakeResponse(200, content=TONE, headers={'request-id': 'sfx-' + str(self.sent[text])})
         return FakeResponse(200, dialogue(text, body['inputs'][0]['voice_id']),
@@ -186,14 +189,14 @@ class ClassicNoResendTests(unittest.TestCase):
         try:
             main.handle(self.db, self.store, job)
         except Exception as e:
-            self.db.fail(job, f'{type(e).__name__}: {e}', final=main.final_failure(job, e))
+            self.db.fail(job, *main.failure(job, e))
             return e
         return None
 
     def assertBlockedFinal(self, job_id, error):
         self.assertIsInstance(error, eleven.ElevenResendBlocked)
         self.assertEqual(self.db.rows[job_id]['status'], 'FAILED')
-        self.assertIn(pipeline.UNKNOWN_OUTCOME_TH, self.db.rows[job_id]['error'])
+        self.assertRegex(self.db.rows[job_id]['error'], '^ElevenLabs .*อาจทำเสียงและคิดเงินไปแล้ว · ' + pipeline.CHECK_FIRST)
 
     def test_chunk_timeout_fails_final_and_no_saved_chunk_is_ever_resent(self):
         eleven_api = self.provider({CHUNK[2]: [requests.exceptions.ReadTimeout('read timed out'), 'ok']})
@@ -235,7 +238,7 @@ class ClassicNoResendTests(unittest.TestCase):
             self.attempt(job)
         self.assertEqual(self.db.rows[job]['status'], 'GENERATING_AUDIO')  # lease expires, the job is claimed again
         self.assertBlockedFinal(job, self.attempt(job))
-        self.assertIn('ส่งไปแล้วในรอบที่ 1', self.db.rows[job]['error'])
+        self.assertIn('ในรอบที่ 1', self.db.rows[job]['error'])
         self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 1})
         self.db.owner_retry(job)
         self.assertIsNone(self.attempt(job))
@@ -269,6 +272,20 @@ class ClassicNoResendTests(unittest.TestCase):
         self.assertIsInstance(self.attempt(job), eleven.ElevenRejected)
         self.assertEqual(self.db.rows[job]['status'], 'FAILED')
         self.assertEqual(self.db.rows[job]['stage_results'][pipeline.INFLIGHT], {})
+
+    def test_audio_that_cannot_be_used_or_saved_is_not_ordered_again(self):
+        unsaved = patch.object(self.store, 'put_file', side_effect=OSError('https://bucket.test/signed'))
+        for answer, fault, reason in (({'audio_base64': ''}, contextlib.nullcontext(), 'ใช้ไม่ได้ (ไม่มีเวลาของตัวอักษรที่ตรงกับบทพูด)'),
+                                      ('ok', unsaved, 'บันทึกไฟล์ไม่สำเร็จ (OSError)')):
+            with self.subTest(reason=reason), fault:
+                eleven_api = self.provider({CHUNK[1]: [answer]})
+                job = self.episode()
+                self.assertIsInstance(self.attempt(job), eleven.ElevenResendBlocked)
+                self.assertEqual(self.db.rows[job]['status'], 'FAILED')
+                self.assertEqual(self.db.rows[job]['error'],
+                                 f'ElevenLabs ทำเสียงให้แล้วแต่{reason} · {pipeline.CHECK_FIRST} (เสียงบรรยายท่อนที่ 1/3)')
+                self.assertBlockedFinal(job, self.attempt(job, ignore_status=True))  # Not even when a worker picks it up again.
+                self.assertEqual(eleven_api.sent, {CHUNK[1]: 1})
 
     def test_saved_chunks_and_narration_are_reused_by_later_jobs(self):
         eleven_api = self.provider()

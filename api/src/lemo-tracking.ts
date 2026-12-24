@@ -1,5 +1,7 @@
 // One public status for both the job drawer and the working list. A queue row
 // can retain the previous attempt's RENDERING stage until a worker claims it.
+import {beforeDrawing} from './voice-retry.js';
+
 type Scene = {seg?: string; identity?: string; video_key?: string};
 type Activity = {phase?: string; seg?: string; attempt?: number; approval_id?: string};
 type Recovery = {state?: string; seg?: string; message?: string; call_id?: string; cancellation_id?: string; recovered_scenes?: string[]};
@@ -11,23 +13,28 @@ type Checkpoints = {
 };
 type Input = {
   status: string; stage: string | null; error: string | null; attempts: number; claimed: boolean;
-  stage_results: Checkpoints; planned_scenes?: Scene[]; pending_costs: number;
+  stage_results: Checkpoints; planned_scenes?: Scene[]; pending_costs: number; open_voice?: boolean;
 };
 type Phase = 'queued'|'repairing'|'rendering'|'composing'|'complete'|'failed'|'inspecting'|'awaiting_approval'|'cancelled';
-type Action = 'inspect'|'approve'|'wait'|'none'|'retry';
+type Action = 'inspect'|'approve'|'approve_voice'|'wait'|'none'|'retry';
+// Our own readable reasons. The workers write them without links, keys or request data.
+const READABLE=/^(Claude|Gemini|OpenAI|ElevenLabs|หยุดวาดก่อนเกินวงเงินที่อนุมัติ|ยังไม่ได้ส่งคำขอเขียนฉากนี้) /;
+
+const STEPS: Record<string,string> = {checking:'ตรวจผลคำขอเดิม',preparing:'เตรียมงาน',writing:'เขียนโค้ดฉาก',proofing:'เรนเดอร์ภาพตรวจ',reviewing:'ตรวจภาพ',rendering:'เรนเดอร์',
+  composing:'ประกอบคลิป',RENDERING:'เรนเดอร์',GENERATING_AUDIO:'เตรียมเสียง',BUILDING_TIMELINE:'จัดลำดับฉาก',
+  QUALITY_CHECK:'ตรวจคุณภาพ',UPLOADING_DRIVE:'จัดเก็บคลิป'};
 
 function failureDetail(error: string, step: string, seg: string|null): string {
   const location = seg ? 'ฉาก '+seg : 'งานนี้';
+  if (READABLE.test(error)) return location+' · '+error;
   if (/waitForFunction.*Timeout|SceneStartupTimeout|scene.*readiness|scene.*initialization/i.test(error))
     return location+' หยุดตอนเริ่มเรนเดอร์ หน้าแสดงฉากยังไม่พร้อมสร้างเฟรม ตรวจผลคำขอเดิมก่อนซ่อม';
   if (/AmbiguousCall|Matching paid asset/.test(error))
     return location+' ยังยืนยันผลคำขอเดิมไม่ได้ ตรวจไฟล์และสถานะคำขอนั้นก่อนซ่อม';
   if (/timeout|timed out/i.test(error))
-    return location+' เกินเวลารอ ต้องตรวจผลจาก executor ก่อนทราบว่าได้ไฟล์หรือยัง';
-  const steps: Record<string,string> = {checking:'ตรวจผลคำขอเดิม',preparing:'เตรียมงาน',writing:'เขียนโค้ดฉาก',rendering:'เรนเดอร์',
-    composing:'ประกอบคลิป',RENDERING:'เรนเดอร์',GENERATING_AUDIO:'เตรียมเสียง',BUILDING_TIMELINE:'จัดลำดับฉาก',
-    QUALITY_CHECK:'ตรวจคุณภาพ',UPLOADING_DRIVE:'จัดเก็บคลิป'};
-  return location+' หยุดที่ขั้น'+(steps[step]||'เตรียมผลิต')+' · ตรวจข้อมูลและไฟล์ที่บันทึกไว้';
+    return location+(step==='writing' ? ' ไม่ได้รับคำตอบจากสมองวาดฉากภายในเวลา ตรวจคำขอเดิมก่อนเขียนใหม่'
+      : ' เกินเวลารอ ต้องตรวจผลจาก executor ก่อนทราบว่าได้ไฟล์หรือยัง');
+  return location+' หยุดที่ขั้น'+(STEPS[step]||'เตรียมผลิต')+' · ตรวจข้อมูลและไฟล์ที่บันทึกไว้';
 }
 
 export function lemoTracking(job: Input) {
@@ -59,6 +66,13 @@ export function lemoTracking(job: Input) {
   }
   if(job.status==='FAILED'){
     const incident=cp.LEMO_RECOVERY_INCIDENT;
+    if(beforeDrawing(job)){
+      // Nothing was drawn, so an earlier inspection had nothing to check. It only replaced the real reason.
+      const reason=(report.state?incident?.error:job.error)||'';
+      return status('failed',job.open_voice||job.stage==='GENERATING_AUDIO'?'ทำเสียงยังไม่สำเร็จ':'หยุดก่อนเริ่มวาดฉาก',
+        READABLE.test(reason)?reason:'งานหยุดที่ขั้น'+(STEPS[job.stage||'']||'เตรียมผลิต')+' · เสียงที่ทำเสร็จแล้วยังเก็บไว้ใช้ต่อ',
+        job.open_voice?'approve_voice':'retry',null,null,true);
+    }
     const failure=job.error||incident?.error||'';
     const failedScene=/\bScene\s+([\w-]+)\s+failed/i;
     const scene=report.seg||current?.seg||failedScene.exec(failure)?.[1]||incident?.seg||failedScene.exec(incident?.error||'')?.[1]||null;
@@ -73,6 +87,8 @@ export function lemoTracking(job: Input) {
       cp.CAPTION_REPAIR||cp.TYPOGRAPHY_REPAIR?'retry':'inspect',scene,fraction,true);
   }
   if(!job.claimed){
+    // The worker keeps the reason while it waits, and removes it when it takes the job again.
+    if(READABLE.test(job.error||''))return status('queued','รอลองใหม่',job.error+' · ระบบจะลองใหม่เอง','wait');
     const reason=report.state==='inspect'?'รอ worker ตรวจไฟล์และคำขอเดิม':approval?'ยืนยันใบราคาแล้ว รอ worker รับงานซ่อม':'รอ worker รับงานผลิต';
     return status('queued','รอคิว',reason,'wait');
   }
@@ -84,7 +100,8 @@ export function lemoTracking(job: Input) {
       job.status==='UPLOADING_DRIVE'?'กำลังจัดเก็บคลิปที่ประกอบแล้ว':'กำลังรวมฉากกับเสียงบรรยาย','wait');
   if(current?.phase==='rendering'||(!current && job.status==='RENDERING'))
     return status('rendering','กำลังเรนเดอร์',seg?'กำลังสร้างเฟรมของฉาก '+seg:'กำลังสร้างเฟรมจากโค้ดฉาก','wait',seg,fraction);
-  const detail=current?.phase==='writing'?'กำลังเขียนโค้ดฉาก':job.status==='GENERATING_AUDIO'?'กำลังเตรียมเสียงบรรยาย':
+  const detail=current?.phase==='writing'?'กำลังเขียนโค้ดฉาก':current?.phase==='proofing'?'กำลังเรนเดอร์ภาพให้สมองตรวจ':
+    current?.phase==='reviewing'?'สมองกำลังดูภาพที่ตัวเองวาด':job.status==='GENERATING_AUDIO'?'กำลังเตรียมเสียงบรรยาย':
     job.status==='BUILDING_TIMELINE'?'กำลังจัดลำดับฉากและเสียง':approval?'worker รับงานแล้ว กำลังเตรียมไฟล์สำหรับซ่อม':'worker รับงานแล้ว กำลังเตรียมฉาก';
   return status('repairing',approval?'เริ่มซ่อมฉาก':'กำลังเตรียมฉาก',detail,'wait',seg);
 }

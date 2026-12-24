@@ -2,7 +2,7 @@
 import { openaiResponse, OpenAICreateRejected, OpenAIReadUnavailable } from './openai-response.js';
 
 type Call = { response_id?: string; result?: any; requested_at?: number };
-export type PlannerProvider = 'openai' | 'anthropic';
+export type PlannerProvider = 'openai' | 'anthropic' | 'gemini';
 type ProviderState = 'queued' | 'in_progress';
 type WaitState = ProviderState | 'submitting' | 'retry_read' | 'uncertain' | 'blocked' | 'failed' | 'cancelled';
 type Wait = {
@@ -72,7 +72,10 @@ export function readPlannerCheckpoint(raw: any, provider: PlannerProvider): Plan
     ['input_tokens','output_tokens','cache_read_input_tokens','cache_creation_input_tokens','web_searches','turns']
       .every(key => Number.isSafeInteger(state.usage[key]) && state.usage[key] >= 0) &&
     Array.isArray(state.research) && Array.isArray(state.seen) && Array.isArray(state.attemptedVerification) &&
-    Array.isArray(state.toolFailures);
+    Array.isArray(state.toolFailures) &&
+    // A separate Classic drawing brain keeps its own transcript next to the writer's.
+    (state.drawing == null || (typeof state.drawing.instructions === 'string' && Array.isArray(state.drawing.history) &&
+      ['openai','anthropic','gemini'].includes(state.drawing.provider) && typeof state.drawing.model === 'string'));
   const legacy = !state && raw.legacy === true && raw.provider === 'openai' && raw.turn >= 0 &&
     /^resp_[a-zA-Z0-9_-]+$/.test(raw.calls?.main?.response_id ?? '');
   if (raw.version !== 1 || raw.provider !== provider || !Number.isSafeInteger(raw.turn) || raw.turn < -1 ||
@@ -185,7 +188,7 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
     },
     async foreground(key: string, run: () => Promise<any>) {
       if (Object.hasOwn(calls,key)) {
-        if (!calls[key]?.result) throw new PlannerRecoveryError('จุดบันทึกไม่มีผลการเขียนของ Anthropic ที่ใช้ต่อได้');
+        if (!calls[key]?.result) throw new PlannerRecoveryError('จุดบันทึกไม่มีผลการเขียนของสมองที่ใช้ต่อได้ คำขอเดิมอาจถูกคิดเงินแล้ว จึงไม่ส่งซ้ำ');
         return calls[key].result;
       }
       calls[key]={};

@@ -45,8 +45,7 @@ class Ctx:
 
 
 INFLIGHT = 'ELEVEN_INFLIGHT'
-UNKNOWN_OUTCOME_TH = 'ElevenLabs ไม่ตอบกลับ ยังไม่ทราบว่าคิดเงินหรือไม่ จึงไม่ส่งซ้ำ — ตรวจยอดใช้งานใน ElevenLabs ก่อนกดลองใหม่'
-UNUSABLE_RESULT_TH = 'ElevenLabs ตอบกลับแล้ว (อาจคิดเงินแล้ว) แต่ผลใช้ไม่ได้หรือบันทึกไม่สำเร็จ จึงไม่ส่งซ้ำ — ตรวจยอดใช้งานใน ElevenLabs ก่อนกดลองใหม่'
+CHECK_FIRST = 'ระบบไม่ส่งซ้ำเอง · ตรวจยอดใช้งานใน ElevenLabs ก่อนกดลองใหม่'
 
 
 def _forget_inflight(ctx, key):
@@ -69,7 +68,7 @@ def paid_once(ctx, key, what, send, keep):
     mark = (ctx.r.get(INFLIGHT) or {}).get(key)
     attempt = int(ctx.job.get('attempts') or 0)
     if mark and attempt > int(mark.get('attempt') or 0):
-        raise eleven.ElevenResendBlocked(f'{UNKNOWN_OUTCOME_TH} ({what}: ส่งไปแล้วในรอบที่ {mark.get("attempt")} แต่ไม่มีผลที่บันทึกไว้)')
+        raise eleven.ElevenResendBlocked(f'ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงในรอบที่ {mark.get("attempt")} กลับมา · อาจทำเสียงและคิดเงินไปแล้ว · {CHECK_FIRST} ({what})')
     if mark:
         ctx.db.event(ctx.job['id'], f'เจ้าของกดลองใหม่ จึงส่ง{what} อีกครั้ง (คำขอเดิมยังไม่ทราบผล)', {'previous': mark}, 'warn', ctx.job.get('status'))
     pending = dict(ctx.r.get(INFLIGHT) or {})
@@ -80,10 +79,9 @@ def paid_once(ctx, key, what, send, keep):
     except (eleven.ElevenRejected, eleven.ElevenNotSent):
         _forget_inflight(ctx, key)  # refused or never sent: nothing was charged; 429 stays retryable
         raise
-    except eleven.ElevenUnknownOutcome as e:
-        raise eleven.ElevenResendBlocked(f'{UNKNOWN_OUTCOME_TH} ({what}: {e})') from e
     except Exception as e:
-        raise eleven.ElevenResendBlocked(f'{UNUSABLE_RESULT_TH} ({what}: {type(e).__name__}: {str(e)[:300]})') from e
+        reason = str(e) if isinstance(e, eleven.ElevenError) else f'ElevenLabs ทำเสียงให้แล้วแต่บันทึกไฟล์ไม่สำเร็จ ({type(e).__name__})'
+        raise eleven.ElevenResendBlocked(f'{reason} · {CHECK_FIRST} ({what})') from e
     _forget_inflight(ctx, key)
     return kept
 
@@ -107,7 +105,7 @@ def cached_audio(ctx, kind, payload, est_credits, gen, ext='mp3'):
         ctx.db.cache_put(key, kind, skey, credits, meta)
         ctx.db.add_credits(ctx.job, credits)
         return meta, credits
-    meta, credits = paid_once(ctx, key, kind, gen, keep)
+    meta, credits = paid_once(ctx, key, {'sfx': 'เสียงประกอบ', 'music': 'เพลง'}[kind], gen, keep)
     return skey, meta, credits, False
 
 

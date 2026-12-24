@@ -237,7 +237,14 @@ def validate_layers(main, paths, scene, preview):
     severe = cv.bitwise_not(cv.inRange(delta, (0, 0, 0), (72, 72, 72)))
     bad = cv.countNonZero(severe) / severe.size
     if mae > 25 or bad > 0.12:
-        raise ValueError(f"composite misalignment or missing content: MAE {mae}, changed area {bad:.1%}")
+        # Keep the failed composite for review and name the layer that shows most of the change.
+        # l1 means source content that no cutout covers, or a wrong plate.
+        _write_png(preview, composite)
+        counts = [cv.countNonZero(cv.bitwise_and(severe, cv.compare(visible, i, cv.CMP_EQ))) for i in range(len(report))]
+        worst = int(np.argmax(counts))
+        share = counts[worst] / max(1, sum(counts))
+        raise ValueError(f"composite misalignment or missing content: MAE {mae}, changed area {bad:.1%}, "
+                         f"most in {report[worst]['id']} {share:.0%}")
     for i, item in enumerate(report):
         mask = cv.compare(visible, i, cv.CMP_EQ)
         area = cv.countNonZero(mask)
