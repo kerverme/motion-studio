@@ -168,7 +168,7 @@ test('no pending posts: a background round makes no request at all', async (t) =
   await start(t, '2026-12-10T10:00:00Z');
   // only an old hand-off and finished posts: nothing to ask Buffer about
   const old = await episode('40 days');
-  await logRow(old, 'ig', { buffer_post_id: 'done-1', post_status: 'sent', checked_at: '1 hour ago' });
+  await logRow(old, 'ig', { buffer_post_id: 'done-1', post_status: 'sent', external_link: 'https://social.test/done-1', created_at: '40 days ago', checked_at: '1 hour ago' });
   await logRow(old, 'tt', { buffer_post_id: 'gone-1', post_status: 'deleted', checked_at: '30 days ago' });
   let r: any = await syncPosts(pool);
   assert.equal(calls.length, 0, 'no recent clip to reconcile and nothing due');
@@ -212,8 +212,8 @@ test('deleted posts are never polled again; refused posts are polled every 6 hou
 test('Free plan without analytics: metrics are asked once a day, live posts are not polled for them', async (t) => {
   await start(t, '2026-12-10T12:00:00Z');
   const ep = await episode('40 days');
-  await logRow(ep, 'ig', { buffer_post_id: 'live-1', post_status: 'sent', checked_at: '1 day ago' });
-  await logRow(ep, 'tt', { buffer_post_id: 'live-2', post_status: 'sent', checked_at: '1 day ago' });
+  await logRow(ep, 'ig', { buffer_post_id: 'live-1', post_status: 'sent', created_at: '5 days ago', checked_at: '1 day ago' });
+  await logRow(ep, 'tt', { buffer_post_id: 'live-2', post_status: 'sent', created_at: '5 days ago', checked_at: '1 day ago' });
   reply = (q) => q.includes('metrics {') ? Response.json({ errors: [{ message: 'Your plan does not include analytics (insights scope)' }] })
     : q.includes('post(input') ? found(q, { status: 'sent' }) : accepting(q);
   let r: any = await syncPosts(pool);
@@ -234,10 +234,11 @@ test('HTTP 429 with Retry-After: no immediate retry, the background waits until 
   const logs = await start(t, '2026-12-10T13:00:00Z');
   const ep = await episode();
   await logRow(ep, 'ig', { buffer_post_id: 'q-1', post_status: 'scheduled' });
-  reply = (q) => (q.includes('posts(') ? new Response('{"errors":[{"message":"Too many requests"}]}', { status: 429, headers: { 'retry-after': '120' } }) : accepting(q));
+  await buffer.organization();
+  reply = (q) => (/posts?\(/.test(q) ? new Response('{"errors":[{"message":"Too many requests"}]}', { status: 429, headers: { 'retry-after': '120' } }) : accepting(q));
   let r: any = await syncPosts(pool);
-  assert.equal(count('posts('), 1, 'a 429 is not retried, even on a read that allows two tries');
-  assert.equal(count('post(input'), 0, 'the round stops');
+  assert.equal(count('post(input'), 1, 'a 429 is not retried, even on a read that allows two tries');
+  assert.equal(count('posts('), 0, 'the round stops: the listing is not sent');
   assert.equal(r.buffer_status.state, 'rate_limited');
   assert.equal(r.buffer_status.next_check_at, '2026-12-10T13:02:00.000Z');
   assert.equal(logs.error.mock.callCount(), 1);
@@ -290,8 +291,9 @@ test('rate-limit headers: the background keeps a reserve for publishing; an empt
   reply = (q) => { const r = accepting(q); const h = new Headers(r.headers); h.set('x-ratelimit-limit', '100'); h.set('x-ratelimit-remaining', String(--remaining)); h.set('x-ratelimit-reset', reset);
     return new Response(r.body, { status: r.status, headers: h }); };
   const r: any = await syncPosts(pool);
-  // organization (21), posts (20 -> a fifth is left, the share for publishing): the lookups wait for the reset
-  assert.equal(count('post(input'), 0);
+  // the lookup of both posts (21), organization (20 -> a fifth is left, the share for publishing): the listing waits for the reset
+  assert.equal(count('post(input'), 1);
+  assert.equal(count('posts('), 0);
   assert.deepEqual(r.buffer_status.quota.windows, [{ window: null, limit: 100, remaining: 20, reset_at: '2026-12-10T15:30:00.000Z' }]);
   assert.deepEqual(r.buffer_status.background_wait, { until: '2026-12-10T15:30:00.000Z', why: 'reserve', window: null });
   assert.equal(r.buffer_status.state, 'connected', 'a low quota is not an error');

@@ -921,13 +921,15 @@ function detail(ep){
 /* ---------- publish ---------- */
 async function publish(ep, body, close){
   put(body, h('p',{class:'sub'},'กำลังโหลดช่องจาก Buffer…'));
-  if (!S.channels || S.channels.error) { try{ S.channels = await api('/app/api/channels'); }catch(x){ S.channels={configured:true,channels:[],error:x.message,buffer_status:x.body&&x.body.buffer_status}; } }
+  if (!S.channels || S.channels.error || bufferNote(S.channels.buffer_status)) { try{ S.channels = await api('/app/api/channels'); }catch(x){ S.channels={configured:true,channels:[],error:x.message,buffer_status:x.body&&x.body.buffer_status}; } }
   const C = S.channels;
   // refresh this clip's publications first, so a post made a moment ago (here, in another tab, or inside Buffer) is never offered again
   try{ const [a,b] = await Promise.all([api('/app/api/episodes?tab=ready'), api('/app/api/episodes?tab=used')]); const fresh=[...a.episodes,...b.episodes].find(e=>e.id===ep.id); if (fresh) ep = fresh; }catch{}
   const live = p => p.status==='sent' || p.status==='pending';
   const taken = new Map(ep.publications.filter(live).map(p=>[p.channel_id, p]));
-  const lastFail = new Map(ep.publications.filter(p=>p.status==='failed').map(p=>[p.channel_id, p]));
+  const failed = ep.publications.filter(p=>p.status==='failed'); // newest first
+  const lastFail = new Map(failed.slice().reverse().map(p=>[p.channel_id, p]));
+  const refusedInBuffer = new Set(failed.filter(p=>p.post_status && p.post_status!=='deleted').map(p=>p.channel_id));
   const sel = [];
   const chans = [...(C.channels||[])].sort((a,b)=>ORDER.indexOf(a.service)-ORDER.indexOf(b.service)).map(ch=>{
     const done = taken.has(ch.id);
@@ -943,7 +945,7 @@ async function publish(ep, body, close){
     const t = taken.get(ch.id), f = !done && lastFail.get(ch.id);
     const tag = t ? (t.status==='pending' ? 'ค้างอยู่ ตรวจใน Buffer ก่อน' : postState(t).text) : '';
     return h('div',{class:'ch'+(done?' off':'')}, h('label',{class:'top'}, cb, h('b',{},SVC[ch.service]), h('span',{class:'sub'},ch.name), done?h('span',{class:'sub',style:'margin-left:auto'},tag+' · โพสต์ซ้ำไม่ได้'):''),
-      f ? h('div',{class:'sub',style:'margin-top:4px;color:var(--bad)'},'ครั้งก่อนไม่สำเร็จ: '+(f.error||'')+' — โพสต์ใหม่ได้'+(f.post_status ? ' แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก' : '')) : '', edit);
+      f ? h('div',{class:'sub',style:'margin-top:4px;color:var(--bad)'},'ครั้งก่อนไม่สำเร็จ: '+(f.error||'')+' — โพสต์ใหม่ได้'+(refusedInBuffer.has(ch.id) ? ' แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก' : '')) : '', edit);
   });
   const missing = (C.not_connected||[]).map(s=>h('div',{class:'ch off'}, h('b',{},SVC[s]), h('div',{class:'sub'},'ยังไม่ได้เชื่อมใน Buffer')));
   const keyNote = bufferNote(C.buffer_status);
@@ -2912,7 +2914,7 @@ function analytics(a, integ){
   const tot = k => { const v=a.platforms.map(p=>p.totals[k]).filter(x=>x!=null); return v.length? v.reduce((x,y)=>x+y,0) : null; };
   const posts = a.platforms.reduce((n,p)=>n+p.posts,0), published = a.platforms.reduce((n,p)=>n+p.published,0);
   const range = h('div',{class:'seg',role:'group','aria-label':'ช่วงเวลา'}, [7,30,90].map(d=>h('button',{'aria-pressed':String(S.days===d),on:{click:()=>{ S.days=d; load(); }}}, d+' วัน')));
-  const refresh = h('button',{class:'btn',on:{click:async()=>{ refresh.disabled=true; refresh.textContent='กำลังอัปเดต…'; try{ const r=await api('/app/api/analytics/refresh',{method:'POST'}); const st=r.buffer_status; toast(bufferNote(st) ? 'Buffer: '+bufferChip(st)[1]+' — ดูรายละเอียดที่หัวข้อการเชื่อมต่อ' : 'ตรวจแล้ว '+r.checked+' โพสต์'); load(); }catch(x){ toast(x.message); refresh.disabled=false; refresh.textContent='อัปเดตตอนนี้'; } }}},'อัปเดตตอนนี้');
+  const refresh = h('button',{class:'btn',on:{click:async()=>{ refresh.disabled=true; refresh.textContent='กำลังอัปเดต…'; try{ const r=await api('/app/api/analytics/refresh',{method:'POST'}); const st=r.buffer_status; toast(bufferNote(st) ? 'Buffer: '+bufferChip(st)[1]+' — ดูรายละเอียดที่หัวข้อการเชื่อมต่อ' : r.no_answer ? 'Buffer ไม่ตอบกลับ — ลองใหม่ได้ในอีกสักครู่' : 'ตรวจแล้ว '+r.checked+' โพสต์'); load(); }catch(x){ toast(x.message); refresh.disabled=false; refresh.textContent='อัปเดตตอนนี้'; } }}},'อัปเดตตอนนี้');
   const head = h('div',{class:'head'}, h('div',{}, h('h1',{},'สถิติ'), h('p',{}, a.last_checked_at ? 'ตรวจกับ Buffer ล่าสุด '+fmtD(a.last_checked_at) : 'ยังไม่เคยดึงสถิติ')), h('div',{class:'actions'}, range, refresh));
 
   const views = tot('views');

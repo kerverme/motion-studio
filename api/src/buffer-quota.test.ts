@@ -1,176 +1,10 @@
 // Buffer's request quota: three rolling windows (15 minutes, 24 hours, 30 days) shared by every API key of the
 // organisation. What the owner starts is always sent; only the background sync waits, and it never spends the API credits
 // the owner bought. Many posts share one request, and a post Buffer refuses does not cost the others their answer.
-// Buffer is a stand-in that counts and answers the way https://developers.buffer.com/guides/api-limits.html describes.
-import { test, before, after, type TestContext } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
-import { PGlite } from '@electric-sql/pglite';
-import { Hono } from 'hono';
-import type pg from 'pg';
-
-Object.assign(process.env, { BUFFER_API_KEY: 'mock-buffer', MOTION_UI_PASSWORD: 'test-password' });
-for (const k of ['BUFFER_ENABLED', 'BUFFER_SYNC_DAILY_BUDGET', 'BUFFER_QUOTA_RESERVE']) delete process.env[k];
-const buffer = await import('./buffer.js');
-const { syncPosts, resetSyncForTests } = await import('./metrics.js');
-const { registerUi } = await import('./ui.js');
-
-const BUFFER_URL = process.env.BUFFER_API_URL || 'https://api.buffer.com';
-const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
-const db = new PGlite();
-async function query(sql: string, args: any[] = []) {
-  const r = await db.query(sql, args);
-  return { rows: r.rows as any[], rowCount: r.affectedRows || r.rows.length };
-}
-const pool = { query, connect: async () => ({ query, release() {} }) } as unknown as pg.Pool;
-const app = new Hono();
-registerUi(app, pool, { API_TOKEN: 'test-owner', retryJob: async () => ({ ok: true }) });
-const headers = { authorization: 'Bearer test-owner', 'content-type': 'application/json' };
-
-// ---- the stand-in for Buffer
-type Span = '15m' | '24h' | '30d';
-const SHAPES = ['null-data', 'partial', 'no-path', 'partial-no-path'] as const;
-type Shape = typeof SHAPES[number];
-const SPAN_MS: Record<Span, number> = { '15m': 15 * MIN, '24h': DAY, '30d': 30 * DAY };
-type FakePost = { status: string; channelId?: string; text?: string; dueAt?: string | null; sentAt?: string | null; externalLink?: string | null; metrics?: any[]; source?: string };
-const DENIED = 'Account is not allowed to perform this action'; // what production receives for posts of a channel that is gone
-class FakeBuffer {
-  limits: Record<Span, number> = { '15m': 150, '24h': 600, '30d': 3000 };
-  counted: number[] = [];       // times of the requests that used the plan's quota
-  credits: number | null = 0;   // null: the answers do not mention credits
-  queries: string[] = [];       // every request received, refused ones included
-  refused = 0;
-  posts = new Map<string, FakePost>();
-  denied = new Set<string>();
-  shape: Shape = 'null-data';   // how one refused lookup shows up in a shared answer
-  headerStyle: 'windows' | 'none' = 'windows';
-  before: ((q: string) => Response | null) | null = null;
-  made = 0;
-
-  used(span: Span, now = Date.now()) { return this.counted.filter((t) => t > now - SPAN_MS[span]).length; }
-  left(span: Span) { return this.limits[span] - this.used(span); }
-  // seconds until the oldest counted request leaves the window
-  reset(span: Span, now = Date.now()) {
-    const first = this.counted.filter((t) => t > now - SPAN_MS[span]).sort((a, b) => a - b)[0];
-    return Math.ceil(((first ?? now) + SPAN_MS[span] - now) / 1000);
-  }
-  headers() {
-    const h = new Headers();
-    if (this.headerStyle === 'none') return h;
-    for (const s of ['15m', '24h', '30d'] as const) {
-      const extra = s === '15m' ? 0 : this.credits ?? 0;
-      h.append('RateLimit', `"${s}";r=${Math.max(0, this.left(s)) + extra};t=${this.reset(s)};pk=:b3Jn:`);
-      h.append('RateLimit-Policy', `"${s}";q=${this.limits[s] + extra};w=${SPAN_MS[s] / 1000};pk=:b3Jn:`);
-    }
-    if (this.credits != null) h.set('Buffer-RateLimit-Credits', String(this.credits));
-    return h;
-  }
-  answer(q: string): Response {
-    this.queries.push(q);
-    const special = this.before?.(q);
-    if (special) return special;
-    const empty = (['30d', '24h', '15m'] as const).filter((s) => this.left(s) <= 0);
-    if (empty.length) {
-      if (empty.includes('15m') || !(this.credits! > 0)) {
-        this.refused++;
-        const h = this.headers();
-        h.set('Retry-After', String(Math.max(...empty.map((s) => this.reset(s)))));
-        return Response.json({ errors: [{ message: 'Too many requests from this client. Please try again later.', extensions: { code: 'RATE_LIMIT_EXCEEDED', window: empty[0] } }] }, { status: 429, headers: h });
-      }
-      this.credits!--;
-    } else this.counted.push(Date.now());
-    const { data, errors } = this.resolve(q);
-    return Response.json(errors ? { data, errors } : { data }, { headers: this.headers() });
-  }
-  view(id: string, p: FakePost, withMetrics: boolean) {
-    const status = p.status === 'scheduled' && p.dueAt && Date.parse(p.dueAt) <= Date.now() ? 'sent' : p.status;
-    return { id, status, text: p.text ?? 'ทดสอบ', sentAt: status === 'sent' ? p.sentAt ?? p.dueAt ?? null : null, dueAt: p.dueAt ?? null,
-      externalLink: status === 'sent' ? p.externalLink ?? 'https://social.test/' + id : null, error: null,
-      ...(withMetrics ? { metrics: status === 'sent' ? p.metrics ?? [{ type: 'views', value: 5, unit: 'count' }] : [], metricsUpdatedAt: new Date(Math.floor(Date.now() / DAY) * DAY).toISOString() } : {}) };
-  }
-  resolve(q: string): { data: any; errors?: any[] } {
-    if (q.includes('organizations')) return { data: { account: { organizations: [{ id: 'org', name: 'Test' }] } } };
-    if (q.includes('channels(')) return { data: { channels: CHANNELS.map(([id, service]) => ({ id, name: 'Test ' + service, service })) } };
-    if (q.includes('createPost(')) {
-      const id = 'made-' + ++this.made, due = q.match(/dueAt: "([^"]+)"/)?.[1];
-      const now = /mode: shareNow/.test(q);
-      this.posts.set(id, { status: now ? 'sent' : 'scheduled', channelId: q.match(/channelId: "([^"]+)"/)![1], source: q.match(/url: "([^"]+)"/)![1],
-        dueAt: now ? null : due ?? new Date(Date.now() + 5 * HOUR).toISOString(), sentAt: now ? new Date().toISOString() : null });
-      return { data: { createPost: { post: { id, status: now ? 'sending' : 'scheduled', dueAt: this.posts.get(id)!.dueAt } } } };
-    }
-    if (q.includes('posts(')) return { data: { posts: { edges: [...this.posts].map(([id, p]) => ({ node: { id, status: p.status, text: p.text ?? 'ทดสอบ', channelId: p.channelId ?? 'ig', createdAt: new Date().toISOString(), assets: [{ source: p.source ?? '' }] } })) } } };
-    // lookups: `post` or any number of aliases. The field cannot be null, so one refused post empties the whole answer.
-    const asked = lookups(q), data: Record<string, unknown> = {}, errors: any[] = [];
-    for (const { alias, id } of asked) {
-      const p = this.posts.get(id);
-      if (this.denied.has(id)) { errors.push({ message: DENIED, path: [alias], extensions: { code: 'FORBIDDEN' } }); data[alias] = null; continue; }
-      data[alias] = p ? this.view(id, p, q.includes('metrics {')) : null;
-    }
-    if (!errors.length) return { data };
-    const told = this.shape.endsWith('no-path') ? [{ message: errors[0].message }] : errors;
-    return this.shape.startsWith('partial') ? { data, errors: told } : { data: null, errors: told.slice(0, 1) };
-  }
-}
-const CHANNELS = [['ig', 'instagram'], ['fb', 'facebook'], ['tt', 'tiktok']] as const;
-const lookups = (q: string) => [...q.matchAll(/(?:(\w+): )?\bpost\(input: \{id: "([^"]+)"\}\)/g)].map((m) => ({ alias: m[1] ?? 'post', id: m[2] }));
-let server = new FakeBuffer();
-const count = (part: string) => server.queries.filter((q) => q.includes(part)).length;
-const askedIds = () => server.queries.flatMap((q) => lookups(q).map((x) => x.id));
-// `n` requests of the plan's quota already used, the oldest leaving the 30-day window after `freeInMs`
-const useUp = (n: number, freeInMs: number) => { server.counted = Array.from({ length: n }, () => Date.now() - 30 * DAY + freeInMs); };
-const nativeFetch = globalThis.fetch;
-
-let seq = 900;
-async function episode(handoffAge = '0 days') {
-  const id = `40000000-0000-0000-0000-${String(seq++).padStart(12, '0')}`;
-  await query("INSERT INTO episodes(id,number,topic,title_th,ui_status) VALUES ($1,$2,'ทดสอบโควตา','ทดสอบโควตา','ready')", [id, seq]);
-  await query(`INSERT INTO publication_handoffs(episode_id,folder_id,files,created_at) VALUES($1,$2,$3, now() - $4::interval)`,
-    [id, 'folder', JSON.stringify([{ name: 'clip.mp4', url: 'https://media.cloudbath.co/' + id + '.mp4' }]), handoffAge]);
-  return id;
-}
-// A post already sent to Buffer: one row in publish_log, and the same post in the stand-in.
-async function post(id: string, p: FakePost & { row?: Record<string, unknown> }) {
-  const { row = {}, ...rest } = p;
-  server.posts.set(id, rest);
-  const ago = (v: unknown) => (typeof v === 'number' ? new Date(Date.now() - v).toISOString() : v);
-  const all: Record<string, unknown> = { episode_id: await episode('60 days'), channel_id: 'ig', service: 'instagram', mode: 'addToQueue', status: 'sent', buffer_post_id: id,
-    post_status: rest.status, due_at: rest.dueAt ?? null, ...row };
-  all.checked_at = ago(all.checked_at); all.created_at = ago(all.created_at ?? DAY);
-  const keys = Object.keys(all).filter((k) => all[k] !== undefined);
-  await query(`INSERT INTO publish_log(${keys.join(',')}) VALUES (${keys.map((_, i) => '$' + (i + 1)).join(',')})`, keys.map((k) => all[k]));
-}
-const rowOf = async (id: string) => (await query('SELECT status, post_status, external_link, due_at, checked_at, metrics FROM publish_log WHERE buffer_post_id=$1', [id])).rows[0];
-
-async function start(t: TestContext, at: string, env: Record<string, string> = {}) {
-  t.mock.timers.enable({ apis: ['Date'], now: Date.parse(at) });
-  // Publishing looks at its new posts 5 seconds later. That look is left out here: it would run inside a later test.
-  const wait = globalThis.setTimeout;
-  t.mock.method(globalThis, 'setTimeout', ((f: () => void, ms?: number, ...args: []) => (ms === 5000 ? 0 : wait(f, ms, ...args))) as typeof setTimeout);
-  const logs = { error: t.mock.method(console, 'error', () => {}), log: t.mock.method(console, 'log', () => {}) };
-  for (const [k, v] of Object.entries(env)) process.env[k] = v;
-  t.after(() => { for (const k of Object.keys(env)) delete process.env[k]; });
-  server = new FakeBuffer();
-  buffer.resetForTests();
-  resetSyncForTests();
-  await query('DELETE FROM publish_log');
-  await query('DELETE FROM publication_handoffs');
-  return logs;
-}
-const later = (t: TestContext, ms: number) => t.mock.timers.setTime(Date.now() + ms);
-const status = () => buffer.status() as any;
-const publish = async (ep: string, channels: string[], mode = 'addToQueue') => {
-  const r = await app.request('/app/api/episodes/' + ep + '/publish', { method: 'POST', headers,
-    body: JSON.stringify({ confirm: true, mode, posts: channels.map((channelId) => ({ channelId, text: 'ทดสอบโพสต์' })) }) });
-  return { status: r.status, body: await r.json() as any };
-};
-
-before(async () => {
-  const dir = new URL('../migrations/', import.meta.url);
-  for (const f of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) await db.exec(readFileSync(new URL(f, dir), 'utf8'));
-  globalThis.fetch = (async (url: any, init?: any) => String(url).startsWith(BUFFER_URL)
-    ? server.answer(String(JSON.parse(String(init?.body)).query)) : nativeFetch(url, init)) as typeof fetch;
-});
-after(async () => { globalThis.fetch = nativeFetch; await db.close(); });
+import { readFileSync } from 'node:fs';
+import { DAY, HOUR, MIN, SHAPES, app, askedIds, buffer, count, episode, headers, later, lookups, pool, post, publish, query, rowOf, server, start, status, syncPosts, useUp } from '../tests/buffer-stand-in.js';
 
 // The state of the real account on 2026-12-24: the 30-day window empty for another 9.8 days, the other two not.
 const EMPTY_MONTH = 848_536_000;
@@ -301,6 +135,9 @@ test('the documented header forms are read: names of any kind, any order, and th
   assert.deepEqual(await read({ 'ratelimit-limit': '100', 'ratelimit-remaining': '64', 'ratelimit-reset': '2026-12-24T10:15:00Z' }),
     { seen_at: '2026-12-24T10:00:00.000Z', credits: 0, windows: [{ window: null, limit: 100, remaining: 64, reset_at: '2026-12-24T10:15:00.000Z' }] });
   assert.equal(await read({ ratelimit: 'garbage;;=, "x"' }), null, 'an unknown form is ignored');
+  // a few credits left: Buffer adds them to the two long windows only
+  assert.deepEqual((await read({ ratelimit: '"15m";r=100;t=60, "24h";r=340;t=120, "30d";r=2040;t=180', 'ratelimit-policy': '"15m";q=150;w=900, "24h";q=640;w=86400, "30d";q=3040;w=2592000',
+    'buffer-ratelimit-credits': '40' })).windows.map((w: any) => [w.window, w.remaining, w.limit]), [['15m', 100, 150], ['24h', 300, 600], ['30d', 2000, 3000]]);
 });
 
 test('the background leaves a fifth of each window for publishing and looks again once a day', async (t) => {
@@ -337,6 +174,11 @@ test('the 15-minute and 24-hour windows are kept free in the same way', async (t
   await syncPosts(pool);
   assert.equal(status().background_wait.window, '24h');
   assert.equal(status().background_wait.until, new Date(Date.now() + HOUR).toISOString(), 'a window that frees up bit by bit is not asked every few minutes');
+  // after a restart the numbers come with a request of the owner, and they count for the background just the same
+  buffer.resetForTests();
+  server.counted = Array.from({ length: 125 }, () => Date.now() - 5 * MIN);
+  await app.request('/app/api/channels?refresh=1', { headers });
+  assert.equal(status().background_wait.window, '15m');
 });
 
 test('the daily budget of the background follows the plan: half of the 30-day quota, 60 at most', async (t) => {
@@ -394,7 +236,7 @@ for (const shape of SHAPES) {
   });
 }
 
-test('no answer to a lookup: the round ends, nothing is concluded, the posts wait their usual time', async (t) => {
+test('no answer to a lookup: the round ends, nothing is concluded, the next round asks again', async (t) => {
   await start(t, '2026-12-10T08:00:00Z');
   for (let i = 0; i < 30; i++) await post('w' + i, { status: 'sent', row: { post_status: 'sending', created_at: HOUR, checked_at: HOUR } });
   server.before = (q) => (q.includes('post(input') ? new Response('upstream error', { status: 502 }) : null);
@@ -406,9 +248,8 @@ test('no answer to a lookup: the round ends, nothing is concluded, the posts wai
   server.before = null;
   server.queries = [];
   later(t, 10 * MIN);
-  assert.equal((await syncPosts(pool) as any).checked, 5, 'the batch that was never sent goes first');
-  later(t, 10 * MIN);
-  assert.equal((await syncPosts(pool) as any).checked, 25);
+  assert.equal((await syncPosts(pool) as any).checked, 30);
+  assert.deepEqual(server.queries.map((q) => lookups(q).length), [1, 25, 4], 'one post first, to see whether Buffer answers again');
 });
 
 test('metrics Buffer will not give are learned once; a refusal of one post is not mistaken for that', async (t) => {

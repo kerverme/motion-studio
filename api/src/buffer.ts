@@ -119,10 +119,11 @@ function noteRejected(http: number, now = Date.now()) {
   if (entering) console.error(`Buffer rejected the API key (HTTP ${http}); background sync paused, next attempt ${new Date(authBlock.nextCheckAt).toISOString()}`);
 }
 
-let lastOkAt = 0;
+let lastOkAt = 0, acceptedCount = 0;
 // quotaRead: this answer said how much of each window is left.
 function noteAccepted(now: number, quotaRead: boolean) {
   lastOkAt = now;
+  acceptedCount++;
   if (refusal) {
     refusal.passed = true;
     const named = !refusal.window || quota?.windows.some((w) => w.window === refusal!.window);
@@ -153,7 +154,7 @@ let quota: { seenAt: number; credits: number; windows: Window[] } | null = null;
 // passed: a request of the owner was accepted since, so only the background is still waiting
 let refusal: { since: number; until: number; hits: number; window: QuotaWindow | null; passed: boolean } | null = null;
 let backgroundLog: number[] = [];
-const background = new AsyncLocalStorage<boolean>();
+const background = new AsyncLocalStorage<{ once: boolean }>();
 
 // A whole number set by the owner, or null when the variable is unset or not a number.
 const intEnv = (name: string) => {
@@ -163,7 +164,8 @@ const intEnv = (name: string) => {
 // Unless the owner sets a number, both follow the plan Buffer reports: the sync spreads at most half of the 30-day quota
 // over the days (60 requests a day at most), and a fifth of every window is left for publishing.
 const dailyBudget = () => intEnv('BUFFER_SYNC_DAILY_BUDGET') ?? Math.min(60, Math.floor((quota?.windows.find((w) => w.window === '30d')?.limit ?? 3600) / 60));
-const reserveOf = (w: Window) => intEnv('BUFFER_QUOTA_RESERVE') ?? Math.max(10, Math.floor((w.limit ?? 0) / 5));
+const reserveOf = (w: Window) => Math.min(intEnv('BUFFER_QUOTA_RESERVE') ?? Math.max(10, Math.floor((w.limit ?? 0) / 5)),
+  w.limit == null ? Infinity : Math.floor(w.limit / 2)); // one number for windows of 150 and 3,000: never more than half of either
 
 // Retry-After is either delay-seconds or an HTTP-date.
 export function parseRetryAfter(v: string | null | undefined, now = Date.now()): number | null {
@@ -173,18 +175,12 @@ export function parseRetryAfter(v: string | null | undefined, now = Date.now()):
   const t = Date.parse(s);
   return Number.isFinite(t) ? Math.min(Math.max(t, now), now + TOLD_MAX_MS) : null;
 }
-// A rate-limit reset may be epoch seconds, epoch milliseconds, seconds from now or a date.
-export function parseReset(v: string | null | undefined, now = Date.now()): number | null {
-  const s = (v ?? '').trim();
-  if (!s) return null;
-  if (/^\d+(\.\d+)?$/.test(s)) {
-    const n = Number(s);
-    if (n > 1e12) return n;
-    if (n > 1e9) return n * 1000;
-    return now + n * 1000;
-  }
-  const t = Date.parse(s);
-  return Number.isFinite(t) ? t : null;
+// A rate-limit reset may be epoch seconds, epoch milliseconds, seconds from now or a date. One that lies further ahead than
+// the window is long says nothing.
+export function parseReset(v: string | null | undefined, now = Date.now(), longest = TOLD_MAX_MS): number | null {
+  const s = (v ?? '').trim(), n = /^\d+(\.\d+)?$/.test(s) ? Number(s) : NaN;
+  const t = !s ? NaN : Number.isNaN(n) ? Date.parse(s) : n > 1e12 ? n : n > 1e9 ? n * 1000 : now + n * 1000;
+  return Number.isFinite(t) && t <= now + longest + MIN_MS ? t : null;
 }
 function header(h: Headers, ...names: string[]) {
   for (const n of names) { const v = h.get(n); if (v != null && v.trim() !== '') return v; }
@@ -212,8 +208,10 @@ function readQuota(h: Headers, now: number): boolean {
     if (left == null) return [];
     const policy = policies.find((p) => p.name === x.name);
     const window = windowOf(policy?.num('w') ?? null, x.name), limit = policy?.num('q') ?? null;
-    const bought = window === '15m' ? 0 : credits; // credits never lift the 15-minute limit
-    return [{ window, limit: limit == null ? null : Math.max(0, limit - bought), remaining: Math.max(0, left - bought), resetAt: now + (reset != null ? reset * 1000 : lookAgainMs(window)) }];
+    // credits never lift the 15-minute limit; numbers smaller than the credits cannot include them
+    const bought = window === '15m' || left < credits || (limit != null && limit <= credits) ? 0 : credits;
+    const at = parseReset(reset == null ? null : String(reset), now, window ? LENGTH_MS[window] : undefined);
+    return [{ window, limit: limit == null ? null : limit - bought, remaining: Math.max(0, left - bought), resetAt: at != null && at >= now ? at : now + lookAgainMs(window) }];
   }).sort((a, b) => lookAgainMs(a.window) - lookAgainMs(b.window));
   if (!windows.length) {
     const left = header(h, 'ratelimit-remaining', 'x-ratelimit-remaining'), limit = header(h, 'ratelimit-limit', 'x-ratelimit-limit');
@@ -227,21 +225,22 @@ function readQuota(h: Headers, now: number): boolean {
 // A rolling window frees up bit by bit, so its reset time may be minutes away again and again: how long the sync leaves
 // a window alone at least.
 const lookAgainMs = (w: QuotaWindow | null) => (w === '30d' ? 6 * HOUR_MS : w === '24h' ? HOUR_MS : 15 * MIN_MS);
+const LENGTH_MS: Record<QuotaWindow, number> = { '15m': 15 * MIN_MS, '24h': DAY_MS, '30d': 30 * DAY_MS };
 // Until when the sync leaves this window to the owner, or null when it may use it. While something is left it looks once
-// a day; a window that is used up is left alone until Buffer's reset time.
+// a day, however often the owner uses Buffer; a window that is used up is left alone until Buffer's reset time.
 function heldUntil(w: Window, now: number): number | null {
   if (w.remaining > reserveOf(w)) return null;
-  const until = Math.max(w.resetAt, quota!.seenAt + lookAgainMs(w.window));
-  const at = w.remaining > 0 ? Math.min(until, quota!.seenAt + DAY_MS) : until;
+  const again = quota!.seenAt + lookAgainMs(w.window), until = Math.max(w.resetAt, again);
+  const at = w.remaining > 0 ? Math.min(until, Math.max(again, (backgroundLog.at(-1) ?? 0) + DAY_MS)) : until;
   return at > now ? at : null;
 }
 
-type GqlError = { message?: string; path?: (string | number)[]; extensions?: { code?: string; window?: string; limitType?: string; retryAfter?: number } };
+type GqlError = { message?: string; path?: (string | number)[]; extensions?: { code?: string; window?: string; limitType?: string; retryAfter?: number; retryAfterSeconds?: number } };
 function refused(h: Headers, why: GqlError | undefined, quotaRead: boolean, now: number) {
   const ext = why?.extensions;
   const empty = quotaRead ? quota!.windows.filter((w) => w.remaining <= 0).sort((a, b) => b.resetAt - a.resetAt)[0] : undefined;
   const window = windowOf(null, String(ext?.window ?? ext?.limitType ?? '')) ?? empty?.window ?? null;
-  const told = parseRetryAfter(h.get('retry-after') ?? (ext?.retryAfter != null ? String(ext.retryAfter) : null), now) ?? empty?.resetAt
+  const told = parseRetryAfter(h.get('retry-after') ?? String(ext?.retryAfterSeconds ?? ext?.retryAfter ?? ''), now) ?? empty?.resetAt
     ?? parseReset(header(h, 'ratelimit-reset', 'x-ratelimit-reset'), now);
   const hits = refusal && now < refusal.until + HOUR_MS ? refusal.hits + 1 : 1;
   const until = told && told > now ? told : now + Math.min(REFUSED_WAIT_MAX_MS, REFUSED_WAIT_MS * 2 ** (hits - 1));
@@ -252,10 +251,13 @@ function refused(h: Headers, why: GqlError | undefined, quotaRead: boolean, now:
   return e;
 }
 
-// Runs fn as background work: its requests wait and count as described above.
-export function inBackground<T>(fn: () => Promise<T>): Promise<T> {
-  return background.run(true, fn);
+// Runs fn as background work: its requests wait and count as described above. once: no request is sent a second time when
+// Buffer does not answer it, because it did not answer the last round either.
+export function inBackground<T>(fn: () => Promise<T>, once = false): Promise<T> {
+  return background.run({ once }, fn);
 }
+// How many requests Buffer has accepted so far, whoever sent them.
+export const accepted = () => acceptedCount;
 // Why and until when the background sync sends nothing, or null when it may. Makes no request.
 export type BackgroundWait = { until: number; why: 'refused' | 'reserve' | 'budget'; window: QuotaWindow | null };
 export function backgroundWait(now = Date.now()): BackgroundWait | null {
@@ -313,14 +315,23 @@ export function status(now = Date.now()) {
 // For tests: forget everything learned at runtime (breaker, quota, budget, caches).
 export function resetForTests() {
   authBlock = null; refusal = null; quota = null; backgroundLog = []; lastOkAt = 0;
-  orgCache = null; chCache = null; metricsDeniedUntil = 0;
+  orgCache = null; chCache = null; metricsDeniedUntil = 0; metricsLeftOut.clear();
 }
 
-const errorText = (errors: GqlError[]) => errors.map((e) => e?.message ?? 'error').join('; ').slice(0, 500);
+const errorText = (errors: GqlError[]) => errors.map((e) => e.message ?? 'error').join('; ').slice(0, 500);
+// Whether an error is Buffer's decision, which stays the same when asked again, rather than something that went wrong on
+// its side. By its code where there is one (UNAUTHORIZED, FORBIDDEN, NOT_FOUND, UNEXPECTED, …), else by its words.
+const NO_ACCESS = /not allowed|not authori[sz]ed|unauthori[sz]ed|forbidden|permission|denied|not found/i;
+function saysNo(e: GqlError) {
+  const code = String(e.extensions?.code ?? ''), words = e.message ?? '';
+  if (/^(UNAUTH|FORBIDDEN|NOT_FOUND|BAD_|INVALID|GRAPHQL_)/i.test(code)) return true;
+  if (/UNEXPECTED|INTERNAL|UNAVAILABLE|TIMEOUT/i.test(code + ' ' + words) || /timed out|try again|went wrong/i.test(words)) return false;
+  return NO_ACCESS.test(words) || /invalid|required|does not exist|too (long|many|large|short)|limit/i.test(words);
+}
 
 // Sends one GraphQL document and returns Buffer's answer: data, errors, or both. No answer, an unreadable one, a refused
-// key and a used-up quota throw.
-async function ask<T>(query: string, tries = 1): Promise<{ data: T | null; errors: GqlError[]; status: number }> {
+// key and a used-up quota throw. usable: errors that are an answer even when they come with HTTP 5xx.
+async function ask<T>(query: string, tries = 1, usable: (errors: GqlError[]) => boolean = () => false): Promise<{ data: T | null; errors: GqlError[]; status: number }> {
   for (let i = 1; ; i++) {
     try {
       gate(Date.now());
@@ -337,19 +348,21 @@ async function ask<T>(query: string, tries = 1): Promise<{ data: T | null; error
         throw new BufferError(`Buffer did not answer (${e instanceof Error ? e.name : 'error'})`, undefined, true, true);
       }
       const text = await r.text().catch(() => '');
-      let body: { data?: T | null; errors?: GqlError[] } | null = null;
+      let body: { data?: T | null; errors?: unknown } | null = null;
       try { body = JSON.parse(text); } catch { /* handled below */ }
-      const now = Date.now(), errors = body?.errors ?? [], down = r.status >= 500;
+      const errors = (body?.errors == null ? [] : [body.errors].flat()).map((e): GqlError => (e && typeof e === 'object' ? e : { message: String(e) }));
+      // no "no" from Buffer in any of these: a post it was asked to make may exist
+      const now = Date.now(), down = r.status >= 500, unknown = r.status < 400 || r.status === 408 || down;
       const quotaRead = readQuota(r.headers, now);
-      const limited = errors.find((e) => e?.extensions?.code === 'RATE_LIMIT_EXCEEDED');
+      const limited = errors.find((e) => e.extensions?.code === 'RATE_LIMIT_EXCEEDED');
       if (r.status === 429 || limited) throw refused(r.headers, limited ?? errors[0], quotaRead, now);
       if (r.status === 401 || r.status === 403) { noteRejected(r.status, now); throw new BufferAuthError(r.status); }
       if (r.ok) noteAccepted(now, quotaRead);
-      if (!body) throw new BufferError(`Buffer returned HTTP ${r.status} (not JSON)`, r.status, down, r.ok || down);
-      if (down || (!errors.length && (!r.ok || !body.data))) throw new BufferError(errors.length ? errorText(errors) : `Buffer HTTP ${r.status}`, r.status, down, down);
+      if (!body) throw new BufferError(`Buffer returned HTTP ${r.status} (not JSON)`, r.status, down, unknown);
+      if ((down && !usable(errors)) || (!errors.length && (!r.ok || !body.data))) throw new BufferError(errors.length ? errorText(errors) : `Buffer HTTP ${r.status}`, r.status, down, unknown);
       return { data: body.data ?? null, errors, status: r.status };
     } catch (e) {
-      if (i >= tries || !(e instanceof BufferError) || !e.retryable) throw e;
+      if (i >= tries || !(e instanceof BufferError) || !e.retryable || background.getStore()?.once) throw e;
       await new Promise((res) => setTimeout(res, 1500 * i));
     }
   }
@@ -433,53 +446,75 @@ let metricsDeniedUntil = 0;
 export function metricsAvailable(now = Date.now()) {
   return now >= metricsDeniedUntil;
 }
+// Posts whose metrics emptied the answer about every post in the request: they are asked about without them for a week.
+const metricsLeftOut = new Map<string, number>();
 
 // Buffer counts requests, not posts, and takes up to 30 aliases in one document.
 export const LOOKUP_BATCH = 25;
-export type PostAnswer = { id: string; post: PostInfo | null } | { id: string; failed: string; lost: boolean };
-const lookup = (ids: string[], withMetrics: boolean) => `query { ${ids.map((id, i) => `p${i}: post(input: {id: ${JSON.stringify(id)}}) {`
-  + ` id status text sentAt dueAt externalLink error { message }${withMetrics ? ' metrics { type value unit } metricsUpdatedAt' : ''} }`).join(' ')} }`;
+//  - post null: Buffer accepted the key and answered, without any error, that there is no such post;
+//  - failed: Buffer's error about this one post (final: its decision, not a passing failure);
+//  - lost: no usable answer to the request, so nothing is known about the post. This ends the lookups.
+export type PostAnswer = { id: string; post: PostInfo | null } | { id: string; failed: string; final: boolean } | { id: string; lost: string };
+const lookup = (ids: string[], metrics: Set<string>) => `query { ${ids.map((id, i) => `p${i}: post(input: {id: ${JSON.stringify(id)}}) {`
+  + ` id status text sentAt dueAt externalLink error { message }${metrics.has(id) ? ' metrics { type value unit } metricsUpdatedAt' : ''} }`).join(' ')} }`;
 
 // Asks Buffer about posts, LOOKUP_BATCH in one request, and yields the answers as they come in. Posts of different groups
-// never share a request. At most maxRequests are sent; a post that was not yielded has not been asked about.
-//  - post null: Buffer accepted the key and answered, without any error, that there is no such post (then marked deleted);
-//  - failed: Buffer's error about this one post, or (lost) no usable answer to the request, which ends the round;
-//  - a rejected key and a used-up quota throw (endsRound).
-// One refused post can empty the answer about all others, so the refused one is set aside and the rest is asked again.
+// never share a request. At most maxRequests are sent; a post that was not yielded has not been asked about. A rejected
+// key and a used-up quota throw (endsRound).
+// One refused post can empty the answer about all others, so the refused one is set aside and the rest is asked again. An
+// error that names no post counts as the refusal of one of them only when it speaks of access; else the request failed.
 export async function* lookupPosts(groups: string[][], maxRequests: number): AsyncGenerator<PostAnswer> {
   const todo: { ids: string[]; plain?: boolean }[] = [];
   for (const ids of groups) for (let i = 0; i < ids.length; i += LOOKUP_BATCH) todo.push({ ids: ids.slice(i, i + LOOKUP_BATCH) });
+  const refused = new Set<string>(); // posts whose metrics Buffer would not give in this run
+  let metricsRead = false;
   for (let sent = 0; todo.length && sent < maxRequests; sent++) {
-    const { ids: batch, plain } = todo.shift()!, withMetrics = !plain && metricsAvailable();
+    const { ids: batch, plain } = todo.shift()!, now = Date.now();
+    const asked = new Set(plain || !metricsAvailable(now) ? [] : batch.filter((id) => now >= (metricsLeftOut.get(id) ?? 0)));
     let data: Record<string, PostInfo | null> | null, errors: GqlError[];
     try {
-      ({ data, errors } = await ask<Record<string, PostInfo | null>>(lookup(batch, withMetrics), 2));
+      ({ data, errors } = await ask<Record<string, PostInfo | null>>(lookup(batch, asked), 2, (errors) => errors.some((e) => e.path?.length || NO_ACCESS.test(e.message ?? ''))));
     } catch (e) {
       if (endsRound(e) || !(e instanceof BufferError)) throw e;
-      for (const id of batch) yield { id, failed: e.message, lost: true };
+      for (const id of batch) yield { id, lost: e.message };
       return;
     }
-    const found = batch.some((_, i) => data?.['p' + i]);
-    if (!found && withMetrics && errors.some((e) => e.path?.includes('metrics') || /scope|insight|permission|forbidden|not authori[sz]ed|plan/i.test(e.message ?? ''))) {
-      todo.unshift({ ids: batch, plain: true }); // perhaps only the metrics are refused: ask for the same posts without them
+    const about = (i: number) => errors.find((e) => e.path?.[0] === 'p' + i);
+    const found = batch.filter((_, i) => data?.['p' + i]);
+    // Metrics refused: for the posts Buffer names, or for whatever the request asked about. Without a single post in the
+    // answer it is asked again without them, for those posts or, when that keeps happening, for all.
+    const noMetrics = batch.filter((id, i) => { const e = asked.has(id) && about(i); return !!e && (String(e.path![1]).startsWith('metrics') || (!data?.['p' + i] && METRICS_REFUSED.test(e.message ?? ''))); });
+    for (const id of noMetrics) refused.add(id);
+    if (found.some((id) => asked.has(id) && !noMetrics.includes(id))) metricsRead = true;
+    if (!found.length && asked.size && (noMetrics.length || errors.some((e) => !e.path?.length && MAYBE_METRICS.test(e.message ?? '')))) {
+      for (const id of noMetrics) metricsLeftOut.set(id, now + 7 * DAY_MS);
+      todo.unshift({ ids: batch, plain: !noMetrics.length || (!metricsRead && refused.size > noMetrics.length + 1) });
       continue;
     }
-    if (found && (plain || errors.some((e) => String(e.path?.[1]).startsWith('metrics')))) metricsDeniedUntil = Date.now() + DAY_MS;
-    const blamed = new Map(errors.map((e) => [String(e.path?.[0]), e.message ?? 'refused']));
+    if (found.length && !metricsRead && (plain || refused.size > 1)) {
+      metricsDeniedUntil = now + DAY_MS;
+      for (const id of refused) metricsLeftOut.delete(id); // it was not about these posts
+    }
     const rest: string[] = [];
     for (const [i, id] of batch.entries()) {
-      const post = data?.['p' + i], why = blamed.get('p' + i);
+      const post = data?.['p' + i], why = about(i);
       if (post) yield { id, post };
-      else if (why != null) yield { id, failed: why, lost: false };
+      else if (why) yield { id, failed: errorText([why]), final: saysNo(why) };
       else if (post === null && !errors.length) yield { id, post: null };
       else rest.push(id);
     }
     if (!rest.length) continue;
-    if (rest.length < batch.length) todo.unshift({ ids: rest });
-    else if (rest.length === 1) yield { id: rest[0], failed: errorText(errors) || 'no answer', lost: false };
+    if (rest.length < batch.length) { todo.unshift({ ids: rest }); continue; }
+    const why = errorText(errors) || 'no answer';
+    if (!errors.some((e) => NO_ACCESS.test(e.message ?? ''))) {
+      for (const id of rest) yield { id, lost: why };
+      return;
+    }
+    if (rest.length === 1) yield { id: rest[0], failed: why, final: true };
     else todo.unshift({ ids: rest.slice(0, Math.ceil(rest.length / 2)) }, { ids: rest.slice(Math.ceil(rest.length / 2)) }); // the errors do not say which post
   }
 }
+const METRICS_REFUSED = /scope|insight|metric|analytics|\bplan\b/i, MAYBE_METRICS = new RegExp(METRICS_REFUSED.source + '|permission|forbidden|not authori[sz]ed', 'i');
 
 export type BufferPostSummary = { id: string; status: string; text?:string|null; channelId: string; createdAt: string; assets: { source?: string | null; thumbnail?: string | null }[] };
 
@@ -509,5 +544,7 @@ export async function createPost(p: PostRequest): Promise<{ id: string; status?:
   const { data, errors, status } = await ask<{ createPost?: { post?: { id: string; status?: string; dueAt?: string | null }; message?: string } | null }>(buildMutation(p));
   const made = data?.createPost;
   if (made?.post) return made.post; // it exists, even when Buffer could not tell one of its fields
-  throw new BufferError(made?.message || errorText(errors) || 'Buffer refused the post', status);
+  // Only a clear "no" means that nothing was posted. An error inside the result comes after the post was made.
+  const no = !!made?.message || (status >= 400 && status !== 408) || (errors.length > 0 && errors.every((e) => saysNo(e) && e.path?.[1] == null));
+  throw new BufferError(made?.message || errorText(errors) || 'Buffer gave no result', status, false, !no);
 }

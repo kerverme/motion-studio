@@ -98,14 +98,16 @@ async function check(browser, viewport) {
         if (p !== '/app/api/channels') return { episodes: [] };
         if (!bought) throw Object.assign(new Error(error), { status: 502, body: { error, buffer_status: st } });
         return { configured: true, enabled: true, organization: 'Test', not_connected: [], buffer_status: { state: 'connected', enabled: true },
-          channels: [{ id: 'ig', name: 'Test IG', service: 'instagram' }, { id: 'fb', name: 'Test FB', service: 'facebook' }] };
+          channels: [{ id: 'ig', name: 'Test IG', service: 'instagram' }, { id: 'fb', name: 'Test FB', service: 'facebook' }, { id: 'tt', name: 'Test TT', service: 'tiktok' }] };
       };
       captionCounter = () => {};
       S.channels = null; S.view = 'ready'; frame();
       const body = h('div', { id: 'dialog' }); mainEl.append(body);
-      await publish({ id: 'e1', title: 'คลิปทดสอบ', captions: {}, publications: [
-        { id: 1, channel_id: 'ig', service: 'instagram', status: 'failed', error: 'โควตาคำขอรอบ 30 วันของ Buffer หมด ยังไม่มีอะไรถูกส่งไป Buffer' },
-        { id: 2, channel_id: 'fb', service: 'facebook', status: 'failed', post_status: 'error', error: 'Facebook ไม่อนุญาต' }] }, body, () => {});
+      await publish({ id: 'e1', title: 'คลิปทดสอบ', captions: {}, publications: [ // newest first, as the server sends them
+        { id: 4, channel_id: 'tt', service: 'tiktok', status: 'failed', error: 'โควตาคำขอรอบ 30 วันของ Buffer หมด ยังไม่มีอะไรถูกส่งไป Buffer' },
+        { id: 3, channel_id: 'ig', service: 'instagram', status: 'failed', error: 'โควตาคำขอรอบ 30 วันของ Buffer หมด ยังไม่มีอะไรถูกส่งไป Buffer' },
+        { id: 2, channel_id: 'fb', service: 'facebook', status: 'failed', post_status: 'error', error: 'Facebook ไม่อนุญาต' },
+        { id: 1, channel_id: 'tt', service: 'tiktok', status: 'failed', post_status: 'error', error: 'TikTok ไม่รับวิดีโอ' }] }, body, () => {});
     }, { st: STATES.quota_used_up, error });
     const dialog = page.locator('#dialog');
     assert.match(await dialog.locator('[role=alert]').first().innerText(), /30 วันของ Buffer หมดแล้ว.*3 ม\.ค\. 70 11:58.*API credits/);
@@ -114,11 +116,43 @@ async function check(browser, viewport) {
     await page.evaluate(() => buy());
     await dialog.getByRole('button', { name: 'ลองใหม่' }).click();
     await dialog.getByRole('button', { name: 'ตรวจทานก่อนโพสต์' }).waitFor();
-    const [ig, fb] = await dialog.locator('.ch').allInnerTexts();
+    const [ig, fb, tt] = await dialog.locator('.ch').allInnerTexts();
     assert.match(ig, /หมด ยังไม่มีอะไรถูกส่งไป Buffer — โพสต์ใหม่ได้$/, 'there is no post in Buffer to warn about');
     assert.match(fb, /โพสต์ใหม่ได้ แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก$/);
+    assert.match(tt, /ครั้งก่อนไม่สำเร็จ: โควตาคำขอรอบ 30 วัน.*แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก$/, 'the latest reason, and the earlier post is still in Buffer');
+    if (process.env.BUFFER_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.BUFFER_SCREENSHOT_DIR, `buffer-dialog-retry-${viewport.width}.png`) });
+
+    // A channel list that came with a quota note is loaded again the next time: the note may be out of date.
+    const again = await page.evaluate(async ({ st }) => {
+      window.calls = [];
+      api = async (p) => { calls.push(p); return p === '/app/api/channels' ? { configured: true, enabled: true, organization: 'Test', not_connected: [], buffer_status: { state: 'connected', enabled: true },
+        channels: [{ id: 'ig', name: 'Test IG', service: 'instagram' }] } : { episodes: [] }; };
+      S.channels = { configured: true, enabled: true, channels: [], buffer_status: st };
+      const body = document.querySelector('#dialog'), open = () => publish({ id: 'e1', title: 'คลิปทดสอบ', captions: {}, publications: [] }, body, () => {});
+      await open();
+      const alerts = body.querySelectorAll('.note[role=alert]').length;
+      await open();
+      return { alerts, loads: calls.filter((p) => p === '/app/api/channels').length };
+    }, { st: STATES.quota_used_up });
+    assert.deepEqual(again, { alerts: 0, loads: 1 }, 'loaded again because of the note, then kept');
+
+    // "Update now" without an answer from Buffer says so instead of "0 posts checked".
+    const toasts = await page.evaluate(async ({ a, st }) => {
+      const said = [];
+      toast = (text) => said.push(text);
+      load = () => {};
+      for (const answer of [{ checked: 0, no_answer: true }, { checked: 7 }]) {
+        api = async () => ({ ...answer, buffer_status: st });
+        S.view = 'analytics'; frame();
+        analytics(a, { buffer: { configured: true, enabled: true, flag: 'unset', metrics_available: true, status: st }, notion: { configured: false }, alerts: { configured: false } });
+        [...document.querySelectorAll('button')].find((b) => b.textContent === 'อัปเดตตอนนี้').click();
+        await new Promise((done) => setTimeout(done, 20));
+      }
+      return said;
+    }, { a: analyticsFixture, st: STATES.connected });
+    assert.deepEqual(toasts, ['Buffer ไม่ตอบกลับ — ลองใหม่ได้ในอีกสักครู่', 'ตรวจแล้ว 7 โพสต์']);
     assert.deepEqual(errors, []);
-    console.log(`PASS ${viewport.width}px: Buffer states (${Object.keys(STATES).join(', ')}), history kept, publish blocked while off, try again after a used-up quota`);
+    console.log(`PASS ${viewport.width}px: Buffer states (${Object.keys(STATES).join(', ')}), history kept, publish blocked while off, try again after a used-up quota, latest failure, no answer`);
   } finally {
     await context.close();
   }

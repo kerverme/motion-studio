@@ -118,8 +118,7 @@ test('backoff skips the ticks inside the wait, then doubles from 10 minutes up t
   reply = () => rejected(401);
   let now = Date.parse('2026-12-04T07:00:00Z');
   await syncPosts(pool);
-  assert.ok(calls.length >= 1 && calls.length <= 2, 'the first round makes at most the two listing calls');
-  assert.equal(calls.filter((q) => q.includes('post(input')).length, 0, 'the per-post round is skipped');
+  assert.equal(calls.length, 1, 'the round ends at the first rejected request');
   const waits: number[] = [];
   for (let round = 0; round < 8; round++) {
     const next = Date.parse(status().next_check_at);
@@ -137,8 +136,7 @@ test('backoff skips the ticks inside the wait, then doubles from 10 minutes up t
     now = next - 5_000;
     t.mock.timers.setTime(now);
     await syncPosts(pool);
-    assert.ok(calls.length >= 1 && calls.length <= 2, 'one probe: at most the two listing calls');
-    assert.equal(calls.filter((q) => q.includes('post(input')).length, 0);
+    assert.equal(calls.length, 1, 'one probe');
   }
   assert.deepEqual(waits, [10, 20, 40, 80, 160, 320, 360, 360]);
   assert.equal(status().since, '2026-12-04T07:00:00.000Z', 'since stays at the first rejection');
