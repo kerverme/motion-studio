@@ -564,17 +564,30 @@ const fmtD = d => d ? new Date(d).toLocaleString('th-TH',{day:'numeric',month:'s
 const fmtDay = d => new Date(d+'T00:00:00').toLocaleDateString('th-TH',{day:'numeric',month:'short'});
 // Buffer connection state (buffer_status from the server): a short label for the chip and, when something needs the
 // owner, the explanation and the fix in place of "connected" or a raw error. Historical posts and analytics stay either way.
-const BUFFER_CHIP = {disabled:['sub','ปิดใช้งาน'], not_configured:['bad','ยังไม่ได้ตั้งค่า'], unchecked:['wait','ตั้งค่าแล้ว · ยังไม่ได้ตรวจสอบ'], connected:['ok','เชื่อมแล้ว'], auth_expired:['bad','Key หมดอายุ'], permission_denied:['bad','ไม่มีสิทธิ์'], rate_limited:['wait','ถูกจำกัดคำขอ']};
-const bufferChip = st => BUFFER_CHIP[st && st.state] || ['sub','—'];
+const BUFFER_CHIP = {disabled:['sub','ปิดใช้งาน'], not_configured:['bad','ยังไม่ได้ตั้งค่า'], unchecked:['wait','ตั้งค่าแล้ว · ยังไม่ได้ตรวจสอบ'], connected:['ok','เชื่อมแล้ว'], auth_expired:['bad','Key หมดอายุ'], permission_denied:['bad','ไม่มีสิทธิ์'], rate_limited:['wait','ให้รอสักครู่']};
+const QUOTA_ROUND = {'15m':'15 นาที', '24h':'24 ชั่วโมง', '30d':'30 วัน'};
+// the 24-hour or 30-day quota is used up: API credits lift that at once, only time lifts the 15-minute limit
+const quotaGone = st => !!st && st.state==='rate_limited' && (st.limited_window==='24h' || st.limited_window==='30d');
+const bufferUrgent = st => !!st && (['not_configured','auth_expired','permission_denied'].includes(st.state) || quotaGone(st));
+const bufferChip = st => quotaGone(st) ? ['bad','โควตาหมด'] : BUFFER_CHIP[st && st.state] || ['sub','—'];
 const bufferNote = st => !st ? '' : ({
   disabled: () => 'ปิดการเชื่อมต่อ Buffer อยู่ (BUFFER_ENABLED) — ไม่มีการเรียก Buffer เลย · ประวัติการโพสต์และสถิติเดิมยังอยู่ครบ',
   not_configured: () => 'ยังไม่ได้ตั้งค่า BUFFER_API_KEY บนเซิร์ฟเวอร์',
   auth_expired: () => 'Buffer ไม่รับ API key (HTTP '+st.http+') ตั้งแต่ '+fmtD(st.since)+' — key หมดอายุหรือถูกยกเลิก สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่มีการโพสต์ซ้ำ',
   permission_denied: () => 'Buffer ไม่อนุญาตให้ API key นี้ (HTTP '+st.http+') ตั้งแต่ '+fmtD(st.since)+' — ตรวจสิทธิ์ของ key และแพ็กเกจ Buffer · ยังไม่มีการโพสต์ซ้ำ',
-  rate_limited: () => 'Buffer จำกัดจำนวนคำขออยู่ — หยุดเรียกชั่วคราวถึง '+fmtD(st.next_check_at)+' แล้วจะลองเองอีกครั้ง · ยังไม่มีการโพสต์ซ้ำ',
+  rate_limited: () => quotaGone(st)
+    ? 'โควตาคำขอรอบ '+QUOTA_ROUND[st.limited_window]+'ของ Buffer หมดแล้ว จะเริ่มใช้ได้อีกประมาณ '+fmtD(st.next_check_at)+' (Buffer อาจทยอยคืนให้ทีละส่วน) — ถ้าต้องการโพสต์ก่อนนั้น ซื้อ API credits ใน Buffer (Settings → API) แล้วโพสต์ได้ทันที · ไม่มีโพสต์ซ้ำ'
+    : 'Buffer จำกัดจำนวนคำขออยู่'+(st.limited_window ? ' (รอบ '+QUOTA_ROUND[st.limited_window]+')' : '')+' — ลองใหม่ได้หลัง '+fmtD(st.next_check_at)+' · ไม่มีโพสต์ซ้ำ',
 }[st.state] || (() => ''))();
-const bufferQuota = st => !st || !st.enabled ? '' : [st.quota ? 'โควตา Buffer เหลือ '+fmtN(st.quota.remaining)+(st.quota.limit!=null?'/'+fmtN(st.quota.limit):'')+(st.quota.reset_at?' · รีเซ็ต '+fmtD(st.quota.reset_at):'') : '',
-  'ซิงก์เบื้องหลังใช้ '+fmtN(st.background_requests_24h)+'/'+fmtN(st.background_budget_24h)+' คำขอใน 24 ชม. · ไม่ดึงเมื่อไม่มีโพสต์ค้าง'].filter(Boolean).join(' · ');
+const QUOTA_WAIT = {reserve:'เพื่อเก็บโควตาที่เหลือไว้ให้การโพสต์', budget:'เพราะใช้ครบจำนวนของวันนี้'};
+const bufferQuota = st => {
+  if (!st || !st.enabled) return '';
+  const q = st.quota, w = st.background_wait;
+  const left = !q ? [] : q.windows.filter(x=>x.window!=='15m' || x.remaining<=0).map(x=>(x.window ? QUOTA_ROUND[x.window]+' ' : '')+'เหลือ '+fmtN(x.remaining)+(x.limit!=null ? '/'+fmtN(x.limit) : ''));
+  return [left.length ? 'โควตาคำขอของ Buffer: '+left.join(', ')+' (ณ '+fmtD(q.seen_at)+')' : '', q && q.credits ? 'API credits เหลือ '+fmtN(q.credits) : '',
+    !st.background_budget_24h ? 'ปิดซิงก์เบื้องหลังอยู่ (BUFFER_SYNC_DAILY_BUDGET=0)' : w ? 'ซิงก์เบื้องหลังพักถึง '+fmtD(w.until)+' '+(QUOTA_WAIT[w.why] || (q && q.credits ? 'และไม่ใช้ API credits' : 'เพราะโควตาหมด'))
+      : 'ซิงก์เบื้องหลังใช้ '+fmtN(st.background_requests_24h)+'/'+fmtN(st.background_budget_24h)+' คำขอใน 24 ชม.'].filter(Boolean).join(' · ');
+};
 
 function h(tag, attrs, ...kids){
   const e = document.createElement(tag);
@@ -930,7 +943,7 @@ async function publish(ep, body, close){
     const t = taken.get(ch.id), f = !done && lastFail.get(ch.id);
     const tag = t ? (t.status==='pending' ? 'ค้างอยู่ ตรวจใน Buffer ก่อน' : postState(t).text) : '';
     return h('div',{class:'ch'+(done?' off':'')}, h('label',{class:'top'}, cb, h('b',{},SVC[ch.service]), h('span',{class:'sub'},ch.name), done?h('span',{class:'sub',style:'margin-left:auto'},tag+' · โพสต์ซ้ำไม่ได้'):''),
-      f ? h('div',{class:'sub',style:'margin-top:4px;color:var(--bad)'},'ครั้งก่อนไม่สำเร็จ: '+(f.error||'')+' — โพสต์ใหม่ได้ แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก') : '', edit);
+      f ? h('div',{class:'sub',style:'margin-top:4px;color:var(--bad)'},'ครั้งก่อนไม่สำเร็จ: '+(f.error||'')+' — โพสต์ใหม่ได้'+(f.post_status ? ' แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก' : '')) : '', edit);
   });
   const missing = (C.not_connected||[]).map(s=>h('div',{class:'ch off'}, h('b',{},SVC[s]), h('div',{class:'sub'},'ยังไม่ได้เชื่อมใน Buffer')));
   const keyNote = bufferNote(C.buffer_status);
@@ -948,9 +961,11 @@ async function publish(ep, body, close){
         h('div',{class:'actions'}, h('button',{class:'btn',on:{click:()=>{ close(); detail(ep); }}},'กลับ')));
       return;
     }
-    put(body, h('h2',{class:'d-title'},'โพสต์ “'+ep.title+'”'), h('p',{class:'sub',style:'margin:-10px 0 0'}, 'เลือกช่องและแก้ข้อความได้'+(C.organization?' · Buffer: '+C.organization:'')),
-      note?h('div',{class:'note',role:keyNote?'alert':null,style:keyNote?'color:var(--bad)':null},note):'', h('div',{},chans,missing), h('h4',{},'เวลา'), modeBox, err,
-      h('div',{class:'actions'}, h('button',{class:'btn quiet',on:{click:()=>{ close(); detail(ep); }}},'ยกเลิก'), h('button',{class:'btn primary',disabled:C.enabled===false,on:{click:review}},'ตรวจทานก่อนโพสต์')));
+    put(body, h('h2',{class:'d-title'},'โพสต์ “'+ep.title+'”'), C.error ? '' : h('p',{class:'sub',style:'margin:-10px 0 0'}, 'เลือกช่องและแก้ข้อความได้'+(C.organization?' · Buffer: '+C.organization:'')),
+      note?h('div',{class:'note',role:keyNote?'alert':null,style:keyNote?'color:var(--bad)':null},note):'', h('div',{},chans,missing), C.error ? '' : [h('h4',{},'เวลา'), modeBox], err,
+      h('div',{class:'actions'}, h('button',{class:'btn quiet',on:{click:()=>{ close(); detail(ep); }}},'ยกเลิก'), C.error
+        ? h('button',{class:'btn primary',on:{click:()=>publish(ep, body, close)}},'ลองใหม่')
+        : h('button',{class:'btn primary',disabled:C.enabled===false,on:{click:review}},'ตรวจทานก่อนโพสต์')));
   }
   async function review(){
     err.textContent='';
@@ -2938,7 +2953,7 @@ function analytics(a, integ){
 
   // connections
   const b=integ.buffer, n=integ.notion, keyNote=bufferNote(b.status), chip=bufferChip(b.status), quotaLine=bufferQuota(b.status);
-  const urgent = b.status && ['not_configured','auth_expired','permission_denied'].includes(b.status.state);
+  const urgent = bufferUrgent(b.status);
   const notionBtn = h('button',{class:'btn quiet',on:{click:async()=>{ notionBtn.disabled=true; try{ const r=await api('/app/api/notion/sync',{method:'POST'}); toast(r.skipped?'ยังไม่ได้ตั้งค่า NOTION_TOKEN':r.ok?'ซิงก์ Notion แล้ว '+r.synced+' คลิป':'ซิงก์ไม่สำเร็จ: '+(r.errors||[]).join(', ')); load(); }catch(x){ toast(x.message); notionBtn.disabled=false; } }}},'ซิงก์ Notion ตอนนี้');
   const conn = h('section',{class:'panel'}, h('h2',{},'การเชื่อมต่อ'), h('div',{class:'conn',style:'margin-top:12px'},
     h('div',{'data-buffer-state':b.status&&b.status.state}, h('b',{},'Buffer'), h('span',{class:chip[0]},chip[1]),

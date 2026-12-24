@@ -9,22 +9,30 @@ const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]; new vm.Script(scri
 const code = script.slice(0, script.lastIndexOf('\nstart();'));
 const css = html.match(/<style>([\s\S]*?)<\/style>/)[1];
 
-const at = '2026-12-16T05:00:00Z';
-const base = { enabled: true, flag: 'unset', configured: true, metrics_available: true, last_ok_at: at, quota: null, background_requests_24h: 12, background_budget_24h: 60 };
+const at = '2026-12-24T09:16:39Z', month = '2027-01-03T04:58:55Z';
+const windows = (day, thirty) => [{ window: '15m', limit: 150, remaining: 145, reset_at: '2026-12-24T09:24:23Z' },
+  { window: '24h', limit: 600, remaining: day, reset_at: '2026-12-24T16:01:13Z' }, { window: '30d', limit: 3000, remaining: thirty, reset_at: month }];
+const base = { enabled: true, flag: 'unset', configured: true, metrics_available: true, last_ok_at: at, quota: null, background_wait: null, background_requests_24h: 12, background_budget_24h: 50 };
+const refused = { until: month, why: 'refused', window: '30d' };
 const STATES = {
   disabled: { ...base, enabled: false, flag: 'off', state: 'disabled' },
-  connected: { ...base, state: 'connected', quota: { limit: 100, remaining: 64, reset_at: '2026-12-16T06:00:00Z' } },
+  connected: { ...base, state: 'connected', quota: { seen_at: at, credits: 0, windows: windows(480, 2100) } },
   auth_expired: { ...base, state: 'auth_expired', http: 401, since: '2026-12-04T06:28:52Z', next_check_at: '2026-12-16T06:00:00Z' },
   permission_denied: { ...base, state: 'permission_denied', http: 403, since: '2026-12-10T01:00:00Z', next_check_at: '2026-12-16T06:00:00Z' },
-  rate_limited: { ...base, state: 'rate_limited', since: at, next_check_at: '2026-12-16T05:02:00Z', metrics_available: false },
+  rate_limited: { ...base, state: 'rate_limited', limited_window: '15m', since: at, next_check_at: '2026-12-24T09:24:23Z', metrics_available: false },
+  quota_used_up: { ...base, state: 'rate_limited', limited_window: '30d', since: at, next_check_at: month, background_wait: refused, quota: { seen_at: at, credits: 0, windows: windows(240, 0) } },
+  credits_bought: { ...base, state: 'connected', background_wait: refused, quota: { seen_at: at, credits: 995, windows: windows(235, 0) } },
 };
 const EXPECT = {
   disabled: [/ปิดใช้งาน/, /ไม่มีการเรียก Buffer เลย · ประวัติการโพสต์และสถิติเดิมยังอยู่ครบ/],
-  connected: [/เชื่อมแล้ว/, /โควตา Buffer เหลือ 64\/100/, /ซิงก์เบื้องหลังใช้ 12\/60 คำขอใน 24 ชม\./],
+  connected: [/เชื่อมแล้ว/, /24 ชั่วโมง เหลือ 480\/600, 30 วัน เหลือ 2,100\/3,000 \(ณ 24 ธ\.ค\. 69 16:16\)/, /ซิงก์เบื้องหลังใช้ 12\/50 คำขอใน 24 ชม\./],
   auth_expired: [/Key หมดอายุ/, /Buffer ไม่รับ API key \(HTTP 401\).*BUFFER_API_KEY/],
   permission_denied: [/ไม่มีสิทธิ์/, /Buffer ไม่อนุญาตให้ API key นี้ \(HTTP 403\)/],
-  rate_limited: [/ถูกจำกัดคำขอ/, /หยุดเรียกชั่วคราวถึง/, /อ่านสถิติไม่ได้ \(เช่น Buffer Free\)/],
+  rate_limited: [/ให้รอสักครู่/, /รอบ 15 นาที.*ลองใหม่ได้หลัง 24 ธ\.ค\. 69 16:24/, /อ่านสถิติไม่ได้ \(เช่น Buffer Free\)/],
+  quota_used_up: [/โควตาหมด/, /โควตาคำขอรอบ 30 วันของ Buffer หมดแล้ว.*3 ม\.ค\. 70 11:58.*API credits/, /30 วัน เหลือ 0\/3,000/, /ซิงก์เบื้องหลังพักถึง 3 ม\.ค\. 70 11:58 เพราะโควตาหมด/],
+  credits_bought: [/เชื่อมแล้ว/, /API credits เหลือ 995/, /ซิงก์เบื้องหลังพักถึง 3 ม\.ค\. 70 11:58 และไม่ใช้ API credits/],
 };
+const URGENT = ['auth_expired', 'permission_denied', 'quota_used_up'];
 // Historical analytics from publish_log: shown whatever the connection state.
 const analyticsFixture = {
   platforms: ['instagram', 'facebook', 'tiktok', 'twitter'].map((s, i) => ({ service: s, posts: i === 0 ? 3 : 0, published: i === 0 ? 3 : 0, waiting: 0, errors: 0, with_metrics: i === 0 ? 3 : 0,
@@ -51,14 +59,13 @@ async function check(browser, viewport) {
         analytics(a, { buffer: { configured: st.configured, enabled: st.enabled, flag: st.flag, metrics_available: st.metrics_available, status: st },
           notion: { configured: false }, alerts: { configured: false } });
       }, { a: analyticsFixture, st });
-      const row = page.locator(`[data-buffer-state="${name}"]`);
+      const row = page.locator(`[data-buffer-state="${st.state}"]`);
       await row.waitFor();
       const text = await page.locator('.conn').innerText();
       for (const re of EXPECT[name]) assert.match(text, re, `${name} @${viewport.width}px: ${text}`);
       // history stays on screen in every state
       assert.match(await page.locator('main').innerText(), /4,321/);
-      const urgent = ['auth_expired', 'permission_denied'].includes(name);
-      assert.equal(await row.locator('[role=alert]').count(), urgent ? 1 : 0, name + ' alert role');
+      assert.equal(await row.locator('[role=alert]').count(), URGENT.includes(name) ? 1 : 0, name + ' alert role');
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       assert.ok(overflow <= 1, `${name} @${viewport.width}px: horizontal overflow ${overflow}px`);
       if (process.env.BUFFER_SCREENSHOT_DIR) {
@@ -81,8 +88,37 @@ async function check(browser, viewport) {
     assert.match(res.text, /ปิดการเชื่อมต่อ Buffer อยู่ \(BUFFER_ENABLED\)/);
     assert.equal(res.disabled, true);
     assert.ok(res.calls.every((p) => !p.includes('/publish')), 'never posts');
+
+    // The 30-day quota is used up: the dialog says until when and how to post sooner. After buying credits "try again" loads the channels.
+    const error = 'โควตาคำขอรอบ 30 วันของ Buffer หมดแล้ว';
+    await page.evaluate(async ({ st, error }) => {
+      let bought = false;
+      window.buy = () => { bought = true; };
+      api = async (p) => {
+        if (p !== '/app/api/channels') return { episodes: [] };
+        if (!bought) throw Object.assign(new Error(error), { status: 502, body: { error, buffer_status: st } });
+        return { configured: true, enabled: true, organization: 'Test', not_connected: [], buffer_status: { state: 'connected', enabled: true },
+          channels: [{ id: 'ig', name: 'Test IG', service: 'instagram' }, { id: 'fb', name: 'Test FB', service: 'facebook' }] };
+      };
+      captionCounter = () => {};
+      S.channels = null; S.view = 'ready'; frame();
+      const body = h('div', { id: 'dialog' }); mainEl.append(body);
+      await publish({ id: 'e1', title: 'คลิปทดสอบ', captions: {}, publications: [
+        { id: 1, channel_id: 'ig', service: 'instagram', status: 'failed', error: 'โควตาคำขอรอบ 30 วันของ Buffer หมด ยังไม่มีอะไรถูกส่งไป Buffer' },
+        { id: 2, channel_id: 'fb', service: 'facebook', status: 'failed', post_status: 'error', error: 'Facebook ไม่อนุญาต' }] }, body, () => {});
+    }, { st: STATES.quota_used_up, error });
+    const dialog = page.locator('#dialog');
+    assert.match(await dialog.locator('[role=alert]').first().innerText(), /30 วันของ Buffer หมดแล้ว.*3 ม\.ค\. 70 11:58.*API credits/);
+    assert.equal(await dialog.getByRole('button', { name: 'ตรวจทานก่อนโพสต์' }).count(), 0, 'nothing to review without channels');
+    if (process.env.BUFFER_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.BUFFER_SCREENSHOT_DIR, `buffer-dialog-quota-${viewport.width}.png`) });
+    await page.evaluate(() => buy());
+    await dialog.getByRole('button', { name: 'ลองใหม่' }).click();
+    await dialog.getByRole('button', { name: 'ตรวจทานก่อนโพสต์' }).waitFor();
+    const [ig, fb] = await dialog.locator('.ch').allInnerTexts();
+    assert.match(ig, /หมด ยังไม่มีอะไรถูกส่งไป Buffer — โพสต์ใหม่ได้$/, 'there is no post in Buffer to warn about');
+    assert.match(fb, /โพสต์ใหม่ได้ แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก$/);
     assert.deepEqual(errors, []);
-    console.log(`PASS ${viewport.width}px: Buffer states (disabled, connected, expired, permission denied, rate limited), history kept, publish blocked while off`);
+    console.log(`PASS ${viewport.width}px: Buffer states (${Object.keys(STATES).join(', ')}), history kept, publish blocked while off, try again after a used-up quota`);
   } finally {
     await context.close();
   }

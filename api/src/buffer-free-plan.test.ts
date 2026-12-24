@@ -1,6 +1,7 @@
 // Buffer as an optional integration on any plan, including Free: BUFFER_ENABLED switches it off without touching the key,
 // the background sync stays inside Buffer's rolling limits (Retry-After, rate-limit headers, its own daily budget) and
 // makes no request when nothing is pending, and a publish whose answer never came back is never sent again.
+// The three quota windows, API credits and shared lookups are in buffer-quota.test.ts.
 // Buffer is a mocked fetch only; every request is counted.
 import { test, before, after, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
@@ -29,12 +30,15 @@ const get = async (path: string) => (await app.request(path, { headers })).json(
 
 type Reply = (q: string) => Response;
 const ok = (data: unknown, h: Record<string, string> = {}) => Response.json({ data }, { headers: h });
+// A lookup asks about many posts in one request, under the aliases p0, p1, …
+const lookups = (q: string) => [...q.matchAll(/(\w+): post\(input: \{id: "([^"]+)"\}\)/g)].map((m) => ({ alias: m[1], id: m[2] }));
+const found = (q: string, post: object | null) => ok(Object.fromEntries(lookups(q).map(({ alias, id }) => [alias, post && { id, ...post }])));
 let posts: any[] = [];
 const accepting: Reply = (q) =>
   q.includes('organizations') ? ok({ account: { organizations: [{ id: 'org', name: 'Test' }] } })
   : q.includes('channels(') ? ok({ channels: [{ id: 'ig', name: 'Test IG', service: 'instagram' }, { id: 'tt', name: 'Test TikTok', service: 'tiktok' }] })
   : q.includes('posts(') ? ok({ posts: { edges: posts.map((node) => ({ node })) } })
-  : q.includes('post(input') ? ok({ post: { id: 'p', status: 'sent', sentAt: '2026-12-01T00:00:00Z', metrics: [{ type: 'views', value: 5, unit: 'count' }] } })
+  : q.includes('post(input') ? found(q, { status: 'sent', sentAt: '2026-12-01T00:00:00Z', metrics: [{ type: 'views', value: 5, unit: 'count' }] })
   : ok({ createPost: { post: { id: 'new-post', status: 'scheduled' } } });
 let reply: Reply = accepting;
 let calls: string[] = [];
@@ -116,7 +120,7 @@ test('BUFFER_ENABLED=false: zero Buffer requests anywhere, the key and every his
   assert.equal(res.status, 503);
   const body: any = await res.json();
   assert.match(body.error, /^ปิดการเชื่อมต่อ Buffer อยู่.*ยังไม่ได้โพสต์$/);
-  await assert.rejects(buffer.getPost('x'), buffer.BufferDisabledError);
+  await assert.rejects(buffer.lookupPosts([['x']], 1).next(), buffer.BufferDisabledError);
 
   const integ = await get('/app/api/integrations');
   assert.equal(integ.buffer.configured, true);
@@ -189,32 +193,32 @@ test('no pending posts: a background round makes no request at all', async (t) =
   assert.equal(r.checked, 1);
 });
 
-test('deleted posts are never polled again; refused posts and long-scheduled posts are polled every 6 hours', async (t) => {
+test('deleted posts are never polled again; refused posts are polled every 6 hours, posts that wait for their time twice a day', async (t) => {
   await start(t, '2026-12-10T11:00:00Z');
   const ep = await episode('40 days');
   await logRow(ep, 'a', { buffer_post_id: 'deleted', post_status: 'deleted', checked_at: '7 hours ago' });
   await logRow(ep, 'b', { status: 'failed', buffer_post_id: 'err-recent', post_status: 'error', checked_at: '1 hour ago' });
   await logRow(ep, 'c', { status: 'failed', buffer_post_id: 'err-due', post_status: 'error', checked_at: '7 hours ago' });
-  await logRow(ep, 'd', { buffer_post_id: 'far-future', post_status: 'scheduled', checked_at: '1 hour ago', due_at: '2099-01-01T00:00:00Z' });
+  await logRow(ep, 'd', { buffer_post_id: 'far-future', post_status: 'scheduled', checked_at: '11 hours ago', due_at: '2099-01-01T00:00:00Z' });
+  await logRow(ep, 'f', { buffer_post_id: 'far-due', post_status: 'scheduled', checked_at: '13 hours ago', due_at: '2099-01-01T00:00:00Z' });
   await logRow(ep, 'e', { buffer_post_id: 'soon', post_status: 'scheduled', checked_at: '30 minutes ago' });
   await syncPosts(pool);
-  const asked = calls.filter((q) => q.includes('post(input')).map((q) => q.match(/id: "([^"]+)"/)![1]).sort();
-  assert.deepEqual(asked, ['err-due', 'soon']);
+  assert.deepEqual(calls.flatMap((q) => lookups(q).map((x) => x.id)).sort(), ['err-due', 'far-due', 'soon']);
 });
 
 test('Free plan without analytics: metrics are asked once a day, live posts are not polled for them', async (t) => {
   await start(t, '2026-12-10T12:00:00Z');
   const ep = await episode('40 days');
-  await logRow(ep, 'ig', { buffer_post_id: 'live-1', post_status: 'sent', checked_at: '7 hours ago' });
-  await logRow(ep, 'tt', { buffer_post_id: 'live-2', post_status: 'sent', checked_at: '7 hours ago' });
+  await logRow(ep, 'ig', { buffer_post_id: 'live-1', post_status: 'sent', checked_at: '1 day ago' });
+  await logRow(ep, 'tt', { buffer_post_id: 'live-2', post_status: 'sent', checked_at: '1 day ago' });
   reply = (q) => q.includes('metrics {') ? Response.json({ errors: [{ message: 'Your plan does not include analytics (insights scope)' }] })
-    : q.includes('post(input') ? ok({ post: { id: 'x', status: 'sent' } }) : accepting(q);
+    : q.includes('post(input') ? found(q, { status: 'sent' }) : accepting(q);
   let r: any = await syncPosts(pool);
   assert.equal(r.metrics_available, false);
   assert.equal(count('metrics {'), 1, 'the refusal is learned on the first read');
   // the next round, hours later: live posts are final and metrics are not readable, so nothing is asked
   t.mock.timers.setTime(Date.parse('2026-12-10T19:00:00Z'));
-  await query("UPDATE publish_log SET checked_at = now() - interval '7 hours'");
+  await query("UPDATE publish_log SET checked_at = now() - interval '1 day'");
   calls = [];
   r = await syncPosts(pool);
   assert.equal(calls.length, 0);
@@ -223,7 +227,7 @@ test('Free plan without analytics: metrics are asked once a day, live posts are 
   assert.equal(buffer.metricsAvailable(), true);
 });
 
-test('HTTP 429 with Retry-After: no immediate retry, nothing is sent until the time Buffer gave, then it resumes', async (t) => {
+test('HTTP 429 with Retry-After: no immediate retry, the background waits until the time Buffer gave, then it resumes', async (t) => {
   const logs = await start(t, '2026-12-10T13:00:00Z');
   const ep = await episode();
   await logRow(ep, 'ig', { buffer_post_id: 'q-1', post_status: 'scheduled' });
@@ -238,15 +242,19 @@ test('HTTP 429 with Retry-After: no immediate retry, nothing is sent until the t
   calls = [];
   t.mock.timers.setTime(Date.parse('2026-12-10T13:01:00Z'));
   assert.equal((await syncPosts(pool) as any).reason, 'quota');
-  await syncPosts(pool, { force: true }); // a manual refresh is held back too: Buffer said to wait
+  assert.equal(calls.length, 0, 'the background sends nothing while waiting');
+  // what the owner starts is sent, once each: a refused request costs nothing, and the quota may have been topped up
+  await syncPosts(pool, { force: true });
+  assert.equal(calls.length, 1);
   const res = await publishReq(ep, ['tt']);
   assert.equal(res.status, 502);
   assert.match((await res.json() as any).error, /^Buffer จำกัดจำนวนคำขออยู่ ลองใหม่หลัง .* · ยังไม่ได้โพสต์$/);
-  assert.equal(calls.length, 0, 'nothing is sent while waiting');
+  assert.equal(count('createPost('), 0);
+  assert.equal(logs.error.mock.callCount(), 1, 'one line per wait');
   assert.equal((await get('/app/api/integrations')).buffer.status.state, 'rate_limited');
 
   reply = accepting;
-  t.mock.timers.setTime(Date.parse('2026-12-10T13:02:00Z'));
+  t.mock.timers.setTime(Date.parse('2026-12-10T13:03:00Z')); // two minutes after the last refusal
   r = await syncPosts(pool);
   assert.equal(r.checked, 1);
   assert.equal(r.buffer_status.state, 'connected');
@@ -264,24 +272,25 @@ test('Retry-After as an HTTP-date, rate-limit reset formats and RATE_LIMIT_EXCEE
   assert.equal(buffer.parseReset('2026-12-10T15:00:00Z', now), Date.parse('2026-12-10T15:00:00Z'));
 
   reply = () => Response.json({ errors: [{ message: 'rate limited', extensions: { code: 'RATE_LIMIT_EXCEEDED' } }] }, { headers: { 'x-ratelimit-reset': '600' } });
-  await assert.rejects(buffer.channels(true), (e: unknown) => e instanceof buffer.BufferRateLimitError && e.sent && e.retryAt === '2026-12-10T14:10:00.000Z');
+  await assert.rejects(buffer.channels(true), (e: unknown) => e instanceof buffer.BufferRateLimitError && e.retryAt === '2026-12-10T14:10:00.000Z');
   assert.equal(calls.length, 1, 'the organization lookup only: the channel list was never sent');
   assert.equal(buffer.status().state, 'rate_limited');
 });
 
-test('rate-limit headers: the background keeps a reserve for publishing; an empty quota holds everything', async (t) => {
+test('rate-limit headers: the background keeps a reserve for publishing; an empty quota stops only the background', async (t) => {
   await start(t, '2026-12-10T15:00:00Z');
   const ep = await episode();
   await logRow(ep, 'ig', { buffer_post_id: 'q-1', post_status: 'scheduled' });
   await logRow(ep, 'tt', { buffer_post_id: 'q-2', post_status: 'scheduled' });
   const reset = String(Date.parse('2026-12-10T15:30:00Z') / 1000);
-  let remaining = 12;
+  let remaining = 22;
   reply = (q) => { const r = accepting(q); const h = new Headers(r.headers); h.set('x-ratelimit-limit', '100'); h.set('x-ratelimit-remaining', String(--remaining)); h.set('x-ratelimit-reset', reset);
     return new Response(r.body, { status: r.status, headers: h }); };
   const r: any = await syncPosts(pool);
-  // organization (11), posts (10), channels (9 -> reserve reached): the per-post reads wait for the reset
+  // organization (21), posts (20 -> a fifth is left, the share for publishing): the lookups wait for the reset
   assert.equal(count('post(input'), 0);
-  assert.deepEqual(r.buffer_status.quota, { limit: 100, remaining: 9, reset_at: '2026-12-10T15:30:00.000Z' });
+  assert.deepEqual(r.buffer_status.quota.windows, [{ window: null, limit: 100, remaining: 20, reset_at: '2026-12-10T15:30:00.000Z' }]);
+  assert.deepEqual(r.buffer_status.background_wait, { until: '2026-12-10T15:30:00.000Z', why: 'reserve', window: null });
   assert.equal(r.buffer_status.state, 'connected', 'a low quota is not an error');
   calls = [];
   assert.equal((await syncPosts(pool) as any).reason, 'quota');
@@ -290,25 +299,37 @@ test('rate-limit headers: the background keeps a reserve for publishing; an empt
   const res = await publishReq(ep, ['tt']);
   assert.equal(res.status, 200);
   assert.equal(count('createPost('), 0, 'tt already has a live row: skipped, not resent');
-  // an exhausted quota holds every request until the reset, including the owner's
+  // an exhausted quota is shown, but the owner's next request is still sent: Buffer decides
   remaining = 1;
   await buffer.channels(true);
-  calls = [];
-  await assert.rejects(buffer.channels(true), buffer.BufferRateLimitError);
-  assert.equal(calls.length, 0);
   assert.equal(buffer.status().state, 'rate_limited');
+  assert.equal(buffer.backgroundWait()?.why, 'refused');
+  calls = [];
+  await buffer.channels(true);
+  assert.equal(calls.length, 1);
+  // a reserve the owner set is used as it is
+  remaining = 6;
+  process.env.BUFFER_QUOTA_RESERVE = '5';
+  await buffer.channels(true);
+  assert.equal(buffer.backgroundWait()?.why, 'reserve');
+  process.env.BUFFER_QUOTA_RESERVE = '4';
+  assert.equal(buffer.backgroundWait(), null);
+  delete process.env.BUFFER_QUOTA_RESERVE;
+  assert.equal(buffer.backgroundWait()?.why, 'reserve');
   t.mock.timers.setTime(Date.parse('2026-12-10T15:30:01Z'));
-  assert.equal(buffer.backgroundWaitUntil(), null, 'free again after the reset');
+  assert.equal(buffer.backgroundWait(), null, 'free again after the reset');
+  assert.equal(buffer.status().state, 'connected');
 });
 
 test('the background daily budget caps requests per rolling 24 hours', async (t) => {
-  await start(t, '2026-12-10T16:00:00Z', { BUFFER_SYNC_DAILY_BUDGET: '4' });
+  await start(t, '2026-12-10T16:00:00Z', { BUFFER_SYNC_DAILY_BUDGET: '2' });
   const ep = await episode('40 days');
-  for (let i = 0; i < 6; i++) await logRow(ep, 'ch' + i, { buffer_post_id: 'b-' + i, post_status: 'scheduled' });
+  for (let i = 0; i < 60; i++) await logRow(ep, 'ch' + i, { buffer_post_id: 'b-' + i, post_status: 'scheduled' });
   let r: any = await syncPosts(pool);
-  assert.equal(calls.length, 4, 'stops at the budget');
-  assert.equal(r.checked, 4);
-  assert.equal(r.buffer_status.background_requests_24h, 4);
+  assert.equal(calls.length, 2, 'stops at the budget');
+  assert.equal(r.checked, 50);
+  assert.equal(r.buffer_status.background_requests_24h, 2);
+  assert.deepEqual(r.buffer_status.background_wait, { until: '2026-12-11T16:00:00.000Z', why: 'budget', window: null });
   calls = [];
   t.mock.timers.setTime(Date.parse('2026-12-11T15:00:00Z'));
   assert.equal((await syncPosts(pool) as any).reason, 'quota');
@@ -318,9 +339,9 @@ test('the background daily budget caps requests per rolling 24 hours', async (t)
   assert.ok(r.checked > 0);
   calls = [];
   t.mock.timers.setTime(Date.parse('2026-12-11T16:00:01Z'));
-  await query("UPDATE publish_log SET checked_at = now() - interval '7 hours'"); // live now: due for their 6-hourly metrics read
+  await query("UPDATE publish_log SET checked_at = now() - interval '1 day'"); // live now: due for their daily metrics read
   r = await syncPosts(pool);
-  assert.equal(calls.length, 4, 'a day later the background resumes, within the budget again');
+  assert.equal(calls.length, 2, 'a day later the background resumes, within the budget again');
 });
 
 test('a publish whose answer never came back stays pending: no resend, the rest wait, reconcile attaches the post', async (t) => {
@@ -371,19 +392,22 @@ test('the UI names every Buffer state in Thai', () => {
   const html = readFileSync(new URL('./ui.html', import.meta.url), 'utf8');
   const fmtD = (d: string) => new Date(d).toLocaleString('th-TH', { day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' });
   const fmtN = (v: number) => String(v);
-  const src = ['BUFFER_CHIP', 'bufferChip', 'bufferNote', 'bufferQuota'].map((n) => html.match(new RegExp('const ' + n + ' = [\\s\\S]*?;\\n(?=const |\\n)'))![0]).join('');
+  const src = html.slice(html.indexOf('const BUFFER_CHIP'), html.indexOf('function h(tag'));
   const { bufferNote, bufferChip, bufferQuota } = new Function('fmtD', 'fmtN', src + 'return { bufferNote, bufferChip, bufferQuota };')(fmtD, fmtN);
   const chips = Object.fromEntries(['disabled', 'not_configured', 'unchecked', 'connected', 'auth_expired', 'permission_denied', 'rate_limited']
     .map((state) => [state, bufferChip({ state })[1]]));
   assert.deepEqual(chips, { disabled: 'ปิดใช้งาน', not_configured: 'ยังไม่ได้ตั้งค่า', unchecked: 'ตั้งค่าแล้ว · ยังไม่ได้ตรวจสอบ', connected: 'เชื่อมแล้ว',
-    auth_expired: 'Key หมดอายุ', permission_denied: 'ไม่มีสิทธิ์', rate_limited: 'ถูกจำกัดคำขอ' });
+    auth_expired: 'Key หมดอายุ', permission_denied: 'ไม่มีสิทธิ์', rate_limited: 'ให้รอสักครู่' });
   assert.match(bufferNote({ state: 'disabled' }), /^ปิดการเชื่อมต่อ Buffer อยู่ .*ประวัติการโพสต์และสถิติเดิมยังอยู่ครบ$/);
   assert.match(bufferNote({ state: 'permission_denied', http: 403, since: '2026-12-04T06:28:52Z' }), /^Buffer ไม่อนุญาตให้ API key นี้ \(HTTP 403\)/);
   assert.equal(bufferNote({ state: 'rate_limited', next_check_at: '2026-12-10T13:02:00Z' }),
-    'Buffer จำกัดจำนวนคำขออยู่ — หยุดเรียกชั่วคราวถึง ' + fmtD('2026-12-10T13:02:00Z') + ' แล้วจะลองเองอีกครั้ง · ยังไม่มีการโพสต์ซ้ำ');
+    'Buffer จำกัดจำนวนคำขออยู่ — ลองใหม่ได้หลัง ' + fmtD('2026-12-10T13:02:00Z') + ' · ไม่มีโพสต์ซ้ำ');
   assert.equal(bufferNote({ state: 'connected' }), '');
-  assert.equal(bufferQuota({ state: 'connected', enabled: true, quota: { remaining: 9, limit: 100, reset_at: null }, background_requests_24h: 3, background_budget_24h: 60 }),
-    'โควตา Buffer เหลือ 9/100 · ซิงก์เบื้องหลังใช้ 3/60 คำขอใน 24 ชม. · ไม่ดึงเมื่อไม่มีโพสต์ค้าง');
+  assert.equal(bufferQuota({ state: 'connected', enabled: true, quota: { seen_at: '2026-12-10T13:02:00Z', credits: 0, windows: [{ window: null, remaining: 9, limit: 100, reset_at: '2026-12-10T14:00:00Z' }] },
+    background_wait: null, background_requests_24h: 3, background_budget_24h: 60 }),
+    'โควตาคำขอของ Buffer: เหลือ 9/100 (ณ ' + fmtD('2026-12-10T13:02:00Z') + ') · ซิงก์เบื้องหลังใช้ 3/60 คำขอใน 24 ชม.');
+  assert.equal(bufferQuota({ state: 'unchecked', enabled: true, quota: null, background_wait: null, background_requests_24h: 0, background_budget_24h: 60 }),
+    'ซิงก์เบื้องหลังใช้ 0/60 คำขอใน 24 ชม.');
   assert.equal(bufferQuota({ state: 'disabled', enabled: false }), '');
   assert.match(html, /disabled:C\.enabled===false,on:\{click:review\}/, 'the publish dialog cannot be submitted while Buffer is off');
 });

@@ -5,33 +5,83 @@ import {tagsIn} from './caption-rules.js';
 
 export const KEY_METRICS = ['views', 'reach', 'impressions', 'reactions', 'comments', 'shares', 'saves', 'reposts', 'engagementRate'] as const;
 
+const HOUR_MS = 3600_000, DAY_MS = 24 * HOUR_MS;
 let running = false;
-// Bringing in posts made inside Buffer needs two listing requests, so the background does it at most every 6 hours
-// (only after a success) and only for clips handed off in the last 30 days. Publishing checks Buffer itself, and a
-// manual refresh always reconciles.
-const RECONCILE_EVERY_MS = 6 * 3600_000;
-let lastReconcileAt = 0;
-export function resetSyncForTests() { lastReconcileAt = 0; running = false; }
+// Bringing in posts made inside Buffer needs a listing request, so the background does it at most every 6 hours (only
+// after a success) and only for clips handed off in the last 30 days, or every 30 minutes while a publish of the last
+// 3 hours has no answer yet. Publishing checks Buffer itself, and a manual refresh always reconciles.
+const RECONCILE_EVERY_MS = 6 * HOUR_MS, LOST_PUBLISH_EVERY_MS = 30 * 60_000;
+// Live posts are asked about together, so that they share requests.
+const ANALYTICS_EVERY_MS = 6 * HOUR_MS;
+// Most lookup requests in one round; what is left is still due in the next one.
+const LOOKUPS_BACKGROUND = 6, LOOKUPS_MANUAL = 10;
+let lastReconcileAt = 0, lastAnalyticsAt = 0;
+// Posts Buffer refuses to show, e.g. of a channel that was removed. One of them can empty the answer about every post in
+// the same request, so they are asked about apart from the others: again after an hour while the post is on its way,
+// after a day when it is live, then ever less often, at least weekly. In memory only: after a restart they are found again.
+const refusedPosts = new Map<string, { times: number; until: number }>();
+export function resetSyncForTests() { lastReconcileAt = 0; lastAnalyticsAt = 0; running = false; refusedPosts.clear(); }
 
 // Posts worth asking Buffer about. Database only: no request is made to decide this.
-//  - waiting in Buffer (scheduled, sending, needs approval): every 20 minutes, or every 6 hours while the due time is
-//    more than 2 hours away;
+//  - on their way (scheduled, sending, needs approval): twice a day until the planned time (the queue slot Buffer named,
+//    else when the post was made), every second round for the 3 hours after it, then every 6 hours, after 14 days every 3 days;
 //  - refused by the platform in the last 14 days (may be retried inside Buffer): every 6 hours;
-//  - live posts, for analytics: every 6 hours for 90 days, only while Buffer lets this key read metrics;
+//  - live posts, for analytics (withLive): once a day for 90 days;
 //  - a manual refresh: every post that is still live in Buffer.
 // Posts Buffer reported as deleted are never asked about again.
-async function duePosts(pool: pg.Pool, force: boolean, limit: number) {
+async function duePosts(pool: pg.Pool, force: boolean, limit: number, withLive: boolean) {
+  const apart = [...refusedPosts].filter(([, r]) => Date.now() < r.until).map(([id]) => id);
   return (await pool.query(`
-    SELECT id, episode_id, buffer_post_id, post_status, status AS row_status, metrics_updated_at FROM publish_log
-    WHERE buffer_post_id IS NOT NULL AND COALESCE(post_status, '') <> 'deleted' AND (
+    SELECT id, episode_id, buffer_post_id, post_status, status AS row_status FROM publish_log
+    WHERE buffer_post_id IS NOT NULL AND COALESCE(post_status, '') <> 'deleted' AND buffer_post_id <> ALL($4::text[]) AND (
           ($1::boolean AND status = 'sent')
        OR (status = 'failed' AND post_status = 'error' AND created_at > now() - interval '14 days'
            AND (checked_at IS NULL OR checked_at < now() - interval '6 hours'))
        OR (status = 'sent' AND (post_status IS NULL OR post_status NOT IN ('sent', 'error'))
-           AND (checked_at IS NULL OR checked_at < now() - CASE WHEN due_at > now() + interval '2 hours' THEN interval '6 hours' ELSE interval '20 minutes' END))
+           AND (checked_at IS NULL OR checked_at < now() - CASE
+             WHEN COALESCE(due_at, created_at) > now() THEN interval '12 hours'
+             WHEN COALESCE(due_at, created_at) > now() - interval '3 hours' THEN interval '15 minutes'
+             WHEN COALESCE(due_at, created_at) > now() - interval '14 days' THEN interval '6 hours'
+             ELSE interval '3 days' END))
        OR ($3::boolean AND status = 'sent' AND post_status = 'sent' AND created_at > now() - interval '90 days'
-           AND (checked_at IS NULL OR checked_at < now() - interval '6 hours')))
-    ORDER BY checked_at NULLS FIRST, id LIMIT $2`, [force, limit, buffer.metricsAvailable()])).rows;
+           AND (checked_at IS NULL OR checked_at < now() - interval '20 hours')))
+    ORDER BY (post_status IS NOT DISTINCT FROM 'sent'), checked_at NULLS FIRST, id LIMIT $2`, [force, limit, withLive, apart])).rows as DuePost[];
+}
+type DuePost = { id: string; episode_id: string; buffer_post_id: string; post_status: string | null; row_status: string };
+
+// Buffer's answer about one post, written to publish_log. Returns whether the clip has news.
+async function record(pool: pg.Pool, r: DuePost, post: buffer.PostInfo | null): Promise<boolean> {
+  if (!post) {
+    await pool.query("UPDATE publish_log SET post_status='deleted', checked_at=now() WHERE id=$1", [r.id]);
+    return true;
+  }
+  const status = String(post.status || '').toLowerCase();
+  const m: Record<string, number> = {};
+  for (const x of post.metrics ?? []) if(typeof x.value==='number' && Number.isFinite(x.value))m[x.type]=x.value;
+  const hasMetrics = Object.keys(m).length > 0;
+  // due_at follows the post while it waits: Buffer names the queue slot, and the owner may move it there
+  await pool.query(`UPDATE publish_log SET post_status=$2, sent_at=COALESCE($3::timestamptz, sent_at), external_link=COALESCE($4, external_link),
+      post_error=$5, metrics=COALESCE($6::jsonb, metrics), metrics_updated_at=COALESCE($7::timestamptz, metrics_updated_at), checked_at=now(),
+      caption=COALESCE($8,caption),caption_tags=COALESCE($9::text[],caption_tags),due_at=COALESCE($10::timestamptz, due_at) WHERE id=$1`,
+    [r.id, status, post.sentAt ?? null, post.externalLink ?? null, post.error?.message ?? null, hasMetrics ? JSON.stringify(m) : null, post.metricsUpdatedAt ?? null,
+      status==='sent' && typeof post.text==='string'?post.text:null,status==='sent' && typeof post.text==='string'?tagsIn(post.text):null,
+      status === 'sent' || status === 'error' ? null : post.dueAt ?? null]);
+  let news = status !== r.post_status || hasMetrics;
+  // The platform refused the post after Buffer accepted it (e.g. Facebook permissions): record it as failed so the
+  // channel can be published again from the UI once the connection is fixed.
+  if (r.row_status === 'failed' && status !== 'error') {
+    // retried inside Buffer and now live (or queued) again: count it as published so the UI blocks a second post
+    await pool.query("UPDATE publish_log SET status='sent', error=NULL WHERE id=$1", [r.id]).catch(() => {});
+    news = true;
+  }
+  if (status === 'error' && r.row_status !== 'failed') {
+    await pool.query("UPDATE publish_log SET status='failed', error=COALESCE($2, 'rejected by the platform') WHERE id=$1", [r.id, post.error?.message ?? null]);
+  }
+  if (hasMetrics) {
+    await pool.query('INSERT INTO metric_snapshots (publish_log_id, metrics_updated_at, metrics) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
+      [r.id, post.metricsUpdatedAt ?? new Date().toISOString(), JSON.stringify(m)]);
+  }
+  return news;
 }
 
 export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: boolean } = {}) {
@@ -43,79 +93,72 @@ export async function syncPosts(pool: pg.Pool, opts: { limit?: number; force?: b
   // Rejected API key: the background rounds wait for the breaker's next attempt (buffer.authPaused).
   // A manual refresh (force) still tries once; it stops at the first rejection like any other round.
   if (!opts.force && buffer.authPaused()) return idle({ reason: 'auth' });
-  // Rate limit, quota reserve or the background's daily budget: wait without asking Buffer.
-  if (!opts.force && buffer.backgroundWaitUntil()) return idle({ reason: 'quota' });
+  // Used-up quota, the share kept for publishing or the background's daily budget: wait without asking Buffer.
+  if (!opts.force && buffer.backgroundWait()) return idle({ reason: 'quota' });
   running = true;
   const changed = new Set<string>();
   let checked = 0, failed = 0;
   try {
-    const rows = await duePosts(pool, !!opts.force, opts.limit ?? 25);
-    const reconcileDue = !!opts.force || Date.now() - lastReconcileAt >= RECONCILE_EVERY_MS;
+    const now = Date.now(), lookups = opts.force ? LOOKUPS_MANUAL : LOOKUPS_BACKGROUND;
+    const limit = opts.limit ?? lookups * buffer.LOOKUP_BATCH;
+    const withLive = !opts.force && buffer.metricsAvailable() && now - lastAnalyticsAt >= ANALYTICS_EVERY_MS;
+    const rows = await duePosts(pool, !!opts.force, limit, withLive);
+    const reconcileDue = !!opts.force || now - lastReconcileAt >= RECONCILE_EVERY_MS
+      || (now - lastReconcileAt >= LOST_PUBLISH_EVERY_MS && await publishWithoutAnswer(pool));
     if (!rows.length && !reconcileDue) return idle({ reason: 'nothing_pending' });
     const round = async () => {
       if (reconcileDue) {
         try {
           for (const id of await reconcile(pool, undefined, opts.force ? undefined : 30)) changed.add(id);
-          lastReconcileAt = Date.now();
+          lastReconcileAt = now;
         } catch (e) {
-          // the key itself is rejected: every post would fail the same way, so skip the per-post round entirely
-          if (e instanceof buffer.BufferAuthError) return;
-          // told to wait (429, quota reserve, daily budget): the per-post reads would be held back the same way
-          if (e instanceof buffer.BufferRateLimitError || e instanceof buffer.BufferBudgetError) return;
+          // a rejected key, a used-up quota or a wait would stop the lookups in the same way
+          if (buffer.endsRound(e)) return;
           console.error('reconcile', e instanceof Error ? e.message : e);
         }
       }
-      for (const r of rows) {
-        try {
-          const { post } = await buffer.getPost(r.buffer_post_id);
-          checked++;
-          if (!post) {
-            await pool.query("UPDATE publish_log SET post_status='deleted', checked_at=now() WHERE id=$1", [r.id]);
-            changed.add(r.episode_id);
-            continue;
+      const byPost = new Map(rows.map((r) => [r.buffer_post_id, r]));
+      const ids = [...byPost.keys()], apart = ids.filter((id) => refusedPosts.has(id));
+      let lost = 0, noAnswer = '';
+      try {
+        for await (const a of buffer.lookupPosts([ids.filter((id) => !refusedPosts.has(id)), apart], lookups)) {
+          const r = byPost.get(a.id)!;
+          try {
+            if ('post' in a) {
+              if (await record(pool, r, a.post)) changed.add(r.episode_id);
+              refusedPosts.delete(a.id);
+              checked++;
+              continue;
+            }
+            if (a.lost) { lost++; noAnswer = a.failed; } else {
+              const times = (refusedPosts.get(a.id)?.times ?? 0) + 1;
+              refusedPosts.set(a.id, { times, until: Date.now() + Math.min(7 * DAY_MS, (r.post_status === 'sent' ? DAY_MS : HOUR_MS) * 2 ** (times - 1)) });
+              console.error('post sync', a.id, a.failed);
+            }
+          } catch (e) {
+            console.error('post sync', a.id, e instanceof Error ? e.message : e);
           }
-          const status = String(post.status || '').toLowerCase();
-          const m: Record<string, number> = {};
-          for (const x of post.metrics ?? []) if(typeof x.value==='number' && Number.isFinite(x.value))m[x.type]=x.value;
-          const hasMetrics = Object.keys(m).length > 0;
-          await pool.query(`UPDATE publish_log SET post_status=$2, sent_at=COALESCE($3::timestamptz, sent_at), external_link=COALESCE($4, external_link),
-              post_error=$5, metrics=COALESCE($6::jsonb, metrics), metrics_updated_at=COALESCE($7::timestamptz, metrics_updated_at), checked_at=now(),
-              caption=COALESCE($8,caption),caption_tags=COALESCE($9::text[],caption_tags) WHERE id=$1`,
-            [r.id, status, post.sentAt ?? null, post.externalLink ?? null, post.error?.message ?? null, hasMetrics ? JSON.stringify(m) : null, post.metricsUpdatedAt ?? null,
-              status==='sent' && typeof post.text==='string'?post.text:null,status==='sent' && typeof post.text==='string'?tagsIn(post.text):null]);
-          // The platform refused the post after Buffer accepted it (e.g. Facebook permissions): record it as failed so the
-          // channel can be published again from the UI once the connection is fixed.
-          if (r.row_status === 'failed' && status !== 'error') {
-            // retried inside Buffer and now live (or queued) again: count it as published so the UI blocks a second post
-            await pool.query("UPDATE publish_log SET status='sent', error=NULL WHERE id=$1", [r.id]).catch(() => {});
-            changed.add(r.episode_id);
-          }
-          if (status === 'error' && r.row_status !== 'failed') {
-            await pool.query("UPDATE publish_log SET status='failed', error=COALESCE($2, 'rejected by the platform') WHERE id=$1", [r.id, post.error?.message ?? null]);
-          }
-          if (hasMetrics) {
-            await pool.query('INSERT INTO metric_snapshots (publish_log_id, metrics_updated_at, metrics) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING',
-              [r.id, post.metricsUpdatedAt ?? new Date().toISOString(), JSON.stringify(m)]);
-          }
-          if (status !== r.post_status || hasMetrics) changed.add(r.episode_id);
-        } catch (e) {
-          // Rejected key: stop the round and leave checked_at alone, so "last checked" keeps showing the last real answer.
-          // A rejection is never read as "post deleted" (getPost throws instead of returning null).
-          if (e instanceof buffer.BufferAuthError) break;
-          // Rate limited, quota reserve or daily budget reached: stop this round; the rows stay due for the next one.
-          if (e instanceof buffer.BufferRateLimitError || e instanceof buffer.BufferBudgetError || e instanceof buffer.BufferDisabledError) break;
           failed++;
           await pool.query('UPDATE publish_log SET checked_at=now() WHERE id=$1', [r.id]);
-          console.error('post sync', r.buffer_post_id, e instanceof Error ? e.message : e);
         }
-        await new Promise((res) => setTimeout(res, 300));
+        if (withLive && !lost && checked + failed === byPost.size && rows.length < limit) lastAnalyticsAt = now; // every live post has had its turn
+      } catch (e) {
+        // Rejected key, used-up quota, share kept for publishing or daily budget: the rest stays due for a later round.
+        // checked_at is left alone, so "last checked" keeps showing the last real answer, and nothing is read as deleted.
+        if (!buffer.endsRound(e)) throw e;
       }
+      if (lost) console.error('post sync', `no answer about ${lost} posts:`, noAnswer);
     };
     await (opts.force ? round() : buffer.inBackground(round));
   } finally {
     running = false;
   }
   return { checked, failed, changed: [...changed], metrics_available: buffer.metricsAvailable(), buffer_status: buffer.status() };
+}
+
+// A publish of the last 3 hours whose answer from Buffer never came back: only a listing can tell whether the post exists.
+async function publishWithoutAnswer(pool: pg.Pool) {
+  return !!(await pool.query("SELECT 1 FROM publish_log WHERE status='pending' AND buffer_post_id IS NULL AND created_at > now() - interval '3 hours' LIMIT 1")).rowCount;
 }
 
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
@@ -203,7 +246,8 @@ export async function reconcile(pool: pg.Pool, onlyEpisode?: string, withinDays?
     .map((r) => ({ id: r.episode_id as string, url: ((Array.isArray(r.files) ? r.files : []).find((f: any) => String(f.name).endsWith('.mp4'))?.url ?? null) as string | null }))
     .filter((e) => e.url);
   if (!eps.length) return [];
-  const [posts, chans] = await Promise.all([buffer.recentPosts({ statuses: ['needs_approval', 'scheduled', 'sending', 'sent'] }), buffer.channels()]);
+  const posts = await buffer.recentPosts({ statuses: ['needs_approval', 'scheduled', 'sending', 'sent'] });
+  let chans: buffer.Channel[] | null = null; // asked for only when there is a post to add
   const changed: string[] = [];
   for (const p of posts) {
     const ep = eps.find((e) => buffer.postUsesVideo(p, e.url!));
@@ -214,6 +258,7 @@ export async function reconcile(pool: pg.Pool, onlyEpisode?: string, withinDays?
     const att = await pool.query(`UPDATE publish_log SET status='sent', buffer_post_id=$1, post_status=$2, error=NULL
        WHERE episode_id=$3 AND channel_id=$4 AND status='pending' AND buffer_post_id IS NULL RETURNING id`, [p.id, p.status, ep.id, p.channelId]);
     if (att.rowCount) { changed.push(ep.id); continue; }
+    chans ??= await buffer.channels();
     const ch = chans.find((c) => c.id === p.channelId);
     const ins = await pool.query(
       `INSERT INTO publish_log (episode_id, channel_id, channel_name, service, mode, status, buffer_post_id, post_status, created_at, caption, caption_tags)

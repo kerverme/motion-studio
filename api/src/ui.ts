@@ -51,12 +51,19 @@ function bufferOffNote() {
     ? 'ปิดการเชื่อมต่อ Buffer อยู่ (BUFFER_ENABLED) — ไม่มีการเรียก Buffer เลย · ประวัติการโพสต์และสถิติเดิมยังอยู่ครบ'
     : 'ยังไม่ได้ตั้งค่า BUFFER_API_KEY บนเซิร์ฟเวอร์';
 }
+const QUOTA_ROUND = { '15m': 'รอบ 15 นาที', '24h': 'รอบ 24 ชั่วโมง', '30d': 'รอบ 30 วัน' } as const;
+// API credits lift the 24-hour and 30-day limits at once; the 15-minute limit only passes with time.
+function quotaFailure({ window, retryAt }: buffer.BufferRateLimitError) {
+  return window === '24h' || window === '30d'
+    ? `โควตาคำขอ${QUOTA_ROUND[window]}ของ Buffer หมดแล้ว จะเริ่มใช้ได้อีกประมาณ ${bkk(retryAt)} น. — ถ้าต้องการโพสต์ก่อนนั้น ซื้อ API credits ใน Buffer (Settings → API) แล้วกดโพสต์ใหม่ได้ทันที`
+    : `Buffer จำกัดจำนวนคำขออยู่${window ? ` (${QUOTA_ROUND[window]})` : ''} ลองใหม่หลัง ${bkk(retryAt)} น.`;
+}
 // A Buffer failure before anything was posted. Known states get the owner-facing fix in Thai instead of the raw error.
 function bufferFailure(e: unknown, what: string) {
   const st = buffer.status();
   if (e instanceof buffer.BufferAuthError && e.status === 403) return { error: `Buffer ไม่อนุญาตให้ API key นี้ทำรายการนี้ (HTTP 403) — ตรวจสิทธิ์ของ key และแพ็กเกจ Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway ถ้าจำเป็น · ยังไม่ได้โพสต์`, buffer_status: st };
   if (e instanceof buffer.BufferAuthError) return { error: `Buffer ไม่รับ API key (HTTP ${e.status}) — key หมดอายุหรือถูกยกเลิก สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่ได้โพสต์`, buffer_status: st };
-  if (e instanceof buffer.BufferRateLimitError || e instanceof buffer.BufferBudgetError) return { error: `Buffer จำกัดจำนวนคำขออยู่ ลองใหม่หลัง ${bkk(e.retryAt)} น. · ยังไม่ได้โพสต์`, buffer_status: st };
+  if (e instanceof buffer.BufferRateLimitError) return { error: quotaFailure(e) + ' · ยังไม่ได้โพสต์', buffer_status: st };
   if (e instanceof buffer.BufferDisabledError) return { error: bufferOffNote() + ' · ยังไม่ได้โพสต์', buffer_status: st };
   return { error: `${what}: ${e instanceof Error ? e.message : e}`, buffer_status: st };
 }
@@ -376,10 +383,10 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     if (existing.length) await reconcile(pool, id).catch(() => []);
 
     const results: any[] = [];
-    let stalled = false; // Buffer stopped answering: the remaining channels are not sent in this request
+    let stop = ''; // Buffer stopped answering or its quota is used up: why the remaining channels are not sent in this request
     for (const { ch, text } of plan) {
-      if (stalled) {
-        results.push({ channel_id: ch.id, service: buffer.normService(ch.service), status: 'not_sent', error: 'ยังไม่ได้ส่ง เพราะ Buffer ไม่ตอบกลับในช่องก่อนหน้า — ลองใหม่ภายหลัง' });
+      if (stop) {
+        results.push({ channel_id: ch.id, service: buffer.normService(ch.service), status: 'not_sent', error: stop });
         continue;
       }
       if (existing.some((p) => p.channelId === ch.id)) {
@@ -398,6 +405,10 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       try {
         const post = await buffer.createPost({ channel: ch, text, videoUrl: ep.video_url, mode: body.mode, dueAt: dueIso, thumbnailOffsetMs: ep.thumbnail_offset_ms, aiDisclosure: AI_DISCLOSURE });
         await pool.query("UPDATE publish_log SET status='sent', buffer_post_id=$2 WHERE id=$1", [logId, post.id]);
+        // Buffer has just said how a waiting post stands and when it is due: the sync need not ask again right away.
+        // On its own, because nothing in it may make a sent post look failed.
+        if (post.status && !/^(sent|error)$/i.test(post.status)) await pool.query('UPDATE publish_log SET post_status=lower($2), due_at=COALESCE($3::timestamptz, due_at), checked_at=now() WHERE id=$1',
+          [logId, post.status, post.dueAt ?? null]).catch((e) => console.error('publish: status of a new post not stored', logId, e instanceof Error ? e.message : e));
         results.push({ channel_id: ch.id, service: svc, status: 'sent', buffer_post_id: post.id });
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -408,10 +419,17 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
           console.error('Buffer createPost outcome unknown', logId, msg);
           await pool.query('UPDATE publish_log SET error=$2 WHERE id=$1', [logId, ('outcome unknown: ' + msg).slice(0, 500)]);
           results.push({ channel_id: ch.id, service: svc, status: 'uncertain', error: 'Buffer ไม่ตอบกลับ — ยังไม่รู้ว่าโพสต์แล้วหรือยัง ตรวจใน Buffer ก่อน แล้วค่อยล้างสถานะค้าง' });
-          stalled = true;
+          stop = 'ยังไม่ได้ส่ง เพราะ Buffer ไม่ตอบกลับในช่องก่อนหน้า — ลองใหม่ภายหลัง';
           continue;
         }
-        const shown = e instanceof buffer.BufferError && (e instanceof buffer.BufferAuthError || e instanceof buffer.BufferRateLimitError) ? bufferFailure(e, '').error : msg;
+        if (e instanceof buffer.BufferRateLimitError) {
+          // Buffer would refuse the other channels too. What was sent stays sent; publishing again sends only the rest.
+          await pool.query("UPDATE publish_log SET status='failed', error=$2 WHERE id=$1", [logId, `โควตาคำขอ${e.window ? QUOTA_ROUND[e.window] : ''}ของ Buffer หมด ยังไม่มีอะไรถูกส่งไป Buffer`]);
+          results.push({ channel_id: ch.id, service: svc, status: 'failed', error: quotaFailure(e) });
+          stop = 'ยังไม่ได้ส่ง เพราะโควตาคำขอของ Buffer หมดก่อนถึงช่องนี้';
+          continue;
+        }
+        const shown = e instanceof buffer.BufferAuthError ? bufferFailure(e, '').error : msg;
         await pool.query("UPDATE publish_log SET status='failed', error=$2 WHERE id=$1", [logId, msg.slice(0, 500)]);
         results.push({ channel_id: ch.id, service: svc, status: 'failed', error: shown });
       }
@@ -430,7 +448,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   });
 
   app.post('/app/api/analytics/refresh', requireUi, async (c) => {
-    const r = await syncPosts(pool, { limit: 40, force: true });
+    const r = await syncPosts(pool, { limit: 100, force: true });
     notion.syncLater(pool, r.changed);
     return c.json(r);
   });

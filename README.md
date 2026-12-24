@@ -119,15 +119,28 @@ Channels are read live from Buffer; a platform that is not connected in Buffer (
 New motion-api variables: `MOTION_UI_PASSWORD`, `BUFFER_API_KEY` (Buffer → Settings → API), optional `BUFFER_ORGANIZATION_ID`, `MOTION_MEDIA_BASE` (default `https://media.cloudbath.co`),
 `BUFFER_ENABLED` (`false` switches Buffer off without removing the key: no Buffer request of any kind, publish_log and analytics history stay;
 `true` switches it on; unset keeps the earlier behaviour, on whenever the key is set; any other value counts as off),
-`BUFFER_SYNC_DAILY_BUDGET` (default 60: most requests the background sync makes per rolling 24 hours; the Free plan's published daily limit is about 100)
-and `BUFFER_QUOTA_RESERVE` (default 10: when Buffer's rate-limit headers report this many requests left or fewer, the background waits for the reset and leaves them for publishing),
+`BUFFER_SYNC_DAILY_BUDGET` (most requests the background sync makes per rolling 24 hours, `0` for none; default: half of the plan's 30-day quota spread over the days, 60 at most)
+and `BUFFER_QUOTA_RESERVE` (requests of each quota window the background leaves for publishing; default: a fifth of the window, at least 10),
 `MOTION_AI_DISCLOSURE` (default true: marks posts as AI-generated where the platform has the flag, because the narration is synthetic),
 `MOTION_ALERT_WEBHOOK_URL` (Slack/Discord-style incoming webhook: failed/stuck job alerts), `MOTION_RETENTION_DAYS` + `MOTION_RETENTION_APPLY=true` (delete re-creatable intermediates of delivered jobs; dry-run by default; never touches R2 deliverables or the audio cache).
 Backups: `GET /app/api/export` (JSON of episodes, scripts, sources, handoffs, publish log) next to Railway's own Postgres backups.
 
+### Buffer's request quota
+
+[Buffer counts](https://developers.buffer.com/guides/api-limits.html) all API requests of the organisation over three rolling windows. On the Free plan:
+150 in 15 minutes, 600 in 24 hours and 1,000 per channel, 3,000 at most, in 30 days. Publishing a clip to three channels takes five or six requests.
+
+* Whatever the owner starts (publishing, the channel list, a manual refresh) is always sent. A refused request costs nothing, and it goes through again as soon
+  as Buffer allows it, e.g. right after buying API credits in Buffer. A refused publish is never sent again by itself.
+* The background sync asks about up to 25 posts in one request, and only about posts that are due: a waiting post twice a day until its time, then every 20 minutes
+  until it is out; live posts once a day for their metrics. That is some 5 to 20 requests a day. It waits when Buffer refuses a request (until the time Buffer gave),
+  when a window is down to the share left for publishing, and at its own daily budget. It never spends API credits.
+* Posts that Buffer refuses to show (e.g. of a removed channel) are asked about apart from the others, a day later and then ever less often, at least weekly.
+* The **สถิติ** tab shows what is left of the quota and until when the sync waits. The numbers come from Buffer's answers and are kept in memory, so they are empty after a restart.
+
 ### Analytics and Notion (v3)
 
-* Every 10 minutes motion-api asks Buffer for each post's status (`scheduled`/`sent`/`error`), its live link and metrics
+* Every 10 minutes motion-api asks Buffer about the posts that are due (see above): status (`scheduled`/`sent`/`error`), live link and metrics
   (views, reach, impressions, reactions, comments, shares, saves, engagement rate; Buffer refreshes them about daily and needs the
   API key's `insightsRead` scope). Snapshots go to `metric_snapshots`; the **สถิติ** tab shows totals per platform, per clip and cumulative views over time.
 * `NOTION_TOKEN` (internal integration connected to the "Motion Studio Episodes" database; optional `NOTION_DATABASE_ID`) makes motion-api keep one row per

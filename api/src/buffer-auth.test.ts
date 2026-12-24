@@ -27,11 +27,14 @@ const headers = { authorization: 'Bearer test-owner', 'content-type': 'applicati
 type Reply = (q: string) => Response;
 const ok = (data: unknown) => Response.json({ data });
 const rejected = (status: number) => new Response('{"error":"unauthorized"}', { status });
+// A lookup asks about many posts in one request, under the aliases p0, p1, …
+const lookups = (q: string) => [...q.matchAll(/(\w+): post\(input: \{id: "([^"]+)"\}\)/g)].map((m) => ({ alias: m[1], id: m[2] }));
+const found = (q: string, post: object | null) => ok(Object.fromEntries(lookups(q).map(({ alias, id }) => [alias, post && { id, ...post }])));
 const accepting: Reply = (q) =>
   q.includes('organizations') ? ok({ account: { organizations: [{ id: 'org', name: 'Test' }] } })
   : q.includes('channels(') ? ok({ channels: [{ id: 'ig', name: 'Test IG', service: 'instagram' }] })
   : q.includes('posts(') ? ok({ posts: { edges: [] } })
-  : q.includes('post(input') ? ok({ post: { id: 'p', status: 'sent', sentAt: '2026-12-01T00:00:00Z', metrics: [] } })
+  : q.includes('post(input') ? found(q, { status: 'sent', sentAt: '2026-12-01T00:00:00Z', metrics: [] })
   : ok({ createPost: { post: { id: 'new-post', status: 'scheduled' } } });
 let reply: Reply = accepting;
 let calls: string[] = [];
@@ -169,7 +172,7 @@ test('an accepted call closes the breaker, logs the recovery once and the next r
   assert.equal(r.buffer_status.state, 'connected');
   assert.equal(r.buffer_status.http, undefined);
   assert.equal(r.checked, 2);
-  assert.equal(calls.filter((q) => q.includes('post(input')).length, 2);
+  assert.equal(calls.filter((q) => q.includes('post(input')).length, 1, 'one request for both');
   assert.ok((await rowsOf(ep)).every((x) => x.post_status === 'sent' && x.checked_at !== OLD_CHECK));
   assert.equal(logs.log.mock.callCount(), 1);
   assert.match(String(logs.log.mock.calls[0].arguments[0]), /accepted the API key again/);
@@ -184,7 +187,7 @@ test('a 401 or 403 is never read as a deleted post; only an accepted empty answe
   for (const code of [401, 403]) {
     reply = () => rejected(code);
     calls = [];
-    await assert.rejects(buffer.getPost('gone'), (e: unknown) => e instanceof buffer.BufferAuthError && e.status === code);
+    await assert.rejects(buffer.lookupPosts([['gone']], 5).next(), (e: unknown) => e instanceof buffer.BufferAuthError && e.status === code);
     assert.equal(calls.length, 1, 'no second attempt without metrics');
   }
   const ep = await followedPosts(1);
@@ -192,7 +195,7 @@ test('a 401 or 403 is never read as a deleted post; only an accepted empty answe
   reply = (q) => (q.includes('post(input') ? rejected(403) : accepting(q));
   await syncPosts(pool, { force: true });
   assert.deepEqual(await rowsOf(ep), [{ post_status: 'scheduled', checked_at: OLD_CHECK }]);
-  reply = (q) => (q.includes('post(input') ? ok({ post: null }) : accepting(q));
+  reply = (q) => (q.includes('post(input') ? found(q, null) : accepting(q));
   await syncPosts(pool, { force: true });
   assert.equal((await rowsOf(ep))[0].post_status, 'deleted');
 });
@@ -236,12 +239,13 @@ test('publishing stays fail-closed: a rejected key is never resent, and the owne
 test('the UI shows the rejected key in Thai in place of "connected" and in the publish dialog', () => {
   const html = readFileSync(new URL('./ui.html', import.meta.url), 'utf8');
   const fmtD = (d: string) => new Date(d).toLocaleString('th-TH', { day: 'numeric', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit' });
-  const src = ['BUFFER_CHIP', 'bufferChip', 'bufferNote'].map((n) => html.match(new RegExp('const ' + n + ' = [\\s\\S]*?;\\n(?=const |\\n)'))![0]).join('');
-  const { bufferNote, bufferChip } = new Function('fmtD', src + 'return { bufferNote, bufferChip };')(fmtD);
+  const src = html.slice(html.indexOf('const BUFFER_CHIP'), html.indexOf('function h(tag'));
+  const { bufferNote, bufferChip, bufferUrgent } = new Function('fmtD', src + 'return { bufferNote, bufferChip, bufferUrgent };')(fmtD);
   const st = { state: 'auth_expired', http: 401, since: '2026-12-04T06:28:52Z', next_check_at: '2026-12-04T06:38:52Z' };
   assert.equal(bufferNote(st), 'Buffer ไม่รับ API key (HTTP 401) ตั้งแต่ ' + fmtD('2026-12-04T06:28:52Z')
     + ' — key หมดอายุหรือถูกยกเลิก สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่มีการโพสต์ซ้ำ');
   assert.deepEqual(bufferChip(st), ['bad', 'Key หมดอายุ']);
+  assert.equal(bufferUrgent(st), true);
   assert.equal(bufferNote({ state: 'connected' }), '');
   assert.match(html, /keyNote \? h\('div',\{class:urgent\?'bad':'sub',role:urgent\?'alert':null\},keyNote\)/);
   assert.match(html, /const note = keyNote \|\|/);
