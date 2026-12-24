@@ -6,6 +6,7 @@ import base64
 import json
 import subprocess
 import uuid
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import requests
@@ -15,7 +16,8 @@ from urllib3.exceptions import MaxRetryError, NewConnectionError
 from test_scene_outcomes import CLAUDE, LemoJob, lost
 from test_scene_providers import claude, refused, stream
 from lemo_worker import main
-from motion_worker import config, pipeline
+from motion_worker import config, creative_audio, pipeline
+from motion_worker.creative_ledger import Ledger, cache_key, digest
 
 SPEAK = pipeline.stage_audio  # LemoJob forbids this step, because its own clips already have their narration.
 QUOTA = {'detail': {'status': 'quota_exceeded', 'message': 'This request exceeds your quota of 10000. You have 12 credits remaining, '
@@ -59,6 +61,8 @@ class VoiceOutcomes(LemoJob):
         outcome = self.outcomes.pop(0) if self.outcomes else None
         if isinstance(outcome, BaseException):
             raise outcome
+        if callable(outcome):  # What happens elsewhere while ElevenLabs works on this request.
+            outcome = outcome()
         if outcome is None:  # A refused answer is falsy too.
             return self.speech(text) if 'inputs' in body else answer(self.sound)
         return outcome
@@ -98,6 +102,19 @@ class VoiceOutcomes(LemoJob):
         row = self.work()
         self.assertEqual(row['status'], 'FAILED', row)
         return row['error']
+
+    def kill(self):
+        """The worker dies while ElevenLabs works on the next request, so nothing records how it ended."""
+        self.outcomes = [KeyboardInterrupt()]
+        with self.assertRaises(KeyboardInterrupt):
+            self.work()
+        self.db.q("UPDATE creative_calls SET status='started',error=NULL WHERE id=%s", (self.voice()[-1]['id'],))
+        self.db.q("UPDATE jobs SET locked_by=NULL,locked_until=NULL WHERE id=%s", (self.job,))
+
+    def version_of(self, parent, lines=None):
+        """A new version of a clip. It takes over every scene of the first one that did not change."""
+        self.clip(lines)
+        self.db.q("UPDATE jobs SET package=jsonb_set(package,'{creative,reference_job}',%s) WHERE id=%s", (Jsonb(parent), self.job))
 
     def resume(self):
         """The owner's button that costs nothing extra."""
@@ -184,9 +201,9 @@ class VoiceOutcomes(LemoJob):
                 self.clip()
                 self.asked.clear()
                 error = self.stop(None, broken)
-                self.assertRegex(error, '^ElevenLabs .*' + reason + '.*ไม่ส่งซ้ำ')
+                self.assertRegex(error, '^ElevenLabs .*' + reason + '.*คิดเงินไปแล้ว')
                 refusal = self.post('retry')
-                self.assertEqual((refusal.status_code, refusal.json()['needs_voice_approval']), (409, True))
+                self.assertEqual(refusal.status_code, 409)
                 self.assertRegex(refusal.json()['error'], 'ElevenLabs.*ยืนยัน')
                 quote = self.quote()
                 original = self.voice()[1]
@@ -229,14 +246,8 @@ class VoiceOutcomes(LemoJob):
 
     def test_a_worker_that_restarted_during_a_request_counts_as_a_lost_answer(self):
         self.clip()
-        self.outcomes = [KeyboardInterrupt()]
-        with self.assertRaises(KeyboardInterrupt):
-            self.work()
-        call = self.voice()[0]
-        # What a killed process leaves behind: nothing recorded the outcome.
-        self.db.q("UPDATE creative_calls SET status='started',error=NULL WHERE id=%s", (call['id'],))
-        self.db.q("UPDATE jobs SET locked_by=NULL,locked_until=NULL WHERE id=%s", (self.job,))
-        self.assertRegex(self.stop(), '^ElevenLabs .*ไม่ส่งซ้ำ')
+        self.kill()
+        self.assertRegex(self.stop(), '^ElevenLabs .*คิดเงินไปแล้ว')
         self.assertEqual(len(self.asked), 1)
         self.accept(self.quote()).raise_for_status()
         self.finish()
@@ -267,6 +278,17 @@ class VoiceOutcomes(LemoJob):
         self.accept(self.quote()).raise_for_status()
         self.finish()
 
+    def test_an_accepted_price_adds_to_the_first_limit_and_nothing_else_does(self):
+        self.clip()
+        self.stop(None, requests.ReadTimeout())
+        quote = self.quote()
+        self.accept(quote).raise_for_status()
+        self.finish()
+        self.assertAlmostEqual(sum(float(call['reserved_usd']) for call in self.voice()), ALLOCATIONS['narration'] + quote['max_usd'], 5)
+        job = self.db.one('SELECT * FROM jobs WHERE id=%s', (self.job,))
+        with self.assertRaisesRegex(RuntimeError, 'budget exhausted'):
+            Ledger(SimpleNamespace(db=self.db, job=job)).reserve('one more', 'elevenlabs', 'eleven_v4', 'narration', {}, .001)
+
     def test_sound_effects_and_music_follow_the_same_rules(self):
         effect = {'id': 'pop', 'prompt': f'pop {uuid.uuid4()}', 'duration': 1}
         tune = {'source': 'generate', 'prompt': f'calm {uuid.uuid4()}', 'model_id': 'music_v1'}
@@ -287,15 +309,73 @@ class VoiceOutcomes(LemoJob):
 
     # ---------------------------------------------------------------- the same words in two clips
     def test_audio_that_another_clip_is_still_making_is_waited_for_and_reused(self):
-        first = self.clip()
-        self.stop(requests.ReadTimeout())
-        call = self.voice()[0]
-        self.db.q("UPDATE creative_calls SET status='started',updated_at=now() WHERE id=%s", (call['id'],))
-        self.db.q("UPDATE jobs SET status='GENERATING_AUDIO',locked_by='first',locked_until=now()+interval '5 minutes' WHERE id=%s", (first,))
-        self.clip(self.lines)
-        waiting = self.work()
-        self.assertEqual((waiting['status'], waiting['waiting'], len(self.asked)), ('GENERATING_AUDIO', True, 1))
+        first, others = self.clip(), []
+        def another_worker():
+            others.append(self.clip(self.lines))
+            self.waits()
+            self.job = first
+        self.outcomes = [another_worker]
+        self.finish()
+        self.job, = others
+        self.finish()
+        self.assertEqual(self.asked, self.lines)
+
+    def waits(self):
+        """This clip leaves the audio to another clip and comes back by itself."""
+        row = self.work()
+        self.assertEqual((row['status'], row['waiting']), ('GENERATING_AUDIO', True), row)
         self.assertRegex(self.detail()['tracking']['detail'], 'คลิปอื่น.*ลองใหม่เอง')
+
+    def test_a_clip_that_claims_the_same_audio_a_moment_later_waits_too(self):
+        first = self.clip()
+        self.db.q("UPDATE jobs SET status='GENERATING_AUDIO',locked_by='another worker',locked_until=now()+interval '10 minutes' WHERE id=%s", (first,))
+        self.clip(self.lines)
+        look = creative_audio.current_request
+        def then_the_other_claims_it(ctx, category, model, payload):
+            request = look(ctx, category, model, payload)
+            key = cache_key(category, model, request)
+            self.db.q('INSERT INTO creative_cache(cache_key,category,result) VALUES(%s,%s,%s)', (key, category, Jsonb({'owner': first})))
+            self.db.q("""INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,status)
+                         VALUES(%s,%s,'elevenlabs',%s,%s,%s,.1,'started')""", (first, key, model, category, digest(request)))
+            return request
+        with patch.object(creative_audio, 'current_request', then_the_other_claims_it):
+            self.waits()
+        self.assertEqual(self.asked, [])
+
+    def test_a_request_of_a_stopped_worker_holds_another_clip_back_only_while_it_can_still_answer(self):
+        first = self.clip()
+        self.kill()
+        self.db.q("UPDATE jobs SET status='CANCELLED' WHERE id=%s", (first,))
+        self.clip(self.lines)
+        self.waits()
+        self.db.q("UPDATE creative_calls SET updated_at=now()-interval '12 minutes' WHERE job_id=%s", (first,))
+        self.finish()
+        self.assertEqual(self.asked.count(self.lines[0]), 2)
+
+    def test_a_request_that_the_owner_replaced_never_holds_another_clip_back(self):
+        first, others = self.clip(), []
+        self.kill()
+        self.stop()
+        self.accept(self.quote()).raise_for_status()
+        def while_the_first_clip_is_drawn(spec, path):
+            if not others:
+                others.append(self.clip(self.lines))
+                self.finish()
+                self.job = first
+            self.movie(spec, path)
+        self.renderer.side_effect = while_the_first_clip_is_drawn
+        self.finish()
+        self.assertEqual(self.asked, [self.lines[0], *self.lines])
+
+    def test_audio_that_a_stopped_worker_did_not_share_is_reused(self):
+        first = self.clip()
+        self.finish()
+        self.db.q("UPDATE jobs SET status='CANCELLED' WHERE id=%s", (first,))
+        self.db.q("""UPDATE creative_cache k SET result=jsonb_build_object('owner',c.job_id) FROM creative_calls c
+                     WHERE c.call_key=k.cache_key AND c.job_id=%s AND c.provider='elevenlabs'""", (first,))
+        self.clip(self.lines)
+        self.finish()
+        self.assertEqual(self.asked, self.lines)
 
     def test_audio_that_another_clip_lost_is_made_once_and_shared(self):
         first = self.clip()
@@ -323,6 +403,47 @@ class VoiceOutcomes(LemoJob):
         self.finish()
         self.assertEqual(self.asked, self.lines)
 
+    def test_a_new_version_continues_whatever_became_of_the_drawings_of_the_first_one(self):
+        parent, lines, self.renderer.side_effect = self.clip(), self.lines, requests.Timeout()
+        self.stop()
+        lost_drawing = self.stop_renderer()
+        self.approve(self.inspect())
+        self.renderer.side_effect = self.movie
+        self.finish()
+        # That drawing request stays open for good, because the owner replaced it.
+        self.assertEqual(self.db.one('SELECT status FROM creative_calls WHERE id=%s', (lost_drawing,))['status'], 'uncertain')
+        def goes_on():
+            self.assertEqual(self.detail()['tracking']['action'], 'retry')
+            self.resume()
+            self.finish()
+        with self.subTest('its own voice request is refused'):
+            self.version_of(parent)
+            self.stop(refused(401, QUOTA))
+            goes_on()
+        with self.subTest('it keeps the narration, and the storage fails once'):
+            self.version_of(parent, lines)
+            with patch.object(pipeline.tl, 'build_timeline', side_effect=OSError('storage is away')):
+                self.stop()
+            goes_on()
+        with self.subTest('the renderer was away before its first step'):
+            self.version_of(parent, lines)
+            with patch.object(main, 'preflight', side_effect=main.ExecutorTemporarilyUnavailable('renderer is away')):
+                self.work()
+                self.work()
+                self.stop()
+            goes_on()
+        with self.subTest('it stops before its first drawing request'):
+            self.version_of(parent, lines)
+            with patch.object(main, 'stage_render', side_effect=OSError('storage is away')):
+                self.stop()
+            self.resume()
+            self.finish()
+        with self.subTest('the first version is being drawn again'):
+            self.db.q('DELETE FROM lemo_replaced_calls WHERE call_id=%s', (lost_drawing,))
+            self.version_of(parent)
+            self.stop(refused(401, QUOTA))
+            goes_on()
+
     def test_a_clip_that_an_earlier_server_left_stuck_can_continue(self):
         self.clip()
         self.stop(requests.ReadTimeout())
@@ -341,8 +462,7 @@ class VoiceOutcomes(LemoJob):
     def test_a_lost_voice_request_does_not_stand_in_the_way_of_a_drawing_repair(self):
         parent = self.clip()
         self.stop(requests.ReadTimeout())
-        self.clip()
-        self.db.q("UPDATE jobs SET package=jsonb_set(package,'{creative,reference_job}',%s) WHERE id=%s", (Jsonb(parent), self.job))
+        self.version_of(parent)
         self.brain.side_effect = lambda url, **request: self.provider(url, **request) if 'elevenlabs' in url else lost()
         self.stop()
         report = self.inspect()

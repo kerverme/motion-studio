@@ -550,7 +550,7 @@ window.MotionParallax=(()=>{
           recovery,
           job.quote.render?hint('ประกอบใหม่ครั้งที่ '+job.quote.render.attempt+' จากเสียงและภาพที่บันทึกไว้ ไม่มีคำขอใหม่ไปยังผู้ให้บริการ'):null,
           job.quote.reuse?hint('ใช้เสียงที่บันทึกไว้จากรอบก่อน ไม่มีคำขอพากย์ใหม่ · เก็บประวัติ '+(job.quote.correction?'402 และ 400':'402')+' ไว้แล้ว'):null,
-          calls.map(c=>flow(h('b',{},(c.call_key==='voice'&&job.quote.reuse?'ใช้เสียงเดิม':stages[c.call_key]||c.call_key)+' · '+c.model),
+          calls.map(c=>flow(h('b',{},(c.call_key==='voice'&&job.quote.reuse?'ใช้เสียงเดิม':stages[c.call_key.replace(/:refused:.*/,'')]||c.call_key)+' · '+c.model),
             hint(({complete:'ได้รับผลแล้ว',started:'กำลังรอ',uncertain:'ยังยืนยันผลไม่ได้',reconciled:'ตรวจสอบแล้ว'})[c.status]||c.status),
             hint([c.outputs!=null?c.outputs+' ภาพ':null,c.inputs!=null?'โทเค็นเข้า '+c.inputs:null,c.output_tokens!=null?'ออก '+c.output_tokens:null,c.thoughts!=null?'คิด '+c.thoughts:null,
               c.character_cost!=null?'หน่วยเสียงที่รายงาน '+c.character_cost:null,c.actual_usd==null?'รอยืนยันยอดจริง':usd(c.actual_usd)].filter(Boolean).join(' · ')))),

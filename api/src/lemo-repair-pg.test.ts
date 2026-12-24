@@ -260,11 +260,12 @@ test('a lost voice request is priced and accepted once for either engine, and ev
       const open=[await add('uncertain',null,.03),await add('complete',{unusable:'ElevenLabs ทำเสียงให้แล้วแต่ใช้ไม่ได้'},.02)];
       const quote=(await read()).voice_quote;
       assert.deepEqual([quote.requests,quote.max_usd,[...quote.calls].sort()],[2,.05,[...open].sort()]);
-      if(kind==='lemo')assert.equal((await listed(job)).tracking.action,'approve_voice');
+      const shown=await listed(job);
+      assert.equal(shown.open_voice,true);if(kind==='lemo')assert.equal(shown.tracking.action,'approve_voice');
       // Neither the button in the clip nor the one in the working list may ask ElevenLabs again by itself.
       for(const path of [jobs+job+'/retry','/app/api/jobs/'+job+'/retry']){
         const refused=await send(path);
-        assert.equal(refused.status,409);assert.equal(refused.body.needs_voice_approval,true);assert.match(refused.body.error,/ElevenLabs.*ยืนยัน/);
+        assert.equal(refused.status,409);assert.match(refused.body.error,/ElevenLabs.*ยืนยัน/);
       }
       const approve=(body:object)=>send(jobs+job+'/approve-voice',body),accept={revision:quote.revision,confirm:true};
       assert.deepEqual((await Promise.all([{revision:quote.revision},{...accept,confirm:false},{...accept,extra:1},{}].map(approve))).map(r=>r.status),[422,422,422,422]);
@@ -280,12 +281,12 @@ test('a lost voice request is priced and accepted once for either engine, and ev
       // Stopped again, now without an open request: the free button works, and accepting the old price again changes nothing.
       await pool.query("UPDATE jobs SET status='FAILED' WHERE id=$1",[job]);
       assert.equal((await approve(accept)).body.duplicate,true);
-      assert.equal((await read()).voice_quote,null);
+      assert.equal((await read()).voice_quote,null);assert.equal((await listed(job)).open_voice,false);
       assert.equal((await send(jobs+job+'/retry')).body.status,'NEW');
       // An open request of another provider still blocks a Classic clip. ElevenLabs has nothing to do with it.
       if(kind==='episode'){
         await pool.query("UPDATE jobs SET status='FAILED' WHERE id=$1",[job]);await add('uncertain',null,.1,'gemini');
-        const blocked=await send(jobs+job+'/retry');assert.equal(blocked.status,409);assert.equal(blocked.body.needs_voice_approval,undefined);
+        const blocked=await send(jobs+job+'/retry');assert.equal(blocked.status,409);assert.doesNotMatch(blocked.body.error,/ElevenLabs/);assert.equal((await listed(job)).open_voice,false);
       }
     }
     const parallax=randomUUID();

@@ -97,8 +97,8 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   await shot(p,'lemo-repair-quote.png');
  });
  // A clip that stopped in the voice step. `quote` is there when ElevenLabs may have billed a request without giving its audio.
- const stoppedVoice=(p,engine,error,quote)=>p.evaluate(({engine,error,quote})=>{
-  const job={status:'FAILED',error,voice_quote:quote,stage:'GENERATING_AUDIO',progress:.05,stage_results:{},assets:[]};
+ const stoppedVoice=(p,engine,error,quote,status='FAILED')=>p.evaluate(({engine,error,quote,status})=>{
+  const job={status,error,voice_quote:quote,stage:'GENERATING_AUDIO',progress:.05,stage_results:{},assets:[]};
   window.posts=[];
   api=async(path,opts={})=>{
     if(opts.method==='POST'){posts.push([path.split('/').pop(),opts.body?JSON.parse(opts.body):null]);Object.assign(job,{status:'NEW',error:null,voice_quote:null});return {id:'voice-job',status:'NEW'};}
@@ -109,10 +109,10 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   const box=document.querySelector('#test-target');
   if(engine==='lemo'){const production=h('section',{class:'chars'});box.replaceChildren(production);lemoJobTracker(production,{job_id:'voice-job'},()=>{});}
   else{const draft={...fixture,status:'submitted',job_id:'voice-job'},show=()=>classicDraftView(box,draft,show);return show();}
- },{engine,error,quote});
+ },{engine,error,quote,status});
  await test('A voice request that may have been billed shows its price before either engine asks again',async p=>{
   await p.setViewportSize({width:390,height:844});
-  const reason='ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงนี้กลับมา (รอคำตอบเกินเวลา) · อาจทำเสียงและคิดเงินไปแล้ว ระบบจึงไม่ส่งซ้ำเอง';
+  const reason='ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงนี้กลับมา (รอคำตอบเกินเวลา) · อาจทำเสียงและคิดเงินไปแล้ว';
   for(const engine of ['lemo','classic']){
     await stoppedVoice(p,engine,reason,{revision:'a'.repeat(64),requests:1,max_usd:.0421,estimated_usd:.0061});
     const target=p.locator('#test-target'),accept=target.getByRole('button',{name:'ยืนยันวงเงินและขอเสียงใหม่',exact:true});
@@ -148,18 +148,32 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
     assert.deepEqual(await p.evaluate(()=>posts),[['retry',null]]);
   }
  });
- await test('The working list opens the clip when a new voice request needs a price',async p=>{
-  const opened=await p.evaluate(async()=>{
+ await test('The working list says what a Classic clip that stopped or waits in the voice step needs',async p=>{
+  const seen=await p.evaluate(async()=>{
     const job={id:'j1',kind:'episode',draft_id:'draft-7',status:'FAILED',stage:'GENERATING_AUDIO',error:'ElevenLabs หยุด',attempts:1,max_attempts:3,events:[],title:'คลิป',created_at:new Date(),updated_at:new Date()};
-    const click=async answer=>{
-      const card=mkCard('j1');patchJob(card,job);api=async()=>{throw Object.assign(Error('หยุดก่อน'),answer);};
-      card.act.querySelector('button').click();await new Promise(done=>setTimeout(done));
+    const sent=[];api=async path=>{sent.push(path);return {ok:true};};load=()=>{};
+    const look=async change=>{
+      const card=mkCard('j1');patchJob(card,{...job,...change});const text=card.who.textContent+card.sub.textContent,button=card.act.querySelector('button');
+      sent.length=opened.length=0;button?.click();await new Promise(done=>setTimeout(done));
+      return {text,button:button?.textContent,sent:[...sent],opened:[...opened]};
     };
-    await click({status:409,body:{error:'x'}});const before=opened.length;
-    await click({status:409,body:{error:'x',needs_voice_approval:true}});
-    return [before,opened];
+    return [await look({open_voice:true}),await look({open_voice:false}),await look({status:'GENERATING_AUDIO'})];
   });
-  assert.deepEqual(opened,[0,['draft-7']]);
+  const [priced,free,waits]=seen;
+  // A new request may be a second payment, so only the clip with its price panel can start it.
+  assert.deepEqual([priced.button,priced.sent,priced.opened],['ดูราคาขอเสียงใหม่',[],['draft-7']]);
+  assert.match(priced.text,/ดูราคาและยืนยันก่อนขอเสียงใหม่/);assert.doesNotMatch(priced.text,/ทำต่อจากขั้นที่ค้าง|ลองใหม่เอง/);
+  assert.deepEqual([free.button,free.sent,free.opened],['ทำต่อจากขั้นที่ค้าง',['/app/api/jobs/j1/retry'],[]]);
+  assert.match(free.text,/กด "ทำต่อจากขั้นที่ค้าง" ได้/);
+  assert.equal(waits.button,undefined);assert.match(waits.text,/ElevenLabs หยุด · ระบบจะลองใหม่เอง/);
+ });
+ await test('A Classic clip that waits for ElevenLabs says that it tries again by itself',async p=>{
+  await stoppedVoice(p,'classic','ElevenLabs ยังรับคำขอทำเสียงไม่ได้ (HTTP 429) · ยังไม่ได้ทำเสียงนี้',null,'GENERATING_AUDIO');
+  const target=p.locator('#test-target');
+  await target.getByText('ElevenLabs ยังรับคำขอทำเสียงไม่ได้ (HTTP 429) · ยังไม่ได้ทำเสียงนี้ · ระบบจะลองใหม่เอง',{exact:true}).waitFor();
+  assert.equal(await target.getByRole('button',{name:/ทำต่อ/}).count(),0);
+  await stoppedVoice(p,'classic',null,null,'GENERATING_AUDIO');
+  await target.getByText('กำลังสร้างเสียงพากย์และเสียงประกอบ',{exact:true}).waitFor();
  });
  await test('The job drawer shows what the drawing brain saw and decided for every scene',async p=>{
   await p.setViewportSize({width:390,height:844});

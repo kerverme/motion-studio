@@ -110,7 +110,10 @@ class ClassicComputeRetryTests(unittest.TestCase):
             reply.status_code = answer
             reply._content = json.dumps(good if answer == 200 else {'detail': {'message': 'fixture refusal'}}).encode()
             return reply
-        stages = {**pipeline.STAGES, 'BUILDING_TIMELINE': lambda _: {'timeline_key': 'saved'}, 'RENDERING': lambda _: {'final_key': 'saved'},
+        def render(_):
+            self.shown = self.db.one('SELECT error FROM jobs WHERE id=%s', (self.job['id'],))['error']
+            return {'final_key': 'saved'}
+        stages = {**pipeline.STAGES, 'BUILDING_TIMELINE': lambda _: {'timeline_key': 'saved'}, 'RENDERING': render,
                   'QUALITY_CHECK': lambda _: {'ok': True}, 'UPLOADING_DRIVE': lambda _: {'episode_number': 1, 'folder_url': 'local', 'storage': 'r2'}}
         for change in (patch.object(config, 'WORKDIR', folder + '/work'), patch.object(config, 'ELEVENLABS_API_KEY', 'fixture'),
                        patch.object(pipeline, 'STAGES', stages), patch.object(requests, 'post', side_effect=post)):
@@ -119,7 +122,9 @@ class ClassicComputeRetryTests(unittest.TestCase):
 
     def attempt(self, store):
         """One turn of the worker loop. Returns the job row afterwards."""
-        job = self.db.one("UPDATE jobs SET attempts=attempts+1,error=NULL WHERE id=%s RETURNING *", (self.job['id'],))
+        self.db.q("UPDATE jobs SET created_at='2000-01-01',locked_until=NULL,status=CASE status WHEN 'FAILED' THEN 'NEW' ELSE status END WHERE id=%s", (self.job['id'],))
+        job = self.db.claim('fixture-worker')
+        self.assertEqual(job['id'], self.job['id'])
         try:
             pipeline.run_episode(pipeline.Ctx(self.db, store, job), 'fixture-worker')
         except Exception as error:
@@ -146,7 +151,7 @@ class ClassicComputeRetryTests(unittest.TestCase):
         for _ in range(2):  # An owner's second click changes nothing.
             stopped = self.attempt(store)
             self.assertEqual(stopped['status'], 'FAILED')
-            self.assertRegex(stopped['error'], '^ElevenLabs .*ไม่ส่งซ้ำ')
+            self.assertRegex(stopped['error'], '^ElevenLabs .*คิดเงินไปแล้ว')
         self.assertEqual(asked, [lines[0]] * 2)
         # What motion-api stores when the owner accepts the price of asking once more (approveVoice in voice-retry.ts).
         lost = self.db.one("SELECT id FROM creative_calls WHERE job_id=%s AND status='uncertain'", (self.job['id'],))
@@ -154,6 +159,13 @@ class ClassicComputeRetryTests(unittest.TestCase):
         self.db.q('INSERT INTO lemo_replaced_calls(call_id,approval_id) VALUES(%s,%s)', (lost['id'], approval['id']))
         self.assertEqual(self.attempt(store)['stage_results']['UPLOADING_DRIVE']['episode_number'], 1)
         self.assertEqual(asked, [lines[0]] * 3 + [lines[1]])
+
+    def test_the_reason_for_waiting_disappears_when_the_worker_takes_the_clip_again(self):
+        store, lines, answers, asked = self.voice_clip()
+        answers += [429]
+        self.assertRegex(self.attempt(store)['error'], '^ElevenLabs .*HTTP 429')
+        self.assertEqual(self.attempt(store)['stage_results']['UPLOADING_DRIVE']['episode_number'], 1)
+        self.assertIsNone(self.shown, 'the page would still say that ElevenLabs takes no requests')
 
     def test_only_a_job_without_a_ledger_repeats_a_lost_voice_request(self):
         old = {'package': {}, 'attempts': 1, 'max_attempts': 3}

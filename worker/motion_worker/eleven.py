@@ -53,9 +53,12 @@ def _checked(meta):
 
 
 def _headers():
-    if not config.ELEVENLABS_API_KEY:
+    key = config.ELEVENLABS_API_KEY
+    if not key:
         raise ElevenNotSent('ElevenLabs ยังไม่ได้รับคำขอนี้ เพราะเซิร์ฟเวอร์ไม่มี ELEVENLABS_API_KEY')
-    return {'xi-api-key': config.ELEVENLABS_API_KEY, 'content-type': 'application/json'}
+    if not (key.isascii() and key.isprintable()):  # A header cannot carry a pasted quotation mark or line break.
+        raise ElevenNotSent('ElevenLabs ยังไม่ได้รับคำขอนี้ เพราะ ELEVENLABS_API_KEY บนเซิร์ฟเวอร์ผิดรูปแบบ')
+    return {'xi-api-key': key, 'content-type': 'application/json'}
 
 
 def _not_received(error):
@@ -70,7 +73,7 @@ def _not_received(error):
 
 
 def _unknown(reason, status=None):
-    return ElevenUnknownOutcome(f'ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงนี้กลับมา ({reason}) · อาจทำเสียงและคิดเงินไปแล้ว ระบบจึงไม่ส่งซ้ำเอง', status=status)
+    return ElevenUnknownOutcome(f'ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงนี้กลับมา ({reason}) · อาจทำเสียงและคิดเงินไปแล้ว', status=status)
 
 
 def _failed(r):

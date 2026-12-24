@@ -319,7 +319,8 @@ async function trial(browser){
           result:done?{video:{ok:true,size:[1080,1920],duration:4.7,frames:141,fps:30,integrated_lufs:-14}}:{errors:{main:legacy?'http_400':'http_402'}}},
           calls:[],media:[],retry:done?null:legacy?{revision:'corrected',resume:'images-400',maxUsd:1.46}:{revision:'recover',resume:'images-402',maxUsd:1.46}}});
       }
-      return route.fulfill({json:requests?{job:{quote,status:'FAILED',result:{errors:{decompose:'timeout'}}},calls:[],media:[]}:{revision:'trial',quote}});
+      const refused={call_key:'voice:refused:'+id,status:'reconciled',actual_usd:'0',model:'eleven_v4'};
+      return route.fulfill({json:requests?{job:{quote,status:'FAILED',result:{errors:{decompose:'timeout'}}},calls:[refused],media:[]}:{revision:'trial',quote}});
     }
     return route.abort();
   });
@@ -334,6 +335,7 @@ async function trial(browser){
   await page.getByText('ทดสอบได้ไม่ครบ').waitFor();
   await page.reload();
   await page.getByText(/ไม่ผ่าน · timeout/).waitFor();
+  await page.getByText('พากย์ภาษาไทย · eleven_v4',{exact:true}).waitFor();
   assert.equal(await send.count(),0);
   assert.equal(requests,1);
   paidRefusal=true;
