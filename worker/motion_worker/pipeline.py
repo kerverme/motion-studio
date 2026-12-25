@@ -98,8 +98,8 @@ def saved_audio(ctx, key, files):
     hit = ctx.db.cache_get(key)
     try:
         there = all(is_saved(ctx, name) for name in files.values())
-    except ClientError:  # an answer, but not a clear one: some buckets say "forbidden" for a file that does not exist
-        if hit:
+    except ClientError as error:  # some buckets answer "forbidden" for a file that does not exist
+        if hit or error.response.get('Error', {}).get('Code') not in ('403', 'AccessDenied'):
             raise
         there = False
     if not there:
@@ -214,8 +214,8 @@ def stage_audio(ctx):
     hit = ctx.db.cache_get(key)
     vo_local, al_local = ctx.path('audio', 'narration.mp3'), ctx.path('audio', 'alignment.json')
     if hit and is_saved(ctx, hit['storage_key']):
-        ctx.fetch(hit['storage_key'], vo_local)
-        ctx.fetch(hit['meta']['alignment_key'], al_local)
+        ctx.store.get_file(hit['storage_key'], vo_local)  # not ctx.fetch: a file on the disk may be cut, if the worker was stopped while it wrote it
+        ctx.store.get_file(hit['meta']['alignment_key'], al_local)
         meta = hit['meta']
     else:
         v4 = v.get('model_id', 'eleven_v4') == 'eleven_v4'
