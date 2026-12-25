@@ -1,5 +1,5 @@
 import {costsByJob,legacyQuote} from './clip-costs.js';
-import {savePaid} from './database.js';
+import {patient, savePaid} from './database.js';
 import { drainStudioQueue, withStudioPlannerSession, type PlannerDb, type PlannerSession } from './studio-queue.js';
 import { DEFAULT_OPENAI_MODEL, DEFAULT_REASONING as REASONING, REASONING_LEVELS, registerOpenAIBrainCatalog, readModels, type ModelSource } from './openai-models.js';
 import {registerClassicRecovery} from './classic-recovery.js';
@@ -1448,7 +1448,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     } else if(drawingEffort)checkEffort({provider:planner,model:row.model,reasoning:drawingEffort},'drawing');
     const active: Active = { planner, ...(brains ? {brains: true} : {}), drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo',...(row.creative?.parallax?{parallax:true}:{}) };
     const researchJob = row.research_job_id || row.id;
-    const fcStore = new PgResearchBudget(pool);
+    // When PostgreSQL begins to stop, this session goes on while new connections are refused, and the ledger needs one.
+    const fcStore = new PgResearchBudget(patient(pool,'studio planner'));
     const fc = new BudgetedFirecrawl(fcStore,{apiKey:env.FIRECRAWL_API_KEY || '',baseUrl:FIRECRAWL_URL});
     let fcBudget = cfg0.firecrawl ? await fcStore.snapshot(researchJob) : null;
     if (fcBudget?.blocked_reason || fcBudget?.remaining === 0) active.fc=false;

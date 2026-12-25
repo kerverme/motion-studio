@@ -1,4 +1,4 @@
-import {createHash} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import type pg from 'pg';
 import {z} from 'zod';
 import {openaiResponse} from './openai-response.js';
@@ -47,8 +47,11 @@ async function fetchModelGuide(db:DirectorDB,model:ResearchModel,base:Knowledge,
   if(!key)return;
   const brain=opts.model||DEFAULT_OPENAI_MODEL,api=opts.response||openaiResponse;
   const params=[model.endpoint_id,base.version,brain];
-  const newRow=(await db.query(`INSERT INTO video_model_guide_research(endpoint_id,base_version,refresh_month,model,status)
-    VALUES ($1,$2,date_trunc('month',now())::date,$3,'submitting') ON CONFLICT DO NOTHING RETURNING *`,params)).rows[0];
+  // The ID belongs to this call alone: when the row was stored and only the answer was lost, the statement runs again
+  // and finds it. Nobody else would work on it before the next month.
+  const newRow=(await db.query(`INSERT INTO video_model_guide_research AS g(id,endpoint_id,base_version,refresh_month,model,status)
+    VALUES ($4,$1,$2,date_trunc('month',now())::date,$3,'submitting')
+    ON CONFLICT(endpoint_id,base_version,refresh_month) DO UPDATE SET status='submitting' WHERE g.id=$4 RETURNING *`,[...params,randomUUID()])).rows[0];
   let job=newRow;
   if(!job){
     // A restarted instance may resume GET polling of an accepted job. An ambiguous POST never gets replayed.

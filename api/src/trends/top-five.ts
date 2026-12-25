@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { patient } from '../database.js';
 import {
   BudgetedFirecrawl,
   PgResearchBudget,
@@ -26,7 +27,7 @@ export async function topFiveResearch(pool: pg.Pool, db: Queryable, run: any) {
       run.id,
       JSON.stringify(checkpoint),
     ]);
-  const store = new PgResearchBudget(pool, 25);
+  const store = new PgResearchBudget(patient(pool, 'research budget'), 25);
   const client = new BudgetedFirecrawl(store, {
     apiKey: process.env.FIRECRAWL_API_KEY || '',
     baseUrl: (process.env.FIRECRAWL_API_URL || 'https://api.firecrawl.dev').replace(/\/$/, ''),

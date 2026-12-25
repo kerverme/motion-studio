@@ -103,6 +103,13 @@ test('background work runs the statement again that met the outage, but not one 
   assert.equal(second.statements.length, 1);
 });
 
+test('background work that needs a connection of its own waits for that one too', async t => {
+  const refused = away();
+  const pool: any = {connect: async () => { if (refused.length) throw refused.shift(); return 'a connection'; }};
+  const {result} = await during(t, [], (_pool, log) => patient(pool, 'plans', log).connect());
+  assert.equal(await result, 'a connection');
+});
+
 test('a pool that was ended here is not waited for', async t => {
   const ended = new Error('Cannot use a pool after calling end on the pool');
   const {result, statements} = await during(t, [ended], (pool, log) => patient(pool, 'plans', log).query('UPDATE plans'));

@@ -2,6 +2,7 @@ import type pg from 'pg';
 import {z} from 'zod';
 import {zodToJsonSchema} from 'zod-to-json-schema';
 import {Alexandria,AlexandriaError,pricedTool,verifyResearchModel,type Tool} from './alexandria.js';
+import {patient} from '../database.js';
 import {PgResearchBudget,ResearchBudgetError} from '../firecrawl-budget.js';
 import {outputJSON,researchResponse} from './provider.js';
 import {normaliseSocial,recentEvidence,assessPattern,independentPosts,hasAudienceSignal,postKey,type SocialEvidence,type Assessment} from './evidence.js';
@@ -38,7 +39,7 @@ export async function runResearch(pool:pg.Pool,db:Queryable,run:any,adapter=new 
  const checkpoint:any=run.checkpoint||{};const deadline=Date.now()+9*60000;
  const save=async()=>{await db.query('UPDATE trend_alexandria_jobs SET checkpoint=$2,updated_at=now() WHERE run_id=$1',[run.id,JSON.stringify(checkpoint)]);};
  const model=run.request.model, retry=checkpoint.openai_retry||{};
- const store=new PgResearchBudget(pool);
+ const store=new PgResearchBudget(patient(pool,'research budget'));
  const waiting=run.details?.openai_stage;
  if(waiting==='planner'||waiting==='score')await researchResponse(db,run.id,waiting,null,deadline,model,retry,pool);
  // Jobs made before social_complete was stored may already have started scoring their saved evidence.

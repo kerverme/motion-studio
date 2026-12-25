@@ -20,7 +20,7 @@ export class ResearchResponsePending extends Error {
 type ResearchRetry={at?:string;response_id?:string;replace_cancelled?:boolean};
 const pollingWindow=30*60_000;
 
-export async function researchResponse(db:Queryable,runId:string,stage:string,body:any,deadline:number,model=process.env.TREND_RESEARCH_MODEL||'gpt-6.1-terra',retry:ResearchRetry={},pool?:pg.Pool) {
+export async function researchResponse(db:Queryable,runId:string,stage:string,body:any,deadline:number,model=process.env.TREND_RESEARCH_MODEL||'gpt-6.1-terra',retry:ResearchRetry={},pool:pg.Pool) {
   const initialKey=runId+':'+stage,repairKey=initialKey+':after_cancel';
   const {rows}=await db.query('SELECT * FROM trend_provider_calls WHERE call_key IN ($1,$2)',[initialKey,repairKey]);
   const saved=rows.find(row=>row.call_key===repairKey)??rows[0];
@@ -62,7 +62,7 @@ export async function researchResponse(db:Queryable,runId:string,stage:string,bo
           onAccepted:async id=>{
             // Without its ID an accepted request is paid for and lost: the next round refuses to send it again.
             const save=(on:Queryable)=>on.query('UPDATE trend_provider_calls SET response_id=$2 WHERE call_key=$1',[callKey,id]);
-            await (pool?savePaid(db,pool,'research receipts',save):save(db));acceptedId=id;
+            await savePaid(db,pool,'research receipts',save);acceptedId=id;
           },
         });
       }catch(error){if(error instanceof OpenAIReadUnavailable && acceptedId)waitForNextRead('retry_read');throw error;}
