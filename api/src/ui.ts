@@ -266,6 +266,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   });
 
   // ---- jobs in progress / failed
+  // voice_unsaved: paid_once in worker/motion_worker/pipeline.py keeps ELEVEN_INFLIGHT until the paid audio is saved.
   app.get('/app/api/working', requireUi, async (c) => {
     const r = await pool.query(`SELECT j.id, j.kind, j.status, j.stage, j.progress, j.error, j.attempts, j.max_attempts, j.created_at, j.updated_at, j.locked_until,
         COALESCE(e.title_th, j.package->>'title_th') AS title,
@@ -287,7 +288,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
           AND status IN ('started','uncertain','complete')) END AS pending_costs,
         j.kind IN ('lemo','episode') AND j.status='FAILED' AND j.stage_results#>>'{GENERATING_AUDIO,narration_key}' IS NULL
           AND EXISTS(SELECT 1 FROM creative_calls c WHERE c.job_id=j.id AND ${OPEN_VOICE}) AS open_voice,
-        COALESCE(j.stage_results->'ELEVEN_INFLIGHT','{}')<>'{}' AS voice_unsaved -- paid_once in worker/motion_worker/pipeline.py
+        COALESCE(j.stage_results->'ELEVEN_INFLIGHT','{}')<>'{}' AS voice_unsaved
       FROM jobs j LEFT JOIN episodes e ON e.id = j.episode_id LEFT JOIN drafts d ON d.job_id = j.id
       WHERE j.removed_at IS NULL AND j.kind IN ('episode','text_video','lemo','lemo_director') AND j.package#>>'{creative,engine}' IS DISTINCT FROM 'parallax_trial' AND NOT COALESCE(j.package ? 'ugc',false) AND (j.status NOT IN ('READY_TO_POST','CANCELLED')
          OR (j.status='CANCELLED' AND j.updated_at > now() - interval '2 days'))

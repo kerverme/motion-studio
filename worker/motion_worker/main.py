@@ -27,6 +27,7 @@ def run_test_tts(ctx):
             mp3 = ctx.path('test_tts.mp3')
             with open(mp3, 'wb') as f:
                 f.write(a)
+            pipeline.playing_time(mp3, meta)
             alp = ctx.path('test_tts_alignment.json')
             with open(alp, 'w', encoding='utf-8') as f:
                 json.dump(al, f, ensure_ascii=False)

@@ -2,6 +2,7 @@
 so a crash or redeploy resumes from the last completed stage without paying for audio twice."""
 import datetime as dt, hashlib, json, os, re, shutil, tarfile, zoneinfo
 from . import audio, config, drive as drive_mod, r2 as r2_mod, eleven, qa, rendering, timeline as tl
+from .creative_audio import playing_time
 from .storage import sha256_file
 
 ORDER = ['GENERATING_AUDIO', 'BUILDING_TIMELINE', 'RENDERING', 'QUALITY_CHECK', 'UPLOADING_DRIVE', 'READY_TO_POST']
@@ -106,7 +107,11 @@ def cached_audio(ctx, kind, payload, est_credits, gen, ext='mp3'):
 
     def keep(response):
         data, meta = response
-        ctx.store.put_bytes(skey, data, 'audio/mpeg')
+        local = ctx.path('audio', os.path.basename(skey))
+        with open(local, 'wb') as f:
+            f.write(data)
+        playing_time(local, meta)  # a file that does not open must not be saved: every later attempt would use it again
+        ctx.store.put_file(skey, local, 'audio/mpeg')
         credits = meta.get('character_cost') or est_credits
         ctx.db.cache_put(key, kind, skey, credits, meta)
         ctx.db.add_credits(ctx.job, credits)
@@ -146,6 +151,7 @@ def classic_tts_chunk(ctx, voice, text, previous_text, next_text, local, what):
         data, alignment, meta = response
         with open(local, 'wb') as f:
             f.write(data)
+        playing_time(local, meta)
         digest = key.split(':')[1]
         akey, jkey = f'cache/tts_chunk/{digest}.mp3', f'cache/tts_chunk/{digest}.alignment.json'
         ctx.store.put_file(akey, local, 'audio/mpeg')
@@ -159,22 +165,24 @@ def classic_tts_chunk(ctx, voice, text, previous_text, next_text, local, what):
     return alignment, meta, False
 
 
-def default_music_key(ctx):
+def default_music_key(ctx, paid_fallback=False):
     """The channel's default music (owner's choice, stored in integrations 'default_music': the track of a finished episode,
-    EP002 'คนชื่อตั้ม' unless changed in the studio). Reused as-is, so no music credits are spent. None if it cannot be found."""
+    EP002 'คนชื่อตั้ม' unless changed in the studio). Reused as-is, so no music credits are spent. None if it cannot be found.
+    With `paid_fallback` the caller then orders AI music, so a bucket that does not answer is an error and not a missing track."""
     try:
         cfg = ctx.db.one("SELECT data FROM integrations WHERE provider='default_music'")
         ep = int(((cfg or {}).get('data') or {}).get('episode') or 0)
         row = ctx.db.one("""SELECT j.stage_results->'GENERATING_AUDIO'->>'music_key' AS k FROM jobs j JOIN episodes e ON e.id = j.episode_id
                             WHERE e.number = %s AND j.stage_results->'GENERATING_AUDIO'->>'music_key' IS NOT NULL
                             ORDER BY j.finished_at DESC NULLS LAST LIMIT 1""", (ep,)) if ep else None
-        key = row and row.get('k')
-        if key and ctx.store.exists(key):
-            ctx.db.event(ctx.job['id'], f'ใช้เพลงเริ่มต้นของช่อง (เพลงจาก EP{ep:03d})', {'music_key': key}, status='GENERATING_AUDIO')
-            return key
-        ctx.db.event(ctx.job['id'], f'หาเพลงเริ่มต้น (EP{ep:03d}) ไม่เจอ จึงให้ AI แต่งเพลงตามเรื่องแทน', None, 'warn', 'GENERATING_AUDIO')
     except Exception as e:  # never fail a clip over the default track
         ctx.db.event(ctx.job['id'], f'อ่านเพลงเริ่มต้นไม่ได้ ({e!r}) จึงให้ AI แต่งเพลงแทน', None, 'warn', 'GENERATING_AUDIO')
+        return None
+    key = row and row.get('k')
+    if key and (is_saved(ctx, key) if paid_fallback else ctx.store.exists(key)):
+        ctx.db.event(ctx.job['id'], f'ใช้เพลงเริ่มต้นของช่อง (เพลงจาก EP{ep:03d})', {'music_key': key}, status='GENERATING_AUDIO')
+        return key
+    ctx.db.event(ctx.job['id'], f'หาเพลงเริ่มต้น (EP{ep:03d}) ไม่เจอ จึงให้ AI แต่งเพลงตามเรื่องแทน', None, 'warn', 'GENERATING_AUDIO')
     return None
 
 
@@ -249,7 +257,7 @@ def stage_audio(ctx):
         sfx[fx['id']] = skey
     music_key = None
     if p.get('music') and p['music'].get('source') == 'default':
-        music_key = default_music_key(ctx)
+        music_key = default_music_key(ctx, paid_fallback=True)
     if p.get('music') and not music_key:
         length_ms = int((vo_dur + 2.5) * 1000)
         payload = {'prompt': p['music']['prompt'], 'length_ms': length_ms, 'model_id': p['music'].get('model_id', 'music_v1')}
