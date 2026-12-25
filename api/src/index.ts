@@ -200,7 +200,7 @@ app.get('/health', async (c) => {
   try {
     const r = await pool.query('SELECT count(*)::int AS jobs FROM jobs');
     const g = await pool.query("SELECT 1 FROM integrations WHERE provider='google_drive'");
-    return c.json({ ok: true, db: 'up', jobs: r.rows[0].jobs, drive_connected: g.rowCount === 1, auth_configured: !!API_TOKEN, ui_enabled: !!env.MOTION_UI_PASSWORD, buffer_configured: buffer.configured(), notion_configured: notion.configured(), studio: studioConfigured(), alerts_configured: !!env.MOTION_ALERT_WEBHOOK_URL, retention_days: Number(env.MOTION_RETENTION_DAYS || 0) || null });
+    return c.json({ ok: true, db: 'up', jobs: r.rows[0].jobs, drive_connected: g.rowCount === 1, auth_configured: !!API_TOKEN, ui_enabled: !!env.MOTION_UI_PASSWORD, buffer_configured: buffer.configured(), buffer_enabled: buffer.enabled(), notion_configured: notion.configured(), studio: studioConfigured(), alerts_configured: !!env.MOTION_ALERT_WEBHOOK_URL, retention_days: Number(env.MOTION_RETENTION_DAYS || 0) || null });
   } catch (e) {
     return c.json({ ok: false, error: String(e) }, 503);
   }
@@ -490,6 +490,9 @@ textVideo.start().catch(e=>console.error('text video startup', e instanceof Erro
 const checkCaptionRules=()=>reviewRules(pool,monthlySlot()).catch(()=>console.error('caption rule review unavailable'));
 setTimeout(checkCaptionRules,12000).unref();
 setInterval(checkCaptionRules,60_000).unref();
+// Switched off (BUFFER_ENABLED) or with nothing pending, a round makes no Buffer request at all.
+if (buffer.flag() === 'invalid') console.error('BUFFER_ENABLED has an unrecognised value; Buffer stays switched off');
+console.log(`Buffer integration: ${buffer.status().state}`);
 setInterval(() => {
   syncPosts(pool).then((r) => notion.syncLater(pool, r.changed)).catch((e) => console.error('post sync', e instanceof Error ? e.message : e));
 }, 10 * 60_000).unref();

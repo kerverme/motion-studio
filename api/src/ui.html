@@ -562,6 +562,32 @@ const nf = new Intl.NumberFormat('th-TH');
 const fmtN = v => v==null ? '—' : nf.format(Math.round(v));
 const fmtD = d => d ? new Date(d).toLocaleString('th-TH',{day:'numeric',month:'short',year:'2-digit',hour:'2-digit',minute:'2-digit'}) : '';
 const fmtDay = d => new Date(d+'T00:00:00').toLocaleDateString('th-TH',{day:'numeric',month:'short'});
+// Buffer connection state (buffer_status from the server): a short label for the chip and, when something needs the
+// owner, the explanation and the fix in place of "connected" or a raw error. Historical posts and analytics stay either way.
+const BUFFER_CHIP = {disabled:['sub','ปิดใช้งาน'], not_configured:['bad','ยังไม่ได้ตั้งค่า'], unchecked:['wait','ตั้งค่าแล้ว · ยังไม่ได้ตรวจสอบ'], connected:['ok','เชื่อมแล้ว'], auth_expired:['bad','Key หมดอายุ'], permission_denied:['bad','ไม่มีสิทธิ์'], rate_limited:['wait','ให้รอสักครู่']};
+const QUOTA_ROUND = {'15m':'15 นาที', '24h':'24 ชั่วโมง', '30d':'30 วัน'};
+// the 24-hour or 30-day quota is used up: API credits lift that at once, only time lifts the 15-minute limit
+const quotaGone = st => !!st && st.state==='rate_limited' && (st.limited_window==='24h' || st.limited_window==='30d');
+const bufferUrgent = st => !!st && (['not_configured','auth_expired','permission_denied'].includes(st.state) || quotaGone(st));
+const bufferChip = st => quotaGone(st) ? ['bad','โควตาหมด'] : BUFFER_CHIP[st && st.state] || ['sub','—'];
+const bufferNote = st => !st ? '' : ({
+  disabled: () => 'ปิดการเชื่อมต่อ Buffer อยู่ (BUFFER_ENABLED) — ไม่มีการเรียก Buffer เลย · ประวัติการโพสต์และสถิติเดิมยังอยู่ครบ',
+  not_configured: () => 'ยังไม่ได้ตั้งค่า BUFFER_API_KEY บนเซิร์ฟเวอร์',
+  auth_expired: () => 'Buffer ไม่รับ API key (HTTP '+st.http+') ตั้งแต่ '+fmtD(st.since)+' — key หมดอายุหรือถูกยกเลิก สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่มีการโพสต์ซ้ำ',
+  permission_denied: () => 'Buffer ไม่อนุญาตให้ API key นี้ (HTTP '+st.http+') ตั้งแต่ '+fmtD(st.since)+' — ตรวจสิทธิ์ของ key และแพ็กเกจ Buffer · ยังไม่มีการโพสต์ซ้ำ',
+  rate_limited: () => quotaGone(st)
+    ? 'โควตาคำขอรอบ '+QUOTA_ROUND[st.limited_window]+'ของ Buffer หมดแล้ว จะเริ่มใช้ได้อีกประมาณ '+fmtD(st.next_check_at)+' (Buffer อาจทยอยคืนให้ทีละส่วน) — ถ้าต้องการโพสต์ก่อนนั้น ซื้อ API credits ใน Buffer (Settings → API) แล้วโพสต์ได้ทันที · ไม่มีโพสต์ซ้ำ'
+    : 'Buffer จำกัดจำนวนคำขออยู่'+(st.limited_window ? ' (รอบ '+QUOTA_ROUND[st.limited_window]+')' : '')+' — ลองใหม่ได้หลัง '+fmtD(st.next_check_at)+' · ไม่มีโพสต์ซ้ำ',
+}[st.state] || (() => ''))();
+const QUOTA_WAIT = {reserve:'เพื่อเก็บโควตาที่เหลือไว้ให้การโพสต์', budget:'เพราะใช้ครบจำนวนของวันนี้'};
+const bufferQuota = st => {
+  if (!st || !st.enabled) return '';
+  const q = st.quota, w = st.background_wait;
+  const left = !q ? [] : q.windows.filter(x=>x.window!=='15m' || x.remaining<=0).map(x=>(x.window ? QUOTA_ROUND[x.window]+' ' : '')+'เหลือ '+fmtN(x.remaining)+(x.limit!=null ? '/'+fmtN(x.limit) : ''));
+  return [left.length ? 'โควตาคำขอของ Buffer: '+left.join(', ')+' (ณ '+fmtD(q.seen_at)+')' : '', q && q.credits ? 'API credits เหลือ '+fmtN(q.credits) : '',
+    !st.background_budget_24h ? 'ปิดซิงก์เบื้องหลังอยู่ (BUFFER_SYNC_DAILY_BUDGET=0)' : w ? 'ซิงก์เบื้องหลังพักถึง '+fmtD(w.until)+' '+(QUOTA_WAIT[w.why] || (q && q.credits ? 'และไม่ใช้ API credits' : 'เพราะโควตาหมด'))
+      : 'ซิงก์เบื้องหลังใช้ '+fmtN(st.background_requests_24h)+'/'+fmtN(st.background_budget_24h)+' คำขอใน 24 ชม.'].filter(Boolean).join(' · ');
+};
 
 function h(tag, attrs, ...kids){
   const e = document.createElement(tag);
@@ -895,13 +921,15 @@ function detail(ep){
 /* ---------- publish ---------- */
 async function publish(ep, body, close){
   put(body, h('p',{class:'sub'},'กำลังโหลดช่องจาก Buffer…'));
-  if (!S.channels || S.channels.error) { try{ S.channels = await api('/app/api/channels'); }catch(x){ S.channels={configured:true,channels:[],error:x.message}; } }
+  if (!S.channels || S.channels.error || bufferNote(S.channels.buffer_status)) { try{ S.channels = await api('/app/api/channels'); }catch(x){ S.channels={configured:true,channels:[],error:x.message,buffer_status:x.body&&x.body.buffer_status}; } }
   const C = S.channels;
   // refresh this clip's publications first, so a post made a moment ago (here, in another tab, or inside Buffer) is never offered again
   try{ const [a,b] = await Promise.all([api('/app/api/episodes?tab=ready'), api('/app/api/episodes?tab=used')]); const fresh=[...a.episodes,...b.episodes].find(e=>e.id===ep.id); if (fresh) ep = fresh; }catch{}
   const live = p => p.status==='sent' || p.status==='pending';
   const taken = new Map(ep.publications.filter(live).map(p=>[p.channel_id, p]));
-  const lastFail = new Map(ep.publications.filter(p=>p.status==='failed').map(p=>[p.channel_id, p]));
+  const failed = ep.publications.filter(p=>p.status==='failed'); // newest first
+  const lastFail = new Map(failed.slice().reverse().map(p=>[p.channel_id, p]));
+  const refusedInBuffer = new Set(failed.filter(p=>p.post_status && p.post_status!=='deleted').map(p=>p.channel_id));
   const sel = [];
   const chans = [...(C.channels||[])].sort((a,b)=>ORDER.indexOf(a.service)-ORDER.indexOf(b.service)).map(ch=>{
     const done = taken.has(ch.id);
@@ -917,10 +945,11 @@ async function publish(ep, body, close){
     const t = taken.get(ch.id), f = !done && lastFail.get(ch.id);
     const tag = t ? (t.status==='pending' ? 'ค้างอยู่ ตรวจใน Buffer ก่อน' : postState(t).text) : '';
     return h('div',{class:'ch'+(done?' off':'')}, h('label',{class:'top'}, cb, h('b',{},SVC[ch.service]), h('span',{class:'sub'},ch.name), done?h('span',{class:'sub',style:'margin-left:auto'},tag+' · โพสต์ซ้ำไม่ได้'):''),
-      f ? h('div',{class:'sub',style:'margin-top:4px;color:var(--bad)'},'ครั้งก่อนไม่สำเร็จ: '+(f.error||'')+' — โพสต์ใหม่ได้ แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก') : '', edit);
+      f ? h('div',{class:'sub',style:'margin-top:4px;color:var(--bad)'},'ครั้งก่อนไม่สำเร็จ: '+(f.error||'')+' — โพสต์ใหม่ได้'+(refusedInBuffer.has(ch.id) ? ' แต่อย่ากด Share now กับโพสต์เดิมใน Buffer อีก' : '')) : '', edit);
   });
   const missing = (C.not_connected||[]).map(s=>h('div',{class:'ch off'}, h('b',{},SVC[s]), h('div',{class:'sub'},'ยังไม่ได้เชื่อมใน Buffer')));
-  const note = !C.configured ? 'ยังไม่ได้ตั้งค่า BUFFER_API_KEY บนเซิร์ฟเวอร์' : C.error ? 'โหลดช่องจาก Buffer ไม่ได้: '+C.error : '';
+  const keyNote = bufferNote(C.buffer_status);
+  const note = keyNote || C.note || (!C.configured ? 'ยังไม่ได้ตั้งค่า BUFFER_API_KEY บนเซิร์ฟเวอร์' : C.error ? 'โหลดช่องจาก Buffer ไม่ได้: '+C.error : '');
   const modes = [['addToQueue','เข้าคิวของ Buffer','โพสต์ตามช่วงเวลาที่ตั้งไว้ใน Buffer'],['shareNow','โพสต์ทันที',''],['customScheduled','ตั้งเวลาเอง','']];
   let mode = 'addToQueue';
   const due = h('input',{type:'datetime-local',hidden:true,'aria-label':'เวลาโพสต์'});
@@ -934,9 +963,11 @@ async function publish(ep, body, close){
         h('div',{class:'actions'}, h('button',{class:'btn',on:{click:()=>{ close(); detail(ep); }}},'กลับ')));
       return;
     }
-    put(body, h('h2',{class:'d-title'},'โพสต์ “'+ep.title+'”'), h('p',{class:'sub',style:'margin:-10px 0 0'}, 'เลือกช่องและแก้ข้อความได้'+(C.organization?' · Buffer: '+C.organization:'')),
-      note?h('div',{class:'note'},note):'', h('div',{},chans,missing), h('h4',{},'เวลา'), modeBox, err,
-      h('div',{class:'actions'}, h('button',{class:'btn quiet',on:{click:()=>{ close(); detail(ep); }}},'ยกเลิก'), h('button',{class:'btn primary',on:{click:review}},'ตรวจทานก่อนโพสต์')));
+    put(body, h('h2',{class:'d-title'},'โพสต์ “'+ep.title+'”'), C.error ? '' : h('p',{class:'sub',style:'margin:-10px 0 0'}, 'เลือกช่องและแก้ข้อความได้'+(C.organization?' · Buffer: '+C.organization:'')),
+      note?h('div',{class:'note',role:keyNote?'alert':null,style:keyNote?'color:var(--bad)':null},note):'', h('div',{},chans,missing), C.error ? '' : [h('h4',{},'เวลา'), modeBox], err,
+      h('div',{class:'actions'}, h('button',{class:'btn quiet',on:{click:()=>{ close(); detail(ep); }}},'ยกเลิก'), C.error
+        ? h('button',{class:'btn primary',on:{click:()=>publish(ep, body, close)}},'ลองใหม่')
+        : h('button',{class:'btn primary',disabled:C.enabled===false,on:{click:review}},'ตรวจทานก่อนโพสต์')));
   }
   async function review(){
     err.textContent='';
@@ -968,7 +999,7 @@ async function publish(ep, body, close){
   function result(res){
     put(body, h('h2',{class:'d-title'}, res.ok?'ส่งไป Buffer แล้ว':'บางช่องส่งไม่สำเร็จ'),
       h('div',{class:'plat'}, res.results.map(r=>h('div',{class:'plat-row'}, h('b',{},SVC[r.service]||r.service),
-        h('span',{class:'st '+(r.status==='sent'?'ok':r.status==='skipped'?'wait':'bad')}, r.status==='sent'?'ส่งแล้ว':r.status==='skipped'?(/in Buffer/.test(r.error||'')?'ข้าม เพราะคลิปนี้อยู่ในช่องนี้ใน Buffer แล้ว':'ข้าม เพราะโพสต์ช่องนี้ไปแล้ว'):'ไม่สำเร็จ', r.error&&r.status!=='skipped'?h('div',{class:'sub'},r.error):''), h('span',{})))),
+        h('span',{class:'st '+(r.status==='sent'?'ok':r.status==='skipped'||r.status==='not_sent'?'wait':'bad')}, r.status==='sent'?'ส่งแล้ว':r.status==='skipped'?(/in Buffer/.test(r.error||'')?'ข้าม เพราะคลิปนี้อยู่ในช่องนี้ใน Buffer แล้ว':'ข้าม เพราะโพสต์ช่องนี้ไปแล้ว'):r.status==='uncertain'?'ไม่แน่ใจว่าส่งแล้วหรือยัง':r.status==='not_sent'?'ยังไม่ได้ส่ง':'ไม่สำเร็จ', r.error&&r.status!=='skipped'?h('div',{class:'sub'},r.error):''), h('span',{})))),
       res.moved_to_used ? h('p',{class:'sub'},'ย้ายคลิปไปแท็บเสร็จแล้ว และกำลังบันทึกลง Notion') : '',
       h('div',{class:'actions'}, h('button',{class:'btn primary',on:{click:()=>close(true)}},'เสร็จ')));
   }
@@ -2883,7 +2914,7 @@ function analytics(a, integ){
   const tot = k => { const v=a.platforms.map(p=>p.totals[k]).filter(x=>x!=null); return v.length? v.reduce((x,y)=>x+y,0) : null; };
   const posts = a.platforms.reduce((n,p)=>n+p.posts,0), published = a.platforms.reduce((n,p)=>n+p.published,0);
   const range = h('div',{class:'seg',role:'group','aria-label':'ช่วงเวลา'}, [7,30,90].map(d=>h('button',{'aria-pressed':String(S.days===d),on:{click:()=>{ S.days=d; load(); }}}, d+' วัน')));
-  const refresh = h('button',{class:'btn',on:{click:async()=>{ refresh.disabled=true; refresh.textContent='กำลังอัปเดต…'; try{ const r=await api('/app/api/analytics/refresh',{method:'POST'}); toast('ตรวจแล้ว '+r.checked+' โพสต์'); load(); }catch(x){ toast(x.message); refresh.disabled=false; refresh.textContent='อัปเดตตอนนี้'; } }}},'อัปเดตตอนนี้');
+  const refresh = h('button',{class:'btn',on:{click:async()=>{ refresh.disabled=true; refresh.textContent='กำลังอัปเดต…'; try{ const r=await api('/app/api/analytics/refresh',{method:'POST'}); const st=r.buffer_status; toast(bufferNote(st) ? 'Buffer: '+bufferChip(st)[1]+' — ดูรายละเอียดที่หัวข้อการเชื่อมต่อ' : r.no_answer ? 'Buffer ไม่ตอบกลับ — ลองใหม่ได้ในอีกสักครู่' : 'ตรวจแล้ว '+r.checked+' โพสต์'); load(); }catch(x){ toast(x.message); refresh.disabled=false; refresh.textContent='อัปเดตตอนนี้'; } }}},'อัปเดตตอนนี้');
   const head = h('div',{class:'head'}, h('div',{}, h('h1',{},'สถิติ'), h('p',{}, a.last_checked_at ? 'ตรวจกับ Buffer ล่าสุด '+fmtD(a.last_checked_at) : 'ยังไม่เคยดึงสถิติ')), h('div',{class:'actions'}, range, refresh));
 
   const views = tot('views');
@@ -2923,11 +2954,13 @@ function analytics(a, integ){
         h('td',{},fmtN(c.totals.reactions)), h('td',{},fmtN(c.totals.comments))); }))))) : '';
 
   // connections
-  const b=integ.buffer, n=integ.notion;
+  const b=integ.buffer, n=integ.notion, keyNote=bufferNote(b.status), chip=bufferChip(b.status), quotaLine=bufferQuota(b.status);
+  const urgent = bufferUrgent(b.status);
   const notionBtn = h('button',{class:'btn quiet',on:{click:async()=>{ notionBtn.disabled=true; try{ const r=await api('/app/api/notion/sync',{method:'POST'}); toast(r.skipped?'ยังไม่ได้ตั้งค่า NOTION_TOKEN':r.ok?'ซิงก์ Notion แล้ว '+r.synced+' คลิป':'ซิงก์ไม่สำเร็จ: '+(r.errors||[]).join(', ')); load(); }catch(x){ toast(x.message); notionBtn.disabled=false; } }}},'ซิงก์ Notion ตอนนี้');
   const conn = h('section',{class:'panel'}, h('h2',{},'การเชื่อมต่อ'), h('div',{class:'conn',style:'margin-top:12px'},
-    h('div',{}, h('b',{},'Buffer'), b.configured ? h('span',{class:'ok'},'เชื่อมแล้ว') : h('span',{class:'bad'},'ยังไม่ได้ตั้งค่า BUFFER_API_KEY')),
-    h('div',{}, h('b',{},'สถิติจากแพลตฟอร์ม'), !b.configured ? h('span',{class:'sub'},'—') : b.metrics_available ? h('span',{class:'ok'},'อ่านได้ · อัปเดตวันละครั้ง') : h('span',{class:'wait'},'API key ยังไม่มีสิทธิ์อ่านสถิติ (insights) — ยังติดตามสถานะโพสต์ได้')),
+    h('div',{'data-buffer-state':b.status&&b.status.state}, h('b',{},'Buffer'), h('span',{class:chip[0]},chip[1]),
+      keyNote ? h('div',{class:urgent?'bad':'sub',role:urgent?'alert':null},keyNote) : '', quotaLine ? h('div',{class:'sub'},quotaLine) : ''),
+    h('div',{}, h('b',{},'สถิติจากแพลตฟอร์ม'), !b.enabled || urgent ? h('span',{class:'sub'},'— · ตัวเลขเดิมยังแสดงครบ') : b.metrics_available ? h('span',{class:'ok'},'อ่านได้ · อัปเดตวันละครั้ง') : h('span',{class:'wait'},'แพ็กเกจหรือ API key นี้อ่านสถิติไม่ได้ (เช่น Buffer Free) — ยังติดตามสถานะโพสต์ได้ และจะลองอ่านสถิติใหม่วันละครั้ง')),
     h('div',{}, h('b',{},'Notion'), !n.configured ? h('span',{class:'wait'},'ยังไม่ได้ตั้งค่า NOTION_TOKEN') : n.errors ? h('span',{class:'bad'},'มีปัญหา: '+(n.error||'')) : h('span',{class:'ok'},'บันทึกแล้ว '+n.linked+' คลิป'+(n.last_synced_at?' · ล่าสุด '+fmtD(n.last_synced_at):'')), n.configured?h('div',{},notionBtn):'')));
 
   put(mainEl, head, lede, chartPanel, ledger, clipPanel, conn);
