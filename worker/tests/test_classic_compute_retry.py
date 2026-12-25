@@ -51,6 +51,15 @@ class ClassicComputeRetryTests(unittest.TestCase):
     def tearDown(self):
         self.db.conn.close()
 
+    def test_a_cancelled_job_stays_cancelled_and_keeps_the_reason_of_its_last_request(self):
+        self.db.q("UPDATE jobs SET status='CANCELLED',locked_by='fixture-worker',locked_until=now()+interval '5 minutes' WHERE id=%s", (self.job['id'],))
+        self.db.fail(self.job, 'the last request may have been billed', final=True)
+        row = self.db.one('SELECT status,error,locked_by,finished_at FROM jobs WHERE id=%s', (self.job['id'],))
+        self.assertEqual(tuple(row.values()), ('CANCELLED', 'the last request may have been billed', None, None))
+        event = self.db.one('SELECT status,level,message FROM job_events WHERE job_id=%s', (self.job['id'],))
+        self.assertEqual((event['status'], event['level']), ('CANCELLED', 'warn'))
+        self.assertIn('the last request may have been billed', event['message'])
+
     def fail_render(self):
         def fail(_):
             raise OSError('temporary local encoder failure')

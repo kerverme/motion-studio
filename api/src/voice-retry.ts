@@ -9,6 +9,15 @@ export const OPEN_VOICE=`c.provider='elevenlabs' AND (c.status IN ('reserved','s
 // Everything that the voice step already paid for stays in the ledger and the bucket, so a clip continues where it stopped.
 export const RESUME=`UPDATE jobs SET status='NEW',error=NULL,attempts=0,locked_by=NULL,locked_until=NULL,finished_at=NULL,updated_at=now(),
   stage_results=stage_results-'LEMO_RECOVERY'-'LEMO_RECOVERY_INCIDENT'-'LEMO_ACTIVITY' WHERE id=$1`;
+/** The owner's "continue" for a clip without a ledger (older Classic clips and test jobs). It also allows every voice request that
+ *  has no saved audio to be sent once more: paid_once in worker/motion_worker/pipeline.py uses that up with its next request. */
+export async function resumeWithoutLedger(db:pg.Pool,id:string,status:string):Promise<boolean>{
+  const {rowCount}=await db.query(`UPDATE jobs SET status=$2,error=NULL,attempts=0,locked_by=NULL,locked_until=NULL,updated_at=now(),
+      stage_results=stage_results||COALESCE((SELECT jsonb_build_object('ELEVEN_INFLIGHT',jsonb_object_agg(key,value||'{"allowed":true}'))
+        FROM jsonb_each(stage_results->'ELEVEN_INFLIGHT') HAVING count(*)>0),'{}')
+    WHERE id=$1 AND status IN ('FAILED','CANCELLED')`,[id,status]);
+  return rowCount===1;
+}
 type Stages={GENERATING_AUDIO?:{narration_key?:string};BUILDING_TIMELINE?:{timeline_key?:string}}|null|undefined;
 
 /** Nothing of this clip was drawn yet, so there is no drawing request whose outcome has to be checked first. */

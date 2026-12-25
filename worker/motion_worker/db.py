@@ -144,9 +144,15 @@ class DB:
     def fail(self, job, error, final):
         guard, owner = lemo_claim_guard(job)
         if final:
-            updated = self.q("""UPDATE jobs SET status='FAILED', error=%s, locked_by=NULL, locked_until=NULL, updated_at=now(), finished_at=now() WHERE id=%s
-                               AND status<>'CANCELLED'""" + guard + ' RETURNING id', (error[:4000], job['id']) + owner)
+            # A job that was cancelled meanwhile stays cancelled, but its last request may have been billed, so the reason is kept.
+            updated = self.q("""UPDATE jobs SET error=%s, locked_by=NULL, locked_until=NULL, updated_at=now(),
+                                  status=CASE status WHEN 'CANCELLED' THEN status ELSE 'FAILED' END,
+                                  finished_at=CASE status WHEN 'CANCELLED' THEN finished_at ELSE now() END
+                                WHERE id=%s""" + guard + ' RETURNING status', (error[:4000], job['id']) + owner)
             if not updated:
+                return
+            if updated[0]['status'] == 'CANCELLED':
+                self.event(job['id'], 'job was cancelled; its last error: ' + error[:500], None, 'warn', 'CANCELLED')
                 return
             if job.get('episode_id'):
                 self.q("UPDATE episodes SET status='FAILED', updated_at=now() WHERE id=%s", (job['episode_id'],))

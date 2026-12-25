@@ -164,7 +164,8 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   assert.deepEqual([priced.button,priced.sent,priced.opened],['ดูราคาขอเสียงใหม่',[],['draft-7']]);
   assert.match(priced.text,/ดูราคาและยืนยันก่อนขอเสียงใหม่/);assert.doesNotMatch(priced.text,/ทำต่อจากขั้นที่ค้าง|ลองใหม่เอง/);
   assert.deepEqual([free.button,free.sent,free.opened],['ทำต่อจากขั้นที่ค้าง',['/app/api/jobs/j1/retry'],[]]);
-  assert.match(free.text,/กด "ทำต่อจากขั้นที่ค้าง" ได้/);
+  // A clip that stopped before every part was saved at once may have to order its voice again.
+  assert.match(free.text,/กด "ทำต่อจากขั้นที่ค้าง" ได้.*เสียงที่บันทึกไว้แล้วไม่คิดเงินซ้ำ/);assert.doesNotMatch(free.text,/ไม่เสียเครดิตเสียงซ้ำ/);
   assert.equal(waits.button,undefined);assert.match(waits.text,/ElevenLabs หยุด · ระบบจะลองใหม่เอง/);
   // An old clip has no price panel. Its button orders the audio that is missing again, so the text must not call that free.
   assert.deepEqual([unsaved.button,unsaved.sent],['ทำต่อจากขั้นที่ค้าง',['/app/api/jobs/j1/retry']]);
