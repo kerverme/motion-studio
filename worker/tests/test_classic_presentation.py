@@ -71,4 +71,33 @@ class ClassicPresentationTests(unittest.TestCase):
                 self.assertEqual(result['scenes'][0]['errors'],[])
                 self.assertEqual(len(result['scenes'][0]['frames']),2)
 
+    def closing(self, seconds, presentation_version=1):
+        """A closing scene whose example, a plain magenta block, fills the middle below the text."""
+        lines=[{'text':'แท็กเพื่อนคนไหน?','at':'ดูตัวอย่าง'},{'text':'ใครเลี้ยง หรือหารกัน?','at':'จำนวน'}]
+        outro={'type':'outro','lines':lines,'icon_at':'สามส่วน'}
+        spec=self.payload(outro,'def draw(c,t,p):\n  c.rect(300,1080,480,260,"#ff00ff")')
+        if presentation_version!=1:
+            spec.update(presentation_version=0,scenes=[{'seg':'demo','bg':'sky',**outro}])
+        spec['text']={'demo':spec['script'][0]['text']}
+        words=[{'w':w,'s':.2+i,'e':1.2+i} for i,w in enumerate(spec['script'][0]['text'].split())]
+        timeline=[{'id':'demo','s':.2,'e':6,'phrases':[{'text':spec['script'][0]['text'],'s':.2,'e':6,'words':words}]}]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(templates,'comment_icon',wraps=core.comment_icon) as icon, \
+                patch.object(templates,'heart'):
+            path=Path(tmp)/'scene.py';path.write_text(scene_code(spec))
+            frame=render.scene_frame(render.load_episode_module(str(path),timeline,6,'','classic'),'demo',seconds)
+        return frame.convert('RGB'),icon.call_args.args[1:4]
+
+    def test_closing_bubble_stays_between_the_text_and_the_story_picture(self):
+        for seconds in (2.5,3.4,4.3,5.2,5.9):
+            with self.subTest(seconds=seconds):
+                frame,(x,y,size)=self.closing(seconds)
+                picture=frame.crop((310,1090,770,1330))
+                self.assertEqual(picture.getcolors(),[(picture.width*picture.height,(255,0,255))])
+                self.assertLess(y+55*size+38*size,1080)
+        self.assertGreater(size,1,'the bubble is still large enough to read on a phone')
+
+    def test_clips_without_their_own_closing_picture_keep_the_large_bubble(self):
+        _,(x,y,size)=self.closing(5.9,presentation_version=0)
+        self.assertEqual((x,round(size,1)),(540,2.3));self.assertGreater(y,980)
+
 if __name__=='__main__':unittest.main()

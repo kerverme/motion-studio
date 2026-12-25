@@ -3,6 +3,7 @@ import json, os, signal, subprocess, sys, threading, time, traceback
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from motion_worker import config, eleven, pipeline, testpkg, audio, drive as drive_mod, text_video, reverse
+from motion_worker.creative_ledger import ProviderBusy, UnusableReply
 from motion_worker.db import DB, Heartbeat
 from motion_worker.storage import get_storage
 
@@ -81,6 +82,19 @@ def handle(db, store, job):
     return res
 
 
+def failure(job, error):
+    """What the owner reads about this error, and whether the job stops instead of trying again by itself."""
+    voice = isinstance(error, (eleven.ElevenError, UnusableReply))
+    text = str(error) if voice or isinstance(error, ProviderBusy) else f'{type(error).__name__}: {error}'
+    if isinstance(error, text_video.ApprovalRequired) or job['attempts'] >= job['max_attempts']:
+        return text, True
+    if not voice or isinstance(error, ProviderBusy):
+        return text, False
+    # With a ledger, another attempt can only repeat the same answer: a request that may have been billed is never sent
+    # again by itself. Without one, only a refused request is final.
+    return text, bool(job['package'].get('creative')) or 400 <= (getattr(error, 'status', None) or 0) < 500
+
+
 def main():
     signal.signal(signal.SIGTERM, _sig)
     signal.signal(signal.SIGINT, _sig)
@@ -119,8 +133,8 @@ def main():
         except Exception as e:
             tb = traceback.format_exc()
             print(tb, flush=True)
-            final = isinstance(e, text_video.ApprovalRequired) or job['attempts'] >= job['max_attempts'] or isinstance(e, (eleven.ElevenError,)) and 'HTTP 4' in str(e) and '429' not in str(e)
-            db.fail(job, f'{type(e).__name__}: {e}', final=final)
+            text, final = failure(job, e)
+            db.fail(job, text, final=final)
         finally:
             hb.stop.set()
 

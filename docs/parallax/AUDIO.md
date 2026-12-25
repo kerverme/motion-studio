@@ -2,7 +2,7 @@
 
 ## Production controls
 
-The approved board determines every spoken character and requested sound. The worker uses the existing ElevenLabs client and Studio billing ledger. It never calls a video generation model. Each external POST has one attempt. An unknown response requires reconciliation, even if a worker restarts. The worker keeps separate content-addressed files for each speech segment, its alignment, effects, ambience and the score. A subsequent quote can reuse earlier matching receipts from the same draft. Changes to camera or transitions do not change narration content.
+The approved board determines every spoken character and requested sound. The worker uses the existing ElevenLabs client and Studio billing ledger. It never calls a video generation model. Each external POST has one attempt. An unknown response requires reconciliation, even if a worker restarts. A request that ElevenLabs refused is recorded as free, and the job shows the reason. The worker keeps separate content-addressed files for each speech segment, its alignment, effects, ambience and the score. A subsequent quote can reuse earlier matching receipts from the same draft. Changes to camera or transitions do not change narration content.
 
 | Approved unit | Invocation | Scope |
 |---|---|---|
@@ -11,7 +11,7 @@ The approved board determines every spoken character and requested sound. The wo
 | Ambience | 5 seconds per nonempty prompt | ElevenLabs text-to-sound v3 with local seam crossfades |
 | Instrumental score | Requested duration in seconds, one track for the project | ElevenLabs music v1 |
 
-The owner must confirm commercial music rights on the specific account before setting the worker variable `PARALLAX_MUSIC_LICENSE_ID` to a non-secret rights record identifier. Its SHA-256 fingerprint is stored with the music request and receipt. The worker cannot verify a licence contract. Leave the variable unset to block requests using music, or switch music off. No third-party track or unrelated episode music is imported. Changing the fingerprint invalidates a cached score. Save a new plan with music disabled or obtain an updated approval for the replacement.
+The owner must confirm commercial music rights on the specific account before setting the worker variable `PARALLAX_MUSIC_LICENSE_ID` to a non-secret rights record identifier. Its SHA-256 fingerprint is stored with the music request and receipt. The worker cannot verify a licence contract. Without the variable, the approval screen shows a red tick box for a draft with music: the owner confirms the account's commercial music rights for that clip, and the approval stores the statement, the time and the record `owner-confirmed:<draft id>` in the job package. The worker uses that record in place of the variable, and its fingerprint stays the same for repairs of the same draft. Approval stays disabled until the box is ticked. A standing variable always takes precedence. No third-party track or unrelated episode music is imported. Changing the fingerprint invalidates a cached score. Save a new plan with music disabled or obtain an updated approval for the replacement.
 
 ## The audio clock
 

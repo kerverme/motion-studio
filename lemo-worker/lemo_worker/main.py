@@ -6,7 +6,7 @@ from motion_worker.storage import get_storage
 from .catalog import enabled, GATES
 from .activity import ClaimLost
 from .render import ExecutorTemporarilyUnavailable, RepairInspectionUpdated, stage_render, stage_recompose, stage_retype, preflight
-from .scene_providers import KEYS
+from .scene_providers import KEYS, ProviderBusy
 from .subtitles import VERSION as CAPTION_VERSION
 from .typography import REPAIR_VERSIONS
 
@@ -109,8 +109,8 @@ def run_claimed_job(db, store, job):
         run(pipeline.Ctx(db,store,job))
     except ClaimLost:
         return
-    except ExecutorTemporarilyUnavailable as error:
-        # Defer this same approval. Only the readiness GET is eligible for backoff.
+    except (ExecutorTemporarilyUnavailable, ProviderBusy) as error:
+        # Defer this same approval. Neither a readiness GET nor a refused request started any work.
         db.fail(job,str(error),job['attempts'] >= job['max_attempts'])
     except Exception as error:
         db.fail(job,str(error),True)

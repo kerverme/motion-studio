@@ -13,6 +13,7 @@ import wave
 import numpy as np
 
 from motion_worker import audio as pcm, eleven, timeline as timing
+from motion_worker.creative_ledger import RefusedCall
 from motion_worker.storage import sha256_file
 
 SR = pcm.SR
@@ -43,6 +44,8 @@ def _asset(ctx, name, model, category, payload, units, make):
     def generate():
         try:
             response = make()
+        except RefusedCall:
+            raise  # Nothing was made, so nothing waits for the owner's check. Its text is written for the owner.
         except Exception:
             # Keep response bodies, prompts and credentials out of job errors.
             raise RuntimeError('ElevenLabs outcome unknown, reconcile before retry') from None
@@ -83,6 +86,34 @@ def _decode(path, limit):
     if not .05 * SR <= len(arr) <= limit * SR or not np.isfinite(arr).all():
         raise ValueError('Invalid or out-of-bounds audio')
     return arr
+
+
+# ElevenLabs times the alignment against the MP3 stream it encoded. Decoding drops the
+# encoder padding, so the last characters can end a few hundredths of a second after the
+# decoded audio. Up to this much is padding (silence after the speech), never words.
+MP3_PADDING = .1
+
+
+def fit_alignment(starts, ends, duration):
+    """Clamp character times inside the decoded audio when they pass it by padding only."""
+    over = max([0.] + list(starts) + list(ends)) - duration
+    if over > MP3_PADDING:
+        raise ValueError(f'Alignment overruns decoded narration by {over:.3f}s')
+    if over <= 0:
+        return starts, ends
+    return [min(t, duration) for t in starts], [min(t, duration) for t in ends]
+
+
+def _alignment_problem(text, starts, ends, duration):
+    if not text or len(text) != len(starts) or len(starts) != len(ends):
+        return 'character count does not match its times'
+    if any(a < 0 or a > b for a, b in zip(starts, ends)):
+        return 'a character ends before it starts'
+    if max(ends) > duration + .02:
+        return f'ends at {max(ends):.3f}s after {duration:.3f}s of audio'
+    if any(t != sorted(t) for t in [starts, ends]):
+        return 'character times are out of order'
+    return None
 
 
 def _verify_duration(duration, target):
@@ -126,6 +157,10 @@ def _narrate(ctx, scenes, voice, target):
             chars, start, end = timing.flatten_alignment(align, offset)
             if len(chars) != len(start) or not start:
                 raise ValueError('Expected per-character timestamps')
+            stream.writeframesraw((np.clip(data, -1, 1) * 32767).astype('<i2').tobytes())
+            boundary = stream.getnframes() / SR
+            # Each scene's times stay inside its own decoded audio, so the next scene starts after it.
+            start, end = fit_alignment(start, end, boundary)
             if i:
                 flat['text'] += ' '
                 flat['start'].append(offset)
@@ -133,10 +168,6 @@ def _narrate(ctx, scenes, voice, target):
             flat['text'] += chars
             flat['start'].extend(start)
             flat['end'].extend(end)
-            stream.writeframesraw((np.clip(data, -1, 1) * 32767).astype('<i2').tobytes())
-            boundary = stream.getnframes() / SR
-            if end[-1] > boundary + .02:
-                raise ValueError('Alignment overruns decoded narration')
             if boundary > min(MAX_DURATION, 1.25 * target):
                 raise ValueError('เสียงพากย์ยาวเกินเวลาที่เลือก กรุณาปรับบทก่อนผลิตต่อ')
             flat['boundaries'].append(boundary)
@@ -148,10 +179,21 @@ def _narrate(ctx, scenes, voice, target):
             'narration_duration': boundary, 'narration_manifest': results}
 
 
+def music_license(pkg):
+    """The rights record for music: a standing licence, else the owner's confirmation at approval for this draft."""
+    standing = os.getenv('PARALLAX_MUSIC_LICENSE_ID', '').strip()
+    if standing:
+        return standing
+    creative = pkg.get('creative') or {}
+    confirmed = (creative.get('music_rights') or {}).get('id')
+    draft = creative.get('draft_id')
+    return confirmed if draft and confirmed == 'owner-confirmed:' + str(draft) else ''
+
+
 def prepare_audio(ctx):
     board = ctx.pkg['parallax']
     settings, scenes = board['settings'], board['scenes']
-    license_id = os.getenv('PARALLAX_MUSIC_LICENSE_ID', '').strip()
+    license_id = music_license(ctx.pkg)
     if settings['music'] and not license_id:
         raise ValueError('ต้องยืนยันสิทธิ์ใช้ดนตรีก่อนการผลิต')
     voice = ctx.pkg['voice']
@@ -233,10 +275,9 @@ def timeline(ctx):
     text, starts, ends = data['text'], data['start'], data['end']
     duration = assets['narration_duration']
     _verify_duration(duration, settings['duration'])
-    if (not text or len(text) != len(starts) or len(starts) != len(ends)
-            or any(not (0 <= a <= b <= duration + .02) for a, b in zip(starts, ends))
-            or any(t != sorted(t) for t in [starts, ends])):
-        raise ValueError('Invalid narration alignment')
+    problem = _alignment_problem(text, starts, ends, duration)
+    if problem:
+        raise ValueError('Invalid narration alignment: ' + problem)
     source = timing.build_timeline(scenes, text, starts, ends)
     bounds = data.get('boundaries', [0.] + [(a['e'] + b['s']) / 2 for a, b in zip(source, source[1:])] + [duration])
     if len(bounds) != len(scenes) + 1 or bounds[0] != 0 or bounds[-1] != duration:
@@ -315,7 +356,7 @@ def _mix(ctx, clock, joins, folder):
     cues, levels = [], []
     if settings['music']:
         if 'production' in ctx.pkg:
-            licence = os.getenv('PARALLAX_MUSIC_LICENSE_ID', '').strip()
+            licence = music_license(ctx.pkg)
             authorized = hashlib.sha256(licence.encode()).hexdigest()
             if not licence or not any(x.get('name')=='music' and x.get('rights_sha256')==authorized
                                       and x.get('audio_key')==assets['music_key']

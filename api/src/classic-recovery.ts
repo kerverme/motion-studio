@@ -15,17 +15,21 @@ const latestCheck = `SELECT * FROM art_checks WHERE draft_id=$1 AND payload->'ow
 
 function episodeCall(items:any[]) {
   for(const item of [...items].reverse()) {
+    // Gemini keeps calls as model parts: {functionCall:{name,args}}.
+    if(item?.functionCall?.name === 'submit_episode') return metadataObject.parse(item.functionCall.args ?? {});
     if(item.name !== 'submit_episode') continue;
     if(item.type === 'tool_use') return metadataObject.parse(item.input);
     if(item.type === 'function_call') return metadataObject.parse(JSON.parse(item.arguments));
   }
 }
 
+// Only the writing brain submits episode metadata, so the drawing brain's transcript is not read.
 export function checkpointSubmission(row:any) {
   const state = row.planner_checkpoint?.state;
   if(state?.classicSubmit) return metadataObject.parse(state.classicSubmit);
   const history = (state?.history || []).flatMap((item:any) =>
-    item.role==='assistant' && Array.isArray(item.content) ? item.content : [item]);
+    item.role==='assistant' && Array.isArray(item.content) ? item.content :
+    item.role==='model' && Array.isArray(item.parts) ? item.parts : [item]);
   return episodeCall(history);
 }
 
