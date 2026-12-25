@@ -96,14 +96,14 @@ class Bucket:
     """An S3 client over a local directory. It does not answer for keys that start with `silent`."""
 
     def __init__(self, root, missing='404'):
-        self.files, self.silent, self.missing = LocalStorage(root), None, missing
+        self.files, self.silent, self.missing, self.error = LocalStorage(root), None, missing, None
 
     def head_object(self, Bucket, Key):
         if self.silent and Key.startswith(self.silent):
             raise EndpointConnectionError(endpoint_url='https://bucket.test')
         size = self.files.inspect_size(Key)
-        if size is None:
-            raise ClientError({'Error': {'Code': self.missing, 'Message': 'fixture'}}, 'HeadObject')
+        if size is None or self.error:
+            raise ClientError({'Error': {'Code': self.error or self.missing, 'Message': 'fixture'}}, 'HeadObject')
         return {'ContentLength': size}
 
     def upload_file(self, path, bucket, key, ExtraArgs=None):
@@ -392,6 +392,25 @@ class ClassicNoResendTests(unittest.TestCase):
         self.assertIsInstance(self.attempt(self.db.new_job('episode', CLIP)), ClientError)
         self.assertEqual(eleven_api.sent, {})
 
+    def test_an_error_of_the_bucket_is_not_a_missing_file(self):
+        bucket = Bucket(self.store.root)
+        self.store = S3Storage(bucket, 'fixture')
+        eleven_api = self.provider()
+        new, saved = self.db.new_job('episode', CLIP), self.db.new_job('episode', CLIP)
+        bucket.error = '503'
+        self.assertIsInstance(self.attempt(new), ClientError)
+        self.assertEqual(eleven_api.sent, {})
+        bucket.error = None
+        with patch.object(self.db, 'cache_put', side_effect=Killed), self.assertRaises(Killed):
+            self.attempt(saved)  # The first part is in the bucket now, but it has no row.
+        bucket.error = '503'
+        self.assertIsInstance(self.attempt(saved), ClientError)
+        bucket.error = None
+        for job in (saved, new):
+            self.assertNotEqual(self.db.rows[job]['status'], 'FAILED')
+            self.assertIsNone(self.attempt(job))
+        self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 1, CHUNK[3]: 1, EFFECT: 1, MUSIC: 1})
+
     def test_only_a_request_with_the_same_content_is_reused(self):
         eleven_api = self.provider()
         self.assertIsNone(self.attempt(self.episode()))
@@ -485,7 +504,7 @@ class ClassicNoResendTests(unittest.TestCase):
         self.store.put_bytes(self.db.default_music, TONE, 'audio/mpeg')
         clip = {'voice': VOICE, 'script': [{'id': 'a', 'text': 'ฝันดี'}], 'sfx': [], 'music': {'source': 'default', 'prompt': 'calm piano fixture'}}
         eleven_api, job = self.provider(), self.db.new_job('episode', clip)
-        bucket.silent = 'cache/music/'
+        bucket.silent = self.db.default_music  # one unanswered question is enough: the next one gets its answer
         self.assertIsInstance(self.attempt(job), EndpointConnectionError)
         self.assertNotEqual(self.db.rows[job]['status'], 'FAILED')
         bucket.silent = None
@@ -506,6 +525,18 @@ class ClassicNoResendTests(unittest.TestCase):
         self.assertIsNone(self.attempt(stopped))  # The other clip already has this narration.
         self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 2, CHUNK[3]: 1})
         self.assertEqual(self.db.rows[stopped]['stage_results'][pipeline.INFLIGHT], {})
+
+    def test_a_narration_that_was_cut_on_the_disk_is_not_used(self):
+        self.provider()
+        first, second = self.episode(), self.episode()
+        self.assertIsNone(self.attempt(second))
+        # The worker was stopped while it joined the parts of the first clip, and it goes on with the same disk.
+        cut = Path(config.WORKDIR) / str(first) / 'audio' / 'narration.mp3'
+        cut.parent.mkdir(parents=True)
+        cut.write_bytes(TONE[:len(TONE) // 3])
+        self.assertIsNone(self.attempt(first))
+        voices = [Path(self.store.root) / self.db.rows[job]['stage_results']['GENERATING_AUDIO']['narration_key'] for job in (first, second)]
+        self.assertEqual(voices[0].read_bytes(), voices[1].read_bytes())
 
     def test_single_request_narration_is_stored_once(self):
         self.provider()
