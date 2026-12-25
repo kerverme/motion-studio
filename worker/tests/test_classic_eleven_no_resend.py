@@ -81,6 +81,8 @@ class FakeEleven:
             return FakeResponse(outcome, {'detail': {'status': 'fixture', 'message': f'HTTP {outcome} fixture'}})
         if isinstance(outcome, dict):
             return FakeResponse(200, outcome)
+        if isinstance(outcome, bytes):
+            return FakeResponse(200, content=outcome)
         if url.endswith(('/v1/sound-generation', '/v1/music')):
             return FakeResponse(200, content=TONE, headers={'request-id': 'sfx-' + str(self.sent[text])})
         return FakeResponse(200, dialogue(text, body['inputs'][0]['voice_id']),
@@ -117,6 +119,7 @@ class FakeDB:
     def __init__(self):
         self.lock = threading.Lock()
         self.rows, self.cache, self.events = {}, {}, []
+        self.default_music = None  # the saved track of the episode that the owner chose as the channel's music
 
     def new_job(self, kind, package):
         job_id = str(uuid.uuid4())
@@ -140,6 +143,10 @@ class FakeDB:
     def one(self, sql, args=None):
         if sql.startswith('SELECT status FROM jobs WHERE id='):
             return {'status': self.rows[args[0]]['status']}
+        if self.default_music and "provider='default_music'" in sql:
+            return {'data': {'episode': 2}}
+        if self.default_music and "->>'music_key' AS k" in sql:
+            return {'k': self.default_music}
         return None
 
     def q(self, sql, args=None):
@@ -312,6 +319,27 @@ class ClassicNoResendTests(unittest.TestCase):
                 self.assertBlockedFinal(job, self.attempt(job, ignore_status=True))  # Not even when a worker picks it up again.
                 self.assertEqual(eleven_api.sent, {CHUNK[1]: 1})
 
+    def test_a_file_that_does_not_open_is_not_kept_and_the_owner_can_order_it_once_more(self):
+        broken = b'this is not an audio file'
+        speech = lambda text: {**dialogue(text, 'voice-fixture'), 'audio_base64': base64.b64encode(broken).decode()}
+        clip = lambda: self.db.new_job('episode', {
+            'voice': VOICE, 'script': SEGMENTS, 'sfx': [{'id': 'tap', 'prompt': 'wood tap fixture', 'duration': 1}],
+            'music': {'prompt': 'calm piano fixture'}})
+        for text, answer, new_job in ((CHUNK[2], speech(CHUNK[2]), clip), ('wood tap fixture', broken, clip), ('calm piano fixture', broken, clip),
+                                      (testpkg.TTS_TEXT, speech(testpkg.TTS_TEXT), lambda: self.db.new_job('test_tts', {}))):
+            with self.subTest(text=text[:20]):
+                self.db.cache.clear()
+                eleven_api, job = self.provider({text: [answer]}), new_job()
+                self.assertIsInstance(self.attempt(job), eleven.ElevenResendBlocked)
+                self.assertIn('ทำเสียงให้แล้วแต่ใช้ไม่ได้ (เปิดไฟล์เสียงไม่ได้) · ' + pipeline.CHECK_FIRST, self.db.rows[job]['error'])
+                self.assertBlockedFinal(job, self.attempt(job, ignore_status=True))
+                self.assertEqual(eleven_api.sent[text], 1)
+                self.db.owner_retry(job)
+                self.assertIsNone(self.attempt(job))
+                self.assertEqual(self.db.rows[job]['status'], 'READY_TO_POST')
+                self.assertEqual(eleven_api.sent.pop(text), 2)
+                self.assertLessEqual(set(eleven_api.sent.values()), {1})
+
     def test_saved_chunks_and_narration_are_reused_by_later_jobs(self):
         eleven_api = self.provider()
         first = self.episode()
@@ -347,6 +375,25 @@ class ClassicNoResendTests(unittest.TestCase):
                 bucket.silent = None
                 self.assertIsNone(self.attempt(job))
                 self.assertEqual(eleven_api.sent, paid)
+
+    def test_the_music_of_the_channel_is_not_replaced_by_paid_music_while_the_bucket_does_not_answer(self):
+        bucket = Bucket(self.store.root)
+        self.store = S3Storage(bucket, 'fixture')
+        self.db.default_music = 'cache/music/ep002.mp3'
+        self.store.put_bytes(self.db.default_music, TONE, 'audio/mpeg')
+        clip = {'voice': VOICE, 'script': [{'id': 'a', 'text': 'ฝันดี'}], 'sfx': [], 'music': {'source': 'default', 'prompt': 'calm piano fixture'}}
+        eleven_api, job = self.provider(), self.db.new_job('episode', clip)
+        bucket.silent = 'cache/music/'
+        self.assertIsInstance(self.attempt(job), EndpointConnectionError)
+        self.assertNotEqual(self.db.rows[job]['status'], 'FAILED')
+        bucket.silent = None
+        self.assertIsNone(self.attempt(job))
+        self.assertEqual(self.db.rows[job]['stage_results']['GENERATING_AUDIO']['music_key'], self.db.default_music)
+        self.assertEqual(eleven_api.sent, {'ฝันดี': 1})
+        # Only a track that is really gone is replaced.
+        self.db.default_music = 'cache/music/gone.mp3'
+        self.assertIsNone(self.attempt(self.db.new_job('episode', clip)))
+        self.assertEqual(eleven_api.sent, {'ฝันดี': 1, 'calm piano fixture': 1})
 
     def test_single_request_narration_is_stored_once(self):
         self.provider()
