@@ -485,7 +485,7 @@ class ClassicNoResendTests(unittest.TestCase):
         self.store.put_bytes(self.db.default_music, TONE, 'audio/mpeg')
         clip = {'voice': VOICE, 'script': [{'id': 'a', 'text': 'ฝันดี'}], 'sfx': [], 'music': {'source': 'default', 'prompt': 'calm piano fixture'}}
         eleven_api, job = self.provider(), self.db.new_job('episode', clip)
-        bucket.silent = 'cache/music/'
+        bucket.silent = self.db.default_music  # one unanswered question is enough: the next one gets its answer
         self.assertIsInstance(self.attempt(job), EndpointConnectionError)
         self.assertNotEqual(self.db.rows[job]['status'], 'FAILED')
         bucket.silent = None
