@@ -82,6 +82,9 @@ test('product through confirmed quote, real queue/render/export, and no duplicat
         assert.equal(body.model,'gpt-6.2-sol');
         if(!opts.responseId){openai++;await opts.onAccepted!('resp_ugc');return {id:'resp_ugc',status:'in_progress'};}
         reads++;assert.equal(opts.responseId,'resp_ugc');
+        // The database goes away as the answer arrives. It is saved all the same, and read only once.
+        Object.assign(pool,{query:async()=>{throw new Error('Connection terminated unexpectedly');}});
+        setTimeout(()=>{delete (pool as any).query;},300);
         return {id:'resp_ugc',status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({
           hooks:['หารองเท้าพื้นยางอยู่หรือเปล่า','รองเท้าคู่นี้มีอะไร','ลองดูรองเท้า Orion'],caption:'ลองดูสินค้าของร้าน',
           scenes:[
