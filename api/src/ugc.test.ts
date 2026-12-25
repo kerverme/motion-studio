@@ -11,7 +11,7 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { registerUgc } from './ugc.js';
-import { videoProvider, type DraftDocument } from './ugc-contract.js';
+import { blank, videoProvider, type DraftDocument } from './ugc-contract.js';
 import { UGC_IMAGE_REFERENCES, type FalVideoModel } from './video-registry.js';
 
 const endpoint='minimax/h3/image-to-video';
@@ -82,6 +82,9 @@ test('product through confirmed quote, real queue/render/export, and no duplicat
         assert.equal(body.model,'gpt-6.2-sol');
         if(!opts.responseId){openai++;await opts.onAccepted!('resp_ugc');return {id:'resp_ugc',status:'in_progress'};}
         reads++;assert.equal(opts.responseId,'resp_ugc');
+        // The database goes away as the answer arrives. It is saved all the same, and read only once.
+        Object.assign(pool,{query:async()=>{throw new Error('Connection terminated unexpectedly');}});
+        setTimeout(()=>{delete (pool as any).query;},300);
         return {id:'resp_ugc',status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({
           hooks:['หารองเท้าพื้นยางอยู่หรือเปล่า','รองเท้าคู่นี้มีอะไร','ลองดูรองเท้า Orion'],caption:'ลองดูสินค้าของร้าน',
           scenes:[
@@ -311,4 +314,22 @@ test('product through confirmed quote, real queue/render/export, and no duplicat
     if(!process.env.UGC_KEEP_FIXTURE)await rm(temp,{recursive:true,force:true});
     else console.info('UGC fixture artifacts',temp);
   }
+});
+
+test('a script this process is still working on is not given up as stale',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const statements:string[]=[],draft={id:randomUUID(),revision:randomUUID(),planning:{nonce:randomUUID()},document:blank('PS5')};
+  const pool:any={query:async(sql:string)=>{statements.push(sql);return {rows:sql.includes('FOR UPDATE SKIP LOCKED')?[draft]:[]};}};
+  let answer!:(response:any)=>void;
+  const pass=async(_c:any,next:any)=>next();
+  const {start,pump}=registerUgc(new Hono(),pool,{guard:pass,workerGuard:pass,storage:null,references:null,
+    env:{OPENAI_API_KEY:'mock'},response:()=>new Promise(resolve=>{answer=resolve;})});
+  const gaveUp=()=>{t.mock.timers.tick(5000);return statements.filter(sql=>sql.includes('"state":"failed"')).length;};
+  start();
+  const work=pump();
+  while(!answer)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(gaveUp(),0);
+  answer({id:'resp_ugc',status:'queued'});
+  await work;
+  assert.equal(gaveUp(),1);
 });

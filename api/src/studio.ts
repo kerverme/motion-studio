@@ -1,4 +1,5 @@
 import {costsByJob,legacyQuote} from './clip-costs.js';
+import {patient, savePaid} from './database.js';
 import { drainStudioQueue, withStudioPlannerSession, type PlannerDb, type PlannerSession } from './studio-queue.js';
 import { DEFAULT_OPENAI_MODEL, DEFAULT_REASONING as REASONING, REASONING_LEVELS, registerOpenAIBrainCatalog, readModels, type ModelSource } from './openai-models.js';
 import {registerClassicRecovery} from './classic-recovery.js';
@@ -1383,12 +1384,15 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const verifyWrite = (changed: {rowCount: number | null}) => {
       if (changed.rowCount !== 1) throw new PlannerRecoveryError('ร่างถูกลบหรือหยุดแล้ว จึงหยุดก่อนส่งคำขอเพิ่ม');
     };
-    const saveCalls = async (message?: string) => {
+    const saveCalls = async (message?: string, paid = false) => {
       const patch = JSON.stringify({calls:checkpoint.calls,wait:checkpoint.wait});
       const events = message?[{at:new Date().toISOString(),msg:message}]:[];
-      verifyWrite(await db.query(`UPDATE drafts SET planner_checkpoint=(planner_checkpoint-'wait')||$2::jsonb, log=log||$4::jsonb, updated_at=now()
+      const save = (on: PlannerDb) => on.query(`UPDATE drafts SET planner_checkpoint=(planner_checkpoint-'wait')||$2::jsonb, log=log||$4::jsonb, updated_at=now()
         WHERE id=$1 AND removed_at IS NULL AND status IN ('researching','writing') AND (planner_checkpoint->>'turn')::int=$3`,
-        [id,patch,checkpoint.turn,JSON.stringify(events)]));
+        [id,patch,checkpoint.turn,JSON.stringify(events)]);
+      // When the database ended this session while the provider was working, its answer is saved on a new connection.
+      // This round then stops at its next statement, and the next one goes on from what was saved.
+      verifyWrite(await (paid ? savePaid(db,pool,'studio planner',save) : save(db)));
     };
     // Stage of the turn being sent, for the spend ledger ('main'/'draw-main'); other keys are research reads.
     let spendStage: StageName = 'writing';
@@ -1444,7 +1448,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     } else if(drawingEffort)checkEffort({provider:planner,model:row.model,reasoning:drawingEffort},'drawing');
     const active: Active = { planner, ...(brains ? {brains: true} : {}), drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo',...(row.creative?.parallax?{parallax:true}:{}) };
     const researchJob = row.research_job_id || row.id;
-    const fcStore = new PgResearchBudget(pool);
+    // When PostgreSQL begins to stop, this session goes on while new connections are refused, and the ledger needs one.
+    const fcStore = new PgResearchBudget(patient(pool,'studio planner'));
     const fc = new BudgetedFirecrawl(fcStore,{apiKey:env.FIRECRAWL_API_KEY || '',baseUrl:FIRECRAWL_URL});
     let fcBudget = cfg0.firecrawl ? await fcStore.snapshot(researchJob) : null;
     if (fcBudget?.blocked_reason || fcBudget?.remaining === 0) active.fc=false;
