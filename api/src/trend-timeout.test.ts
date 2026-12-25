@@ -65,7 +65,7 @@ test('only a confirmed cancellation of the approved response can create one repl
     if(init?.method==='POST')return background('resp_replacement','queued');
     return background('resp_replacement','completed');
   };
-  const resume=(approved?:string)=>researchResponse(pool,id,'score',{input:'เก็บข้อมูลเดิม'},Date.now()+60000,chosen,{replace_cancelled:!!approved,response_id:approved});
+  const resume=(approved?:string)=>researchResponse(pool,id,'score',{input:'เก็บข้อมูลเดิม'},Date.now()+60000,chosen,{replace_cancelled:!!approved,response_id:approved},pool);
   await assert.rejects(resume(),/ถูกยกเลิก/);
   await assert.rejects(resume('resp_another'),/ถูกยกเลิก/);
   await assert.rejects(resume(old),ResearchResponsePending);
@@ -80,7 +80,7 @@ test('a 30-minute waiting window parks a known response without cancellation and
   const id=await job(false);await db.query("UPDATE trend_alexandria_jobs SET state='failed' WHERE run_id=$1",[id]);
   await db.query("INSERT INTO trend_provider_calls(research_run_id,call_key,model,response_id,created_at) VALUES($1,$2,$3,'resp_long',now()-interval '35 minutes')",[id,id+':planner',chosen]);
   let reads=0;globalThis.fetch=async(url,init)=>{assert.equal(init?.method,'GET');assert.ok(String(url).endsWith('/resp_long'));return background('resp_long',++reads===3?'completed':'in_progress');};
-  const check=(at?:string)=>researchResponse(pool,id,'planner',null,Date.now()+60000,chosen,{at,response_id:'resp_long'});
+  const check=(at?:string)=>researchResponse(pool,id,'planner',null,Date.now()+60000,chosen,{at,response_id:'resp_long'},pool);
   await assert.rejects(check(),/30 นาที/);const now=new Date().toISOString();await assert.rejects(check(now),ResearchResponsePending);
   assert.equal((await check(now)).status,'completed');assert.equal(reads,3);
 });
@@ -100,5 +100,26 @@ test('a request accepted while the database ended the connection of the round is
     await tick();
     assert.deepEqual(sent,['POST /v1/responses','GET /v1/responses/resp_'+stage]);
     assert.equal((await db.query<any>('SELECT status FROM trend_provider_calls WHERE research_run_id=$1',[id])).rows[0].status,'done');
+  }
+});
+
+test('a search goes on when its answer is read while the database takes no new connections',async t=>{
+  const original=setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>original(fn,ms===2000?0:ms,...args));
+  for(const stage of ['score','top_five']){
+    const id=stage==='score'?await job(true):await topFive(),sent:string[]=[];let refused=false;
+    const open=async()=>{if(refused){refused=false;throw Object.assign(new Error('connect ECONNREFUSED 10.0.0.1:5432'),{code:'ECONNREFUSED'});}};
+    const others:any={query:async(sql:string,args:any[])=>{await open();return pool.query(sql,args);},connect:async()=>{await open();return {...pool,release(){}};}};
+    globalThis.fetch=async(url,init)=>{
+      if(!String(url).includes('/v1/responses'))throw new Error('no page can be read here');
+      sent.push((init?.method||'GET')+' '+new URL(String(url)).pathname);
+      if(init?.method==='POST')return background('resp_open_'+stage,'queued');
+      refused=true;
+      return Response.json({id:'resp_open_'+stage,status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify(stage==='score'?{patterns:[]}:{ideas:[]})}]}]});
+    };
+    for(let i=0;i<2;i++){await db.query("UPDATE trend_research_runs SET details=details-'next_poll_at' WHERE id=$1",[id]);await processResearchQueue(others,pool,randomUUID(),()=>{});}
+    const final=await detail(id);
+    assert.deepEqual([final.state,final.error,refused],['partial',null,false],stage);
+    assert.deepEqual(sent,['POST /v1/responses','GET /v1/responses/resp_open_'+stage]);
   }
 });

@@ -63,12 +63,13 @@ export async function databaseReady(pool: Queryable, service: string, log: Log =
 /**
  * The same pool for work that goes on without a request. Nobody would ask for it again, and an answer a provider was
  * paid for exists only in memory until it is saved, so each statement waits for a database that is away. It must be a
- * statement that may run twice: the answer to the first run can be what was lost.
+ * statement that may run twice: the answer to the first run can be what was lost. A connection taken here is waited for
+ * until it is open, and what runs on it is not repeated.
  */
 export function patient(pool: pg.Pool, service: string, log: Log = console.log): pg.Pool {
   return {
     query: (...args: [any, any?]) => answered(() => pool.query(...args), service, log),
-    connect: () => pool.connect(),
+    connect: () => answered(() => pool.connect(), service, log),
   } as unknown as pg.Pool;
 }
 

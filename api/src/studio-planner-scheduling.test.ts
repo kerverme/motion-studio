@@ -341,7 +341,8 @@ test('separate writer reaches Claude Messages with the saved effort, even on an 
 
 test('an answer that comes after the database ended the locked session is saved, and the next round goes on with it',databaseOptions,async t=>{
   const {id,requests,service}=await claudeWriter(t,'fixture-claude-restart',async()=>{
-    const ended=await primary.query("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND objid=731126 AND granted");
+    const ended=await primary.query(`SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND objid=731126 AND granted
+      AND database=(SELECT oid FROM pg_database WHERE datname=current_database())`);
     assert.equal(ended.rowCount,1);
   });
   await assert.rejects(service.startup);
@@ -350,4 +351,33 @@ test('an answer that comes after the database ended the locked session is saved,
   const result=await row(id);
   assert.equal(result.status,'ready',result.error);
   assert.equal(requests.length,1);
+});
+
+test('an answer that is read while the database takes no new connections finishes the draft, without a second request',databaseOptions,async t=>{
+  process.env.FIRECRAWL_API_KEY='mock-only';
+  t.after(()=>{delete process.env.FIRECRAWL_API_KEY;});
+  const original=setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>ms===8000?undefined:original(fn,ms===2000?0:ms,...args));
+  // How a restart begins: the session of the planner goes on, and whoever needs another connection is refused.
+  let refused=false;
+  const pool={connect:()=>primary.connect(),query:async(...args:[any,any?])=>{
+    if(refused){refused=false;throw Object.assign(new Error('connect ECONNREFUSED 10.0.0.1:5432'),{code:'ECONNREFUSED'});}
+    return primary.query(...args);
+  }} as unknown as pg.Pool;
+  const id=await seed('fixture-refused'),calls:string[]=[];
+  let clock=Date.now();
+  const service=setup(pool,async(url,init)=>{
+    calls.push(init?.method+' '+new URL(String(url)).pathname);
+    if(init?.method==='POST')return Response.json({id:'resp_refused',status:'queued'});
+    refused=true;
+    return Response.json({id:'resp_refused',status:'completed',output:[{type:'function_call',name:'submit_episode',call_id:'submit',
+      arguments:JSON.stringify({title_th:'เพลงของแสงบนผิวน้ำ',sources:[],claims:[],captions:{}})}]});
+  },()=>clock);
+  await service.startup;
+  clock+=11_000;
+  await service.pump();
+  const result=await row(id);
+  assert.equal(result.status,'ready',result.error);
+  assert.equal(refused,false);
+  assert.deepEqual(calls,['POST /v1/responses','GET /v1/responses/resp_refused']);
 });
