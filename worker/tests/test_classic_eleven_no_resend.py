@@ -13,13 +13,14 @@ import tempfile
 import threading
 import unittest
 import uuid
+from pathlib import Path
 from unittest.mock import patch
 
 import requests
 from botocore.exceptions import ClientError, EndpointConnectionError
 from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
-from motion_worker import config, eleven, main, pipeline, testpkg
+from motion_worker import config, eleven, main, pipeline, testpkg, text_video
 from motion_worker.storage import LocalStorage, S3Storage
 
 TONE = subprocess.check_output(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=0.4', '-f', 'mp3', '-'])
@@ -27,6 +28,8 @@ VOICE = {'voice_id': 'voice-fixture', 'model_id': 'eleven_v4'}
 # Three ~800-character segments: more than one v4 request (2000 characters), so the narration is sent per segment.
 SEGMENTS = [{'id': f's{i}', 'text': f'ท่อนที่{i} ' + 'กขค' * 266} for i in (1, 2, 3)]
 CHUNK = {i: s['text'] for i, s in enumerate(SEGMENTS, 1)}
+EFFECT, MUSIC = 'wood tap fixture', 'calm piano fixture'
+CLIP = {'voice': VOICE, 'script': SEGMENTS, 'sfx': [{'id': 'tap', 'prompt': EFFECT, 'duration': 1}], 'music': {'prompt': MUSIC}}
 OTHER_STAGES = {'BUILDING_TIMELINE': lambda ctx: {'timeline_key': 'fixture'}, 'RENDERING': lambda ctx: {'final_key': 'fixture'},
                 'QUALITY_CHECK': lambda ctx: {'qa_ok': True},
                 'UPLOADING_DRIVE': lambda ctx: {'episode_number': 1, 'folder_url': 'local-fixture', 'storage': 'r2'}}
@@ -92,15 +95,15 @@ class FakeEleven:
 class Bucket:
     """An S3 client over a local directory. It does not answer for keys that start with `silent`."""
 
-    def __init__(self, root):
-        self.files, self.silent = LocalStorage(root), None
+    def __init__(self, root, missing='404'):
+        self.files, self.silent, self.missing = LocalStorage(root), None, missing
 
     def head_object(self, Bucket, Key):
         if self.silent and Key.startswith(self.silent):
             raise EndpointConnectionError(endpoint_url='https://bucket.test')
         size = self.files.inspect_size(Key)
         if size is None:
-            raise ClientError({'Error': {'Code': '404', 'Message': 'Not Found'}}, 'HeadObject')
+            raise ClientError({'Error': {'Code': self.missing, 'Message': 'fixture'}}, 'HeadObject')
         return {'ContentLength': size}
 
     def upload_file(self, path, bucket, key, ExtraArgs=None):
@@ -135,9 +138,11 @@ class FakeDB:
         return json.loads(json.dumps(row))
 
     def owner_retry(self, job_id):
-        """api/src/index.ts retryJob for a non-creative job."""
+        """resumeWithoutLedger in api/src/voice-retry.ts."""
         row = self.rows[job_id]
         assert row['status'] in ('FAILED', 'CANCELLED')
+        for mark in row['stage_results'].get(pipeline.INFLIGHT, {}).values():
+            mark['allowed'] = True
         row.update(status=row['stage'] or 'GENERATING_AUDIO', error=None, attempts=0)
 
     def one(self, sql, args=None):
@@ -220,6 +225,9 @@ class ClassicNoResendTests(unittest.TestCase):
         job = self.db.claim(job_id, **claim)
         try:
             main.handle(self.db, self.store, job)
+        except pipeline.BudgetExceeded as e:
+            self.db.fail(job, str(e), final=True)
+            return e
         except Exception as e:
             self.db.fail(job, *main.failure(job, e))
             return e
@@ -233,6 +241,7 @@ class ClassicNoResendTests(unittest.TestCase):
     def test_chunk_timeout_fails_final_and_no_saved_chunk_is_ever_resent(self):
         eleven_api = self.provider({CHUNK[2]: [requests.exceptions.ReadTimeout('read timed out'), 'ok']})
         job = self.episode()
+        self.db.rows[job]['budget_credits'] = int(1.06 * sum(len(c) for c in CHUNK.values()))  # Saved parts must not count twice.
         self.assertBlockedFinal(job, self.attempt(job))
         self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 1})
         self.assertIn('เสียงบรรยายท่อนที่ 2/3', self.db.rows[job]['error'])
@@ -287,6 +296,20 @@ class ClassicNoResendTests(unittest.TestCase):
         self.assertBlockedFinal(job, self.attempt(job))
         self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 2})
 
+    def test_the_permission_of_the_owner_lasts_until_the_request_is_sent(self):
+        bucket = Bucket(self.store.root)
+        self.store = S3Storage(bucket, 'fixture')
+        eleven_api = self.provider({CHUNK[2]: [requests.exceptions.ReadTimeout()]})
+        job = self.episode()
+        self.assertBlockedFinal(job, self.attempt(job))
+        self.db.owner_retry(job)
+        bucket.silent = 'cache/'  # Another reason stops the first attempt before it reaches the request.
+        self.assertIsInstance(self.attempt(job), EndpointConnectionError)
+        self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 1})
+        bucket.silent = None
+        self.assertIsNone(self.attempt(job))
+        self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 2, CHUNK[3]: 1})
+
     def test_429_is_refused_not_charged_and_stays_retryable(self):
         eleven_api = self.provider({CHUNK[2]: [429]})
         job = self.episode()
@@ -322,13 +345,12 @@ class ClassicNoResendTests(unittest.TestCase):
     def test_a_file_that_does_not_open_is_not_kept_and_the_owner_can_order_it_once_more(self):
         broken = b'this is not an audio file'
         speech = lambda text: {**dialogue(text, 'voice-fixture'), 'audio_base64': base64.b64encode(broken).decode()}
-        clip = lambda: self.db.new_job('episode', {
-            'voice': VOICE, 'script': SEGMENTS, 'sfx': [{'id': 'tap', 'prompt': 'wood tap fixture', 'duration': 1}],
-            'music': {'prompt': 'calm piano fixture'}})
-        for text, answer, new_job in ((CHUNK[2], speech(CHUNK[2]), clip), ('wood tap fixture', broken, clip), ('calm piano fixture', broken, clip),
+        clip = lambda: self.db.new_job('episode', CLIP)
+        for text, answer, new_job in ((CHUNK[2], speech(CHUNK[2]), clip), (EFFECT, broken, clip), (MUSIC, broken, clip),
                                       (testpkg.TTS_TEXT, speech(testpkg.TTS_TEXT), lambda: self.db.new_job('test_tts', {}))):
             with self.subTest(text=text[:20]):
                 self.db.cache.clear()
+                self.store = LocalStorage(self.enterContext(tempfile.TemporaryDirectory()))
                 eleven_api, job = self.provider({text: [answer]}), new_job()
                 self.assertIsInstance(self.attempt(job), eleven.ElevenResendBlocked)
                 self.assertIn('ทำเสียงให้แล้วแต่ใช้ไม่ได้ (เปิดไฟล์เสียงไม่ได้) · ' + pipeline.CHECK_FIRST, self.db.rows[job]['error'])
@@ -339,6 +361,84 @@ class ClassicNoResendTests(unittest.TestCase):
                 self.assertEqual(self.db.rows[job]['status'], 'READY_TO_POST')
                 self.assertEqual(eleven_api.sent.pop(text), 2)
                 self.assertLessEqual(set(eleven_api.sent.values()), {1})
+
+    def test_audio_in_the_bucket_is_used_although_the_worker_was_stopped_before_it_wrote_the_row(self):
+        eleven_api, job, write = self.provider(), self.db.new_job('episode', CLIP), self.db.cache_put
+
+        def stopped_at(unlucky):
+            def cache_put(key, kind, *rest):
+                if kind == unlucky:
+                    raise Killed()
+                write(key, kind, *rest)
+            return patch.object(self.db, 'cache_put', side_effect=cache_put)
+        for kind in ('tts_chunk', 'sfx', 'music'):
+            with stopped_at(kind), self.assertRaises(Killed):
+                self.attempt(job)
+            self.assertEqual([key.split(':')[0] for key in self.db.rows[job]['stage_results'][pipeline.INFLIGHT]], [kind])
+        self.assertIsNone(self.attempt(job))
+        self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 1, CHUNK[3]: 1, EFFECT: 1, MUSIC: 1})
+
+    def test_a_bucket_that_does_not_tell_which_files_are_missing_does_not_stop_a_new_clip(self):
+        self.store = S3Storage(Bucket(self.store.root, missing='403'), 'fixture')
+        eleven_api, job = self.provider({CHUNK[2]: [requests.exceptions.ReadTimeout()]}), self.db.new_job('episode', CLIP)
+        self.assertBlockedFinal(job, self.attempt(job))
+        self.db.owner_retry(job)
+        self.assertIsNone(self.attempt(job))
+        self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 2, CHUNK[3]: 1, EFFECT: 1, MUSIC: 1})
+        # The row says that this file was there, so the same answer is no reason to pay for it again.
+        effect = next(v for v in self.db.cache.values() if v['kind'] == 'sfx')
+        (Path(self.store.s3.files.root) / effect['storage_key']).unlink()
+        eleven_api.sent.clear()
+        self.assertIsInstance(self.attempt(self.db.new_job('episode', CLIP)), ClientError)
+        self.assertEqual(eleven_api.sent, {})
+
+    def test_only_a_request_with_the_same_content_is_reused(self):
+        eleven_api = self.provider()
+        self.assertIsNone(self.attempt(self.episode()))
+        changed = 'ท่อนใหม่ ' + 'กขค' * 266
+        for package, orders in (({'voice': VOICE, 'script': [*SEGMENTS[:2], {'id': 's3', 'text': changed}]}, {changed: 1}),
+                                ({'voice': {**VOICE, 'voice_id': 'another-voice'}, 'script': SEGMENTS}, {c: 1 for c in CHUNK.values()})):
+            eleven_api.sent.clear()
+            self.assertIsNone(self.attempt(self.db.new_job('episode', package)))
+            self.assertEqual(eleven_api.sent, orders)
+        # Older voice models are sent the lines around a part, so there these lines belong to the request.
+        old = {**VOICE, 'model_id': 'eleven_multilingual_v2'}
+        keys = {pipeline._chunk_key(old, 'ฝันดี', *near) for near in ((None, None), ('ก่อน', None), (None, 'หลัง'))}
+        self.assertEqual(len(keys), 3)
+
+    def test_a_part_without_its_times_is_ordered_again(self):
+        eleven_api = self.provider()
+        self.assertIsNone(self.attempt(self.episode()))
+        part = next(v for v in self.db.cache.values() if v['kind'] == 'tts_chunk' and v['credits'] == len(CHUNK[2]))
+        (Path(self.store.root) / part['meta']['alignment_key']).unlink()
+        self.db.cache = {k: v for k, v in self.db.cache.items() if v['kind'] == 'tts_chunk'}
+        eleven_api.sent.clear()
+        self.assertIsNone(self.attempt(self.episode()))
+        self.assertEqual(sum(eleven_api.sent.values()), 1)
+
+    def test_no_request_is_sent_beyond_the_budget_and_every_paid_request_counts(self):
+        eleven_api = self.provider()
+        job = self.db.new_job('episode', {**CLIP, 'script': [{'id': 'a', 'text': 'ฝันดี'}]})
+        for budget, sent in ((5, {}), (8, {'ฝันดี': 1}), (20, {'ฝันดี': 1, EFFECT: 1})):  # The voice needs 5.25, the effect 3.4, the music about 44.
+            self.db.rows[job]['budget_credits'] = budget
+            self.assertIsInstance(self.attempt(job), pipeline.BudgetExceeded)
+            self.assertEqual(eleven_api.sent, sent)
+            self.db.owner_retry(job)
+        self.db.rows[job]['budget_credits'] = 100
+        self.assertIsNone(self.attempt(job))
+        seconds = self.db.rows[job]['stage_results']['GENERATING_AUDIO']['narration_duration'] + 2.5
+        self.assertAlmostEqual(self.db.rows[job]['used_credits'], 5 + 3.4 + 15 * seconds, places=1)
+
+    def test_a_cancelled_clip_orders_no_further_audio(self):
+        for last, sent in ((1, {CHUNK[1]: 1}), (3, {c: 1 for c in CHUNK.values()})):
+            with self.subTest(last=last):
+                self.db.cache.clear()
+                self.store = LocalStorage(self.enterContext(tempfile.TemporaryDirectory()))
+                job = self.db.new_job('episode', CLIP)
+                cancel = lambda text: text == CHUNK[last] and self.db.rows[job].update(status='CANCELLED')
+                eleven_api = self.provider(on_post=cancel)
+                self.assertIsInstance(self.attempt(job), text_video.JobCancelled)
+                self.assertEqual(eleven_api.sent, sent)
 
     def test_saved_chunks_and_narration_are_reused_by_later_jobs(self):
         eleven_api = self.provider()
@@ -355,18 +455,20 @@ class ClassicNoResendTests(unittest.TestCase):
     def test_saved_audio_is_not_ordered_again_while_the_bucket_does_not_answer(self):
         bucket = Bucket(self.store.root)
         self.store = S3Storage(bucket, 'fixture')
-        clip = {'voice': VOICE, 'script': SEGMENTS, 'sfx': [{'id': 'tap', 'prompt': 'wood tap fixture', 'duration': 1}],
-                'music': {'prompt': 'calm piano fixture'}}
         eleven_api = self.provider()
-        test_job = self.db.new_job('test_tts', {})
-        for job in (self.db.new_job('episode', clip), test_job):
+        new, test_job = self.db.new_job('episode', CLIP), self.db.new_job('test_tts', {})
+        bucket.silent = 'cache/'
+        self.assertIsInstance(self.attempt(new), EndpointConnectionError)
+        self.assertEqual(eleven_api.sent, {})  # New audio could not be saved now, so it is not ordered either.
+        bucket.silent = None
+        for job in (new, test_job):
             self.assertIsNone(self.attempt(job))
         paid = dict(eleven_api.sent)
         self.assertEqual(set(paid.values()), {1})
         self.db.rows[test_job]['status'] = 'RUNNING'  # The worker was replaced before it could finish this job.
         for silent in ('cache/tts/', 'cache/tts_chunk/', 'cache/sfx/', 'cache/music/', 'jobs/'):
             with self.subTest(silent=silent):
-                job = test_job if silent == 'jobs/' else self.db.new_job('episode', clip)
+                job = test_job if silent == 'jobs/' else self.db.new_job('episode', CLIP)
                 if silent == 'cache/tts_chunk/':  # An interrupted narration has its saved parts only.
                     self.db.cache = {k: v for k, v in self.db.cache.items() if v['kind'] != 'tts'}
                 bucket.silent = silent
@@ -394,6 +496,16 @@ class ClassicNoResendTests(unittest.TestCase):
         self.db.default_music = 'cache/music/gone.mp3'
         self.assertIsNone(self.attempt(self.db.new_job('episode', clip)))
         self.assertEqual(eleven_api.sent, {'ฝันดี': 1, 'calm piano fixture': 1})
+
+    def test_no_request_stays_open_once_the_clip_has_all_its_audio(self):
+        eleven_api = self.provider({CHUNK[2]: [requests.exceptions.ReadTimeout()]})
+        stopped, same_script = self.episode(), self.episode()
+        self.assertBlockedFinal(stopped, self.attempt(stopped))
+        self.assertIsNone(self.attempt(same_script))
+        self.db.owner_retry(stopped)
+        self.assertIsNone(self.attempt(stopped))  # The other clip already has this narration.
+        self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 2, CHUNK[3]: 1})
+        self.assertEqual(self.db.rows[stopped]['stage_results'][pipeline.INFLIGHT], {})
 
     def test_single_request_narration_is_stored_once(self):
         self.provider()
@@ -424,6 +536,7 @@ class ClassicNoResendTests(unittest.TestCase):
         self.assertIsNone(self.attempt(job))
         self.assertEqual(eleven_api.sent[testpkg.TTS_TEXT], 2)
         self.assertEqual(self.db.rows[job]['stage_results']['TEST_TTS']['chars_aligned'], len(testpkg.TTS_TEXT))
+        self.assertEqual(self.db.rows[job]['used_credits'], len(testpkg.TTS_TEXT))
         # A re-run of the same job reuses the saved result instead of paying again.
         self.db.rows[job]['status'] = 'RUNNING'
         self.assertIsNone(self.attempt(job))

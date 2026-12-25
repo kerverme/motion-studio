@@ -252,6 +252,31 @@ test('the working list tells that a stopped clip without a ledger has a voice re
   }finally{await pool.end();}
 });
 
+test('continuing a clip without a ledger allows its open voice requests once more, and only one press counts',
+  {skip:!process.env.LEMO_TEST_DATABASE_URL},async()=>{
+  const {resumeWithoutLedger}=await import('./voice-retry.js');
+  const pool=new pg.Pool({connectionString:process.env.LEMO_TEST_DATABASE_URL});
+  try{
+    assert.equal((await pool.query('SELECT current_database() AS n')).rows[0].n,'lemo_test');
+    const mark={attempt:2,what:'fixture',at:'2026-12-25T00:00:00+00:00'},allowed={...mark,allowed:true};
+    for(const [status,stages,after] of [
+      ['FAILED',{ELEVEN_INFLIGHT:{'tts_chunk:a':mark,'sfx:b':mark},TEST:{kept:1}},{ELEVEN_INFLIGHT:{'tts_chunk:a':allowed,'sfx:b':allowed},TEST:{kept:1}}],
+      ['CANCELLED',{ELEVEN_INFLIGHT:{'music:c':mark}},{ELEVEN_INFLIGHT:{'music:c':allowed}}],
+      ['FAILED',{ELEVEN_INFLIGHT:{}},{ELEVEN_INFLIGHT:{}}],['FAILED',{},{}]] as const){
+      const job=randomUUID(),read=async()=>(await pool.query('SELECT status,error,attempts,locked_by,stage_results FROM jobs WHERE id=$1',[job])).rows[0];
+      await pool.query(`INSERT INTO jobs(id,kind,status,stage,package,stage_results,attempts,error,locked_by,locked_until)
+        VALUES($1,'episode',$2,'GENERATING_AUDIO','{}',$3,2,'fixture','old-worker',now())`,[job,status,JSON.stringify(stages)]);
+      assert.equal(await resumeWithoutLedger(pool,job,'GENERATING_AUDIO'),true);
+      assert.deepEqual(await read(),{status:'GENERATING_AUDIO',error:null,attempts:0,locked_by:null,stage_results:after});
+      // The worker has taken the job and sent the request. The second press of a double click must not allow another one.
+      await pool.query("UPDATE jobs SET attempts=1,locked_by='worker',stage_results=$2 WHERE id=$1",[job,JSON.stringify(stages)]);
+      const taken=await read();
+      assert.equal(await resumeWithoutLedger(pool,job,'GENERATING_AUDIO'),false);
+      assert.deepEqual(await read(),taken);
+    }
+  }finally{await pool.end();}
+});
+
 test('a lost voice request is priced and accepted once for either engine, and everything else continues for free',
   {skip:!process.env.LEMO_TEST_DATABASE_URL},async()=>{
   process.env.MOTION_UI_PASSWORD='fixture-only';

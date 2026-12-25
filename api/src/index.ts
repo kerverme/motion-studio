@@ -26,6 +26,7 @@ import { registerUgc } from './ugc.js';
 import { registerReverse } from './reverse.js';
 import { registerCommunity } from './community.js';
 import { retryCreativeJob } from './creative-retry.js';
+import { resumeWithoutLedger } from './voice-retry.js';
 import * as notion from './notion.js';
 
 const env = process.env;
@@ -350,7 +351,7 @@ async function retryJob(id: string): Promise<{ ok: boolean; status?: string; err
   if (j.package?.ugc) return {ok:false,error:'เปิด UGC AI เพื่อยืนยันราคาซ่อมก่อนลองใหม่'};
   if (j.kind === 'text_video') return {ok:false,error:'เปิด Text to Video แล้วตรวจราคาซ่อมเฉพาะส่วนและยืนยันใหม่ก่อนลองต่อ'};
   const resume = j.stage || 'GENERATING_AUDIO';
-  await pool.query('UPDATE jobs SET status=$2, error=NULL, attempts=0, locked_by=NULL, locked_until=NULL, updated_at=now() WHERE id=$1', [j.id, resume]);
+  if (!await resumeWithoutLedger(pool, j.id, resume)) return { ok: false, error: 'งานนี้เริ่มทำต่อแล้ว' };
   await event(j.id, 'retry requested; resuming from last completed stage', null, 'info', resume);
   return { ok: true, status: resume };
 }
