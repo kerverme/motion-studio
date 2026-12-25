@@ -45,7 +45,7 @@ class Ctx:
 
 
 INFLIGHT = 'ELEVEN_INFLIGHT'
-CHECK_FIRST = 'ระบบไม่ส่งซ้ำเอง · ตรวจยอดใช้งานใน ElevenLabs ก่อนกดลองใหม่'
+CHECK_FIRST = 'ระบบไม่ส่งซ้ำเอง · ตรวจยอดใช้งานใน ElevenLabs ก่อนกดทำต่อ'
 
 
 def _forget_inflight(ctx, key):
@@ -70,7 +70,7 @@ def paid_once(ctx, key, what, send, keep):
     if mark and attempt > int(mark.get('attempt') or 0):
         raise eleven.ElevenResendBlocked(f'ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงในรอบที่ {mark.get("attempt")} กลับมา · อาจทำเสียงและคิดเงินไปแล้ว · {CHECK_FIRST} ({what})')
     if mark:
-        ctx.db.event(ctx.job['id'], f'เจ้าของกดลองใหม่ จึงส่ง{what} อีกครั้ง (คำขอเดิมยังไม่ทราบผล)', {'previous': mark}, 'warn', ctx.job.get('status'))
+        ctx.db.event(ctx.job['id'], f'เจ้าของกดทำต่อ จึงส่ง{what} อีกครั้ง (คำขอเดิมไม่มีไฟล์เสียง)', {'previous': mark}, 'warn', ctx.job.get('status'))
     pending = dict(ctx.r.get(INFLIGHT) or {})
     pending[key] = {'attempt': attempt, 'what': what, 'at': dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')}
     ctx.db.save_stage(ctx.job, INFLIGHT, pending)  # durable before the paid POST

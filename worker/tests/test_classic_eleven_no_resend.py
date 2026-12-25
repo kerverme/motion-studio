@@ -268,7 +268,7 @@ class ClassicNoResendTests(unittest.TestCase):
         self.db.owner_retry(job)
         self.assertIsNone(self.attempt(job))
         self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 2, CHUNK[3]: 1})
-        self.assertTrue(any(level == 'warn' and 'เจ้าของกดลองใหม่' in m for level, m in self.db.events))
+        self.assertTrue(any(level == 'warn' and 'เจ้าของกดทำต่อ' in m for level, m in self.db.events))
 
     def test_kill_after_owner_retry_is_blocked_again(self):
         job = self.episode()
