@@ -202,7 +202,9 @@ export async function topFiveResearch(pool: pg.Pool, db: Queryable, run: any) {
       },
     },
     Date.now() + 45_000,
-    run.request.model
+    run.request.model,
+    {},
+    pool
   );
   const result = rankedWebResults(steps, response, run.request.model);
   const budget = await store.snapshot(run.budget_id);

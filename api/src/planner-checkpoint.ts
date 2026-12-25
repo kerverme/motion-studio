@@ -88,10 +88,12 @@ export function readPlannerCheckpoint(raw: any, provider: PlannerProvider): Plan
 
 // Each logical operation is unique within its turn. A durable empty receipt means a POST
 // may have been accepted. Only a known provider ID or stored foreground result permits replay.
-export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: string) => Promise<void>, log?: {msg:string;at:string}[]) {
+// `paid` marks what a provider accepted or answered: it has to be saved even when the session that holds the lock has
+// ended meanwhile. The record made before a request must not be, or two processes could send the same one.
+export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: string, paid?: boolean) => Promise<void>, log?: {msg:string;at:string}[]) {
   const {calls}=checkpoint;
-  const persist = async (event?: string) => {
-    try { await save(event); }
+  const persist = async (event?: string, paid = false) => {
+    try { await save(event, paid); }
     catch (e) { throw new PlannerRecoveryError('บันทึกสถานะคำขอของสมองไม่ได้ จึงหยุดก่อนส่งงานต่อ', {cause:e}); }
   };
   return {
@@ -115,7 +117,7 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
           const changed=wait?.state!==state || wait?.error!==note;
           const event=[changed?waitLabels[state]:undefined, receipt, becameSlow?waitLabels.slow:undefined, changed?note:undefined].filter(Boolean).join(' · ');
           wait=next;
-          await persist(event || undefined);
+          await persist(event || undefined, !!receipt);
         };
         const schedule = (state: ProviderState, receipt?: string) => {
           const checked_at=now();
@@ -145,7 +147,7 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
               calls[key]={...calls[key],response_id};
               const receipt='OpenAI รับคำขอแล้ว ['+response_id+']';
               if (status==='queued' || status==='in_progress') await schedule(status,receipt);
-              else await persist(receipt);
+              else await persist(receipt, true);
             },
           });
         } catch (e) {
@@ -195,7 +197,7 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
       await persist();
       const result=await run();
       calls[key]={result};
-      await persist();
+      await persist(undefined, true);
       return result;
     },
   };

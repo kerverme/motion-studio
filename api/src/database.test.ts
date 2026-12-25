@@ -4,8 +4,9 @@ import {readFile} from 'node:fs/promises';
 import {createServer, type AddressInfo, type Server, type Socket} from 'node:net';
 import {test, type TestContext} from 'node:test';
 import {setImmediate as turn, setTimeout as sleep} from 'node:timers/promises';
+import {PGlite} from '@electric-sql/pglite';
 import type pg from 'pg';
-import {databaseReady, openPool, patient} from './database.js';
+import {claimNext, databaseReady, openPool, patient, savePaid} from './database.js';
 
 /** The smallest PostgreSQL: lets everybody in and answers every statement with nothing. */
 function postgres(socket: Socket) {
@@ -100,6 +101,51 @@ test('background work runs the statement again that met the outage, but not one 
   const second = await during(t, [refused], (pool, log) => patient(pool, 'plans', log).query('INSERT INTO plans'));
   await assert.rejects(second.result, /duplicate key/);
   assert.equal(second.statements.length, 1);
+});
+
+test('a pool that was ended here is not waited for', async t => {
+  const ended = new Error('Cannot use a pool after calling end on the pool');
+  const {result, statements} = await during(t, [ended], (pool, log) => patient(pool, 'plans', log).query('UPDATE plans'));
+  await assert.rejects(result, ended);
+  assert.equal(statements.length, 1);
+});
+
+test('a claim whose answer was lost finds its own row again, and leaves none taken with nobody working on it', async t => {
+  const db = new PGlite();
+  t.after(() => db.close());
+  await db.exec(`CREATE TABLE plans(id text, status text, created_at timestamptz, updated_at timestamptz);
+    INSERT INTO plans VALUES ('other process','running',now()-interval '3 hours',now()),('first','queued',now()-interval '2 hours',now()),
+      ('second','queued',now()-interval '1 hour',now())`);
+  let lost = 1;
+  const pool: any = {query: async (sql: string, args: unknown[]) => {
+    const answer = await db.query(sql, args);
+    if (lost-- > 0) throw new Error('Connection terminated unexpectedly');
+    return answer;
+  }};
+  const claims: (string | undefined)[] = [];
+  const {result} = await during(t, [], async (_pool, log) => {
+    for (let i = 0; i < 3; i++) claims.push((await claimNext(patient(pool, 'plans', log), 'plans', 'running'))?.id);
+  });
+  await result;
+  assert.deepEqual(claims, ['first', 'second', undefined]);
+});
+
+test('an answer that was paid for is saved on a new connection when the one held for its lock has ended', async t => {
+  const saved: string[] = [], released: unknown[] = [];
+  const connection = (name: string, failure?: Error) => ({release: (ended: unknown) => released.push([name, ended]),
+    query: async (sql: string) => { if (failure) throw failure; saved.push(name + ' ' + sql); }});
+  const held = connection('held', new Error('Client has encountered a connection error and is not queryable'));
+  const next = [away()[1], connection('new', away()[0]), connection('newer')];
+  const pool: any = {connect: async () => { const client = next.shift(); if (client instanceof Error) throw client; return client; }};
+  const save = (db: any) => db.query('UPDATE receipts');
+  const {result} = await during(t, [], (_pool, log) => savePaid(held as any, pool, 'receipts', save, log));
+  await result;
+  assert.deepEqual([saved, released], [['newer UPDATE receipts'], [['new', true], ['newer', false]]]);
+  t.mock.timers.reset();
+  await savePaid(connection('held') as any, pool, 'receipts', save);
+  assert.deepEqual(saved, ['newer UPDATE receipts', 'held UPDATE receipts']);
+  const refused = Object.assign(new Error('value too long'), {severity: 'ERROR'});
+  await assert.rejects(savePaid(connection('held', refused) as any, pool, 'receipts', save), refused);
 });
 
 test('waiting has an end', async t => {

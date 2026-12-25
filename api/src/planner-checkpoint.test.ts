@@ -159,6 +159,23 @@ test('foreground planner saves the response before applying tools and holds an a
   assert.equal(posts,1);
 });
 
+test('what a provider accepted or answered may be saved outside the locked session, the record made before a request may not',async()=>{
+  const checkpoint=cp(),saves:[string,boolean][]=[];
+  const calls=plannerCalls(checkpoint,async(_event,paid=false)=>{
+    const [key,call]=Object.entries(checkpoint.calls).at(-1)!;
+    saves.push([key+(call.result?' answered':call.response_id?' accepted':' about to be sent'),paid]);
+  });
+  await calls.foreground('claude',async()=>({content:['answer']}));
+  await assert.rejects(calls.openai('slow')({}, {...opts,fetch:async()=>receipt('resp_slow','queued')}),OpenAIReadUnavailable);
+  await calls.openai('fast')({}, {...opts,fetch:async()=>receipt('resp_fast')});
+  assert.deepEqual(saves,[
+    ['claude about to be sent',false],['claude answered',true],
+    ['slow about to be sent',false],['slow accepted',true],
+    // OpenAI's answer can be read again by its ID.
+    ['fast about to be sent',false],['fast accepted',true],['fast answered',false],
+  ]);
+});
+
 test('rejects unreadable checkpoints and incompatible providers before generating',()=>{
   assert.equal(readPlannerCheckpoint(null,'openai'),undefined);
   for(const record of [{},{version:1,provider:'anthropic',turn:0,state:{},calls:{}},{version:1,provider:'openai',legacy:true,turn:0,calls:{}}]) {

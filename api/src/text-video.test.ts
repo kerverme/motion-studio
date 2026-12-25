@@ -10,8 +10,13 @@ import {parseVideoInput,validateVideoPlan,makeVideoQuote,digest,VIDEO_MODELS,ELE
 process.env.OPENAI_API_KEY='test-only';process.env.FAL_KEY='test-only';
 const db=new PGlite();let locked=Promise.resolve();
 const query=async(sql:string,args:any[]=[])=>{const r=await db.query<any>(sql,args);return{...r,rowCount:r.affectedRows??r.rows.length};};
-let away=false,outage=false;
-const pool={query:async(sql:string,args:any[]=[])=>{if(away)throw Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});return query(sql,args);},connect:async()=>{const prev=locked;let release!:()=>void;locked=new Promise(r=>release=r);await prev;return{query,release};}};
+let away=false,outage=false,lose='';
+const pool={query:async(sql:string,args:any[]=[])=>{
+  if(away)throw Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});
+  const answer=await query(sql,args);
+  if(lose&&sql.startsWith(lose)&&answer.rows.length){lose='';throw new Error('Connection terminated unexpectedly');}
+  return answer;
+},connect:async()=>{const prev=locked;let release!:()=>void;locked=new Promise(r=>release=r);await prev;return{query,release};}};
 const input=parseVideoInput({topic:'นิทานเรือลำน้อย',duration:60});
 const plan=(n=4)=>({title:'เรือลำน้อยเดินทางกลับบ้าน',synopsis:'นิทานสมมติเรื่องเรือลำน้อยที่ตามแสงกลับบ้าน',kind:'fiction',visual_bible:'A warm storybook paper boat with a red sail, golden light, calm river, consistent watercolor style.',sources:[],shots:Array.from({length:n},(_,i)=>({id:`shot_${String(i+1).padStart(2,'0')}`,narration:'เรือลำน้อยค่อยค่อยลอยไปตามลำน้ำ มองหาแสงไฟเพื่อกลับบ้าน',visual_prompt:'The same small paper boat with a red sail drifts toward a lantern beside the river, slow tracking camera.',end_frame:'The red sail boat rests on the lower left beside a warm lantern.',source_ids:[]}))});
 const rates=VIDEO_MODELS.flatMap(m=>[m.t2v,m.i2v].map(endpoint_id=>({endpoint_id,unit:'seconds',unit_price:m.baseline,currency:'USD'})));
@@ -51,6 +56,11 @@ test('a plan that arrives while the database is away is saved, not paid for agai
   const {app,service}=server(),count=llmCalls;outage=true;
   try{assert.equal((await ready(app,service)).status,'ready');}finally{outage=away=false;}
   assert.equal(llmCalls,count+1);
+});
+
+test('a plan that was taken as the connection was cut is worked on, not left behind',async()=>{
+  const {app,service}=server();lose="UPDATE text_video_plans SET status='planning'";
+  assert.equal((await ready(app,service)).status,'ready');assert.equal(lose,'');
 });
 
 test('edited, expired or mismatched quotes cannot start production; duplicate approval produces one job',async()=>{

@@ -11,7 +11,7 @@ import { serve } from '@hono/node-server';
 import { Hono } from 'hono';
 import pg from 'pg';
 import { registerUgc } from './ugc.js';
-import { videoProvider, type DraftDocument } from './ugc-contract.js';
+import { blank, videoProvider, type DraftDocument } from './ugc-contract.js';
 import { UGC_IMAGE_REFERENCES, type FalVideoModel } from './video-registry.js';
 
 const endpoint='minimax/h3/image-to-video';
@@ -314,4 +314,22 @@ test('product through confirmed quote, real queue/render/export, and no duplicat
     if(!process.env.UGC_KEEP_FIXTURE)await rm(temp,{recursive:true,force:true});
     else console.info('UGC fixture artifacts',temp);
   }
+});
+
+test('a script this process is still working on is not given up as stale',async t=>{
+  t.mock.timers.enable({apis:['setInterval']});
+  const statements:string[]=[],draft={id:randomUUID(),revision:randomUUID(),planning:{nonce:randomUUID()},document:blank('PS5')};
+  const pool:any={query:async(sql:string)=>{statements.push(sql);return {rows:sql.includes('FOR UPDATE SKIP LOCKED')?[draft]:[]};}};
+  let answer!:(response:any)=>void;
+  const pass=async(_c:any,next:any)=>next();
+  const {start,pump}=registerUgc(new Hono(),pool,{guard:pass,workerGuard:pass,storage:null,references:null,
+    env:{OPENAI_API_KEY:'mock'},response:()=>new Promise(resolve=>{answer=resolve;})});
+  const gaveUp=()=>{t.mock.timers.tick(5000);return statements.filter(sql=>sql.includes('"state":"failed"')).length;};
+  start();
+  const work=pump();
+  while(!answer)await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(gaveUp(),0);
+  answer({id:'resp_ugc',status:'queued'});
+  await work;
+  assert.equal(gaveUp(),1);
 });
