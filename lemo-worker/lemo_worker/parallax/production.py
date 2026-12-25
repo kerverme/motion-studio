@@ -5,6 +5,7 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from motion_worker import config
 from motion_worker.creative_ledger import AmbiguousCall, RefusedCall, digest
@@ -299,6 +300,8 @@ def run(ctx):
             produce(ctx)
     except ClaimLost:
         return
+    except OperationalError:
+        raise  # The database failed, not the clip: the worker loop tries it again.
     except Exception as e:
         ambiguous=ctx.db.one("""SELECT id FROM creative_calls WHERE job_id=%s AND status IN ('reserved','started','uncertain')
                             ORDER BY created_at DESC LIMIT 1""",(ctx.job['id'],))

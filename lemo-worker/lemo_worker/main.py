@@ -1,5 +1,6 @@
-import json, os, signal, socket, threading, time
+import json, os, signal, socket, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import psycopg
 from motion_worker import config, pipeline
 from motion_worker.db import DB, Heartbeat, lemo_claim_guard
 from motion_worker.storage import get_storage
@@ -112,6 +113,10 @@ def run_claimed_job(db, store, job):
     except (ExecutorTemporarilyUnavailable, ProviderBusy) as error:
         # Defer this same approval. Neither a readiness GET nor a refused request started any work.
         db.fail(job,str(error),job['attempts'] >= job['max_attempts'])
+    except psycopg.OperationalError as error:
+        # The database failed, not the job. As after a restart of this process, the next attempt goes on from the
+        # saved stages and paid answers.
+        db.fail(job,'ฐานข้อมูลขัดข้องระหว่างทำงาน: '+str(error),job['attempts'] >= job['max_attempts'])
     except Exception as error:
         db.fail(job,str(error),True)
 
@@ -157,6 +162,9 @@ def main():
         if not job:STOP.wait(3);continue
         heartbeat=Heartbeat(db,job['id'],'lemo:'+config.WORKER_ID);heartbeat.start()
         try:run_claimed_job(db,store,job)
+        except Exception:
+            # Not even the failure could be saved. The job is claimed again when its lease ends, and the queue goes on.
+            traceback.print_exc()
         finally:heartbeat.stop.set();heartbeat.join(timeout=2)
 
 
