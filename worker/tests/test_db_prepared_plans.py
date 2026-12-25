@@ -22,7 +22,7 @@ class PreparedPlanTests(unittest.TestCase):
         self.assertTrue(self.db.one('SELECT current_database() AS n')['n'].endswith('_test'))
         # Session-local queue shaped like the columns DB.claim touches; it shadows public.jobs.
         self.db.q("""CREATE TEMP TABLE jobs (id serial PRIMARY KEY, kind text NOT NULL, status text NOT NULL,
-            locked_by text, locked_until timestamptz, attempts int NOT NULL DEFAULT 0,
+            locked_by text, locked_until timestamptz, attempts int NOT NULL DEFAULT 0, error text,
             created_at timestamptz NOT NULL DEFAULT clock_timestamp(), updated_at timestamptz)""")
         self.db.q("INSERT INTO jobs(kind,status) SELECT 'episode','NEW' FROM generate_series(1,8)")
 
