@@ -4,6 +4,7 @@ import type pg from 'pg';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {openaiResponse} from './openai-response.js';
+import {patient} from './database.js';
 import {SOURCE_TEXT_LIMIT,parseNarration,narrationPrompt} from './narration.js';
 
 const Input=z.object({
@@ -37,7 +38,7 @@ export function canResumePreview(message:string,responseId:string|null):boolean 
 }
 
 export function registerNarrationPreviews(app:Hono,pool:pg.Pool,options:{guard:(c:Context,next:Next)=>Promise<any>;models?:ModelSource}) {
-  const env=process.env;
+  const env=process.env,db=patient(pool,'narration previews');
   const serialise=(row:any)=>({id:row.id,status:row.status,model:row.request.model,story_mode:row.request.story_mode,narration_style:row.request.narration_style,narration_custom:row.request.narration_custom,source_characters:row.request.source_text.length,example:row.example || null,error:row.error});
   async function generate(row:any) {
     try {
@@ -46,30 +47,30 @@ export function registerNarrationPreviews(app:Hono,pool:pg.Pool,options:{guard:(
         input:[{role:'system',content:previewInstructions(settings)},{role:'user',content:JSON.stringify({topic:input.topic,story_mode:input.story_mode,note:input.note,source_text:input.source_text})}],
         text:{format:{type:'json_schema',name:'narration_example',strict:true,schema:{type:'object',additionalProperties:false,properties:{text:{type:'string',minLength:60,maxLength:1600},notes:{type:'array',maxItems:4,items:{type:'string',minLength:1,maxLength:350}}},required:['text','notes']}}},
       },{apiKey:env.OPENAI_API_KEY!,baseUrl:env.OPENAI_BASE_URL || 'https://api.openai.com',timeoutMs:300_000,responseId:row.response_id || undefined,
-        onProgress:async message=>{const id=message.match(/\[(resp_[a-zA-Z0-9_-]+)\]/)?.[1];if(id)await pool.query('UPDATE narration_previews SET response_id=$2,updated_at=now() WHERE id=$1',[row.id,id]);},
+        onProgress:async message=>{const id=message.match(/\[(resp_[a-zA-Z0-9_-]+)\]/)?.[1];if(id)await db.query('UPDATE narration_previews SET response_id=$2,updated_at=now() WHERE id=$1',[row.id,id]);},
       });
       const example=parseNarrationExample(response);
-      await pool.query("UPDATE narration_previews SET status='done',example=$2,response_id=$3,error=NULL,updated_at=now() WHERE id=$1",[row.id,JSON.stringify(example),response.id || row.response_id]);
+      await db.query("UPDATE narration_previews SET status='done',example=$2,response_id=$3,error=NULL,updated_at=now() WHERE id=$1",[row.id,JSON.stringify(example),response.id || row.response_id]);
     } catch(error) {
       const message=error instanceof z.ZodError || error instanceof SyntaxError ? 'AI ตอบรูปแบบตัวอย่างไม่ครบ กรุณาลองใหม่เป็นคำขอใหม่' : error instanceof Error ? error.message : 'สร้างตัวอย่างไม่สำเร็จ';
-      const saved=(await pool.query('SELECT response_id FROM narration_previews WHERE id=$1',[row.id])).rows[0];
+      const saved=(await db.query('SELECT response_id FROM narration_previews WHERE id=$1',[row.id])).rows[0];
       const status=canResumePreview(message,saved?.response_id)?'paused':'failed';
-      await pool.query("UPDATE narration_previews SET status=$3,error=$2,updated_at=now() WHERE id=$1",[row.id,message.slice(0,500),status]);
+      await db.query("UPDATE narration_previews SET status=$3,error=$2,updated_at=now() WHERE id=$1",[row.id,message.slice(0,500),status]);
     }
   }
   let pumping=false;
   async function pump() {
     if(pumping)return;pumping=true;
     try {for(;;){
-      const row=(await pool.query("UPDATE narration_previews SET status='running',updated_at=now() WHERE id=(SELECT id FROM narration_previews WHERE status='queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) AND status='queued' RETURNING *")).rows[0];
+      const row=(await db.query("UPDATE narration_previews SET status='running',updated_at=now() WHERE id=(SELECT id FROM narration_previews WHERE status='queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) AND status='queued' RETURNING *")).rows[0];
       if(!row)break;await generate(row);
     }} finally {pumping=false;}
   }
   const kick=()=>{void pump().catch(()=>{});};
   let started:Promise<void>|undefined;
   const start=()=>started ||= (async()=>{
-    await pool.query("UPDATE narration_previews SET status='failed',error='ระบบรีสตาร์ทระหว่างส่งคำขอ ไม่ส่งซ้ำอัตโนมัติ',updated_at=now() WHERE status='running' AND response_id IS NULL");
-    await pool.query("UPDATE narration_previews SET status='queued' WHERE status='running' AND response_id IS NOT NULL");
+    await db.query("UPDATE narration_previews SET status='failed',error='ระบบรีสตาร์ทระหว่างส่งคำขอ ไม่ส่งซ้ำอัตโนมัติ',updated_at=now() WHERE status='running' AND response_id IS NULL");
+    await db.query("UPDATE narration_previews SET status='queued' WHERE status='running' AND response_id IS NOT NULL");
     kick();
   })().catch(error=>{started=undefined;throw error;});
   app.post('/app/api/studio/narration-previews',options.guard,async c=>{

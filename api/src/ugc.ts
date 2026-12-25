@@ -4,6 +4,7 @@ import type pg from 'pg';
 import { z, ZodError } from 'zod';
 import { DEFAULT_OPENAI_MODEL, readModels, type ModelSource } from './openai-models.js';
 import { openaiResponse, OpenAIReadUnavailable } from './openai-response.js';
+import { patient } from './database.js';
 import { digest } from './text-video-contract.js';
 import { estimateUgcImage, registryIssue, UGC_IMAGE_MODELS } from './video-registry.js';
 import {
@@ -27,13 +28,14 @@ const documentError=(e:unknown)=>e instanceof ZodError
 
 export function registerUgc(app:Hono,pool:pg.Pool,options:Options) {
   const env=options.env||process.env, g=options.guard, store=options.storage, references=options.references;
+  const db=patient(pool,'ugc scripts');
   const imagePrice=options.image||estimateUgcImage;
   const provider=options.video||videoProvider, respond=options.response||openaiResponse;
   const notion=notionProducts(pool,references,options.notionFetch,env);
   const get=async(id:string,conn:pg.Pool|pg.PoolClient=pool,lock=false)=>
     (await conn.query('SELECT * FROM ugc_drafts WHERE id=$1'+(lock?' FOR UPDATE':''),[uuid.parse(id)])).rows[0];
-  const mediaFor=async(id:string):Promise<Media[]>=>
-    (await pool.query('SELECT id,kind,content_type,storage_key,role,details FROM ugc_media WHERE draft_id=$1 ORDER BY created_at,id',[id])).rows;
+  const mediaFor=async(id:string,conn=pool):Promise<Media[]>=>
+    (await conn.query('SELECT id,kind,content_type,storage_key,role,details FROM ugc_media WHERE draft_id=$1 ORDER BY created_at,id',[id])).rows;
   const callsFor=async(id:string|null):Promise<any[]>=>!id?[]:
     (await pool.query('SELECT DISTINCT ON (slot) * FROM text_video_calls WHERE job_id=$1 ORDER BY slot,created_at DESC',[id])).rows;
   const worker=async():Promise<any>=>{
@@ -332,14 +334,14 @@ export function registerUgc(app:Hono,pool:pg.Pool,options:Options) {
     if (busy||!env.OPENAI_API_KEY) return;
     busy=true;
     try {
-      const row=(await pool.query(`UPDATE ugc_drafts SET
+      const row=(await db.query(`UPDATE ugc_drafts SET
         planning=planning||jsonb_build_object('state',CASE WHEN planning->>'state'='queued' THEN 'submitting' ELSE 'accepted' END,
           'next_at',to_char(now() AT TIME ZONE 'UTC' + interval '2 minutes','YYYY-MM-DD"T"HH24:MI:SS"Z"')),updated_at=now()
         WHERE id=(SELECT id FROM ugc_drafts WHERE planning->>'state'='queued' OR
           (planning->>'state'='accepted' AND (planning->>'next_at')::timestamptz<now()) ORDER BY updated_at LIMIT 1 FOR UPDATE SKIP LOCKED)
         RETURNING *`)).rows[0];
       if (!row) return;
-      const save=async (fields:any)=>pool.query('UPDATE ugc_drafts SET planning=planning||$2::jsonb,updated_at=now() WHERE id=$1 AND revision=$3 AND planning->>\'nonce\'=$4',
+      const save=async (fields:any)=>db.query('UPDATE ugc_drafts SET planning=planning||$2::jsonb,updated_at=now() WHERE id=$1 AND revision=$3 AND planning->>\'nonce\'=$4',
         [row.id,json(fields),row.revision,row.planning.nonce]);
       const d=Document.parse(row.document);
       let receipt:string|undefined=row.planning.response_id;
@@ -365,7 +367,7 @@ Hook introduces the exact product, a problem, or a confirmed benefit. Sum scene 
           validateClaims(d,[proposal.caption,...proposal.angles.flatMap(a=>Object.values(a))]);
           if(proposal.angles.some(a=>[...a.opening].length>36||[...a.close].length>48))
             throw Error('บทพูดเปิดหรือปิดยาวเกินเวลา ลองปรับบรีฟให้สั้นลง');
-          await pool.query(`UPDATE ugc_drafts SET document=$2,planning=$3,revision=gen_random_uuid(),quote=NULL,image_quote=NULL,updated_at=now()
+          await db.query(`UPDATE ugc_drafts SET document=$2,planning=$3,revision=gen_random_uuid(),quote=NULL,image_quote=NULL,updated_at=now()
             WHERE id=$1 AND revision=$4 AND planning->>'nonce'=$5`,
             [row.id,json({...d,...proposal,hooks,hook:'',scenes:[]}),json({state:'done',nonce:row.planning.nonce}),row.revision,row.planning.nonce]);
           return;
@@ -373,12 +375,12 @@ Hook introduces the exact product, a problem, or a confirmed benefit. Sum scene 
         const proposal=Suggestion.parse(JSON.parse(prose));
         if(new Set(proposal.hooks).size!==3)throw Error('OpenAI เสนอ Hook ซ้ำ ลองปรับบรีฟ');
         validateClaims(d,[...proposal.hooks,proposal.caption,...proposal.scenes.map(s=>s.narration)]);
-        const media=(await mediaFor(row.id)).find(isProduct)?.id||null;
+        const media=(await mediaFor(row.id,db)).find(isProduct)?.id||null;
         const scenes=proposal.scenes.map((s,i)=>({...s,subtitle:'',media_id:media,id:'shot_'+String(i+1).padStart(2,'0')}));
         if (scenes.reduce((n,s)=>n+s.seconds,0)!==d.duration||scenes[0].seconds<3||scenes[0].seconds>5)
           throw Error('เวลาฉากที่ AI เสนอไม่ตรงกับความยาวคลิป');
         scenes[0].mode='original';scenes.at(-1)!.mode='original';
-        await pool.query(`UPDATE ugc_drafts SET document=$2,planning=$3,revision=gen_random_uuid(),quote=NULL,updated_at=now()
+        await db.query(`UPDATE ugc_drafts SET document=$2,planning=$3,revision=gen_random_uuid(),quote=NULL,updated_at=now()
           WHERE id=$1 AND revision=$4 AND planning->>'nonce'=$5`,
           [row.id,json({...d,...proposal,hook:proposal.hooks[0],scenes}),json({state:'done',nonce:row.planning.nonce}),row.revision,row.planning.nonce]);
       } catch(e) {
