@@ -157,15 +157,19 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
       sent.length=opened.length=0;button?.click();await new Promise(done=>setTimeout(done));
       return {text,button:button?.textContent,sent:[...sent],opened:[...opened]};
     };
-    return [await look({open_voice:true}),await look({open_voice:false}),await look({status:'GENERATING_AUDIO'})];
+    return [await look({open_voice:true}),await look({open_voice:false}),await look({status:'GENERATING_AUDIO'}),await look({voice_unsaved:true})];
   });
-  const [priced,free,waits]=seen;
+  const [priced,free,waits,unsaved]=seen;
   // A new request may be a second payment, so only the clip with its price panel can start it.
   assert.deepEqual([priced.button,priced.sent,priced.opened],['ดูราคาขอเสียงใหม่',[],['draft-7']]);
   assert.match(priced.text,/ดูราคาและยืนยันก่อนขอเสียงใหม่/);assert.doesNotMatch(priced.text,/ทำต่อจากขั้นที่ค้าง|ลองใหม่เอง/);
   assert.deepEqual([free.button,free.sent,free.opened],['ทำต่อจากขั้นที่ค้าง',['/app/api/jobs/j1/retry'],[]]);
   assert.match(free.text,/กด "ทำต่อจากขั้นที่ค้าง" ได้/);
   assert.equal(waits.button,undefined);assert.match(waits.text,/ElevenLabs หยุด · ระบบจะลองใหม่เอง/);
+  // An old clip has no price panel. Its button orders the audio that is missing again, so the text must not call that free.
+  assert.deepEqual([unsaved.button,unsaved.sent],['ทำต่อจากขั้นที่ค้าง',['/app/api/jobs/j1/retry']]);
+  assert.match(unsaved.text,/อาจคิดเงินไปแล้วแต่ยังไม่มีไฟล์เสียง.*ตรวจยอดใช้งานใน ElevenLabs ก่อน.*"ทำต่อจากขั้นที่ค้าง".*อาจคิดเงินอีกครั้ง/);
+  assert.doesNotMatch(unsaved.text,/ไม่เสียเครดิตเสียงซ้ำ/);
  });
  await test('A Classic clip that waits for ElevenLabs says that it tries again by itself',async p=>{
   await stoppedVoice(p,'classic','ElevenLabs ยังรับคำขอทำเสียงไม่ได้ (HTTP 429) · ยังไม่ได้ทำเสียงนี้',null,'GENERATING_AUDIO');

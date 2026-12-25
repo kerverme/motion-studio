@@ -234,6 +234,24 @@ test('the real working list and owner detail agree through a repair, including f
   }finally{await pool.end();}
 });
 
+test('the working list tells that a stopped clip without a ledger has a voice request without a saved file',
+  {skip:!process.env.LEMO_TEST_DATABASE_URL},async()=>{
+  process.env.MOTION_UI_PASSWORD='fixture-only';
+  const {registerUi}=await import('./ui.js');
+  const pool=new pg.Pool({connectionString:process.env.LEMO_TEST_DATABASE_URL}),app=new Hono();
+  registerUi(app,pool,{API_TOKEN:'fixture',retryJob:async()=>({ok:false})});
+  try{
+    assert.equal((await pool.query('SELECT current_database() AS n')).rows[0].n,'lemo_test');
+    const open={ELEVEN_INFLIGHT:{'tts_chunk:fixture':{attempt:1,what:'fixture'}}};
+    for(const [status,stages,unsaved] of [['FAILED',open,true],['CANCELLED',open,true],['FAILED',{ELEVEN_INFLIGHT:{}},false],['FAILED',{},false]]){
+      const job=randomUUID();
+      await pool.query("INSERT INTO jobs(id,kind,status,stage,package,stage_results) VALUES($1,'episode',$2,'GENERATING_AUDIO','{}',$3)",[job,status,JSON.stringify(stages)]);
+      const list=await (await app.request('/app/api/working',{headers:{authorization:'Bearer fixture'}})).json() as any;
+      assert.equal(list.jobs.find((x:any)=>x.id===job).voice_unsaved,unsaved);
+    }
+  }finally{await pool.end();}
+});
+
 test('a lost voice request is priced and accepted once for either engine, and everything else continues for free',
   {skip:!process.env.LEMO_TEST_DATABASE_URL},async()=>{
   process.env.MOTION_UI_PASSWORD='fixture-only';
