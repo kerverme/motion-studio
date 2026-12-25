@@ -3,7 +3,7 @@
 Production 2026-12-23: PostgreSQL was away for 6 seconds, but both queues stood still for 4.5 minutes, because every
 attempt to connect waited 260 seconds for the two addresses of the container that had been replaced.
 """
-import io, os, socket, threading, time, unittest
+import io, json, os, socket, subprocess, tempfile, threading, time, unittest, uuid
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -11,8 +11,9 @@ from unittest.mock import Mock, patch
 import psycopg
 from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.pq import TransactionStatus
-from motion_worker import artcheck, config, db as database
+from motion_worker import artcheck, config, db as database, eleven, pipeline
 from motion_worker.creative_ledger import Ledger
+from motion_worker.storage import LocalStorage
 
 URL = os.environ.get('CLASSIC_TEST_DATABASE_URL')
 
@@ -121,29 +122,54 @@ class Gate:
 
 @unittest.skipUnless(URL, 'isolated PostgreSQL test database required')
 class PaidAnswerTests(unittest.TestCase):
-    def test_an_answer_that_arrives_while_the_database_is_away_is_saved(self):
+    """The provider answers while the database is away for three seconds."""
+
+    def setUp(self):
         import test_classic_compute_retry as fixture
         fixture.ClassicComputeRetryTests.setUpClass()
-        case = fixture.ClassicComputeRetryTests()
-        case.setUp()
-        self.addCleanup(case.tearDown)
-        gate = Gate(URL)
-        self.addCleanup(gate.close)
-        asked = []
+        self.case = fixture.ClassicComputeRetryTests()
+        self.case.setUp()
+        self.addCleanup(self.case.tearDown)
+        self.gate = Gate(URL)
+        self.addCleanup(self.gate.close)
+        for quiet in (patch.object(config, 'DATABASE_URL', self.gate.url), redirect_stdout(io.StringIO())):
+            self.enterContext(quiet)
+        self.db = database.DB()
+        self.addCleanup(lambda: self.db.conn.close())
+        self.asked = 0
 
-        def provider(_):
-            asked.append(time.monotonic())
-            gate.close()
-            threading.Timer(3, gate.open).start()
-            return {'audio_key': 'paid-answer', 'usage': {}}
-        with patch.object(config, 'DATABASE_URL', gate.url), redirect_stdout(io.StringIO()):
-            ctx = SimpleNamespace(db=database.DB(), job=case.job)
-            self.addCleanup(lambda: ctx.db.conn.close())
-            result = Ledger(ctx).execute('voice-1', 'elevenlabs', 'eleven_v4', 'narration', {'text': 'fixture'}, .1, provider)
+    def answer(self, value):
+        self.asked += 1
+        self.gate.close()
+        threading.Timer(3, self.gate.open).start()
+        return value
+
+    def test_an_answer_that_arrives_while_the_database_is_away_is_saved(self):
+        result = Ledger(SimpleNamespace(db=self.db, job=self.case.job)).execute(
+            'voice-1', 'elevenlabs', 'eleven_v4', 'narration', {'text': 'fixture'}, .1,
+            lambda _: self.answer({'audio_key': 'paid-answer', 'usage': {}}))
         self.assertEqual(result['audio_key'], 'paid-answer')
-        saved = case.db.one('SELECT status,result FROM creative_calls WHERE job_id=%s', (case.job['id'],))
+        saved = self.case.db.one('SELECT status,result FROM creative_calls WHERE job_id=%s', (self.case.job['id'],))
         self.assertEqual((saved['status'], saved['result']['audio_key']), ('complete', 'paid-answer'))
-        self.assertEqual(len(asked), 1)
+        self.assertEqual(self.asked, 1)
+
+    def test_the_voice_of_a_clip_without_a_ledger_is_saved_too(self):
+        tone = subprocess.check_output(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=duration=0.4', '-f', 'mp3', '-'])
+        text = 'ฝันดี ' + str(uuid.uuid4())
+        times = [i * .01 for i in range(len(text))]
+        voice = (tone, {'characters': list(text), 'character_start_times_seconds': times, 'character_end_times_seconds': times},
+                 {'character_cost': 42})
+        clip = {'voice': {'voice_id': 'fixture'}, 'script': [{'id': 'a', 'text': text}]}
+        job = self.case.db.one("INSERT INTO jobs(kind,status,package) VALUES('episode','GENERATING_AUDIO',%s::jsonb) RETURNING *",
+                               (json.dumps(clip),))
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        with patch.object(config, 'WORKDIR', folder + '/work'), \
+             patch.object(eleven, 'tts_with_timestamps', side_effect=lambda *_, **__: self.answer(voice)):
+            for _ in range(2):  # The second time the saved voice is used.
+                pipeline.stage_audio(pipeline.Ctx(self.db, LocalStorage(folder + '/store'), job))
+        self.assertEqual(self.asked, 1)
+        saved = self.case.db.one('SELECT stage_results,used_credits FROM jobs WHERE id=%s', (job['id'],))
+        self.assertEqual((saved['stage_results'], saved['used_credits']), ({pipeline.INFLIGHT: {}}, 42))
 
 
 if __name__ == '__main__':

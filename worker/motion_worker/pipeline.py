@@ -86,11 +86,17 @@ def paid_once(ctx, key, what, send, keep):
     return kept
 
 
+def is_saved(ctx, key):
+    """Whether the bucket has this file. A bucket that does not answer raises an error here. With `exists` the file would
+    look missing, and audio that is missing is ordered and paid for again."""
+    return ctx.store.inspect_size(key) is not None
+
+
 def cached_audio(ctx, kind, payload, est_credits, gen, ext='mp3'):
     """Generate audio once per unique request; reuse from the bucket afterwards."""
     key = eleven.cache_key(kind, payload)
     hit = ctx.db.cache_get(key)
-    if hit and ctx.store.exists(hit['storage_key']):
+    if hit and is_saved(ctx, hit['storage_key']):
         _forget_inflight(ctx, key)
         return hit['storage_key'], hit['meta'], 0.0, True
     from .text_video import check_active
@@ -115,7 +121,7 @@ def _chunk_key(voice, text, previous_text, next_text):
 
 def _chunk_hit(ctx, key):
     hit = ctx.db.cache_get(key)
-    if hit and ctx.store.exists(hit['storage_key']) and ctx.store.exists(hit['meta']['alignment_key']):
+    if hit and is_saved(ctx, hit['storage_key']) and is_saved(ctx, hit['meta']['alignment_key']):
         return hit
     return None
 
@@ -186,7 +192,7 @@ def stage_audio(ctx):
     key = eleven.cache_key('tts', tts_payload)
     hit = ctx.db.cache_get(key)
     vo_local, al_local = ctx.path('audio', 'narration.mp3'), ctx.path('audio', 'alignment.json')
-    if hit and ctx.store.exists(hit['storage_key']):
+    if hit and is_saved(ctx, hit['storage_key']):
         ctx.fetch(hit['storage_key'], vo_local)
         ctx.fetch(hit['meta']['alignment_key'], al_local)
         meta = hit['meta']

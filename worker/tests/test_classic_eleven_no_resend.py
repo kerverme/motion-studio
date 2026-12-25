@@ -16,10 +16,11 @@ import uuid
 from unittest.mock import patch
 
 import requests
+from botocore.exceptions import ClientError, EndpointConnectionError
 from urllib3.exceptions import MaxRetryError, NewConnectionError, ProtocolError
 
-from motion_worker import config, eleven, main, pipeline
-from motion_worker.storage import LocalStorage
+from motion_worker import config, eleven, main, pipeline, testpkg
+from motion_worker.storage import LocalStorage, S3Storage
 
 TONE = subprocess.check_output(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=0.4', '-f', 'mp3', '-'])
 VOICE = {'voice_id': 'voice-fixture', 'model_id': 'eleven_v4'}
@@ -68,7 +69,7 @@ class FakeEleven:
         assert url.startswith('https://eleven.test/'), url
         assert headers['xi-api-key'] == 'test-key'
         body = json
-        text = body['inputs'][0]['text'] if 'inputs' in body else body['text']
+        text = body['inputs'][0]['text'] if 'inputs' in body else body.get('text') or body['prompt']
         self.sent[text] += 1
         if self.on_post:
             self.on_post(text)
@@ -80,10 +81,34 @@ class FakeEleven:
             return FakeResponse(outcome, {'detail': {'status': 'fixture', 'message': f'HTTP {outcome} fixture'}})
         if isinstance(outcome, dict):
             return FakeResponse(200, outcome)
-        if url.endswith('/v1/sound-generation'):
+        if url.endswith(('/v1/sound-generation', '/v1/music')):
             return FakeResponse(200, content=TONE, headers={'request-id': 'sfx-' + str(self.sent[text])})
         return FakeResponse(200, dialogue(text, body['inputs'][0]['voice_id']),
                             headers={'request-id': f'req-{len(text)}-{self.sent[text]}', 'character-cost': str(len(text))})
+
+
+class Bucket:
+    """An S3 client over a local directory. It does not answer for keys that start with `silent`."""
+
+    def __init__(self, root):
+        self.files, self.silent = LocalStorage(root), None
+
+    def head_object(self, Bucket, Key):
+        if self.silent and Key.startswith(self.silent):
+            raise EndpointConnectionError(endpoint_url='https://bucket.test')
+        size = self.files.inspect_size(Key)
+        if size is None:
+            raise ClientError({'Error': {'Code': '404', 'Message': 'Not Found'}}, 'HeadObject')
+        return {'ContentLength': size}
+
+    def upload_file(self, path, bucket, key, ExtraArgs=None):
+        self.files.put_file(key, path)
+
+    def put_object(self, Bucket, Key, Body, ContentType=None):
+        self.files.put_bytes(Key, Body)
+
+    def download_file(self, bucket, key, path):
+        self.files.get_file(key, path)
 
 
 class FakeDB:
@@ -299,6 +324,30 @@ class ClassicNoResendTests(unittest.TestCase):
         self.assertEqual(sum(eleven_api.sent.values()), 3)
         self.assertEqual(self.db.rows[second]['used_credits'], 0)
 
+    def test_saved_audio_is_not_ordered_again_while_the_bucket_does_not_answer(self):
+        bucket = Bucket(self.store.root)
+        self.store = S3Storage(bucket, 'fixture')
+        clip = {'voice': VOICE, 'script': SEGMENTS, 'sfx': [{'id': 'tap', 'prompt': 'wood tap fixture', 'duration': 1}],
+                'music': {'prompt': 'calm piano fixture'}}
+        eleven_api = self.provider()
+        test_job = self.db.new_job('test_tts', {})
+        for job in (self.db.new_job('episode', clip), test_job):
+            self.assertIsNone(self.attempt(job))
+        paid = dict(eleven_api.sent)
+        self.assertEqual(set(paid.values()), {1})
+        self.db.rows[test_job]['status'] = 'RUNNING'  # The worker was replaced before it could finish this job.
+        for silent in ('cache/tts/', 'cache/tts_chunk/', 'cache/sfx/', 'cache/music/', 'jobs/'):
+            with self.subTest(silent=silent):
+                job = test_job if silent == 'jobs/' else self.db.new_job('episode', clip)
+                if silent == 'cache/tts_chunk/':  # An interrupted narration has its saved parts only.
+                    self.db.cache = {k: v for k, v in self.db.cache.items() if v['kind'] != 'tts'}
+                bucket.silent = silent
+                self.assertIsInstance(self.attempt(job), EndpointConnectionError)
+                self.assertNotEqual(self.db.rows[job]['status'], 'FAILED')  # Later the job tries again by itself.
+                bucket.silent = None
+                self.assertIsNone(self.attempt(job))
+                self.assertEqual(eleven_api.sent, paid)
+
     def test_single_request_narration_is_stored_once(self):
         self.provider()
         job = self.db.new_job('episode', {'voice': VOICE, 'script': [{'id': 'a', 'text': 'ฝันดี'}], 'sfx': [], 'music': None})
@@ -319,7 +368,6 @@ class ClassicNoResendTests(unittest.TestCase):
         self.assertEqual(eleven_api.sent, {CHUNK[1]: 1, CHUNK[2]: 1, CHUNK[3]: 1, 'wood tap fixture': 2})
 
     def test_test_tts_timeout_is_final_and_success_is_saved_for_the_job(self):
-        from motion_worker import testpkg
         eleven_api = self.provider({testpkg.TTS_TEXT: [requests.exceptions.ReadTimeout()]})
         job = self.db.new_job('test_tts', {})
         self.assertBlockedFinal(job, self.attempt(job))

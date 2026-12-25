@@ -19,7 +19,7 @@ def run_test_tts(ctx):
     # The test must reach ElevenLabs, so it skips the shared audio cache, but its one paid request is saved for
     # this job before anything else runs and is never re-sent automatically (see pipeline.paid_once).
     saved = ctx.r.get('TEST_TTS')
-    if not (saved and ctx.store.exists(saved['mp3_key']) and ctx.store.exists(saved['alignment_key'])):
+    if not (saved and pipeline.is_saved(ctx, saved['mp3_key']) and pipeline.is_saved(ctx, saved['alignment_key'])):
         text, voice_id = testpkg.TTS_TEXT, config.DEFAULT_VOICE_ID
 
         def keep(response):
