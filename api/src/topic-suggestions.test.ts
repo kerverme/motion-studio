@@ -7,8 +7,13 @@ import {Hono} from 'hono';
 import {parseTopicIdeas,registerTopicSuggestions} from './topic-suggestions.js';
 process.env.OPENAI_API_KEY='mock-secret';
 const db=new PGlite();const nativeFetch=globalThis.fetch;
-let away=false;
-const pool:any={query:async(sql:string,args:any[]=[])=>{if(away)throw Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});return db.query(sql,args);}};
+let away=false,lose='';
+const pool:any={query:async(sql:string,args:any[]=[])=>{
+ if(away)throw Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});
+ const answer=await db.query(sql,args);
+ if(lose&&sql.startsWith(lose)&&answer.rows.length){lose='';throw new Error('Connection terminated unexpectedly');}
+ return answer;
+}};
 const calls:{method:string,body:any,url:string}[]=[];
 let queued=false,fail=false,seq=0;
 const batches=new Map<string,unknown[]>();
@@ -105,4 +110,9 @@ test('an answer that arrives while the database is away is saved, not paid for a
  try{await post(app,{request_id:id});assert.equal((await done(id)).status,'done');}
  finally{globalThis.fetch=provider;away=false;}
  assert.equal(sent(),before+1);
+});
+
+test('a request that was taken as the connection was cut is worked on, not left behind',async()=>{
+ const {app}=server(),id=randomUUID();lose="UPDATE topic_suggestions SET status='running'";
+ await post(app,{request_id:id});assert.equal((await done(id)).status,'done');assert.equal(lose,'');
 });

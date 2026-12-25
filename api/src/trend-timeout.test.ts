@@ -26,6 +26,12 @@ async function job(withEvidence:boolean) {
   await db.query('INSERT INTO trend_alexandria_jobs(run_id,request_id,request_hash,budget_id,checkpoint) VALUES($1::uuid,$1::uuid,$1::text,$2,$3)',[id,budget,JSON.stringify(checkpoint)]);
   return id;
 }
+async function topFive() {
+  const id=await job(false);
+  await db.query("UPDATE trend_research_runs SET request=request||'{\"mode\":\"web_top5\"}' WHERE id=$1",[id]);
+  await db.query("UPDATE trend_alexandria_jobs SET checkpoint='{}' WHERE run_id=$1",[id]);
+  return id;
+}
 const detail=async(id:string)=>(await db.query<any>('SELECT r.*,j.state FROM trend_research_runs r JOIN trend_alexandria_jobs j ON j.run_id=r.id WHERE r.id=$1',[id])).rows[0];
 const background=(id:string,status:string)=>Response.json({id,status,...(status==='completed'?{usage:{input_tokens:20,output_tokens:9},output:[{type:'message',content:[{type:'output_text',text:'{"patterns":[]}'}]}]}:{})});
 
@@ -77,4 +83,22 @@ test('a 30-minute waiting window parks a known response without cancellation and
   const check=(at?:string)=>researchResponse(pool,id,'planner',null,Date.now()+60000,chosen,{at,response_id:'resp_long'});
   await assert.rejects(check(),/30 นาที/);const now=new Date().toISOString();await assert.rejects(check(now),ResearchResponsePending);
   assert.equal((await check(now)).status,'completed');assert.equal(reads,3);
+});
+
+test('a request accepted while the database ended the connection of the round is read by the next one, not given up as lost',async()=>{
+  for(const stage of ['score','top_five']){
+    const id=stage==='score'?await job(true):await topFive(),sent:string[]=[];let ended=false;
+    const held:any={query:(sql:string,args:any[])=>ended?Promise.reject(new Error('Client has encountered a connection error and is not queryable')):pool.query(sql,args)};
+    globalThis.fetch=async(url,init)=>{
+      if(!String(url).includes('/v1/responses'))throw new Error('no page can be read here');
+      sent.push((init?.method||'GET')+' '+new URL(String(url)).pathname);ended=true;
+      return background('resp_'+stage,init?.method==='POST'?'queued':'completed');
+    };
+    await assert.rejects(processResearchQueue({...pool,connect:async()=>({...pool,release(){}})},held,randomUUID(),()=>{}),/not queryable/);
+    const call=(await db.query<any>('SELECT status,response_id FROM trend_provider_calls WHERE research_run_id=$1',[id])).rows;
+    assert.deepEqual(call,[{status:'started',response_id:'resp_'+stage}]);
+    await tick();
+    assert.deepEqual(sent,['POST /v1/responses','GET /v1/responses/resp_'+stage]);
+    assert.equal((await db.query<any>('SELECT status FROM trend_provider_calls WHERE research_run_id=$1',[id])).rows[0].status,'done');
+  }
 });

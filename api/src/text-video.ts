@@ -11,7 +11,7 @@ import type pg from 'pg';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {openaiResponse} from './openai-response.js';
-import {patient} from './database.js';
+import {claimNext,patient} from './database.js';
 import {extractWebEvidence,sourceKey} from './source-evidence.js';
 import {narrationPrompt,parseNarration,NARRATION_STYLES} from './narration.js';
 import {VIDEO_MODELS,ELEVEN_API_PRICING,parseVideoInput,validateVideoPlan,digest,makeVideoQuote,type Rate} from './text-video-contract.js';
@@ -85,7 +85,7 @@ JSON shape: {title,synopsis,kind:"educational"|"fiction",visual_bible,sources:[{
     }catch(e){const message=e instanceof Error?e.message:'วางบทไม่สำเร็จ';await db.query("UPDATE text_video_plans SET status='failed',error=$2,updated_at=now() WHERE id=$1",[row.id,message.slice(0,700)]);}
   }
   let busy=false;
-  async function pump(){if(busy)return;busy=true;try{for(;;){const r=(await db.query("UPDATE text_video_plans SET status='planning',updated_at=now() WHERE id=(SELECT id FROM text_video_plans WHERE status='queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) AND status='queued' RETURNING *")).rows[0];if(!r)break;await generate(r);}}finally{busy=false;}}
+  async function pump(){if(busy)return;busy=true;try{for(;;){const r=await claimNext(db,'text_video_plans','planning');if(!r)break;await generate(r);}}finally{busy=false;}}
   const kick=()=>{if(options.autoStart!==false)void pump().catch(()=>{});};
   async function start(){await db.query("UPDATE text_video_plans SET status='failed',error='ระบบรีสตาร์ทระหว่างส่ง OpenAI ไม่ส่งซ้ำอัตโนมัติ',updated_at=now() WHERE status='planning' AND response_id IS NULL");await db.query("UPDATE text_video_plans SET status='queued' WHERE status='planning' AND response_id IS NOT NULL");kick();}
   app.get(PREFIX+'/config',options.guard,async c=>{const [w, catalog, fx] = await Promise.all([worker(), readModels(options.models), getVideoFx()]);

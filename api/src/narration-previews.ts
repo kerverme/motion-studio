@@ -4,7 +4,7 @@ import type pg from 'pg';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {openaiResponse} from './openai-response.js';
-import {patient} from './database.js';
+import {claimNext,patient} from './database.js';
 import {SOURCE_TEXT_LIMIT,parseNarration,narrationPrompt} from './narration.js';
 
 const Input=z.object({
@@ -62,7 +62,7 @@ export function registerNarrationPreviews(app:Hono,pool:pg.Pool,options:{guard:(
   async function pump() {
     if(pumping)return;pumping=true;
     try {for(;;){
-      const row=(await db.query("UPDATE narration_previews SET status='running',updated_at=now() WHERE id=(SELECT id FROM narration_previews WHERE status='queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) AND status='queued' RETURNING *")).rows[0];
+      const row=await claimNext(db,'narration_previews','running');
       if(!row)break;await generate(row);
     }} finally {pumping=false;}
   }

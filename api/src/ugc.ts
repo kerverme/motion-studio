@@ -392,6 +392,8 @@ Hook introduces the exact product, a problem, or a confirmed benefit. Sum scene 
   }
   function start() {
     setInterval(()=>{
+      // A script this process is working on is not stale, however long its answer waited for the database.
+      if (busy) return;
       void pool.query(`UPDATE ugc_drafts SET planning=planning||'{"state":"failed","error":"ไม่ได้รับรหัส OpenAI ของคำขอเดิม ระบบหยุดก่อนส่งซ้ำ"}'::jsonb
         WHERE planning->>'state'='submitting' AND (planning->>'next_at')::timestamptz<now()`).then(pump).catch(()=>{});
     },5000).unref();

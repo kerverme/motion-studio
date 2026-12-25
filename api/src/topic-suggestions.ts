@@ -4,7 +4,7 @@ import type pg from 'pg';
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
 import {openaiResponse} from './openai-response.js';
-import {patient} from './database.js';
+import {claimNext,patient} from './database.js';
 import {SOURCE_TEXT_LIMIT} from './narration.js';
 import {eligibleTrends,publicTrend} from './trends/store.js';
 import {registerTrendRoutes,trendSettings} from './trends/routes.js';
@@ -99,7 +99,7 @@ Variation seed: ${row.id}. Context: ${JSON.stringify({...input,exclude})}`;
   async function pump() {
     if(pumping)return;pumping=true;
     try {for(;;){
-      const row=(await db.query("UPDATE topic_suggestions SET status='running',updated_at=now() WHERE id=(SELECT id FROM topic_suggestions WHERE status='queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) AND status='queued' RETURNING *")).rows[0];
+      const row=await claimNext(db,'topic_suggestions','running');
       if(!row)break;await generate(row);
     }} finally {pumping=false;}
   }

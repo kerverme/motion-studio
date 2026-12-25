@@ -2,6 +2,7 @@ import type { Hono, MiddlewareHandler } from 'hono';
 import type pg from 'pg';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
+import { patient } from './database.js';
 import { readModels, type ModelSource } from './openai-models.js';
 import { openaiResponse, OpenAIReadUnavailable } from './openai-response.js';
 import {
@@ -308,6 +309,8 @@ export function registerSocialCaptions(
         ).rows[0]
       : null;
 
+  // What OpenAI answers has been paid for, so it waits for the database instead of being lost.
+  const receipts = patient(pool, 'caption receipts');
   async function advance(row: any, body: ReturnType<typeof captionPrompt> | null) {
     let receipt = row.response_id,
       providerState = row.provider_state,
@@ -324,7 +327,7 @@ export function registerSocialCaptions(
         timeoutMs: 45000,
         onAccepted: async (id) => {
           receipt = id;
-          await pool.query(
+          await receipts.query(
             "UPDATE episode_caption_requests SET response_id=$2,state='pending',poll_after=now()+interval '4 seconds' WHERE id=$1",
             [row.id, id]
           );
@@ -391,7 +394,7 @@ export function registerSocialCaptions(
         error = /^OpenAI HTTP \d{3}/.exec(m)?.[0] || 'อ่านผลจาก OpenAI ไม่สำเร็จ';
       }
     }
-    await pool.query(
+    await receipts.query(
       `UPDATE episode_caption_requests SET state=$2,response_id=COALESCE(response_id,$3),captions=$4,error=$5,provider_state=$6,poll_after=now()+interval '4 seconds'
       WHERE id=$1 AND state IN ('submitting','pending')`,
       [row.id, state, receipt, JSON.stringify(captions), error, providerState]

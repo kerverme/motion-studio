@@ -1,4 +1,4 @@
-import {after,before,test} from 'node:test';
+import {after,before,test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import {Hono} from 'hono';
@@ -303,8 +303,9 @@ test('a suspended trend source check restores its consulted URLs by reading the 
   assert.deepEqual(calls,['POST verify','GET /v1/responses/resp_saved_source','POST main']);
 });
 
-test('separate writer reaches Claude Messages with the saved effort, even on an OpenAI planner',databaseOptions,async t=>{
-  const id=await seed('fixture-claude');
+// A draft whose own writer is Claude. `during` runs while Claude works on the request.
+const claudeWriter=async(t:TestContext,topic:string,during=async()=>{})=>{
+  const id=await seed(topic);
   const separate={...settings,brain_mode:'separate',
     writing_brain:{provider:'anthropic',model:'claude-sonnet-4-6',reasoning:'max'},
     scene_brain:{provider:'openai',model:'gpt-6.3-astra',reasoning:'medium'}};
@@ -319,11 +320,16 @@ test('separate writer reaches Claude Messages with the saved effort, even on an 
   t.mock.method(globalThis,'fetch',async(url:string,init:RequestInit)=>{
     assert.equal(new URL(url).pathname,'/v1/messages');
     requests.push(JSON.parse(String(init.body)));
+    await during();
     return Response.json({usage:{input_tokens:20,output_tokens:8},content:[
       {type:'tool_use',id:'tool_claude',name:'submit_episode',input:{title_th:'เพลงของแสงบนผิวน้ำ',sources:[],claims:[],captions:{}}}
     ]});
   });
-  const service=setup(primary,async()=>{throw Error('unexpected OpenAI call');},Date.now);
+  return {id,separate,requests,service:setup(primary,async()=>{throw Error('unexpected OpenAI call');},Date.now)};
+};
+
+test('separate writer reaches Claude Messages with the saved effort, even on an OpenAI planner',databaseOptions,async t=>{
+  const {id,separate,requests,service}=await claudeWriter(t,'fixture-claude');
   await service.startup;
   const result=await row(id);
   assert.equal(result.status,'ready',result.error);
@@ -331,4 +337,17 @@ test('separate writer reaches Claude Messages with the saved effort, even on an 
   assert.equal(requests[0].model,'claude-sonnet-4-6');
   assert.deepEqual(requests[0].output_config,{effort:'max'});
   assert.deepEqual((await read(service,id)).creative.settings.scene_brain,separate.scene_brain);
+});
+
+test('an answer that comes after the database ended the locked session is saved, and the next round goes on with it',databaseOptions,async t=>{
+  const {id,requests,service}=await claudeWriter(t,'fixture-claude-restart',async()=>{
+    const ended=await primary.query("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND objid=731126 AND granted");
+    assert.equal(ended.rowCount,1);
+  });
+  await assert.rejects(service.startup);
+  assert.deepEqual([(await row(id)).status,requests.length],['researching',1]);
+  await service.pump();
+  const result=await row(id);
+  assert.equal(result.status,'ready',result.error);
+  assert.equal(requests.length,1);
 });
