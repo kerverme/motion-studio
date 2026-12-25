@@ -82,10 +82,11 @@ def check(payload):
 
 def poll_loop(stop):
     from motion_worker.db import DB
-    db = DB()
+    db = None
     last_clean = 0.0
     while not stop():
         try:
+            db = db or DB()
             row = db.one("""UPDATE art_checks SET status='running' WHERE id = (SELECT id FROM art_checks WHERE status='pending'
                             ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id, payload""")
             if not row:
