@@ -1,7 +1,7 @@
 import {workforceAuthorized} from "./workforce-access.js";
 import { Hono, type Context, type Next } from 'hono';
 import { serve } from '@hono/node-server';
-import pg from 'pg';
+import { databaseReady, openPool } from './database.js';
 import { z } from 'zod';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -35,11 +35,11 @@ const INTERNAL_TOKEN = env.MOTION_INTERNAL_TOKEN || '';
 const MAX_CREDITS = Number(env.MOTION_MAX_CREDITS_PER_EPISODE || 6000);
 const PUBLIC_URL = env.MOTION_PUBLIC_URL || (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : `http://localhost:${PORT}`);
 
-const pool = new pg.Pool({
+const pool = openPool({
   connectionString: env.DATABASE_URL,
   ssl: env.PGSSL === 'require' ? { rejectUnauthorized: false } : undefined,
   max: 5,
-});
+}, 'motion-api');
 
 // ---------------------------------------------------------------- migrations
 async function migrate() {
@@ -434,6 +434,7 @@ app.get('/internal/google/access-token', requireInternal, async (c) => {
   return c.json({ access_token: tok.access_token, expires_in: tok.expires_in });
 });
 
+await databaseReady(pool, 'motion-api');
 await migrate();
 const ui = registerUi(app, pool, { API_TOKEN, retryJob });
 registerReverse(app,pool,{guard:ui.requireUi});

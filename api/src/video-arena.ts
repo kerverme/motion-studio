@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Context, Hono, Next } from 'hono';
 import type pg from 'pg';
+import { patient } from './database.js';
 import { createRankedFalDiscovery, registryIssue, type FalVideoModel } from './video-registry.js';
 import type { syncVideoKnowledge } from './video-director.js';
 
@@ -176,6 +177,8 @@ type ArenaDeps = {
 const leaseGuard =
   'SELECT 1 FROM video_arena_sync WHERE id=1 AND lease_token=$1 AND lease_until>now() FOR UPDATE';
 export function createArenaSync(pool: pg.Pool, deps: ArenaDeps = {}) {
+  // OpenAI's research for a guide has been paid for, so saving it waits for the database.
+  const guides = patient(pool, 'model guides');
   async function synchronize(token: string) {
     // Each category commits independently; other boards stay readable during discovery.
     const request = deps.request ?? fetch;
@@ -309,7 +312,7 @@ export function createArenaSync(pool: pg.Pool, deps: ArenaDeps = {}) {
       );
       if (verified.size) {
         const knowledge = deps.knowledge ?? (await import('./video-director.js')).syncVideoKnowledge;
-        void knowledge(pool, [...verified.values()]).catch(() =>
+        void knowledge(guides, [...verified.values()]).catch(() =>
           console.warn('Video model knowledge sync incomplete')
         );
       }
