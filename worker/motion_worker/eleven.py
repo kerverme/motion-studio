@@ -37,6 +37,10 @@ class ElevenUnusable(UnusableReply, ElevenError):
     """ElevenLabs answered with audio that cannot be used. It counts as billed."""
 
 
+class ElevenResendBlocked(ElevenError):
+    """A clip without a ledger has a request that may have been billed. Only the owner may have it sent again."""
+
+
 def unusable(reason, meta):
     return ElevenUnusable(f'ElevenLabs ทำเสียงให้แล้วแต่ใช้ไม่ได้ ({reason})', meta, meta.get('request_id'))
 
@@ -102,14 +106,16 @@ def _failed(r):
     return ElevenRejected(f'ElevenLabs ไม่รับคำขอทำเสียงนี้ ({code}) · ยังไม่ได้ทำเสียงนี้{hint}', status=status)
 
 
-def _post(path, body, params=None, expect_json=True, timeout=300, attempts=4):
+def _post(path, body, params=None, expect_json=True, timeout=300, attempts=1):
+    """One paid request. ElevenLabs offers no idempotency key, so only a refusal for being busy (429) is ever repeated here,
+    and only for a caller that asks for more attempts. Any other missing answer may already have been billed."""
     url = config.ELEVENLABS_BASE + path
     for attempt in range(attempts):
         try:
             r = requests.post(url, headers=_headers(), json=body, params=params or {}, timeout=timeout)
         except requests.RequestException as error:
             raise _not_received(error) from error
-        if r.status_code in (429, 500, 502, 503, 504) and attempt < attempts - 1:
+        if r.status_code == 429 and attempt < attempts - 1:
             time.sleep(2 ** attempt * 3)
             continue
         if r.status_code >= 400:

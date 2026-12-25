@@ -51,6 +51,15 @@ class ClassicComputeRetryTests(unittest.TestCase):
     def tearDown(self):
         self.db.conn.close()
 
+    def test_a_cancelled_job_stays_cancelled_and_keeps_the_reason_of_its_last_request(self):
+        self.db.q("UPDATE jobs SET status='CANCELLED',locked_by='fixture-worker',locked_until=now()+interval '5 minutes' WHERE id=%s", (self.job['id'],))
+        self.db.fail(self.job, 'the last request may have been billed', final=True)
+        row = self.db.one('SELECT status,error,locked_by,finished_at FROM jobs WHERE id=%s', (self.job['id'],))
+        self.assertEqual(tuple(row.values()), ('CANCELLED', 'the last request may have been billed', None, None))
+        event = self.db.one('SELECT status,level,message FROM job_events WHERE job_id=%s', (self.job['id'],))
+        self.assertEqual((event['status'], event['level']), ('CANCELLED', 'warn'))
+        self.assertIn('the last request may have been billed', event['message'])
+
     def fail_render(self):
         def fail(_):
             raise OSError('temporary local encoder failure')
@@ -167,14 +176,14 @@ class ClassicComputeRetryTests(unittest.TestCase):
         self.assertEqual(self.attempt(store)['stage_results']['UPLOADING_DRIVE']['episode_number'], 1)
         self.assertIsNone(self.shown, 'the page would still say that ElevenLabs takes no requests')
 
-    def test_only_a_job_without_a_ledger_repeats_a_lost_voice_request(self):
+    def test_no_job_repeats_a_lost_voice_request_by_itself(self):
         old = {'package': {}, 'attempts': 1, 'max_attempts': 3}
         new = {**old, 'package': {'creative': {'engine': 'classic'}}}
         final = lambda job, error: main.failure(job, error)[1]
         refused, busy = eleven.ElevenRejected('x', status=401), eleven.ElevenBusy('x', status=429)
         lost, broken = eleven.ElevenUnknownOutcome('x', status=503), eleven.unusable('x', {})
-        self.assertEqual([final(old, e) for e in (refused, busy, lost, broken, OSError())], [True, False, False, False, False])
-        self.assertEqual([final(new, e) for e in (refused, busy, lost, broken, OSError())], [True, False, True, True, False])
+        for job in (old, new):
+            self.assertEqual([final(job, e) for e in (refused, busy, lost, broken, OSError())], [True, False, True, True, False])
         self.assertTrue(final({**new, 'attempts': 3}, busy))
         self.assertEqual(main.failure(old, OSError('disk'))[0], 'OSError: disk')
 
