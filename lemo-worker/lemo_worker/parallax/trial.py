@@ -16,6 +16,9 @@ from . import images
 KEY = 'parallax-trial-v1'
 RETRY_KEY = KEY + '-images-after-402'
 FIXED_KEY = KEY + '-images-v2'
+# Free re-composition from the saved voice and images. One key per attempt; never calls a provider.
+RENDER_PREFIX = KEY + '-render-'
+PARTS = ('main', 'l1', 'l2', 'l3', 'l4')
 TEXT = 'แสงเล็ก ๆ จากเรือกระดาษ กำลังล่องไปตามสายน้ำยามค่ำคืน'
 PROMPT = """A portrait storybook gouache illustration, serene Thai river at blue hour. Bold distinct
 silhouettes, textured paper grain, painterly ultramarine and jade, one luminous amber focal point.
@@ -48,10 +51,10 @@ def claim(db, worker_id):
     return db.one("""UPDATE jobs SET locked_by=%s,locked_until=now()+interval '10 minutes',
       attempts=1,status='RUNNING',updated_at=now(),
       stage_results=jsonb_set(stage_results,'{LEMO_ACTIVITY}',jsonb_build_object('claimed_at',clock_timestamp()))
-      WHERE id=(SELECT id FROM jobs WHERE idempotency_key IN (%s,%s,%s) AND kind='lemo_director'
+      WHERE id=(SELECT id FROM jobs WHERE (idempotency_key IN (%s,%s,%s) OR idempotency_key LIKE %s) AND kind='lemo_director'
         AND package#>>'{creative,engine}'='parallax_trial' AND status='NEW' AND attempts=0
         AND removed_at IS NULL AND episode_id IS NULL FOR UPDATE SKIP LOCKED) RETURNING *""",
-        (worker_id, KEY, RETRY_KEY, FIXED_KEY))
+        (worker_id, KEY, RETRY_KEY, FIXED_KEY, RENDER_PREFIX + '%'))
 
 
 def _save(ctx, part, path, mime):
@@ -157,6 +160,7 @@ def _finish(ctx, scene, paths, voice):
     from . import audio, renderer
     duration = len(audio._decode(ctx.path('voice.mp3'), 20)) / audio.SR
     chars, starts, ends = timeline.flatten_alignment(voice['alignment'])
+    starts, ends = audio.fit_alignment(starts, ends, duration)
     alignment = Path(ctx.path('alignment.json'))
     alignment.write_text(json.dumps({'text': chars, 'start': starts, 'end': ends}), encoding='utf8')
     ctx.r['GENERATING_AUDIO'] = {'narration_key': voice['audio_key'], 'narration_duration': duration,
@@ -175,20 +179,103 @@ def _reason(error):
     if isinstance(error, images.ImageProviderError):
         return error.code
     if isinstance(error, eleven.ElevenError):
-        status = re.search(r'HTTP (\d{3})', str(error))
-        return 'http_' + status[1] if status else 'invalid_audio'
+        if error.status:
+            return f'http_{error.status}'
+        return str(error) if isinstance(error, (eleven.ElevenNotSent, eleven.ElevenUnknownOutcome)) else 'invalid_audio'
     if isinstance(error, ValueError):
         if str(error).startswith('composite misalignment'):
             return 'layer_misalignment'
         if str(error).startswith('Audio QA'):
             return 'loudness'
+        # Our own validation messages name the failed check. Keep it, minus paths and URLs,
+        # so a failed render can be diagnosed without the worker log.
+        detail = re.sub(r'(https?://|/)\S+', '…', ' '.join(str(error).split()))[:160]
+        return 'ValueError: ' + detail if detail else 'ValueError'
     return type(error).__name__
+
+
+def _stepper(ctx, errors):
+    def step(stage, progress, fn):
+        ctx.db.status(ctx.job, 'RUNNING', stage, progress)
+        try:
+            return fn()
+        except ClaimLost:
+            raise
+        except Exception as error:
+            errors[stage] = _reason(error)
+            return None
+    return step
+
+
+def _verify_storage(ctx):
+    proof = Path(ctx.path('probe.txt'))
+    proof.write_bytes(b'parallax-trial-v1')
+    key = _save(ctx, 'probe', proof, 'text/plain')
+    if sha256_file(ctx.fetch(key, ctx.path('probe-copy.txt'))) != sha256_file(proof):
+        raise ValueError('Private storage unavailable')
+
+
+def _saved(ctx, job_id, part, suffix, path):
+    row = ctx.db.one("""SELECT storage_key,sha256 FROM assets WHERE job_id=%s AND kind='px_trial'
+        AND meta->>'part'=%s ORDER BY id DESC LIMIT 1""", (job_id, part))
+    if (not row or not re.fullmatch('[a-f0-9]{64}', row['sha256'] or '')
+            or row['storage_key'] != 'jobs/' + str(job_id) + '/trial/' + part + '/' + row['sha256'] + suffix):
+        raise ValueError('Missing saved ' + part)
+    if sha256_file(ctx.fetch(row['storage_key'], path)) != row['sha256']:
+        raise ValueError('Saved ' + part + ' integrity error')
+    return row
+
+
+def _rerender(ctx, quote):
+    """Compose again from the paid voice and images of a failed trial. No provider request."""
+    from . import audio, renderer
+    plan = quote['render']
+    source = ctx.db.one("""SELECT id FROM jobs WHERE id=%s AND kind='lemo_director' AND status='FAILED'
+        AND removed_at IS NULL AND episode_id IS NULL AND locked_by IS NULL
+        AND package#>>'{creative,engine}'='parallax_trial' AND idempotency_key IN (%s,%s,%s)
+        AND result#>'{errors}' ? 'render'""", (plan['source'], KEY, RETRY_KEY, FIXED_KEY))
+    if not source:
+        raise ValueError('Unverified render source')
+    voice = ctx.db.one("""SELECT v.result FROM creative_calls v WHERE v.job_id=%s AND v.call_key='voice'
+        AND v.status='complete' AND v.provider='elevenlabs' AND v.model='eleven_v4' AND v.result ? 'alignment'""",
+                       (plan['voice_job'],))
+    if not voice:
+        raise ValueError('Missing paid voice receipt')
+    item = voice['result']
+    row = _saved(ctx, plan['voice_job'], 'voice', '.mp3', ctx.path('voice.mp3'))
+    if item['audio_key'] != row['storage_key']:
+        raise ValueError('Voice integrity error')
+    eleven.validated_alignment({'alignment': item['alignment']}, TEXT)
+    audio._decode(ctx.path('voice.mp3'), 20)
+    for part in PARTS:
+        _saved(ctx, plan['source'], part, '.png', ctx.path(part + '.png'))
+    errors = {}
+    result = {'errors': errors}
+    step = _stepper(ctx, errors)
+    scene = _scene()
+    paths = [ctx.path(layer['id'] + '.png') for layer in scene['layers']]
+    preview = ctx.path('composite.png')
+    report = step('layers', .40, lambda: renderer.validate_layers(ctx.path('main.png'), paths, scene, preview))
+    if report:
+        _save(ctx, 'composite', preview, 'image/png')
+        result['layers'] = {k: report[k] for k in ('mae', 'changed_area', 'warnings')}
+        result['video'] = step('render', .70, lambda: _finish(ctx, scene, paths, item))
+    return result
 
 
 def _execute(ctx):
     from . import renderer
     quote = ctx.pkg['trial']
     approval = ctx.db.one('SELECT quote,revision FROM creative_approvals WHERE job_id=%s', (ctx.job['id'],))
+    if quote.get('render'):
+        if (os.getenv('PARALLAX_ENABLED') != 'true' or not config.BUCKET or not approval or approval['quote'] != quote
+                or approval['revision'] != ctx.pkg['creative']['revision']
+                or not ctx.job['idempotency_key'].startswith(RENDER_PREFIX)
+                or quote.get('maxUsd') != 0 or quote.get('allocations') != {} or quote.get('text') != TEXT
+                or quote.get('imageModel') is not None or quote.get('voiceModel') is not None):
+            raise ValueError('Invalid render approval')
+        _verify_storage(ctx)
+        return _rerender(ctx, quote)
     caps = capabilities()
     if (not caps.get('storage') or not approval or approval['quote'] != quote
             or approval['revision'] != ctx.pkg['creative']['revision'] or quote['voiceHash'] != caps['voiceHash']
@@ -206,23 +293,10 @@ def _execute(ctx):
             or quote['maxUsd'] != 1.46):
         raise ValueError('Unexpected trial recovery plan')
     # Validate private bucket write + read before spending any credits.
-    proof = Path(ctx.path('probe.txt'))
-    proof.write_bytes(b'parallax-trial-v1')
-    key = _save(ctx, 'probe', proof, 'text/plain')
-    if sha256_file(ctx.fetch(key, ctx.path('probe-copy.txt'))) != sha256_file(proof):
-        raise ValueError('Private storage unavailable')
+    _verify_storage(ctx)
     errors = {}
     result = {'errors': errors}
-
-    def step(stage, progress, fn):
-        ctx.db.status(ctx.job, 'RUNNING', stage, progress)
-        try:
-            return fn()
-        except ClaimLost:
-            raise
-        except Exception as error:
-            errors[stage] = _reason(error)
-            return None
+    step = _stepper(ctx, errors)
 
     voice = None
     if retry:

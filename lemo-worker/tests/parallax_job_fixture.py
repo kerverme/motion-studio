@@ -25,7 +25,7 @@ if work.is_symlink() or not work.is_dir() or work.stat().st_uid != os.getuid():
     raise RuntimeError('Invalid test directory')
 os.environ.update(DATABASE_URL=url, PARALLAX_ENABLED='true', PARALLAX_PRODUCTION='true',
                   PARALLAX_MUSIC_LICENSE_ID='synthetic', MOTION_WORKDIR=str(work),
-                  OPENAI_API_KEY='fixture')
+                  OPENAI_API_KEY='fixture', MOTION_INTERNAL_TOKEN='fixture')
 import requests
 from motion_worker.db import DB, ClaimLost
 from motion_worker.pipeline import Ctx

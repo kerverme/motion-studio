@@ -124,7 +124,10 @@ window.MotionParallax=(()=>{
     const estimate=quote?.estimated_usd==null?null:quote?.scene_usd?.[scene.id];
     return estimate==null?'ดูใบราคา':'วงเงิน '+usd(estimate);
   }
-  function quoteView(quote,usage,costs){
+  // The smallest whole-dollar ceiling that covers this plan, when the board allows it.
+  const neededCap=quote=>quote?.required_usd!=null&&quote.required_usd>quote.max_usd&&Math.ceil(quote.required_usd)<=1000?Math.ceil(quote.required_usd):null;
+  function quoteView(quote,usage,costs,raise){
+    const need=raise?neededCap(quote):null;
     const units={painting:'คำขอ',references:'ภาพ',main:'ภาพ',layers:'ภาพ',repair:'ภาพ',narration:'ตัวอักษร',sfx:'วินาที',music:'วินาที',ambience:'วินาที'};
     const u=usage||{};
     const tokens=(u.input_tokens||0)+(u.cache_read_input_tokens||0)+(u.cache_creation_input_tokens||0);
@@ -139,6 +142,8 @@ window.MotionParallax=(()=>{
           h('td',{},number.format(row.units),units[row.category]?hint(units[row.category]):null,row.reused?hint('ใช้ซ้ำ '+number.format(row.reused)):null),h('td',{},usd(row.usd))))),
         h('tfoot',{},h('tr',{},h('th',{colspan:2,scope:'row'},'วงเงินเพิ่มรอบนี้'),h('td',{},usd(quote.estimated_usd))))),
       hint('ยอดที่ใช้หรือจองไว้ก่อนหน้านี้ '+usd(quote.previous_usd)+' นับรวมในเพดานทั้งหมด'),
+      need?h('div',{class:'px-warning px-budget px-flow'},h('div',{},quote.reason),
+        button('ปรับเพดานเป็น '+clipMoney(need).split(' · ')[0]+' แล้วขอราคาใหม่',()=>raise(need),'primary')):
       quote.reason?h('div',{class:'px-warning'},quote.reason):null);
   }
   function progress(job,board){
@@ -165,7 +170,7 @@ window.MotionParallax=(()=>{
     const assets=(job?.assets||[]).filter(a=>a.scene_id===scene.id&&safeAsset(a.url));
     if(!assets.length)return null;
     return h('div',{class:'px-assets'},assets.map(a=>{
-      const name=({main:'ภาพหลัก',preview:'ภาพซ้อนเลเยอร์',composite:'ภาพซ้อนเลเยอร์',first:'ต้นฉาก',middle:'กลางฉาก',last:'ท้ายฉาก'})[a.kind]||a.kind;
+      const name=a.failed?'ภาพซ้อนที่ไม่ผ่าน':({main:'ภาพหลัก',preview:'ภาพซ้อนเลเยอร์',composite:'ภาพซ้อนเลเยอร์',first:'ต้นฉาก',middle:'กลางฉาก',last:'ท้ายฉาก'})[a.kind]||a.kind;
       return h('a',{href:a.url,target:'_blank',rel:'noopener noreferrer'},
         h('img',{loading:'lazy',src:a.url,alt:name+' · '+scene.id}),name);
     }));
@@ -211,13 +216,20 @@ window.MotionParallax=(()=>{
       change('แก้ข้อความตอนประกอบคลิป โปรดตรวจคำและข้อเท็จจริงก่อนอนุมัติ');
     };
     const actions=[];
+    // Layer QA names the layer with most of the change: "most in l3 62%".
+    const blamed=job?.scene_id===scene.id&&/^visual_qa\b/.test(job.error||'')?/ most in (l\d+) (\d+%)/.exec(job.error):null;
+    const blamedAt=blamed?scene.layers.findIndex(l=>l.id===blamed[1]):-1;
+    const suspect=blamedAt<0?null:{id:blamed[1],index:blamedAt,share:blamed[2]};
     if(repair){
       const asset=choices('ส่วนที่ต้องซ่อม '+scene.id,[option('render','เรนเดอร์จากภาพเดิม'),option('audio','เสียงพากย์'),option('main','ภาพหลักและเลเยอร์'),
         option('paint','กำกับภาพใหม่ทั้งฉาก'),
         ...(scene.sfx?[option('sfx','เสียงประกอบ')]:[]),...(scene.ambience?[option('ambience','เสียงบรรยากาศ')]:[]),
         ...(board.settings.music?[option('music','เพลงทั้งเรื่อง')]:[]),
         ...scene.characters.map(k=>option('reference:'+k,'ต้นแบบตัวละคร '+k+' และฉากที่ใช้')),
-        ...scene.layers.map((l,i)=>option(l.id,'เลเยอร์ '+(i+1)))],'render');
+        ...scene.layers.map((l,i)=>option(l.id,'เลเยอร์ '+(i+1)))],suspect?suspect.id:'render');
+      if(suspect)actions.push(h('div',{class:'px-warning'},'ภาพซ้อนไม่ตรงภาพหลัก ส่วนที่ต่างอยู่ใน'+
+        (suspect.index?'เลเยอร์ '+(suspect.index+1):'พื้นหลัง (เลเยอร์ 1) หรือวัตถุที่ไม่มีอยู่ในเลเยอร์ใดเลย')+' มากที่สุด '+suspect.share+
+        ' เทียบภาพหลักกับภาพซ้อนที่ไม่ผ่านด้านบน แล้วตรวจราคาซ่อมส่วนนี้ก่อน'));
       actions.push(h('div',{class:'px-actions'},asset,button('ตรวจราคาซ่อม',()=>repair(scene.id,asset.value))));
     }
     const marked=job?.scene_id===scene.id;
@@ -303,13 +315,13 @@ window.MotionParallax=(()=>{
           last=state;
         }
         if(!read){
-          toast(({approve:'บันทึกใบอนุมัติแล้ว',save:'บันทึกแล้ว โปรดตรวจใบราคาใหม่',repair:'ตรวจใบราคาซ่อมก่อนอนุมัติ',cancel:'ยกเลิกงานแล้ว',resume:'รับคำขอทำต่อแล้ว'})[action]);
+          toast(({approve:'บันทึกใบอนุมัติแล้ว',save:'บันทึกแล้ว โปรดตรวจใบราคาใหม่',repair:'ตรวจใบราคาซ่อมก่อนอนุมัติ',cancel:'ยกเลิกงานแล้ว',resume:'รับคำขอทำต่อแล้ว',settle:'ปิดคำขอเดิมแล้ว โปรดตรวจใบราคาใหม่'})[action]);
           refreshDraftRows().catch(()=>{});
         }else if(action==='refresh')toast('ตรวจสถานะล่าสุดแล้ว');
       }catch(e){
         if(!shell.isConnected)return;
         if(!last)put(content);
-        if(!read&&['approve','cancel','resume','repair'].includes(action)){
+        if(!read&&['approve','cancel','resume','repair','settle'].includes(action)){
           // The POST response may have been lost after commit. A fresh GET must
           // establish the persisted state before any further billable action.
           content.querySelectorAll('button,input,select,textarea').forEach(n=>n.disabled=true);
@@ -318,6 +330,25 @@ window.MotionParallax=(()=>{
         put(notice,h('div',{},e.message||'ตรวจสถานะไม่ได้'),e.body?.problems?.length?hint(e.body.problems.join(' · ')):null,retry);
         if(action!=='poll')notice.scrollIntoView({block:'center'});
       }finally{busy=false;content.inert=false;next();}
+    }
+
+    function settleBox(call,job){
+      const [kind,scene,layer]=String(call.item||'').split(':');
+      const name=[({main:'ภาพหลัก',layer:'เลเยอร์',pack:'แยกเลเยอร์',reference:'ภาพอ้างอิงตัวละคร',paint:'สมองวาดฉาก',
+        audio:'เสียงพากย์',sfx:'เสียงเหตุการณ์',ambience:'เสียงบรรยากาศ',music:'ดนตรี'})[kind]||kind,
+        kind==='reference'?scene:scene?'ฉาก '+scene:'',layer].filter(Boolean).join(' · ');
+      const tick=h('input',{type:'checkbox','aria-label':'ยอมรับยอดคำขอเดิม '+name});
+      const close=button('ปิดคำขอเดิมและขอใบราคาใหม่',()=>{
+        if(tick.checked&&!busy)run('settle',{job_id:job.id,call_id:call.id,confirm:true});
+      },'danger');
+      close.disabled=true;
+      tick.onchange=()=>{close.disabled=!tick.checked;};
+      return h('div',{class:'px-warning px-flow px-settle'},
+        h('div',{},h('b',{},name),' · ผู้ให้บริการอาจสร้างและคิดเงินแล้ว แต่ระบบรับไฟล์ไม่ได้'+(call.error?' ('+call.error+')':'')),
+        h('label',{class:'check px-consent'},tick,h('span',{},h('b',{},'ยังไม่ได้ปิดคำขอเดิม · '),
+          'ฉันยอมรับให้นับคำขอนี้เป็นค่าใช้จ่ายเต็มยอดที่จองไว้ '+usd(call.reserved_usd)+' และสร้างชิ้นนี้ใหม่ในใบราคาถัดไป')),
+        close,
+        hint('ยอดจริงดูได้ในหน้าการใช้งานของ Google AI Studio ระบบนับยอดสูงสุดไว้ก่อนเพื่อไม่ให้เกินเพดาน'));
     }
 
     function draw(state){
@@ -357,6 +388,7 @@ window.MotionParallax=(()=>{
           const reprice=button('ขอใบราคาใหม่จากงานเดิม',()=>run('save',{revision,board}));
           controls.push(resume,reprice);repairControls.push(resume,reprice);
         }
+        if(job.status==='RECONCILIATION')(job.unresolved||[]).forEach(call=>actions.append(settleBox(call,job)));
         if(job.scene_id)controls.push(button('ไปที่ฉาก '+job.scene_id,()=>content.querySelector('.px-current')?.scrollIntoView({block:'center'})));
         actions.append(h('div',{class:'px-actions'},controls));
       }
@@ -378,14 +410,21 @@ window.MotionParallax=(()=>{
       const quotePanel=flow();
       if(requestQuote&&quote){
         const ack=check('ยืนยันวงเงินผลิต',false);
+        // Items the owner accepts here rather than in server settings, shown in red until ticked.
+        const rights=(quote.confirm||[]).includes('music_rights')?check('ยืนยันสิทธิ์ใช้เพลง',false):null;
+        const accepted=()=>ack.checked&&(!rights||rights.checked)&&quote.available&&!edited;
         const approve=button('อนุมัติผลิต · ไม่เกิน '+usd(quote.max_usd),()=>{
-          if(ack.checked&&quote.available&&!edited&&!busy)run('approve',{revision,confirm:true});
+          if(accepted()&&!busy)run('approve',{revision,confirm:true,...(rights?{music_rights:true}:{})});
         },'primary');
         approve.disabled=true;
-        ack.onchange=()=>{approve.disabled=!ack.checked||!quote.available||edited;};
+        ack.onchange=()=>{approve.disabled=!accepted();};
+        if(rights)rights.onchange=ack.onchange;
         if(state.costs)quotePanel.append(clipCostPanel(state.costs,true));
-        quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs));
+        quotePanel.append(quoteView(quote,state.usage||draft.usage,state.costs,amount=>{
+          if(busy||edited)return;settings.max_usd=amount;run('save',{revision,board});}));
         if(quote.available&&quote.max_usd>0&&quote.estimated_usd!=null){
+          if(rights)quotePanel.append(h('label',{class:'check px-consent'},rights,
+            h('span',{},h('b',{},'ยังไม่ได้ยืนยันสิทธิ์ใช้เพลง · '),quote.music_rights_statement||'ยืนยันสิทธิ์ใช้ดนตรีในเชิงพาณิชย์สำหรับคลิปนี้')));
           quotePanel.append(toggle(ack,'ตรวจบท ภาพ และรายการค่าใช้จ่ายแล้ว รวมถึงข้อเท็จจริงที่แก้ไข ยืนยันวงเงินผลิตไม่เกิน '+usd(quote.max_usd)),approve);
         }else quotePanel.append(hint('ยังอนุมัติการผลิตไม่ได้ ตรวจสอบการตั้งค่าและวงเงินอีกครั้ง'));
         quotePanel.append(button('ตรวจสถานะอีกครั้ง',()=>run('refresh'),'quiet'));
@@ -463,7 +502,16 @@ window.MotionParallax=(()=>{
         const running=live(job);
         const summary=running?(stages[job.stage]||'รอคิวทดสอบ'):v?.ok?'ประกอบและตรวจคลิปแล้ว':job.status==='RECONCILIATION'?'ต้องตรวจคำขอเดิมก่อนทำต่อ':'ทดสอบได้ไม่ครบ';
         let recovery;
-        if(r.retry){
+        if(r.retry?.resume==='render'){
+          const send=button('ประกอบคลิปอีกครั้ง',()=>{
+            if(busy)return;
+            send.disabled=true;
+            load(r.retry.revision,'render');
+          },'primary');
+          recovery=h('section',{class:'px-section px-flow'},
+            h('strong',{},'ประกอบคลิปใหม่จากเสียงและภาพเดิม'),
+            hint('ใช้เสียง ElevenLabs และภาพทั้ง 5 ภาพที่บันทึกไว้ ไม่ส่งคำขอใหม่ไปยัง Google หรือ ElevenLabs จึงไม่มีค่าใช้จ่ายผู้ให้บริการ'),send);
+        }else if(r.retry){
           const ack=check('ยืนยันการลองใหม่เฉพาะภาพ',false);
           const corrected=r.retry.resume==='images-400';
           const send=button('ลองสร้างภาพอีกครั้ง ใช้เสียงเดิม',()=>{
@@ -500,12 +548,13 @@ window.MotionParallax=(()=>{
           media.includes('video')?h('video',{controls:true,playsinline:true,preload:'metadata',src:src('video'),style:'display:block;max-height:62vh;width:100%;border-radius:12px;background:#111'}):null,
           media.includes('voice')&&!running?flow(hint(job.quote.text),h('audio',{controls:true,preload:'metadata',src:src('voice'),style:'width:100%'})):null),
           recovery,
+          job.quote.render?hint('ประกอบใหม่ครั้งที่ '+job.quote.render.attempt+' จากเสียงและภาพที่บันทึกไว้ ไม่มีคำขอใหม่ไปยังผู้ให้บริการ'):null,
           job.quote.reuse?hint('ใช้เสียงที่บันทึกไว้จากรอบก่อน ไม่มีคำขอพากย์ใหม่ · เก็บประวัติ '+(job.quote.correction?'402 และ 400':'402')+' ไว้แล้ว'):null,
-          calls.map(c=>flow(h('b',{},(c.call_key==='voice'&&job.quote.reuse?'ใช้เสียงเดิม':stages[c.call_key]||c.call_key)+' · '+c.model),
+          calls.map(c=>flow(h('b',{},(c.call_key==='voice'&&job.quote.reuse?'ใช้เสียงเดิม':stages[c.call_key.replace(/:refused:.*/,'')]||c.call_key)+' · '+c.model),
             hint(({complete:'ได้รับผลแล้ว',started:'กำลังรอ',uncertain:'ยังยืนยันผลไม่ได้',reconciled:'ตรวจสอบแล้ว'})[c.status]||c.status),
             hint([c.outputs!=null?c.outputs+' ภาพ':null,c.inputs!=null?'โทเค็นเข้า '+c.inputs:null,c.output_tokens!=null?'ออก '+c.output_tokens:null,c.thoughts!=null?'คิด '+c.thoughts:null,
               c.character_cost!=null?'หน่วยเสียงที่รายงาน '+c.character_cost:null,c.actual_usd==null?'รอยืนยันยอดจริง':usd(c.actual_usd)].filter(Boolean).join(' · ')))),
-          hint((job.quote.reuse?'วงเงินที่อนุมัติเฉพาะภาพ ':'วงเงินที่อนุมัติ ')+usd(job.quote.maxUsd)+' · เปิดหน้านี้อีกครั้งจะไม่ส่งคำขอซ้ำ'),
+          job.quote.render?null:hint((job.quote.reuse?'วงเงินที่อนุมัติเฉพาะภาพ ':'วงเงินที่อนุมัติ ')+usd(job.quote.maxUsd)+' · เปิดหน้านี้อีกครั้งจะไม่ส่งคำขอซ้ำ'),
           group(item('main',parts.main),item('composite',parts.composite)),
           media.includes('l1')?h('details',{},h('summary',{},'ดูภาพแยกชั้น'),group(['l1','l2','l3','l4'].map(k=>item(k,parts[k])))):null);
         if(running)timer=setTimeout(()=>load(),5000);

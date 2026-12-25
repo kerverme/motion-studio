@@ -76,7 +76,8 @@ export class BudgetedFirecrawl {
       // Provider errors/blocked documents cannot become verified source evidence.
       const data = payload.data;
       if (path === '/v2/scrape' && (!data?.markdown?.trim() || data.metadata?.error || Number(data.metadata?.statusCode || 200) >= 400 || data.rawBase64)) {
-        await this.store.finish(job,id,req,null,'No usable source text; maximum retained.');
+        // Keep only the billing evidence: a reported charge above the maximum still blocks the job.
+        await this.store.finish(job,id,req,{creditsUsed:payload?.creditsUsed},'No usable source text; maximum retained.');
         throw new ResearchBudgetError('no_evidence','Source extraction returned no usable text. Do not cite or fabricate its contents.');
       }
       const urls = [...new Set([...req.urls, ...(path === '/v2/search' ? (data?.web || []).map((x:any)=>x.url) : [data?.metadata?.sourceURL,data?.metadata?.url])].filter((x):x is string => typeof x === 'string' && !!sourceKey(x)))];

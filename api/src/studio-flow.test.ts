@@ -132,6 +132,8 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
     assert.equal(body.model, row.model);
     if (calls >= 3) {
       if(calls<11) assert.ok(body.tools.some((t:any)=>t.name==='read_page'));
+      // This script has no payoff: the plan result says so once, and the draft still becomes ready.
+      if(calls===3) assert.match(JSON.parse(body.input.find((i:any)=>i.type==='function_call_output'&&i.call_id==='plan').output).note,/"payoff"/);
       const submit = body.tools.find((t:any)=>t.name==='submit_episode');
       if(submit) for (const key of ['script','cast','scenes','art']) assert.equal(key in submit.parameters.properties,false);
       if(calls===11){

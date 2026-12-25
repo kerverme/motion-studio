@@ -7,6 +7,7 @@ const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];new vm.Script(script)
 const code=script.slice(0,script.lastIndexOf('\nstart();'));
 const fixture={id:'classic-test',status:'ready',model:'gpt-6.1-sol',reasoning:'high',draft:{title_th:'คนชื่อกร ใครจ่ายบิล?'},storyboard:{script:[{id:'one',text:'คนชื่อกร กินข้าวด้วยกัน'}]},creative:{engine:'classic',settings:{mode:'auto',locked:false,max_usd:3},selection:{selected:{id:'rubber-hose',score:.9,reasons:['เหมาะกับเรื่อง'],confidence:.9},alternatives:[],low_confidence:false,plan:{identity:{palette:['#123456','#abcdef'],direction:'การ์ตูนเรื่องเดียวกัน'},scenes:[{seg:'one',objective:'เปิดเรื่อง',composition:'สามคนนั่งโต๊ะ',camera:'ภาพกว้าง',location:'ร้านอาหาร',characters:['กร'],events:[{action:'ยกมือ'}],sound:{decision:'effects',reason:'เสียงบิล',cues:[{id:'tap',word:'กร',duration:.5,prompt:'short tap'}]}}]}}}};
 const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknown:['narration','sfx','compute'],planning_usage:{input_tokens:20,output_tokens:10},items:[{category:'planning',quantity:0,estimated_usd:0},{category:'narration',quantity:670,estimated_usd:null},{category:'sfx',quantity:4.5,estimated_usd:null},{category:'compute',quantity:1,estimated_usd:null}],classic_approval:{available:true,max_usd:3,allocations:{narration:1,sfx:1,compute:1},unknown_ack_required:true,style_ack_required:false}};
+const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screenshot({path:path.join(process.env.PLANNER_SCREENSHOT_DIR,name),...options});
 (async()=>{
  const browser=await driver.launch({executablePath:process.env.CHROME_BIN,headless:true,env:{...process.env,MOZ_DISABLE_CONTENT_SANDBOX:'1'}}),results=[];
  async function test(name,fn){const context=await browser.newContext({viewport:{width:1200,height:900}});await context.route('**/*',r=>r.request().isNavigationRequest()?r.fulfill({contentType:'text/html',body:'<!doctype html><html><body></body></html>'}):r.abort());const page=await context.newPage();const errors=[];page.on('pageerror',e=>errors.push(e.message));try{await page.goto('https://studio.test/');await page.setContent('<!doctype html><html><head><style>'+html.match(/<style>([\s\S]*?)<\/style>/)[1]+'</style></head><body><div id="root"></div><div id="test-target"></div></body></html>');await page.addScriptTag({content:fs.readFileSync(path.join(__dirname,'../src/trend-search-ui.js'),'utf8')});await page.addScriptTag({content:code});await page.evaluate(({fixture,quote})=>{window.fixture=fixture;window.quote=quote;window.calls=[];window.opened=[];window.estimateCount=0;window.approvalCount=0;api=async(path,opts={})=>{calls.push({path,method:opts.method||'GET',body:opts.body?JSON.parse(opts.body):undefined});if(path.endsWith('/estimate')){estimateCount++;return structuredClone(quote);}if(path.endsWith('/approve')){approvalCount++;return {id:'one-job'};}if(path.endsWith('/capabilities'))return {styles:[]};return {};};window.openStudioDraft=openDraft;openDraft=id=>opened.push(id);load=async()=>{};}, {fixture,quote});await fn(page);assert.deepEqual(errors,[]);results.push(name);console.log('PASS '+name);}finally{await context.close();}}
@@ -31,43 +32,6 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.ok(result[0].includes('ยังไม่รวมในยอด'));
   assert.ok(result[1].includes('ต้นทุนบางส่วน ≈ $0.0336 · ฿1.14'));
   assert.ok(result[2]);assert.equal(result[3],'$0.005 · ฿0.17');assert.equal(result[4],'รอราคา');
- });
- await test('Classic sends all supported drawing choices independently and restores a per-model choice',async p=>{
-  await p.setViewportSize({width:390,height:844});
-  await p.evaluate(()=>{
-   frame();STYLE_LIST=[];MUSIC_LIST=[];
-   const old=api;
-   api=async(path,opts)=>path.endsWith('/drafts')&&opts?.method==='POST'?
-     (window.created=JSON.parse(opts.body),{id:'created'}):old(path,opts);
-   studio({llm:true,web_search:true,model:'gpt-6.3-astra',models:[
-    {id:'gpt-6.3-astra',label:'Astra',drawing_default:'xhigh',drawing_levels:['low','medium','high','xhigh','max']},
-    {id:'gpt-5.1',label:'Other',drawing_default:'high',drawing_levels:['none','low','medium','high']},
-    {id:'unknown',label:'Not verified'}],
-    reasoning:'low',reasoning_levels:['low','medium','high'],formats:{},daily_limit:20,drafts_today:0,max_credits:4500},[]);
-  });
-  const panel=p.locator('.brain-panel:visible'),model=panel.getByLabel('โมเดล',{exact:true});
-  const drawing=panel.getByLabel('ระดับการคิดวาดฉาก Classic'),writer=panel.getByLabel('Reasoning');
-  assert.deepEqual(await drawing.locator('option').allTextContents(),['low','medium','high','xhigh','max']);
-  assert.equal(await drawing.inputValue(),'xhigh');
-  await drawing.selectOption('max');
-  await model.dispatchEvent('catalogchange');
-  assert.equal(await drawing.inputValue(),'max');
-  assert.equal(await writer.inputValue(),'low');
-  await model.selectOption('gpt-5.1');
-  assert.equal(await drawing.inputValue(),'high');
-  assert.equal(await drawing.locator('option[value=max]').count(),0);
-  await drawing.selectOption('none');
-  await model.selectOption('unknown');
-  assert.equal(await drawing.isDisabled(),true);
-  await model.selectOption('gpt-6.3-astra');
-  assert.equal(await drawing.inputValue(),'max');
-  assert.ok(await panel.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
-  await p.getByLabel('หัวข้อเรื่อง',{exact:true}).fill('ทดสอบวาดฉาก');
-  await p.getByRole('button',{name:'เริ่มค้นและเขียน',exact:true}).click();
-  await p.waitForFunction(()=>window.created);
-  const result=await p.evaluate(()=>created);
-  assert.equal(result.drawing_reasoning,'max');assert.equal(result.reasoning,'low');
-  assert.equal(result.model,'gpt-6.3-astra');
  });
  await test('Classic review distinguishes chosen max from writer and keeps legacy defaults',async p=>{
   await p.evaluate(()=>{fixture.creative.drawing_reasoning='max';return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});});
@@ -113,6 +77,127 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
     await p.evaluate(mode=>mount({[mode]:true,drawing:{provider:'openai',model:'astra',reasoning:'high'}}),mode);
     assert.equal(await drawing.inputValue(),'high');
   }
+ });
+ await test('A Lemo repair quote names unusable answers and warns about drawing requests that got none',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(()=>{
+    const repair={brain:{provider:'anthropic',model:'claude-opus-5-6',reasoning:'xhigh'},write:['party','scope'],render:['party','scope'],reused:['cover'],
+      replaces:{},sources:{},allocations:{coding:.5,compute:.6},max_usd:1.1,lost:['second-call'],
+      spent:{party:{call_id:'first-call',reason:'Claude ใช้ครบ 40,000 โทเค็นก่อนเขียนฉากจบ'},scope:{call_id:'second-call'}}};
+    api=async()=>({status:'FAILED',tracking:{phase:'awaiting_approval',title:'รอยืนยันใบราคาซ่อม',detail:'ตรวจไฟล์เดิมแล้ว',action:'approve',terminal:true,completed_scenes:1,total_scenes:3,pending_costs:1},
+      stage_results:{LEMO_RECOVERY:{state:'awaiting_approval',revision:'r1',quote:repair,pricing:{within_cap:true,price_hash:'p1',items:[]}}}});
+    const box=h('section',{class:'chars'});document.querySelector('#test-target').append(box);lemoJobTracker(box,{job_id:'lemo-job',reasoning:'high'},()=>{});
+  });
+  const panel=p.locator('.lemo-recovery');
+  await panel.getByText('คำตอบเดิมของฉาก party ใช้ไม่ได้ · Claude ใช้ครบ 40,000 โทเค็นก่อนเขียนฉากจบ',{exact:true}).waitFor();
+  assert.match(await panel.locator('.warn').textContent(),/1 คำขอไม่ได้รับคำตอบ.*อาจคิดเงินไปแล้ว/);
+  assert.equal(await panel.getByText(/คำตอบเดิมของฉาก scope/).count(),0);
+  assert.ok(await panel.getByRole('button',{name:'ยืนยันวงเงินและซ่อมงานที่เหลือ',exact:true}).isEnabled());
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await shot(p,'lemo-repair-quote.png');
+ });
+ // A clip that stopped in the voice step. `quote` is there when ElevenLabs may have billed a request without giving its audio.
+ const stoppedVoice=(p,engine,error,quote,status='FAILED')=>p.evaluate(({engine,error,quote,status})=>{
+  const job={status,error,voice_quote:quote,stage:'GENERATING_AUDIO',progress:.05,stage_results:{},assets:[]};
+  window.posts=[];
+  api=async(path,opts={})=>{
+    if(opts.method==='POST'){posts.push([path.split('/').pop(),opts.body?JSON.parse(opts.body):null]);Object.assign(job,{status:'NEW',error:null,voice_quote:null});return {id:'voice-job',status:'NEW'};}
+    const failed=job.status==='FAILED';
+    return {...job,tracking:{phase:failed?'failed':'queued',title:failed?'ทำเสียงยังไม่สำเร็จ':'รอคิว',detail:failed?error:'รอ worker รับงานผลิต',
+      action:!failed?'wait':quote?'approve_voice':'retry',terminal:failed,completed_scenes:0,total_scenes:8,progress:null,pending_costs:quote?1:0}};
+  };
+  const box=document.querySelector('#test-target');
+  if(engine==='lemo'){const production=h('section',{class:'chars'});box.replaceChildren(production);lemoJobTracker(production,{job_id:'voice-job'},()=>{});}
+  else{const draft={...fixture,status:'submitted',job_id:'voice-job'},show=()=>classicDraftView(box,draft,show);return show();}
+ },{engine,error,quote,status});
+ await test('A voice request that may have been billed shows its price before either engine asks again',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  const reason='ElevenLabs ไม่ได้ส่งผลคำขอทำเสียงนี้กลับมา (รอคำตอบเกินเวลา) · อาจทำเสียงและคิดเงินไปแล้ว';
+  for(const engine of ['lemo','classic']){
+    await stoppedVoice(p,engine,reason,{revision:'a'.repeat(64),requests:1,max_usd:.0421,estimated_usd:.0061});
+    const target=p.locator('#test-target'),accept=target.getByRole('button',{name:'ยืนยันวงเงินและขอเสียงใหม่',exact:true});
+    await accept.waitFor();
+    assert.ok(await target.getByText(reason,{exact:true}).isVisible());
+    const text=await target.innerText();
+    assert.match(text,/ขอเสียงใหม่ 1 คำขอ[\s\S]*อาจเป็นการจ่ายซ้ำ[\s\S]*ใช้ไฟล์เดิม[\s\S]*ประมาณการ ≈ \$0\.0061 · ฿0\.21[\s\S]*วงเงินเพิ่มสูงสุด \$0\.0421 · ฿1\.43/);
+    assert.equal(await target.getByRole('button',{name:/ทำต่อจาก|ซ่อมต่อจาก|ตรวจคำขอเดิม/}).count(),0,'no button may ask again without the price');
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await shot(p,'voice-quote-'+engine+'.png');
+    await accept.evaluate(b=>{b.click();b.click();});
+    await accept.waitFor({state:'detached'});
+    assert.deepEqual(await p.evaluate(()=>posts),[['approve-voice',{revision:'a'.repeat(64),confirm:true}]]);
+  }
+  // Music has no usual price before its length is known. The limit alone is still enough to decide.
+  await stoppedVoice(p,'lemo',reason,{revision:'a'.repeat(64),requests:1,max_usd:.0421,estimated_usd:null});
+  await p.locator('#test-target').getByText('วงเงินเพิ่มสูงสุด $0.0421 · ฿1.43',{exact:true}).waitFor();
+  assert.equal(await p.locator('#test-target').getByText(/ประมาณการ|รอราคา/).count(),0);
+ });
+ await test('A refused voice request shows the reason of ElevenLabs and one free button',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  const reason='ElevenLabs ไม่รับคำขอทำเสียงนี้ (HTTP 401: This request exceeds your quota of 10000.) · ยังไม่ได้ทำเสียงนี้ · เติมเครดิต ElevenLabs แล้วทำต่อได้';
+  for(const [engine,name] of [['lemo','ทำต่อจากจุดที่บันทึกไว้'],['classic','ทำต่อจากส่วนที่บันทึกไว้']]){
+    await stoppedVoice(p,engine,reason,null);
+    const target=p.locator('#test-target'),resume=target.getByRole('button',{name,exact:true});
+    await resume.waitFor();
+    assert.ok(await target.getByText(reason,{exact:true}).isVisible());
+    assert.equal(await target.getByText(/วงเงินเพิ่มสูงสุด/).count(),0);
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await shot(p,'voice-refused-'+engine+'.png');
+    await resume.click();
+    await resume.waitFor({state:'detached'});
+    assert.deepEqual(await p.evaluate(()=>posts),[['retry',null]]);
+  }
+ });
+ await test('The working list says what a Classic clip that stopped or waits in the voice step needs',async p=>{
+  const seen=await p.evaluate(async()=>{
+    const job={id:'j1',kind:'episode',draft_id:'draft-7',status:'FAILED',stage:'GENERATING_AUDIO',error:'ElevenLabs หยุด',attempts:1,max_attempts:3,events:[],title:'คลิป',created_at:new Date(),updated_at:new Date()};
+    const sent=[];api=async path=>{sent.push(path);return {ok:true};};load=()=>{};
+    const look=async change=>{
+      const card=mkCard('j1');patchJob(card,{...job,...change});const text=card.who.textContent+card.sub.textContent,button=card.act.querySelector('button');
+      sent.length=opened.length=0;button?.click();await new Promise(done=>setTimeout(done));
+      return {text,button:button?.textContent,sent:[...sent],opened:[...opened]};
+    };
+    return [await look({open_voice:true}),await look({open_voice:false}),await look({status:'GENERATING_AUDIO'})];
+  });
+  const [priced,free,waits]=seen;
+  // A new request may be a second payment, so only the clip with its price panel can start it.
+  assert.deepEqual([priced.button,priced.sent,priced.opened],['ดูราคาขอเสียงใหม่',[],['draft-7']]);
+  assert.match(priced.text,/ดูราคาและยืนยันก่อนขอเสียงใหม่/);assert.doesNotMatch(priced.text,/ทำต่อจากขั้นที่ค้าง|ลองใหม่เอง/);
+  assert.deepEqual([free.button,free.sent,free.opened],['ทำต่อจากขั้นที่ค้าง',['/app/api/jobs/j1/retry'],[]]);
+  assert.match(free.text,/กด "ทำต่อจากขั้นที่ค้าง" ได้/);
+  assert.equal(waits.button,undefined);assert.match(waits.text,/ElevenLabs หยุด · ระบบจะลองใหม่เอง/);
+ });
+ await test('A Classic clip that waits for ElevenLabs says that it tries again by itself',async p=>{
+  await stoppedVoice(p,'classic','ElevenLabs ยังรับคำขอทำเสียงไม่ได้ (HTTP 429) · ยังไม่ได้ทำเสียงนี้',null,'GENERATING_AUDIO');
+  const target=p.locator('#test-target');
+  await target.getByText('ElevenLabs ยังรับคำขอทำเสียงไม่ได้ (HTTP 429) · ยังไม่ได้ทำเสียงนี้ · ระบบจะลองใหม่เอง',{exact:true}).waitFor();
+  assert.equal(await target.getByRole('button',{name:/ทำต่อ/}).count(),0);
+  await stoppedVoice(p,'classic',null,null,'GENERATING_AUDIO');
+  await target.getByText('กำลังสร้างเสียงพากย์และเสียงประกอบ',{exact:true}).waitFor();
+ });
+ await test('The job drawer shows what the drawing brain saw and decided for every scene',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(()=>{
+    window.reads=0;
+    const picture='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a78cAAAAASUVORK5CYII=';
+    const reviewed={cover:{verdict:'repaired',before:'before.jpg',after:'after.jpg',description:'ป้ายบังหน้าในวินาทีที่ 4 ย้ายลงมาแล้ว'},
+      party:{verdict:'kept',before:'party.jpg',description:'ภาพครบถ้วน'},scope:{verdict:'skipped',problem:'Claude ยังรับคำขอไม่ได้'}};
+    api=async()=>{reads++;return {status:'RENDERING',tracking:{phase:'rendering',title:'กำลังเรนเดอร์',detail:'กำลังสร้างเฟรม',action:'wait',terminal:false,completed_scenes:1,total_scenes:3,progress:1/3,pending_costs:0},
+      stage_results:{LEMO_REVIEW:reviewed},assets:['before.jpg','after.jpg','party.jpg'].map(key=>({kind:'scene_proof',storage_key:key,url:picture}))};};
+    const box=h('section',{class:'chars'});document.querySelector('#test-target').append(box);lemoJobTracker(box,{job_id:'lemo-job'},()=>{});
+  });
+  const reviews=p.locator('details').filter({hasText:'ผลที่สมองตรวจภาพของตัวเอง'});
+  await reviews.locator('summary').click();
+  assert.match(await reviews.locator('summary').textContent(),/แก้ 1 จาก 3 ฉาก/);
+  assert.ok(await reviews.getByText('ป้ายบังหน้าในวินาทีที่ 4 ย้ายลงมาแล้ว',{exact:true}).isVisible());
+  assert.ok(await reviews.getByText('Claude ยังรับคำขอไม่ได้',{exact:true}).isVisible());
+  assert.deepEqual(await reviews.locator('img').evaluateAll(all=>all.map(i=>i.alt)),['ฉาก cover ก่อนตรวจ','ฉาก cover หลังแก้','ฉาก party ก่อนตรวจ']);
+  // Refreshing the status must not close what the owner is reading.
+  await p.getByRole('button',{name:'ตรวจสถานะอีกครั้ง',exact:true}).click();
+  await p.waitForFunction(()=>reads>1);
+  assert.equal(await reviews.evaluate(el=>el.open),true);
+  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await shot(p,'lemo-scene-reviews.png',{fullPage:true});
  });
  await test('Classic opens directly with a summary, no visible fields, and one duplicate-safe confirmation',async p=>{
   await p.evaluate(()=>creativeDraftView(document.getElementById('test-target'),fixture,async()=>{}));const target=p.locator('#test-target');
@@ -177,7 +262,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.equal(await p.locator('.drawer').getByRole('button',{name:'ดูความคืบหน้า'}).count(),0);
  });
  await test('Composer keeps voice and engine choices but does not carry Lemo budget/style into Classic',async p=>{
-  await p.evaluate(()=>{frame();STYLE_LIST=[];MUSIC_LIST=[];const old=api;api=async(path,opts)=>path.endsWith('/drafts')&&opts?.method==='POST'?(window.created=JSON.parse(opts.body),{id:'created'}):old(path,opts);const st={llm:true,web_search:true,creative:{enabled:true,styles:[{id:'rubber-hose',name:'Rubber Hose'}]},models:[{id:'gpt-6.1-sol',label:'Sol'}],model:'gpt-6.1-sol',reasoning_levels:[],formats:{},daily_limit:20,drafts_today:1,max_credits:4500};studio(st,[]);});
+  await p.evaluate(()=>{frame();STYLE_LIST=[];MUSIC_LIST=[];const old=api,levels={'gpt-6.1-sol':['low','medium','high']};api=async(path,opts)=>path.endsWith('/drafts')&&opts?.method==='POST'?(window.created=JSON.parse(opts.body),{id:'created'}):path.startsWith('/app/api/studio/brain-models')?{providers:{openai:{status:'ready',models:['gpt-6.1-sol'],levels,drawing_defaults:{'gpt-6.1-sol':'high'},writing:{status:'ready',levels}}}}:old(path,opts);const st={llm:true,web_search:true,creative:{enabled:true,styles:[{id:'rubber-hose',name:'Rubber Hose'}]},models:[{id:'gpt-6.1-sol',label:'Sol'}],model:'gpt-6.1-sol',reasoning_levels:[],formats:{},daily_limit:20,drafts_today:1,max_credits:4500};studio(st,[]);});
   assert.equal(await p.getByLabel('งบสูงสุด USD',{exact:true}).isVisible(),false);await p.getByLabel('Rendering engine').selectOption('lemo');assert.equal(await p.getByLabel('งบสูงสุด USD',{exact:true}).isVisible(),true);await p.getByLabel('งบสูงสุด USD',{exact:true}).fill('0');await p.getByLabel('การเลือกสไตล์',{exact:true}).selectOption('manual');await p.getByLabel('โมเดลเสียง',{exact:true}).selectOption('eleven_v3');await p.getByLabel('Rendering engine').selectOption('classic');assert.equal(await p.getByLabel('งบสูงสุด USD',{exact:true}).isVisible(),false);await p.getByLabel('หัวข้อเรื่อง',{exact:true}).fill('คนชื่อกร ใครจ่ายบิล');await p.getByRole('button',{name:'เริ่มค้นและเขียน',exact:true}).click();await p.waitForFunction(()=>window.created);assert.deepEqual(await p.evaluate(()=>created.creative),{engine:'classic',tts_model:'eleven_v3',sfx_model:'eleven_text_to_sound_v3',mode:'auto'});
  });
  await test('New and returning owners see 6.2 Sol high, explicit choices persist, unavailable defaults require selection',async p=>{
@@ -203,7 +288,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   });
   assert.deepEqual(result,{topic:'เรื่องที่ยังเขียนไม่จบ',model:'gpt-6.1-terra',ids:['gpt-6.2-sol','gpt-6.1-terra','gpt-7.1-nova'],calls:['/app/api/studio/openai-models']});
  });
- await test('Trend search uses its own OpenAI picker, refreshes both lists and submits the selected model once',async p=>{
+ await test('Trend search uses its own OpenAI picker, refreshes its list and submits the selected model once',async p=>{
   await p.setViewportSize({width:390,height:844});
   await p.evaluate(()=>{
    frame();STYLE_LIST=[];MUSIC_LIST=[];
@@ -222,14 +307,13 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
    };
    reopenTrendScreen();
   });
-  const writing=p.locator('select[aria-label="โมเดล"]'),research=p.getByRole('form',{name:'ค้นหาเทรนด์',exact:true});
+  const research=p.getByRole('form',{name:'ค้นหาเทรนด์',exact:true});
   const model=research.getByLabel('สมองค้นหาเทรนด์',{exact:true}),query=research.getByLabel('เรื่องที่อยากค้นหา',{exact:true});
-  assert.equal(await writing.inputValue(),'gpt-6.2-sol');assert.equal(await model.inputValue(),'gpt-6.1-terra');
-  await writing.selectOption('gpt-6.2-astra');await query.fill('แมวไทย');await model.selectOption('gpt-6.2-sol');
+  assert.equal(await model.inputValue(),'gpt-6.1-terra');
+  await query.fill('แมวไทย');await model.selectOption('gpt-6.2-sol');
   await p.evaluate(()=>refreshVisibleBrains(true));
   await p.waitForFunction(()=>document.querySelector('[aria-label="สมองค้นหาเทรนด์"] option[value="gpt-7-sol"]'));
-  assert.equal(await writing.locator('option[value="gpt-7-sol"]').count(),1);
-  assert.equal(await writing.inputValue(),'gpt-6.2-astra');assert.equal(await model.inputValue(),'gpt-6.2-sol');assert.equal(await query.inputValue(),'แมวไทย');
+  assert.equal(await model.inputValue(),'gpt-6.2-sol');assert.equal(await query.inputValue(),'แมวไทย');
   const button=research.getByRole('button',{name:'ค้นหาเทรนด์',exact:true});
   await button.evaluate(b=>{b.click();b.click();});
   await p.waitForFunction(()=>searchPosts.length===1);
@@ -239,7 +323,7 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.equal(await p.evaluate(()=>modelRefreshes),1);
   const sizes=await research.evaluate(e=>({width:e.clientWidth,content:e.scrollWidth}));assert.ok(sizes.content<=sizes.width+1,JSON.stringify(sizes));
   await p.evaluate(()=>reopenTrendScreen());
-  assert.equal(await writing.inputValue(),'gpt-6.2-astra');assert.equal(await model.inputValue(),'gpt-6.2-sol');
+  assert.equal(await model.inputValue(),'gpt-6.2-sol');
   await p.evaluate(()=>localStorage.setItem('ms.trend_brain',JSON.stringify({version:2,model:'gpt-retired'})));
   await p.evaluate(()=>reopenTrendScreen());assert.equal(await model.inputValue(),'');assert.equal(await button.isDisabled(),true);
  });
@@ -294,9 +378,133 @@ const quote={revision:'revision-1',quote_hash:'quote-1',known_total_usd:0,unknow
   assert.equal(await p.locator('#test-target input:visible,textarea:visible,select:visible').count(),0);
   assert.ok(await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).isEnabled());
   assert.equal(await p.evaluate(()=>estimateCount),1);
+  assert.equal(await p.getByText(/ดูภาพที่ตัวเองวาด/).count(),0,'this quote was made without the check');
+  await p.evaluate(()=>{document.getElementById('test-target').replaceChildren();quote.scene_review={version:1};return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});});
+  assert.match(await p.getByText(/ดูภาพที่ตัวเองวาด/).textContent(),/1 ครั้งต่อฉาก.*วงเงินเดิม/);
   await p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}).click();
   assert.ok(await p.getByLabel('สไตล์หลัก',{exact:true}).isVisible());
   assert.ok(await p.getByLabel('บทฉาก one',{exact:true}).isVisible());
+ });
+ await test('A finished Lemo clip takes a note for one scene and opens its new version',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.status='submitted';fixture.job_id='done-job';
+   const answer=api;
+   api=async(path,opts={})=>{const r=await answer(path,opts);if(path.endsWith('/regenerate-scene'))return {id:'new-version'};if(path.includes('/jobs/'))throw Error('อ่านไม่ได้');return r;};
+   return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});
+  });
+  await p.locator('summary').filter({hasText:'สั่งวาดฉากใหม่'}).click();
+  assert.equal(await p.getByLabel('บทฉาก one',{exact:true}).isDisabled(),true,'the finished clip itself cannot change');
+  const note=p.getByLabel('สิ่งที่ต้องแก้ one',{exact:true});
+  assert.equal(await note.getAttribute('maxlength'),'500');
+  await note.fill('ป้ายชื่อบังหน้าแว่น');
+  await note.scrollIntoViewIfNeeded();
+  await shot(p,'lemo-redraw-note.png');
+  await p.getByRole('button',{name:'วาดฉากนี้ใหม่ในเวอร์ชันใหม่…',exact:true}).evaluate(b=>{b.click();b.click();});
+  await p.waitForFunction(()=>opened.length);
+  assert.deepEqual(await p.evaluate(()=>[opened,calls.filter(c=>c.method==='POST')]),
+   [['new-version'],[{path:'/app/api/creative/classic-test/regenerate-scene',method:'POST',body:{scenes:[{seg:'one',note:'ป้ายชื่อบังหน้าแว่น'}]}}]]);
+ });
+ await test('A new Lemo version lists what it draws, collects more requests and takes one back before approval',async p=>{
+  await p.setViewportSize({width:390,height:844});
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.creative.reference_job='done-job';
+   const plan=fixture.creative.selection.plan,script=fixture.storyboard.script;
+   for(const seg of ['two','three','four']){plan.scenes.push({...structuredClone(plan.scenes[0]),seg});script.push({...script[0],id:seg});}
+   quote.lemo_approval=quote.classic_approval;quote.gates={enabled:true};
+   quote.scenes=[{seg:'one',state:'kept'},{seg:'two',state:'requested',note:'ป้ายชื่อบังหน้าแว่น'},{seg:'three',state:'edited'},{seg:'four',state:'kept'}];
+   const answer=api;
+   api=async(path,opts={})=>{const r=await answer(path,opts);return path.endsWith('/regenerate-scene')?{id:fixture.id}:r;};
+   const target=document.getElementById('test-target');
+   window.open_=()=>{target.replaceChildren();return creativeDraftView(target,fixture,open_);};
+   return open_();
+  });
+  const list=p.getByRole('region',{name:'ฉากในเวอร์ชันนี้'}),confirm=p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true});
+  assert.match(await list.innerText(),/วาดใหม่ 2 จาก 4 ฉาก[^]*ฉาก 2 · วาดใหม่ตามที่ขอ: «ป้ายชื่อบังหน้าแว่น»[^]*ฉาก 3 · วาดใหม่ เพราะบท[^]*ฉาก 1, ฉาก 4 ใช้ภาพเดิม ไม่เสียค่าวาด/);
+  assert.equal(await list.evaluate(el=>Boolean(el.compareDocumentPosition(document.querySelector('.btn.primary'))&Node.DOCUMENT_POSITION_FOLLOWING)),true,'before the button that spends');
+  await shot(p,'lemo-version-scenes.png');
+  await list.getByRole('button',{name:'ยกเลิกวาดใหม่ two'}).click();
+  await p.waitForFunction(()=>estimateCount===2);
+  await list.getByRole('button',{name:'วาดใหม่ทุกฉาก'}).click();
+  await p.waitForFunction(()=>estimateCount===3);
+  await p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}).click();
+  await p.getByLabel('สิ่งที่ต้องแก้ four',{exact:true}).fill('สีจืดไป');
+  assert.ok(await confirm.isEnabled(),'typing a note changes nothing that is on sale');
+  await p.getByRole('button',{name:'วาดฉากนี้ใหม่',exact:true}).nth(3).click();
+  await p.waitForFunction(()=>estimateCount===4);
+  await p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}).click();
+  await p.getByLabel('บทฉาก one',{exact:true}).fill('คนชื่อกร กินข้าวคนเดียว');
+  await p.getByRole('button',{name:'วาดฉากนี้ใหม่',exact:true}).first().click();
+  assert.deepEqual(await p.evaluate(()=>[opened,calls.filter(c=>c.method==='POST').map(c=>c.body)]),
+   [[],[{seg:'two',redraw:false},{scenes:[{seg:'one'},{seg:'four'}]},{scenes:[{seg:'four',note:'สีจืดไป'}]}]],'an unsaved edit must be saved first');
+  assert.ok(await p.getByText('บันทึกการแก้ไขก่อนสั่งวาดฉากใหม่').isVisible());
+  assert.equal(await p.evaluate(()=>approvalCount),0);
+ });
+ await test('What the owner typed about a Lemo scene is neither lost nor ignored',async p=>{
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.creative.reference_job='done-job';
+   const plan=fixture.creative.selection.plan,script=fixture.storyboard.script;
+   for(const seg of ['two','three']){plan.scenes.push({...structuredClone(plan.scenes[0]),seg});script.push({...script[0],id:seg});}
+   quote.lemo_approval=quote.classic_approval;quote.gates={enabled:true};
+   quote.scenes=[{seg:'one',state:'kept'},{seg:'two',state:'requested'},{seg:'three',state:'kept'}];
+   const target=document.getElementById('test-target'),levels={'gpt-6.1-sol':['low','medium','high']};let failing=true;
+   const answer=api;
+   api=async(path,opts={})=>{const r=await answer(path,opts);if(path.endsWith('/scene-models'))return {openai:{status:'ready',levels,drawing_defaults:{},writing:{status:'ready',levels}}};if(!path.endsWith('/regenerate-scene'))return r;if(failing){failing=false;throw Error('เครือข่ายขัดข้อง');}return {id:fixture.id};};
+   window.open_=()=>{target.replaceChildren();return creativeDraftView(target,fixture,open_);};
+   return open_();
+  });
+  const note=seg=>p.getByLabel('สิ่งที่ต้องแก้ '+seg,{exact:true}),confirm=p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true});
+  const details=p.locator('summary').filter({hasText:'ปรับบท สไตล์ และรายละเอียดฉาก'}),sent=()=>p.evaluate(()=>calls.filter(c=>c.path.endsWith('/regenerate-scene')).map(c=>c.body));
+  await details.click();
+  await note('one').fill('ป้ายบังหน้า');await note('three').fill('  ');
+  await p.getByLabel('บทฉาก one',{exact:true}).fill('คนชื่อกร กินข้าวคนเดียว');
+  await p.getByRole('button',{name:'บันทึกการแก้ไข',exact:true}).click();
+  await p.waitForFunction(()=>estimateCount===2);
+  // The page was built again. The note is still there, and production waits until it is sent or deleted.
+  await confirm.click();
+  await p.getByRole('alert').filter({hasText:'ฉาก 1 มีข้อความที่ยังไม่ได้สั่งวาด'}).waitFor();
+  assert.ok(await note('one').isVisible());assert.equal(await note('one').inputValue(),'ป้ายบังหน้า');
+  assert.equal(await p.evaluate(()=>approvalCount),0);
+  // Any redraw button sends it along. A failed request loses nothing.
+  const three=p.getByRole('button',{name:'วาดฉากนี้ใหม่',exact:true}).nth(2),both=[{seg:'one',note:'ป้ายบังหน้า'},{seg:'three'}];
+  await three.click();await p.getByText('เครือข่ายขัดข้อง').waitFor();
+  assert.equal(await note('one').inputValue(),'ป้ายบังหน้า');
+  await three.click();await p.waitForFunction(()=>estimateCount===3);
+  assert.deepEqual(await sent(),[{scenes:both},{scenes:both}]);
+  await details.click();assert.equal(await note('one').inputValue(),'','it was sent');
+  await confirm.click();await p.waitForFunction(()=>approvalCount===1);
+ });
+ await test('What the owner types while a Lemo request is on its way stays for the new version',async p=>{
+  await p.evaluate(()=>{
+   fixture.creative.engine='lemo';fixture.status='submitted';fixture.job_id='done-job';
+   const plan=fixture.creative.selection.plan,script=fixture.storyboard.script;
+   for(const seg of ['two','three']){plan.scenes.push({...structuredClone(plan.scenes[0]),seg});script.push({...script[0],id:seg});}
+   quote.lemo_approval=quote.classic_approval;quote.gates={enabled:true};quote.scenes=[];
+   const answer=api,target=document.getElementById('test-target');
+   api=async(path,opts={})=>{
+    if(path.includes('/jobs/'))throw Error('อ่านไม่ได้');
+    const r=await answer(path,opts);
+    if(!path.endsWith('/regenerate-scene'))return r;
+    await new Promise(resolve=>{window.arrive=resolve;});
+    return {id:'new-version'};
+   };
+   window.version=()=>{target.replaceChildren();return creativeDraftView(target,{...fixture,id:'new-version',status:'ready',job_id:null,creative:{...fixture.creative,reference_job:'done-job'}},async()=>{});};
+   return creativeDraftView(target,fixture,async()=>{});
+  });
+  const note=seg=>p.getByLabel('สิ่งที่ต้องแก้ '+seg,{exact:true}),details=name=>p.locator('summary').filter({hasText:name});
+  await details('สั่งวาดฉากใหม่').click();
+  await note('one').fill('ป้ายบังหน้า');await note('two').fill('สีจืดไป');
+  await p.getByRole('button',{name:'วาดฉากนี้ใหม่ในเวอร์ชันใหม่…',exact:true}).first().click();
+  await p.waitForFunction(()=>window.arrive);
+  await note('two').fill('สีจืดไป เห็นมือไม่ชัด');await note('three').fill('ตัวหนังสือเล็ก');
+  await p.evaluate(()=>arrive());await p.waitForFunction(()=>opened.length);
+  await p.evaluate(()=>version());
+  await details('ปรับบท สไตล์ และรายละเอียดฉาก').click();
+  assert.deepEqual([await note('one').inputValue(),await note('two').inputValue(),await note('three').inputValue()],['','สีจืดไป เห็นมือไม่ชัด','ตัวหนังสือเล็ก']);
+  // They were not part of the request, so production waits for them.
+  await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).click();
+  await p.getByRole('alert').filter({hasText:'ฉาก 2, 3 มีข้อความที่ยังไม่ได้สั่งวาด'}).waitFor();
+  assert.equal(await p.evaluate(()=>approvalCount),0);
  });
  await test('Lemo with disabled production gates shows the draft without allowing a paid submission',async p=>{
   await p.evaluate(()=>{

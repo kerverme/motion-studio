@@ -28,6 +28,11 @@ REQUEST_VERSION = 2  # Nano Banana image requests must omit max_output_tokens.
 MAX_REFS = 14
 MIB = 1024 ** 2
 MAX_IMAGE_BYTES = 18 * MIB
+# A completed interaction can carry more than the requested outputs: interim images from
+# thinking and, depending on the API revision, the submitted input. Size the read for both.
+# An over-tight limit throws away a result the provider already generated and billed.
+EXTRA_IMAGES = 3
+MAX_RESPONSE_BYTES = 320 * MIB
 _PROBE_LOCK = threading.Lock()
 _GENERATION_LOCK = threading.Lock()  # one paid call at a time per worker process
 _cached = None
@@ -101,12 +106,14 @@ def _request(key, body=None, max_bytes=MIB):
         if response.status != 200:
             raise ImageProviderError(f"http_{response.status}", uncertain=paid)
         if response.length is not None and response.length > max_bytes:
-            raise ImageProviderError("response_too_large", uncertain=paid)
+            raise ImageProviderError("response_too_large", uncertain=paid,
+                                     usage={"response_bytes": response.length, "response_limit": max_bytes})
         # Bound chunked responses too. Never fetch a file URI supplied in a result.
         raw = response.read(max_bytes + 1)
         if len(raw) > max_bytes:
-            raise ImageProviderError("response_too_large", uncertain=paid)
+            raise ImageProviderError("response_too_large", uncertain=paid, usage={"response_limit": max_bytes})
         data = json.loads(raw)
+        del raw
         if not isinstance(data, dict):
             raise ImageProviderError("invalid_response", uncertain=paid)
         return data
@@ -304,6 +311,11 @@ def _write(data, paths, mode, resolution):
         raise ImageProviderError("invalid_output", uncertain=True, usage=usage) from None
 
 
+def response_limit(request_bytes, outputs):
+    """Bytes to accept: the echoed request, the outputs and interim images, each base64 PNG."""
+    return min(MAX_RESPONSE_BYTES, request_bytes + (1 + 24 * (outputs + EXTRA_IMAGES)) * MIB)
+
+
 def generate(prompt, references, resolution, mode, outputs):
     """Submit exactly once. Return counters, never a speculative final USD charge."""
     global _next_call
@@ -325,7 +337,7 @@ def generate(prompt, references, resolution, mode, outputs):
         time.sleep(max(0, _next_call - time.monotonic()))
         _next_call = time.monotonic() + 1
         try:
-            data = _request(key, payload, (1 + 24 * len(paths)) * MIB)
+            data = _request(key, payload, response_limit(len(payload), len(paths)))
         except ImageProviderError as error:
             if error.retry_after:
                 _next_call = time.monotonic() + error.retry_after
