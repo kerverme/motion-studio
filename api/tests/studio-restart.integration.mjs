@@ -1,4 +1,6 @@
-// Run from a non-root account with PostgreSQL binaries on PATH (or set PG_BIN):
+// Starts the real motion-api, kills it while a paid request is out and checks that no request is sent twice.
+// It uses the empty local database in STUDIO_RESTART_TEST_DATABASE_URL (its name must end in _test). Without that
+// it makes its own cluster: run it from a non-root account with PostgreSQL binaries on PATH (or set PG_BIN).
 // node api/tests/studio-restart.integration.mjs
 import assert from 'node:assert/strict';
 import {execFileSync, spawn} from 'node:child_process';
@@ -47,8 +49,10 @@ function reply(res,status,obj) {
 const provider=createServer(async(req,res)=>{
   try {
     if(req.url==='/v1/models')return reply(res,200,{data:[{id:model}]});
+    // motion-api asks lemo-worker which providers it can draw with before it takes a draft.
+    if(req.url==='/health')return reply(res,200,{service:'lemo-worker',scene_provider_keys:{openai:true}});
     if(req.url.startsWith('/v1/responses/resp_')&&req.method==='GET'){
-      const stage=req.url.split('resp_')[1];gets.push(stage);return reply(res,200,response(stage));
+      const stage=new URL(req.url,'http://provider').pathname.split('resp_')[1];gets.push(stage);return reply(res,200,response(stage));
     }
     assert.equal(req.method,'POST');assert.equal(req.url,'/v1/responses');
     let data='';for await(const chunk of req)data+=chunk;
@@ -77,7 +81,7 @@ async function start(){
   const n=await freePort();
   const child=spawn(process.execPath,['--import',join(tmp,'local-only.mjs'),'--import','tsx','src/index.ts'],{
     cwd:apiDir,env:{PATH:process.env.PATH,HOME:tmp,PORT:String(n),HOST:'127.0.0.1',DATABASE_URL:pgUrl,
-      OPENAI_API_KEY:'local-test',OPENAI_BASE_URL:providerUrl,MOTION_LLM_PROVIDER:'openai',
+      OPENAI_API_KEY:'local-test',OPENAI_BASE_URL:providerUrl,MOTION_LLM_PROVIDER:'openai',LEMO_WORKER_HEALTH_URL:providerUrl+'/health',
       MOTION_UI_PASSWORD:'local-test',MOTION_API_TOKEN:'local-test',LEMO_DEVELOPMENT:'true'},
     stdio:['ignore','pipe','pipe']
   });
@@ -117,10 +121,16 @@ async function takeover(stage,oldReplica){
   return next;
 }
 try{
-  const p=await freePort();
-  pgTool('initdb',['-D',pgData,'-U','qa','-A','trust','--no-locale','--encoding=UTF8','--no-sync']);
-  pgTool('pg_ctl',['-D',pgData,'-l',join(tmp,'postgres.log'),'-o','-k '+tmp+' -h 127.0.0.1 -p '+p,'-w','start']);pgStarted=true;
-  pgUrl='postgresql://qa@127.0.0.1:'+p+'/postgres';
+  pgUrl=process.env.STUDIO_RESTART_TEST_DATABASE_URL;
+  if(pgUrl){
+    const {hostname,pathname}=new URL(pgUrl);
+    assert.ok(['127.0.0.1','localhost'].includes(hostname)&&pathname.endsWith('_test'),'Only run on a disposable local database');
+  }else{
+    const p=await freePort();
+    pgTool('initdb',['-D',pgData,'-U','qa','-A','trust','--no-locale','--encoding=UTF8','--no-sync']);
+    pgTool('pg_ctl',['-D',pgData,'-l',join(tmp,'postgres.log'),'-o','-k '+tmp+' -h 127.0.0.1 -p '+p,'-w','start']);pgStarted=true;
+    pgUrl='postgresql://qa@127.0.0.1:'+p+'/postgres';
+  }
   providerUrl='http://127.0.0.1:'+await port(provider);
   writeFileSync(join(tmp,'local-only.mjs'),`const real=globalThis.fetch;
     globalThis.fetch=(url,...args)=>new URL(url instanceof Request?url.url:url).origin===${JSON.stringify(providerUrl)}
