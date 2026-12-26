@@ -67,7 +67,7 @@ test('topic parser rejects fabricated IDs, ungrounded trending labels and stale 
 test('an ambiguous paid provider call is not posted twice',async()=>{
  const run=randomUUID();await db.query('INSERT INTO trend_research_runs(id,request_key,request) VALUES($1::uuid,$1::text,$2)',[run,'{}']);
  await db.query('INSERT INTO trend_provider_calls(research_run_id,call_key,model) VALUES($1,$2,$3)',[run,run+':decision-1','gpt-6.1-terra']);
- await assert.rejects(researchResponse(pool,run,'decision-1',{},Date.now()+30000),/refusing duplicate/);
+ await assert.rejects(researchResponse(pool,run,'decision-1',{},Date.now()+30000,undefined,undefined,pool),/refusing duplicate/);
 });
 test('cancelled provider usage is reconciled once by GET without creating another paid request',async()=>{
  const run=randomUUID();await db.query('INSERT INTO trend_research_runs(id,request_key,request) VALUES($1::uuid,$1::text,$2)',[run,'{}']);

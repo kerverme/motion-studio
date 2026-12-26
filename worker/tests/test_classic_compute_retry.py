@@ -3,6 +3,7 @@
 No provider or production calls: voice/SFX are mocked and all assets are local.
 Run with CLASSIC_TEST_DATABASE_URL pointed at a database named lemo_test.
 """
+import base64
 import concurrent.futures
 import json
 import os
@@ -19,7 +20,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'worker'))
-from motion_worker import config, pipeline, eleven
+from motion_worker import config, main, pipeline, eleven
 from motion_worker.db import DB
 from motion_worker.creative_ledger import Ledger, AmbiguousCall
 from motion_worker.storage import LocalStorage
@@ -49,6 +50,15 @@ class ClassicComputeRetryTests(unittest.TestCase):
 
     def tearDown(self):
         self.db.conn.close()
+
+    def test_a_cancelled_job_stays_cancelled_and_keeps_the_reason_of_its_last_request(self):
+        self.db.q("UPDATE jobs SET status='CANCELLED',locked_by='fixture-worker',locked_until=now()+interval '5 minutes' WHERE id=%s", (self.job['id'],))
+        self.db.fail(self.job, 'the last request may have been billed', final=True)
+        row = self.db.one('SELECT status,error,locked_by,finished_at FROM jobs WHERE id=%s', (self.job['id'],))
+        self.assertEqual(tuple(row.values()), ('CANCELLED', 'the last request may have been billed', None, None))
+        event = self.db.one('SELECT status,level,message FROM job_events WHERE job_id=%s', (self.job['id'],))
+        self.assertEqual((event['status'], event['level']), ('CANCELLED', 'warn'))
+        self.assertIn('the last request may have been billed', event['message'])
 
     def fail_render(self):
         def fail(_):
@@ -83,6 +93,99 @@ class ClassicComputeRetryTests(unittest.TestCase):
             self.assertEqual(after['status'], 'complete')
             self.assertEqual(float(after['reserved_usd']), .1)
             self.assertEqual(self.db.one('SELECT count(*) AS n FROM creative_calls WHERE job_id=%s', (self.job['id'],))['n'], 3)
+
+    def voice_clip(self):
+        """A Classic clip whose voice requests go through the real client. `answers` holds what the next ones end with."""
+        import requests
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        tone = subprocess.check_output(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=220:duration=0.6', '-f', 'mp3', '-'])
+        lines = [f'ฝันดี {uuid.uuid4().hex[:6]}', f'ตื่นแล้ว {uuid.uuid4().hex[:6]}']
+        self.pkg.update({'script': [{'id': str(i), 'text': text} for i, text in enumerate(lines)], 'music': None,
+                         'voice': {'voice_id': 'fixture', 'model_id': 'eleven_v4'}})
+        self.db.q('UPDATE jobs SET package=%s::jsonb WHERE id=%s', (json.dumps(self.pkg), self.job['id']))
+        answers, asked = [], []
+        def post(url, **request):
+            text = request['json']['inputs'][0]['text']
+            asked.append(text)
+            answer = answers.pop(0) if answers else 200
+            if isinstance(answer, Exception):
+                raise answer
+            times = [i * .4 / len(text) for i in range(len(text) + 1)]
+            good = {'audio_base64': base64.b64encode(tone).decode(),
+                    'alignment': {'characters': list(text), 'character_start_times_seconds': times[:-1], 'character_end_times_seconds': times[1:]},
+                    'voice_segments': [{'voice_id': 'fixture', 'dialogue_input_index': 0, 'start_time_seconds': 0, 'end_time_seconds': .4,
+                                        'character_start_index': 0, 'character_end_index': len(text)}]}
+            reply = requests.Response()
+            reply.status_code = answer
+            reply._content = json.dumps(good if answer == 200 else {'detail': {'message': 'fixture refusal'}}).encode()
+            return reply
+        def render(_):
+            self.shown = self.db.one('SELECT error FROM jobs WHERE id=%s', (self.job['id'],))['error']
+            return {'final_key': 'saved'}
+        stages = {**pipeline.STAGES, 'BUILDING_TIMELINE': lambda _: {'timeline_key': 'saved'}, 'RENDERING': render,
+                  'QUALITY_CHECK': lambda _: {'ok': True}, 'UPLOADING_DRIVE': lambda _: {'episode_number': 1, 'folder_url': 'local', 'storage': 'r2'}}
+        for change in (patch.object(config, 'WORKDIR', folder + '/work'), patch.object(config, 'ELEVENLABS_API_KEY', 'fixture'),
+                       patch.object(pipeline, 'STAGES', stages), patch.object(requests, 'post', side_effect=post)):
+            self.enterContext(change)
+        return LocalStorage(folder + '/store'), lines, answers, asked
+
+    def attempt(self, store):
+        """One turn of the worker loop. Returns the job row afterwards."""
+        self.db.q("UPDATE jobs SET created_at='2000-01-01',locked_until=NULL,status=CASE status WHEN 'FAILED' THEN 'NEW' ELSE status END WHERE id=%s", (self.job['id'],))
+        job = self.db.claim('fixture-worker')
+        self.assertEqual(job['id'], self.job['id'])
+        try:
+            pipeline.run_episode(pipeline.Ctx(self.db, store, job), 'fixture-worker')
+        except Exception as error:
+            self.db.fail(job, *main.failure(job, error))
+        return self.db.one('SELECT * FROM jobs WHERE id=%s', (self.job['id'],))
+
+    def test_a_refused_voice_stops_with_its_reason_and_continues_without_a_second_charge(self):
+        store, lines, answers, asked = self.voice_clip()
+        answers += [200, 401]
+        stopped = self.attempt(store)
+        self.assertEqual(stopped['status'], 'FAILED')
+        self.assertRegex(stopped['error'], '^ElevenLabs .*HTTP 401: fixture refusal')
+        self.db.q("UPDATE jobs SET status='NEW',error=NULL,attempts=0 WHERE id=%s", (self.job['id'],))
+        self.assertEqual(self.attempt(store)['stage_results']['UPLOADING_DRIVE']['episode_number'], 1)
+        self.assertEqual(asked, [lines[0], lines[1], lines[1]])
+
+    def test_a_busy_voice_service_is_asked_again_and_a_lost_answer_is_not(self):
+        import requests
+        store, lines, answers, asked = self.voice_clip()
+        answers += [429, requests.ReadTimeout()]
+        waiting = self.attempt(store)
+        self.assertEqual(waiting['status'], 'GENERATING_AUDIO')
+        self.assertRegex(waiting['error'], '^ElevenLabs .*HTTP 429')
+        for _ in range(2):  # An owner's second click changes nothing.
+            stopped = self.attempt(store)
+            self.assertEqual(stopped['status'], 'FAILED')
+            self.assertRegex(stopped['error'], '^ElevenLabs .*คิดเงินไปแล้ว')
+        self.assertEqual(asked, [lines[0]] * 2)
+        # What motion-api stores when the owner accepts the price of asking once more (approveVoice in voice-retry.ts).
+        lost = self.db.one("SELECT id FROM creative_calls WHERE job_id=%s AND status='uncertain'", (self.job['id'],))
+        approval = self.db.one("INSERT INTO lemo_repair_approvals(job_id,revision,quote) VALUES(%s,'fixture','{}') RETURNING id", (self.job['id'],))
+        self.db.q('INSERT INTO lemo_replaced_calls(call_id,approval_id) VALUES(%s,%s)', (lost['id'], approval['id']))
+        self.assertEqual(self.attempt(store)['stage_results']['UPLOADING_DRIVE']['episode_number'], 1)
+        self.assertEqual(asked, [lines[0]] * 3 + [lines[1]])
+
+    def test_the_reason_for_waiting_disappears_when_the_worker_takes_the_clip_again(self):
+        store, lines, answers, asked = self.voice_clip()
+        answers += [429]
+        self.assertRegex(self.attempt(store)['error'], '^ElevenLabs .*HTTP 429')
+        self.assertEqual(self.attempt(store)['stage_results']['UPLOADING_DRIVE']['episode_number'], 1)
+        self.assertIsNone(self.shown, 'the page would still say that ElevenLabs takes no requests')
+
+    def test_no_job_repeats_a_lost_voice_request_by_itself(self):
+        old = {'package': {}, 'attempts': 1, 'max_attempts': 3}
+        new = {**old, 'package': {'creative': {'engine': 'classic'}}}
+        final = lambda job, error: main.failure(job, error)[1]
+        refused, busy = eleven.ElevenRejected('x', status=401), eleven.ElevenBusy('x', status=429)
+        lost, broken = eleven.ElevenUnknownOutcome('x', status=503), eleven.unusable('x', {})
+        for job in (old, new):
+            self.assertEqual([final(job, e) for e in (refused, busy, lost, broken, OSError())], [True, False, True, True, False])
+        self.assertTrue(final({**new, 'attempts': 3}, busy))
+        self.assertEqual(main.failure(old, OSError('disk'))[0], 'OSError: disk')
 
     def test_reclaimed_reservation_cannot_render_concurrently(self):
         self.fail_render()

@@ -7,7 +7,13 @@ import {Hono} from 'hono';
 import {parseTopicIdeas,registerTopicSuggestions} from './topic-suggestions.js';
 process.env.OPENAI_API_KEY='mock-secret';
 const db=new PGlite();const nativeFetch=globalThis.fetch;
-const pool:any={query:(sql:string,args:any[]=[])=>db.query(sql,args)};
+let away=false,lose='';
+const pool:any={query:async(sql:string,args:any[]=[])=>{
+ if(away)throw Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});
+ const answer=await db.query(sql,args);
+ if(lose&&sql.startsWith(lose)&&answer.rows.length){lose='';throw new Error('Connection terminated unexpectedly');}
+ return answer;
+}};
 const calls:{method:string,body:any,url:string}[]=[];
 let queued=false,fail=false,seq=0;
 const batches=new Map<string,unknown[]>();
@@ -96,4 +102,17 @@ test('restart resumes saved response reads, and leaves ambiguous uncheckpointed 
  await db.query("INSERT INTO topic_suggestions(id,request_hash,request,status) VALUES($1,'unknown',$2,'running')",[unknown,request]);
  const n=calls.filter(x=>x.method==='POST').length;await server().start();
  assert.equal((await done(known)).status,'done');const lost=await done(unknown);assert.equal(lost.status,'failed');assert.match(lost.error,/ไม่ส่งซ้ำ/);assert.equal(calls.filter(x=>x.method==='POST').length,n);
+});
+
+test('an answer that arrives while the database is away is saved, not paid for again',async()=>{
+ const {app}=server(),id=randomUUID(),provider=globalThis.fetch,sent=()=>calls.filter(x=>x.method==='POST').length,before=sent();
+ globalThis.fetch=async(...args)=>{const answer=await provider(...args);away=true;setTimeout(()=>{away=false;},300);return answer;};
+ try{await post(app,{request_id:id});assert.equal((await done(id)).status,'done');}
+ finally{globalThis.fetch=provider;away=false;}
+ assert.equal(sent(),before+1);
+});
+
+test('a request that was taken as the connection was cut is worked on, not left behind',async()=>{
+ const {app}=server(),id=randomUUID();lose="UPDATE topic_suggestions SET status='running'";
+ await post(app,{request_id:id});assert.equal((await done(id)).status,'done');assert.equal(lose,'');
 });

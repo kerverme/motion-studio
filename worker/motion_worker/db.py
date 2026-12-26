@@ -1,10 +1,17 @@
 import json, threading, time
 import psycopg
+from psycopg.pq import TransactionStatus
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from . import config
 
 TERMINAL = ('READY_TO_POST', 'FAILED', 'CANCELLED')
+# Seconds one database address gets to answer. psycopg's own limit is 130 for each address, and the addresses of a
+# database container that was just replaced never answer: on 2026-12-23 the queues stood still for 4.5 minutes after
+# a restart that took PostgreSQL itself 6 seconds.
+CONNECT_SECONDS = 10
+# How long a worker waits for a database that is away. An answer a provider was paid for exists only in memory until it is saved.
+WAIT_SECONDS = 30 * 60
 
 
 class ClaimLost(RuntimeError):
@@ -19,20 +26,51 @@ def lemo_claim_guard(job):
 
 
 def connect():
-    return psycopg.connect(config.DATABASE_URL, row_factory=dict_row, autocommit=True)
+    # prepare_threshold=None: never use server-side prepared statements. These
+    # long-lived autocommit connections run `SELECT *` / `RETURNING *` queries;
+    # once psycopg has prepared one, an additive migration on that table makes
+    # every later execution fail with "cached plan must not change result type"
+    # until the process restarts (this stopped the queue after migration 042).
+    return psycopg.connect(config.DATABASE_URL, row_factory=dict_row, autocommit=True,
+                           prepare_threshold=None, connect_timeout=CONNECT_SECONDS)
+
+
+def connect_when_ready():
+    """A connection, as soon as the database gives one. Each attempt looks its address up again."""
+    started = time.monotonic()
+    said = None
+    while True:
+        try:
+            conn = connect()
+        except psycopg.OperationalError as error:
+            waited = time.monotonic() - started
+            if waited >= WAIT_SECONDS:
+                raise
+            if said is None or waited - said >= 60:
+                print(f'database is away, waiting ({waited:.0f}s): {type(error).__name__}: {str(error)[:200]}', flush=True)
+                said = waited
+            time.sleep(2)
+        else:
+            if said is not None:
+                print(f'database is back after {time.monotonic() - started:.0f}s', flush=True)
+            return conn
 
 
 class DB:
     def __init__(self):
-        self.conn = connect()
-        self.lock = threading.Lock()
+        self.conn = connect_when_ready()
+        self.lock = threading.RLock()
 
     def q(self, sql, args=None):
         with self.lock:
+            # Another connection would neither see nor keep what an open transaction has done so far.
+            in_transaction = self.conn.info.transaction_status == TransactionStatus.INTRANS
             try:
                 cur = self.conn.execute(sql, args or ())
             except psycopg.OperationalError:
-                self.conn = connect()
+                if in_transaction:
+                    raise
+                self.conn = connect_when_ready()
                 cur = self.conn.execute(sql, args or ())
             try:
                 return cur.fetchall()
@@ -46,7 +84,7 @@ class DB:
     # ---------------------------------------------------------------- jobs
     def claim(self, worker):
         return self.one(
-            """UPDATE jobs SET locked_by=%s, locked_until=now() + interval '10 minutes', attempts=attempts+1, updated_at=now()
+            """UPDATE jobs SET locked_by=%s, locked_until=now() + interval '10 minutes', attempts=attempts+1, error=NULL, updated_at=now()
                WHERE id = (SELECT id FROM jobs WHERE status NOT IN ('READY_TO_POST','FAILED','CANCELLED')
                            AND kind NOT IN ('lemo','lemo_director')
                            AND (locked_until IS NULL OR locked_until < now())
@@ -106,9 +144,15 @@ class DB:
     def fail(self, job, error, final):
         guard, owner = lemo_claim_guard(job)
         if final:
-            updated = self.q("""UPDATE jobs SET status='FAILED', error=%s, locked_by=NULL, locked_until=NULL, updated_at=now(), finished_at=now() WHERE id=%s
-                               AND status<>'CANCELLED'""" + guard + ' RETURNING id', (error[:4000], job['id']) + owner)
+            # A job that was cancelled meanwhile stays cancelled, but its last request may have been billed, so the reason is kept.
+            updated = self.q("""UPDATE jobs SET error=%s, locked_by=NULL, locked_until=NULL, updated_at=now(),
+                                  status=CASE status WHEN 'CANCELLED' THEN status ELSE 'FAILED' END,
+                                  finished_at=CASE status WHEN 'CANCELLED' THEN finished_at ELSE now() END
+                                WHERE id=%s""" + guard + ' RETURNING status', (error[:4000], job['id']) + owner)
             if not updated:
+                return
+            if updated[0]['status'] == 'CANCELLED':
+                self.event(job['id'], 'job was cancelled; its last error: ' + error[:500], None, 'warn', 'CANCELLED')
                 return
             if job.get('episode_id'):
                 self.q("UPDATE episodes SET status='FAILED', updated_at=now() WHERE id=%s", (job['episode_id'],))
