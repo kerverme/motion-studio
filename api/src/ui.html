@@ -1439,7 +1439,7 @@ function studio(st, drafts){
   // Optional hard cap: the server reserves each request's maximum cost before sending it.
   const spendCap=h('input',{type:'text',inputmode:'decimal',autocomplete:'off',placeholder:'เช่น 5','aria-label':'เพดานค่าใช้จ่ายของร่างนี้ (USD)','aria-describedby':'spend-cap-help',on:{input:()=>drawSpendCap()}});
   const spendCapThb=h('span',{class:'sub','aria-live':'polite'});
-  const drawSpendCap=()=>{const v=Number(spendCap.value.trim());spendCapThb.textContent=spendCap.value.trim()&&Number.isFinite(v)&&v>0?'≈ ฿'+Math.round(v*3.4).toLocaleString('th-TH'):'';};
+  const drawSpendCap=()=>{const v=Number(spendCap.value.trim());spendCapThb.textContent=spendCap.value.trim()&&Number.isFinite(v)&&v>0?'≈ ฿'+Math.round(v*34).toLocaleString('th-TH'):'';};
   const spendPanel=h('section',{class:'spend-cap','aria-label':'เพดานค่าใช้จ่ายของร่างนี้'},
     h('label',{},'เพดานค่าใช้จ่ายของร่างนี้ (USD)',spendCap,spendCapThb),
     h('small',{id:'spend-cap-help'},'ไม่บังคับ · รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ของร่างนี้ · ระบบจองยอดสูงสุดของแต่ละคำขอก่อนส่ง และไม่ส่งคำขอที่อาจทำให้เกินเพดาน · ตั้งได้ตอนสร้างร่างเท่านั้น'));

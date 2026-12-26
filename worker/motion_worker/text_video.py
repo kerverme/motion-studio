@@ -715,7 +715,7 @@ def run(ctx):
                 first = result
                 if item and item['native_audio']:
                     native_paths[shot['id']] = ctx.fetch(result['raw_key'],ctx.path('fal',shot['id']+'_raw.mp4'))
-        previous = previous or first['frame_key']
+        previous = first['frame_key']
         clips.append(ctx.fetch(first['video_key'],ctx.path('fal',shot['id']+'.mp4')))
     ctx.db.save_stage(ctx.job,'FAL_SHOTS',{'shots':manifest})
     ctx.db.status(ctx.job,'RENDERING','EDITING',.75,'ประกอบภาพ เสียง และคำบรรยาย')

@@ -53,7 +53,7 @@ export function levels(provider:Provider, model:string, workflow:Workflow, plann
 // Never upgrade to max or infer capabilities from a similar model name.
 export function drawingDefault(provider:Provider,model:string){
   const allowed=levels(provider,model,'drawing');
-  return ['high','xhigh','auto','medium','low'].find(level=>allowed.includes(level));
+  return ['xhigh','high','auto','medium','low'].find(level=>allowed.includes(level));
 }
 
 export function drawingOptions(provider:Provider,model:string){
