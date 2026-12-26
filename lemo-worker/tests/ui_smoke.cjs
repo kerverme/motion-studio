@@ -43,6 +43,9 @@ const server=http.createServer((req,res)=>{const path=req.url.split('?')[0];res.
 (async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=process.env.LEMO_UI_WEBKIT==='1'?await webkit.launch():await chromium.launch({executablePath:process.env.LEMO_CHROMIUM||'/usr/bin/chromium',args:['--no-sandbox']});
 try{const page=await browser.newPage(process.env.LEMO_UI_MOBILE==='1'?devices['iPhone 13']:{viewport:{width:1440,height:1100},deviceScaleFactor:1});page.on('pageerror',e=>errors.push(e.message));
+// The real page takes its fonts from Google. A slow answer there must not decide this test.
+const origin='http://127.0.0.1:'+server.address().port;
+await page.route(url=>url.origin!==origin,route=>route.abort());
 await page.route('**/app/api/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname;let data={};
 if(['POST','PATCH'].includes(req.method())){
   if(req.headers()['x-motion-ui']!=='1')return route.fulfill({status:400,json:{error:'bad request'}});

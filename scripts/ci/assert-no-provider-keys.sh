@@ -3,7 +3,8 @@
 # credential in the environment is a configuration error: stop before a single
 # test runs. The names are read from the code, so a provider that is added later
 # is covered too; the ones listed here are the known ones and those that
-# libraries read by themselves.
+# libraries read by themselves. This sees what the whole job is given. A key is
+# usually handed to one step, so the workflow itself must not mention one either.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 names=$({
@@ -19,6 +20,12 @@ for k in $names; do
 done
 if [ ${#found[@]} -gt 0 ]; then
   echo "::error::Refusing to run tests with real credentials present: ${found[*]}" >&2
+  exit 1
+fi
+steps=$(grep -v '^ *#' .github/workflows/ci.yml)
+handed=$(grep -oE '\bsecrets\b|\b[A-Z][A-Z0-9_]*\b' <<<"$steps" | sort -u | grep -xF -e secrets -f <(echo "$names") || true)
+if [ -n "$handed" ]; then
+  echo "::error::.github/workflows/ci.yml hands a credential to a step:" $handed >&2
   exit 1
 fi
 echo "None of the $(wc -w <<<"$names") credentials and database addresses that the code reads is set."

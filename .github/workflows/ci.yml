@@ -1,23 +1,25 @@
 # Motion Studio CI. Every job runs against local fakes and a disposable
-# PostgreSQL service: no repository secret is referenced anywhere in this file,
-# and scripts/ci/assert-no-provider-keys.sh stops a job if a provider key or a
-# DATABASE_URL ever appears in its environment. Nothing here deploys.
+# PostgreSQL service. scripts/ci/assert-no-provider-keys.sh stops a job that is
+# given a provider key or a DATABASE_URL, and any job once this file mentions
+# one. Nothing here deploys.
 #
 # scripts/ci/every-test-has-a-job.sh fails when a test file is not run by any job
-# below, scripts/ci/no-skips.sh when a suite that must run here skipped a test.
+# below or a switch of a test is not set, scripts/ci/no-skips.sh when a suite left
+# a test out.
 name: CI
 
 on:
   pull_request:
   push:
     branches: [codex/prompt-ab-sol-20261114]
-  workflow_dispatch:
+  workflow_dispatch: # GitHub offers this button only once the file is on the default branch
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A push to a pull request replaces its older run. Every merge keeps a result of its own.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: true
 
 env:
@@ -45,11 +47,13 @@ jobs:
       - name: TypeScript typecheck
         run: npm run typecheck
         working-directory: api
-      - name: API regression tests (database suites skip here, run in the integration job)
-        run: node --import tsx --test --test-concurrency=4 src/*.test.ts
+      - name: API regression tests (the suites with a database of their own run in the integration job)
+        run: |
+          files=$(git grep -L _TEST_DATABASE_URL -- 'src/*.test.ts')
+          ../scripts/ci/no-skips.sh node --import tsx --test --test-concurrency=4 $files
         working-directory: api
       - name: Render executor readiness (Railway controller, offline)
-        run: node --test lemo-worker/tests/executor-readiness.test.mjs
+        run: scripts/ci/no-skips.sh node --test lemo-worker/tests/executor-readiness.test.mjs
 
   workers:
     name: Motion Worker and Lemo Worker tests
@@ -103,7 +107,7 @@ jobs:
         run: |
           ../scripts/ci/reset-test-db.sh lemo_test
           ../scripts/ci/no-skips.sh --except 'actual upstream path not supplied' \
-            "$RUNNER_TEMP/venv-worker/bin/python" -m pytest -q -p no:cacheprovider -rs tests
+            "$RUNNER_TEMP/venv-worker/bin/python" -m pytest -q -p no:cacheprovider -rfEsx tests
       - name: Lemo Worker and Parallax worker tests
         env:
           PYTHONPATH: ${{ github.workspace }}/worker:${{ github.workspace }}/lemo-worker
@@ -111,7 +115,7 @@ jobs:
           LEMO_CANCEL_TEST_DATABASE_URL: ${{ env.TEST_PG }}/lemo_cancelled_test
         run: |
           scripts/ci/reset-test-db.sh lemo_test lemo_cancelled_test
-          scripts/ci/no-skips.sh "$RUNNER_TEMP/venv-lemo/bin/python" -m pytest -q -p no:cacheprovider -rs lemo-worker/tests
+          scripts/ci/no-skips.sh "$RUNNER_TEMP/venv-lemo/bin/python" -m pytest -q -p no:cacheprovider -rfEsx lemo-worker/tests
 
   integration:
     name: API database integration and Parallax regression
@@ -178,6 +182,14 @@ jobs:
         run: |
           ../scripts/ci/reset-test-db.sh --migrate lemo_test
           ../scripts/ci/no-skips.sh node --import tsx --test --test-concurrency=1 src/parallax-routes.test.ts
+      # Without the worker the same suite takes its other path (docs/parallax/RELEASE.md).
+      - name: Parallax after an unknown outcome and during a rate-limit pause (PostgreSQL)
+        working-directory: api
+        env:
+          LEMO_TEST_DATABASE_URL: ${{ env.TEST_PG }}/lemo_test
+        run: |
+          ../scripts/ci/reset-test-db.sh --migrate lemo_test
+          env -u PARALLAX_FIXTURE_PYTHON ../scripts/ci/no-skips.sh node --import tsx --test --test-concurrency=1 src/parallax-routes.test.ts
       - name: Parallax one-scene trial (PostgreSQL)
         working-directory: api
         env:
@@ -255,7 +267,7 @@ jobs:
       - name: Install Playwright browsers
         run: |
           npm install -q --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
-          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium firefox
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
           shell=$(find ~/.cache/ms-playwright -type f -name chrome-headless-shell | head -n1)
           test -x "$shell"
           mkdir -p "$RUNNER_TEMP/shots"
@@ -290,8 +302,11 @@ jobs:
       - name: Lemo production flow, mobile
         working-directory: lemo-worker
         run: LEMO_UI_MOBILE=1 LEMO_UI_OUTPUT="$SHOTS" node tests/ui_smoke.cjs
+      - name: Lemo production flow, mobile in the engine of Safari
+        working-directory: lemo-worker
+        run: LEMO_UI_MOBILE=1 LEMO_UI_WEBKIT=1 LEMO_UI_OUTPUT="$SHOTS/webkit" node tests/ui_smoke.cjs
       - name: Render page startup
-        run: node --test lemo-worker/tests/render-startup.test.cjs
+        run: scripts/ci/no-skips.sh node --test lemo-worker/tests/render-startup.test.cjs
       - name: Keep screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@v7

@@ -8,6 +8,7 @@ import {registerTextVideo} from './text-video.js';
 import {parseVideoInput,validateVideoPlan,makeVideoQuote,digest,VIDEO_MODELS,ELEVEN_API_PRICING} from './text-video-contract.js';
 
 process.env.OPENAI_API_KEY='test-only';process.env.FAL_KEY='test-only';
+process.env.MOTION_USD_TO_THB='34'; // the studio's own rate, so that no test asks the ECB for one
 const db=new PGlite();let locked=Promise.resolve();
 const query=async(sql:string,args:any[]=[])=>{const r=await db.query<any>(sql,args);return{...r,rowCount:r.affectedRows??r.rows.length};};
 let away=false,outage=false,lose='';
@@ -100,6 +101,7 @@ test('repair quotes charge only missing calls and stop when a paid POST has unkn
 test('voice quotes distinguish API characters from legacy credits without silently reinterpreting approvals',async()=>{
   const {app,service}=server(),p=await ready(app,service);
   const cfg=await(await app.request('/app/api/text-video/config',{headers})).json();assert.deepEqual(cfg.eleven_pricing,ELEVEN_API_PRICING);
+  assert.deepEqual([cfg.usd_to_thb,cfg.fx_source,cfg.fx_date],[34,'studio',null]);
   const res=await send(app,path+'/'+p.id+'/quote',{eleven_usd_per_1000_characters:.08});assert.equal(res.status,200);const q=await res.json();
   const exact=p.plan.shots.reduce((n:number,s:any)=>n+Array.from(s.narration).length,0);
   const allowance=p.plan.shots.reduce((n:number,s:any)=>n+Math.ceil(Array.from(s.narration).length*1.1),0);
