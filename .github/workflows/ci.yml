@@ -1,0 +1,317 @@
+# Motion Studio CI. Every job runs against local fakes and a disposable
+# PostgreSQL service. scripts/ci/assert-no-provider-keys.sh stops a job that is
+# given a provider key or a DATABASE_URL, and any job once this file mentions
+# one. Nothing here deploys.
+#
+# scripts/ci/every-test-has-a-job.sh fails when a test file is not run by any job
+# below or a switch of a test is not set, scripts/ci/no-skips.sh when a suite left
+# a test out.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [codex/prompt-ab-sol-20261114]
+  workflow_dispatch: # GitHub offers this button only once the file is on the default branch
+
+permissions:
+  contents: read
+
+concurrency:
+  # A push to a pull request replaces its older run. Every merge keeps a result of its own.
+  group: ci-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: true
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+  PYTHONDONTWRITEBYTECODE: '1'
+  PLAYWRIGHT_VERSION: 1.63.0 # matches lemo-worker/sandbox/package-lock.json
+  TEST_PG: postgresql://postgres@127.0.0.1:5432
+
+jobs:
+  api:
+    name: API typecheck and regression tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/ci/assert-no-provider-keys.sh
+      - run: scripts/ci/every-test-has-a-job.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: api
+      - name: TypeScript typecheck
+        run: npm run typecheck
+        working-directory: api
+      - name: API regression tests (the suites with a database of their own run in the integration job)
+        run: |
+          files=$(git grep -L _TEST_DATABASE_URL -- 'src/*.test.ts')
+          ../scripts/ci/no-skips.sh node --import tsx --test --test-concurrency=4 $files
+        working-directory: api
+      - name: Render executor readiness (Railway controller, offline)
+        run: scripts/ci/no-skips.sh node --test lemo-worker/tests/executor-readiness.test.mjs
+
+  workers:
+    name: Motion Worker and Lemo Worker tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/ci/assert-no-provider-keys.sh
+      - name: Renderer system packages (as in the worker Dockerfiles)
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ffmpeg fonts-noto-core libraqm0 libcairo2
+      # Reverse prompt and speech-character tests cross-check the Python compiler
+      # against api/src via `node --import tsx`, so the API dependencies are needed.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: api
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            worker/requirements.txt
+            lemo-worker/requirements.txt
+      - name: Install motion-worker and lemo-worker dependencies
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-worker"
+          "$RUNNER_TEMP/venv-worker/bin/pip" install -q -r worker/requirements.txt pytest==8.4.2
+          python -m venv "$RUNNER_TEMP/venv-lemo"
+          "$RUNNER_TEMP/venv-lemo/bin/pip" install -q --only-binary=:all: -r lemo-worker/requirements.txt pytest==8.4.2
+      - name: Motion Worker tests
+        working-directory: worker
+        env:
+          CLASSIC_TEST_DATABASE_URL: ${{ env.TEST_PG }}/lemo_test
+          TEXT_VIDEO_FULL_TEST: '1'
+        # Two tests drive the pinned rea-video and capsule-cinema packages, which only the worker image installs
+        # (install_reverse_runtime.py starts both while that image is built).
+        run: |
+          ../scripts/ci/reset-test-db.sh lemo_test
+          ../scripts/ci/no-skips.sh --except 'actual upstream path not supplied' \
+            "$RUNNER_TEMP/venv-worker/bin/python" -m pytest -q -p no:cacheprovider -rfEsx tests
+      - name: Lemo Worker and Parallax worker tests
+        env:
+          PYTHONPATH: ${{ github.workspace }}/worker:${{ github.workspace }}/lemo-worker
+          LEMO_TEST_DATABASE_URL: ${{ env.TEST_PG }}/lemo_test
+          LEMO_CANCEL_TEST_DATABASE_URL: ${{ env.TEST_PG }}/lemo_cancelled_test
+        run: |
+          scripts/ci/reset-test-db.sh lemo_test lemo_cancelled_test
+          scripts/ci/no-skips.sh "$RUNNER_TEMP/venv-lemo/bin/python" -m pytest -q -p no:cacheprovider -rfEsx lemo-worker/tests
+
+  integration:
+    name: API database integration and Parallax regression
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/ci/assert-no-provider-keys.sh
+      - name: Renderer system packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq --no-install-recommends ffmpeg fonts-noto-core libraqm0 libcairo2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: api
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: |
+            worker/requirements.txt
+            lemo-worker/requirements.txt
+      - name: Install worker Python environments used by the fixtures
+        run: |
+          python -m venv "$RUNNER_TEMP/venv-worker"
+          "$RUNNER_TEMP/venv-worker/bin/pip" install -q -r worker/requirements.txt "playwright==$PLAYWRIGHT_VERSION"
+          python -m venv "$RUNNER_TEMP/venv-lemo"
+          "$RUNNER_TEMP/venv-lemo/bin/pip" install -q --only-binary=:all: -r lemo-worker/requirements.txt
+          echo "PARALLAX_FIXTURE_PYTHON=$RUNNER_TEMP/venv-lemo/bin/python" >> "$GITHUB_ENV"
+          echo "UGC_TEST_PYTHON=$RUNNER_TEMP/venv-worker/bin/python" >> "$GITHUB_ENV"
+      - name: Install Playwright Chromium (caption, Top 5 and UGC browser checks)
+        run: |
+          npm install -q --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium
+          shell=$(find ~/.cache/ms-playwright -type f -name chrome-headless-shell | head -n1)
+          test -x "$shell"
+          echo "CHROME_BIN=$shell" >> "$GITHUB_ENV"
+          echo "UGC_CHROMIUM=$shell" >> "$GITHUB_ENV"
+          echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules" >> "$GITHUB_ENV"
+      - name: Lemo repair ledger (PostgreSQL)
+        working-directory: api
+        env:
+          LEMO_TEST_DATABASE_URL: ${{ env.TEST_PG }}/lemo_test
+        run: |
+          ../scripts/ci/reset-test-db.sh --migrate lemo_test
+          ../scripts/ci/no-skips.sh node --import tsx --test --test-concurrency=1 src/lemo-repair-pg.test.ts
+      - name: Parallax routes, readiness gates and reservations (PostgreSQL)
+        working-directory: api
+        env:
+          LEMO_TEST_DATABASE_URL: ${{ env.TEST_PG }}/lemo_test
+        run: |
+          ../scripts/ci/reset-test-db.sh --migrate lemo_test
+          ../scripts/ci/no-skips.sh node --import tsx --test --test-concurrency=1 src/parallax-routes.test.ts
+      # Without the worker the same suite takes its other path (docs/parallax/RELEASE.md).
+      - name: Parallax after an unknown outcome and during a rate-limit pause (PostgreSQL)
+        working-directory: api
+        env:
+          LEMO_TEST_DATABASE_URL: ${{ env.TEST_PG }}/lemo_test
+        run: |
+          ../scripts/ci/reset-test-db.sh --migrate lemo_test
+          env -u PARALLAX_FIXTURE_PYTHON ../scripts/ci/no-skips.sh node --import tsx --test --test-concurrency=1 src/parallax-routes.test.ts
+      - name: Parallax one-scene trial (PostgreSQL)
+        working-directory: api
+        env:
+          LEMO_TEST_DATABASE_URL: ${{ env.TEST_PG }}/lemo_test
+        run: |
+          ../scripts/ci/reset-test-db.sh --migrate lemo_test
+          ../scripts/ci/no-skips.sh node --import tsx --test --test-concurrency=1 src/parallax-trial.test.ts
+      - name: Captions, planner, Top 5, Re:Video import and UGC (PostgreSQL)
+        working-directory: api
+        env:
+          REVIDEO_TEST_DATABASE_URL: ${{ env.TEST_PG }}/revideo_import_test
+          CAPTION_TEST_DATABASE_URL: ${{ env.TEST_PG }}/caption_test
+          STUDIO_PLANNER_TEST_DATABASE_URL: ${{ env.TEST_PG }}/studio_planner_test
+          TOP_FIVE_TEST_DATABASE_URL: ${{ env.TEST_PG }}/trend_search_test
+          UGC_TEST_DATABASE_URL: ${{ env.TEST_PG }}/ugc_test
+          CAPTION_TEST_BROWSER: '1'
+          TOP_FIVE_TEST_BROWSER: '1'
+          UGC_TEST_BROWSER: '1'
+        run: |
+          ../scripts/ci/reset-test-db.sh revideo_import_test caption_test studio_planner_test trend_search_test ugc_test
+          ../scripts/ci/no-skips.sh node --import tsx --test --test-concurrency=1 \
+            src/revideo.test.ts src/social-captions.test.ts src/studio-planner-scheduling.test.ts \
+            src/trend-top-five.test.ts src/ugc.test.ts
+
+  restart:
+    name: Real motion-api, killed and restarted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/ci/assert-no-provider-keys.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: api/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: api
+      # The only place where src/index.ts itself runs: every migration on an empty
+      # database, then a kill during each kind of paid request.
+      - name: Boot, kill and restart without sending a paid request twice
+        env:
+          STUDIO_RESTART_TEST_DATABASE_URL: ${{ env.TEST_PG }}/studio_restart_test
+        run: |
+          scripts/ci/reset-test-db.sh studio_restart_test
+          node api/tests/studio-restart.integration.mjs
+
+  browser:
+    name: Critical browser smoke tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/ci/assert-no-provider-keys.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: |
+            api/package-lock.json
+            lemo-worker/sandbox/package-lock.json
+      - run: npm ci --no-audit --no-fund
+        working-directory: api
+      - run: npm ci --no-audit --no-fund
+        working-directory: lemo-worker/sandbox
+      - name: Install Playwright browsers
+        run: |
+          npm install -q --no-save --no-package-lock --prefix "$RUNNER_TEMP/pw" "playwright@$PLAYWRIGHT_VERSION"
+          "$RUNNER_TEMP/pw/node_modules/.bin/playwright" install --with-deps chromium firefox webkit
+          shell=$(find ~/.cache/ms-playwright -type f -name chrome-headless-shell | head -n1)
+          test -x "$shell"
+          mkdir -p "$RUNNER_TEMP/shots"
+          {
+            echo "CHROME_BIN=$shell"
+            echo "CHROMIUM_PATH=$shell"
+            echo "LEMO_CHROMIUM=$shell"
+            echo "NODE_PATH=$RUNNER_TEMP/pw/node_modules:$GITHUB_WORKSPACE/lemo-worker/sandbox/node_modules"
+            echo "SHOTS=$RUNNER_TEMP/shots"
+          } >> "$GITHUB_ENV"
+      - name: Classic and Lemo production confirmation
+        working-directory: api
+        run: node tests/classic-confirm.browser.cjs
+      - name: Classic brains, reasoning levels, prices and spending cap
+        working-directory: api
+        run: CLASSIC_BRAINS_OUTPUT="$SHOTS" node tests/classic-brains.browser.cjs
+      - name: Parallax board, budget, approval and private trial (desktop and mobile)
+        working-directory: api
+        run: PARALLAX_UI_OUTPUT="$SHOTS" node tests/parallax.browser.cjs
+      - name: Studio planner live status
+        working-directory: api
+        run: PLANNER_SCREENSHOT_DIR="$SHOTS" node tests/studio-planner-status.browser.cjs
+      - name: Video intelligence panel (Firefox)
+        working-directory: api
+        run: node tests/video-intelligence.browser.cjs
+      - name: Buffer connection states and publish lock (desktop and mobile)
+        working-directory: api
+        run: BUFFER_SCREENSHOT_DIR="$SHOTS" node tests/buffer-status.browser.cjs
+      - name: Lemo production flow, desktop
+        working-directory: lemo-worker
+        run: LEMO_UI_OUTPUT="$SHOTS" node tests/ui_smoke.cjs
+      - name: Lemo production flow, mobile
+        working-directory: lemo-worker
+        run: LEMO_UI_MOBILE=1 LEMO_UI_OUTPUT="$SHOTS" node tests/ui_smoke.cjs
+      - name: Lemo production flow, mobile in the engine of Safari
+        working-directory: lemo-worker
+        run: LEMO_UI_MOBILE=1 LEMO_UI_WEBKIT=1 LEMO_UI_OUTPUT="$SHOTS/webkit" node tests/ui_smoke.cjs
+      - name: Render page startup
+        run: scripts/ci/no-skips.sh node --test lemo-worker/tests/render-startup.test.cjs
+      - name: Keep screenshots of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: browser-screenshots
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
+          if-no-files-found: ignore

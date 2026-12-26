@@ -19,7 +19,7 @@ test('product through confirmed quote, real queue/render/export, and no duplicat
   const pool=new pg.Pool({connectionString:process.env.UGC_TEST_DATABASE_URL});
   const repo=fileURLToPath(new URL('../../',import.meta.url));
   const temp=await mkdtemp(join(tmpdir(),'ugc-media-test-'));
-  let server:ReturnType<typeof serve>|undefined;
+  let server:ReturnType<typeof serve>|undefined,heartbeat:NodeJS.Timeout|undefined;
   try {
     assert.equal((await pool.query('select current_database() as db')).rows[0].db,'ugc_test');
     await pool.query('CREATE TABLE schema_migrations (name text PRIMARY KEY,applied_at timestamptz NOT NULL DEFAULT now())');
@@ -32,6 +32,9 @@ test('product through confirmed quote, real queue/render/export, and no duplicat
       ugc_version:3,ugc_r2:true,fal:true,eleven:true,voice_id:'voice-fixture',voice_model:'eleven_v3',voice_usd_per_1000_characters:.1,
       capabilities_checked_at:Math.floor(Date.now()/1000),audio_pricing_source:'https://elevenlabs.io/pricing/api',
     })]);
+    // motion-worker reports every 30 seconds and the page trusts a report for 120: without this the fixture's
+    // worker counts as gone two minutes into the test.
+    heartbeat=setInterval(()=>void pool.query("UPDATE integrations SET updated_at=now() WHERE provider='text_video_worker'"),30_000);
     const app=new Hono(),source='https://example.org/trend',buy='https://store.example/sku-a';
     const database='01552600-a420-42f5-9a47-d496d99389df', page='19552600-a420-42f5-9a47-d496d99389df';
     const product={name:'รองเท้า Orion',variant:'A',price:'990',promo:'ส่งวันนี้',selling_points:'พื้นยาง',order_url:buy};
@@ -309,6 +312,7 @@ test('product through confirmed quote, real queue/render/export, and no duplicat
       console.info(out.trim());
     }
   } finally {
+    clearInterval(heartbeat);
     server?.close();
     await pool.end();
     if(!process.env.UGC_KEEP_FIXTURE)await rm(temp,{recursive:true,force:true});

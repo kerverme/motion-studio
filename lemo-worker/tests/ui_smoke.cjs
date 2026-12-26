@@ -43,6 +43,9 @@ const server=http.createServer((req,res)=>{const path=req.url.split('?')[0];res.
 (async()=>{await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const browser=process.env.LEMO_UI_WEBKIT==='1'?await webkit.launch():await chromium.launch({executablePath:process.env.LEMO_CHROMIUM||'/usr/bin/chromium',args:['--no-sandbox']});
 try{const page=await browser.newPage(process.env.LEMO_UI_MOBILE==='1'?devices['iPhone 13']:{viewport:{width:1440,height:1100},deviceScaleFactor:1});page.on('pageerror',e=>errors.push(e.message));
+// The real page takes its fonts from Google. A slow answer there must not decide this test.
+const origin='http://127.0.0.1:'+server.address().port;
+await page.route(url=>url.origin!==origin,route=>route.abort());
 await page.route('**/app/api/**',async route=>{const req=route.request(),path=new URL(req.url()).pathname;let data={};
 if(['POST','PATCH'].includes(req.method())){
   if(req.headers()['x-motion-ui']!=='1')return route.fulfill({status:400,json:{error:'bad request'}});
@@ -155,7 +158,7 @@ assert.ok(await confirm.isEnabled());
 assert.equal(await production.locator('input:visible,select:visible,textarea:visible').count(),0);
 const narration=page.getByLabel('บทฉาก s1',{exact:true});
 assert.equal(await narration.isVisible(),false);
-assert.match(await production.innerText(),/10(?:\.0+)?\s*USD/);
+assert.match(await production.innerText(),/วงเงินผลิตสูงสุด \$10\.00 · ฿340\.00/);
 assert.equal(calls.length,1);
 assert.deepEqual(calls[0].body.characters,[]);assert.deepEqual(calls[0].body.creative.scene_brain,{provider:'anthropic',model:'claude-sonnet-4-6',reasoning:'max'});
 assert.deepEqual(calls[0].body.creative.writing_brain,{provider:'openai',model:'gpt-6.3-astra',reasoning:'medium'});
@@ -223,8 +226,8 @@ await Promise.all([
 assert.equal(calls.filter(c=>c.method==='PATCH').length,1);
 assert.equal(calls.find(c=>c.method==='PATCH').body.settings.max_usd,8);
 assert.equal(d.storyboard.script[0].text,edited);assert.equal(d.creative.selection.plan.scenes[0].transition,'dissolve');
-await production.getByText('วงเงินผลิตสูงสุด 8.00 USD',{exact:true}).waitFor();
-assert.match(await production.innerText(),/วงเงินผลิตสูงสุด 8\.00 USD/);
+await production.getByText('วงเงินผลิตสูงสุด $8.00 · ฿272.00',{exact:true}).waitFor();
+assert.match(await production.innerText(),/วงเงินผลิตสูงสุด \$8\.00 · ฿272\.00/);
 assert.ok(await confirm.isEnabled());
 await page.locator('summary').filter({hasText:'รายละเอียดค่าใช้จ่าย'}).click();
 assert.ok(await production.getByRole('table').isVisible());
