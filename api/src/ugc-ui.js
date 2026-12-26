@@ -317,7 +317,7 @@ async function renderUgc(config,drafts){
           imageQuote=await api(path+'/image-quote',ugcJSON('POST',{revision:row.revision}));
           displayQuote();
         },waiting||!r.product_media_id||(r.kind==='portrait'&&!source)),quotePanel):null,
-      waiting?h('p',{role:'status'},job.is_frame?'กำลังตัดเฟรมจากคลิป':'กำลังเตรียมภาพเปิด'):job?.error?h('p',{role:'alert'},job.error):null,
+      waiting?h('p',{role:'status'},job.is_frame?'กำลังเตรียมภาพเปิด':'กำลังเตรียมภาพเปิด'):job?.error?h('p',{role:'alert'},job.error):null,
       reviewed.length?h('div',{},h('p',{},'ตรวจหน้า มือ โลโก้ และกล่องสินค้าจริงก่อนยืนยัน'),
         reviewed.slice().reverse().map(m=>h('div',{class:'ugc-scene'},h('a',{href:m.url,target:'_blank',rel:'noopener',class:'ugc-opening'},
           h('img',{src:m.url,alt:'ภาพเปิดคนถือสินค้า'})),

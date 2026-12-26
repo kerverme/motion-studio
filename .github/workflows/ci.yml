@@ -10,7 +10,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [codex/prompt-ab-sol-20261114]
+    branches: [claude/ci-red-check]
   workflow_dispatch:
 
 permissions:

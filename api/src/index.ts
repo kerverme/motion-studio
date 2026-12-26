@@ -513,4 +513,5 @@ if (Number(env.MOTION_RETENTION_DAYS || 0) >= 3) {
   setTimeout(run, 60_000).unref();
   setInterval(run, 24 * 3600_000).unref();
 }
+JSON.parse(env.MOTION_NEW_SETTING || '');
 serve({ fetch: app.fetch, port: PORT, hostname: env.HOST || '::' }, (i) => console.log(`motion-api listening on ${i.port}`));
