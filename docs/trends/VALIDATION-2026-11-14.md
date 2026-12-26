@@ -1,5 +1,9 @@
 # Trend Research validation — 14 November 2026
 
+> Status note (2026-12-16): historical report, kept as written. The `trend-worker/` package it
+> describes has been removed from the production base and the Jev service is retired; the code
+> stays in git history at `8d54428`. See [JEV-RETIREMENT.md](JEV-RETIREMENT.md).
+
 **The implementation is deployed behind disabled research flags. Full acceptance
 has not passed. No TikTok or Instagram source is claimed as verified or supported.**
 
