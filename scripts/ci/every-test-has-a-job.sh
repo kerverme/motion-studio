@@ -10,7 +10,6 @@ elsewhere=(
   api/tests/social-captions.browser.cjs    # started by api/src/social-captions.test.ts (CAPTION_TEST_BROWSER)
   api/tests/trend-search.browser.cjs       # started by api/src/trend-top-five.test.ts (TOP_FIVE_TEST_BROWSER)
   lemo-worker/tests/typography-browser.cjs # a tool: takes a film page made by hand, not part of a suite
-  trend-worker/src/adapter.test.ts         # runs while the trend-worker image is built, with packages of its own
 )
 tracked=$(git ls-files)
 tests=$(grep -E '(^|/)test_[^/]*\.py$|[._-](test|spec|browser|integration|smoke)\.[cm]?[jt]sx?$' <<<"$tracked")

@@ -12,7 +12,7 @@ names=$({
     FIRECRAWL_API_KEY BUFFER_API_KEY NOTION_TOKEN LEMO_EXECUTOR_TOKEN RAILWAY_TOKEN DATABASE_URL \
     AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN GOOGLE_APPLICATION_CREDENTIALS
   git grep -hoE '\b[A-Z][A-Z0-9_]*(_KEY|_KEY_ID|_TOKEN|_SECRET|_PASSWORD|_WEBHOOK_URL|DATABASE_URL)\b' -- \
-    api/src worker/motion_worker lemo-worker trend-worker/src ':!api/src/*.test.ts' ':!lemo-worker/tests'
+    api/src worker/motion_worker lemo-worker ':!api/src/*.test.ts' ':!lemo-worker/tests'
 } | sort -u)
 found=()
 for k in $names; do

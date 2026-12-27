@@ -1,5 +1,8 @@
 # Trend Research validation — 14 November 2026
 
+> Historical report, kept as written. The `trend-worker/` package that it describes was removed later: see
+> [JEV-RETIREMENT.md](JEV-RETIREMENT.md).
+
 **The implementation is deployed behind disabled research flags. Full acceptance
 has not passed. No TikTok or Instagram source is claimed as verified or supported.**
 
