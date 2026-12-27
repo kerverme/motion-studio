@@ -4,6 +4,7 @@ import {z} from 'zod';
 import {zodToJsonSchema} from 'zod-to-json-schema';
 import {SceneBrain,WritingBrain,brainFor} from './lemo-scene-models.js';
 import {checkEffort} from './lemo-effort.js';
+import {reserveRates} from './clip-costs.js';
 import {sourceKey} from './source-evidence.js';
 
 // Registry contains identifiers/metadata only, never upstream style documents.
@@ -30,7 +31,10 @@ export function publicStyles(){
   const previews=JSON.parse(readFileSync(new URL('./lemo-style-previews.json',import.meta.url),'utf8'));
   return lemoStyles().map(style=>({...style,preview:previews[style.id]}));
 }
-export const LEMO_TYPOGRAPHY_VERSION='all-text-kanit-v2';
+export const LEMO_TYPOGRAPHY_VERSION='all-text-kanit-v3';
+// A new version of such a clip keeps its text rules. They are part of every drawing request, so changing them
+// would draw and bill all of its scenes again instead of the one the owner chose.
+export const KEPT_TYPOGRAPHY=['all-text-kanit-v2'];
 export const METRICS=['relevance','storytelling','emotion','characters','continuity','feasibility'] as const;
 export const WEIGHTS={relevance:.30,storytelling:.25,emotion:.15,characters:.10,continuity:.10,feasibility:.10};
 const S=z.string().trim().min(3).max(1200);
@@ -138,6 +142,9 @@ export function productionApproval(row:any,quote:{items:{category:string;quantit
   const allocations=Object.fromEntries(active.map((item,index)=>[item.category,(reservations[index]+each+(index<remainder?1:0))/1e6]));
   return {...base,available:true as const,allocations};
 }
+// Two drawing attempts per scene are priced below. This lets the second one show the brain its own rendered
+// frames, so it can repair the scene once.
+const sceneReview=()=>process.env.LEMO_SCENE_REVIEW==='off'?undefined:{version:1};
 export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
   const chars=pkg.script.reduce((n:number,s:any)=>n+Array.from(s.text).length,0),sec=pkg.sfx.reduce((n:number,s:any)=>n+s.duration,0);
   const quantities:Record<string,number>={planning:0,style:0,coding:row.creative.engine==='lemo'?pkg.script.length*2:0,narration:chars,sfx:sec,music:pkg.music?.source==='generate'?1:0,compute:1,other:0};
@@ -155,7 +162,9 @@ export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
   const visualVersion=row.creative.reference_job&&row.creative.reference_visual_version!==2?1:2;
   const brains=scene_brain?{scene_brain,visual_version:visualVersion,writing_brain:row.creative.settings?.writing_brain??{
     provider:row.model?.startsWith('claude-')?'anthropic':'openai',model:row.model,reasoning:row.reasoning??'auto'
-  },brain_mode:row.creative.settings?.brain_mode??'separate'}:{};
+  },brain_mode:row.creative.settings?.brain_mode??'separate',scene_review:sceneReview(),
+    // The worker adds up the real token cost with these and stops drawing before max_usd.
+    drawing_rates:reserveRates(scene_brain.model)}:{};
   const quote={...brains,revision:hash({...brains,draft:row.draft,storyboard:row.storyboard,creative:row.creative,source_text:row.source_text}),items,known_total_usd:items.reduce((n,i)=>n+(i.estimated_usd||0),0),unknown:items.filter(i=>i.estimated_usd===null).map(i=>i.category),planning_usage:row.usage||{},currency:'USD'};
   const approval=productionApproval(row,quote);
   return {...quote,...(row.creative.engine==='lemo'?{lemo_approval:approval}:{classic_approval:approval})};

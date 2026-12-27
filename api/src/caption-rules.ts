@@ -79,7 +79,7 @@ export function checkCaption(text: string, r: Rules) {
         : !distinct(tags)
           ? 'พบแฮชแท็กซ้ำ'
           : r.official.tagCap != null && tags.length > r.official.tagCap
-            ? 'จำนวนแท็กเกินข้อกำหนดของช่อง'
+            ? `จำนวนแท็กเกินข้อกำหนดของช่อง (มี ${tags.length} แท็ก ช่องนี้ใช้ได้ไม่เกิน ${r.official.tagCap})`
             : length > limit
               ? 'ข้อความรวมแท็กยาวเกิน ' + limit + ' หน่วย'
               : null;

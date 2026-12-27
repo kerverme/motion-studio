@@ -450,6 +450,37 @@ test('a reload or second tab resumes the same accepted response; an ambiguous PO
   mode = 'complete';
 });
 
+test('a request that was accepted while the database was away is saved and read later, not left without its receipt', async () => {
+  const path = jobPath(native),
+    req = input(['instagram']),
+    count = creates.length,
+    provider = globalThis.fetch,
+    connected = pool.query;
+  // The database goes away with the provider's answer and comes back a moment later.
+  const outage = async (work: () => Response | Promise<Response>) => {
+    globalThis.fetch = async (...args) => {
+      const answer = await provider(...args);
+      pool.query = async () => {
+        throw new Error('Connection terminated unexpectedly');
+      };
+      setTimeout(() => (pool.query = connected), 300);
+      return answer;
+    };
+    try {
+      return await (await work()).json();
+    } finally {
+      globalThis.fetch = provider;
+      pool.query = connected;
+    }
+  };
+  mode = 'queued';
+  assert.equal((await outage(() => json(path, 'POST', req))).state, 'pending');
+  await query('UPDATE episode_caption_requests SET poll_after=now() WHERE id=$1', [req.request_id]);
+  mode = 'complete';
+  assert.equal((await outage(() => app.request(path + '/' + req.request_id, { headers }))).state, 'done');
+  assert.equal(creates.length, count + 1);
+});
+
 test(
   'desktop and mobile use the centered Ready dialog and pass saved per-platform edits to the Buffer review',
   { skip: !process.env.CAPTION_TEST_BROWSER },

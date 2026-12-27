@@ -11,6 +11,7 @@ import type pg from 'pg';
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 import {openaiResponse} from './openai-response.js';
+import {claimNext,patient} from './database.js';
 import {extractWebEvidence,sourceKey} from './source-evidence.js';
 import {narrationPrompt,parseNarration,NARRATION_STYLES} from './narration.js';
 import {VIDEO_MODELS,ELEVEN_API_PRICING,parseVideoInput,validateVideoPlan,digest,makeVideoQuote,type Rate} from './text-video-contract.js';
@@ -25,7 +26,7 @@ export async function falPrices(ids:string[]):Promise<Rate[]> {
   if(!r.ok)throw new Error(`ตรวจราคา fal.ai ไม่สำเร็จ (HTTP ${r.status})`);const d:any=await r.json();return d.prices||[];
 }
 export function registerTextVideo(app:Hono,pool:pg.Pool,options:Options) {
-  const env=process.env,response=options.response||openaiResponse,prices=options.prices||falPrices;
+  const env=process.env,db=patient(pool,'text video plans'),response=options.response||openaiResponse,prices=options.prices||falPrices;
   const providers=options.production||productionProviders;
   const parseRequest=(raw:any)=>raw?.engine_version===2 ? parseProductionInput(raw) : parseVideoInput(raw);
   const get=async(id:string,cl:any=pool,lock=false)=>(await cl.query('SELECT * FROM text_video_plans WHERE id=$1'+(lock?' FOR UPDATE':''),[id])).rows[0];
@@ -44,8 +45,8 @@ export function registerTextVideo(app:Hono,pool:pg.Pool,options:Options) {
     try{
       const input=parseRequest(row.request),count=input.duration/15;
       const v2='engine_version' in input;
-      const progress=async(stage:string)=>{await pool.query('UPDATE text_video_plans SET progress=$2,updated_at=now() WHERE id=$1',[row.id,stage]);};
-      const [cached,guides]='engine_version' in input?await Promise.all([cachedDirectorResearch(pool,input),directorKnowledgeContext(pool,input.topic,input.note,input.manual_endpoint)]):[null,[]];
+      const progress=async(stage:string)=>{await db.query('UPDATE text_video_plans SET progress=$2,updated_at=now() WHERE id=$1',[row.id,stage]);};
+      const [cached,guides]='engine_version' in input?await Promise.all([cachedDirectorResearch(db,input),directorKnowledgeContext(db,input.topic,input.note,input.manual_endpoint)]):[null,[]];
       if(v2) await progress('กำลังค้นข้อมูลและเขียนบทกับผู้กำกับ');
       const instructions=v2?`Create one coherent video with Thai narration, an English visual plan, and a maximum edited duration of ${input.duration} seconds. Output only one JSON object. No media production.
 ${narrationPrompt(parseNarration(input))}
@@ -64,7 +65,7 @@ JSON shape: {title,synopsis,kind:"educational"|"fiction",visual_bible,sources:[{
         // Keep legacy json_object mode out of this hosted-search request.
         input:[{role:'user',content:JSON.stringify(v2?{...input,model_prompt_guides:guides,...(cached?{verified_research:cached}:{})}:input)}]},
       {apiKey:env.OPENAI_API_KEY!,baseUrl:env.OPENAI_BASE_URL||'https://api.openai.com',responseId:row.response_id||undefined,timeoutMs:v2?30*60000:undefined,
-        onProgress:async message=>{const id=message.match(/\[(resp_[\w-]+)\]/)?.[1];await pool.query('UPDATE text_video_plans SET progress=$2,response_id=COALESCE($3,response_id),updated_at=now() WHERE id=$1',[row.id,message,id||null]);}});
+        onProgress:async message=>{const id=message.match(/\[(resp_[\w-]+)\]/)?.[1];await db.query('UPDATE text_video_plans SET progress=$2,response_id=COALESCE($3,response_id),updated_at=now() WHERE id=$1',[row.id,message,id||null]);}});
       if(r.status!=='completed')throw new Error('OpenAI ส่งบทไม่ครบ ยังไม่ส่งผลิต');
       const text=r.output.filter((x:any)=>x.type==='message').flatMap((x:any)=>x.content||[]).filter((x:any)=>x.type==='output_text').map((x:any)=>x.text).join('');
       let p:any;
@@ -72,21 +73,21 @@ JSON shape: {title,synopsis,kind:"educational"|"fiction",visual_bible,sources:[{
         await progress('กำลังตรวจหลักฐานและลำดับฉาก');
         const fence=text.trim().match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
         const script=parseProductionPlan(JSON.parse(fence?fence[1]:text),input);
-        const research=await verifyDirectorSources(pool,row.id,r,script.sources,input);
+        const research=await verifyDirectorSources(db,row.id,r,script.sources,input);
         await progress('กำลังเลือกโมเดล เขียนคำสั่งภาพ และตรวจคำสั่งตามฉาก');
-        p=await prepareProduction(pool,input,{...script,evidence:research.evidence},undefined,providers);
+        p=await prepareProduction(db,input,{...script,evidence:research.evidence},undefined,providers);
       } else {
         p=validateVideoPlan(JSON.parse(text),input);
         const evidence=extractWebEvidence(r),seen=new Set(evidence.sources.map(x=>sourceKey(x.url)));
         if(p.sources.some((s:any)=>!seen.has(sourceKey(s.url))))throw new Error('บทอ้างแหล่งข้อมูลที่ยังไม่มีหลักฐานการเปิดจริง ยังไม่ส่งผลิต');
       }
-      await pool.query("UPDATE text_video_plans SET status='ready',plan=$2,response_id=$3,usage=$4,error=NULL,progress='บทพร้อมตรวจ ยังไม่ส่ง fal.ai หรือ ElevenLabs',updated_at=now() WHERE id=$1",[row.id,JSON.stringify(p),r.id||row.response_id,JSON.stringify(r.usage||{})]);
-    }catch(e){const message=e instanceof Error?e.message:'วางบทไม่สำเร็จ';await pool.query("UPDATE text_video_plans SET status='failed',error=$2,updated_at=now() WHERE id=$1",[row.id,message.slice(0,700)]);}
+      await db.query("UPDATE text_video_plans SET status='ready',plan=$2,response_id=$3,usage=$4,error=NULL,progress='บทพร้อมตรวจ ยังไม่ส่ง fal.ai หรือ ElevenLabs',updated_at=now() WHERE id=$1",[row.id,JSON.stringify(p),r.id||row.response_id,JSON.stringify(r.usage||{})]);
+    }catch(e){const message=e instanceof Error?e.message:'วางบทไม่สำเร็จ';await db.query("UPDATE text_video_plans SET status='failed',error=$2,updated_at=now() WHERE id=$1",[row.id,message.slice(0,700)]);}
   }
   let busy=false;
-  async function pump(){if(busy)return;busy=true;try{for(;;){const r=(await pool.query("UPDATE text_video_plans SET status='planning',updated_at=now() WHERE id=(SELECT id FROM text_video_plans WHERE status='queued' ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED) AND status='queued' RETURNING *")).rows[0];if(!r)break;await generate(r);}}finally{busy=false;}}
+  async function pump(){if(busy)return;busy=true;try{for(;;){const r=await claimNext(db,'text_video_plans','planning');if(!r)break;await generate(r);}}finally{busy=false;}}
   const kick=()=>{if(options.autoStart!==false)void pump().catch(()=>{});};
-  async function start(){await pool.query("UPDATE text_video_plans SET status='failed',error='ระบบรีสตาร์ทระหว่างส่ง OpenAI ไม่ส่งซ้ำอัตโนมัติ',updated_at=now() WHERE status='planning' AND response_id IS NULL");await pool.query("UPDATE text_video_plans SET status='queued' WHERE status='planning' AND response_id IS NOT NULL");kick();}
+  async function start(){await db.query("UPDATE text_video_plans SET status='failed',error='ระบบรีสตาร์ทระหว่างส่ง OpenAI ไม่ส่งซ้ำอัตโนมัติ',updated_at=now() WHERE status='planning' AND response_id IS NULL");await db.query("UPDATE text_video_plans SET status='queued' WHERE status='planning' AND response_id IS NOT NULL");kick();}
   app.get(PREFIX+'/config',options.guard,async c=>{const [w, catalog, fx] = await Promise.all([worker(), readModels(options.models), getVideoFx()]);
     return c.json({engine_version:2,usd_to_thb:fx.rate,fx_source:fx.source,fx_date:fx.date,voice_model:w?.voice_model||null,voice_pricing_source:w?.audio_pricing_source||null,voice_pricing_checked_at:Number.isFinite(w?.capabilities_checked_at)?new Date(w.capabilities_checked_at*1000).toISOString():null,voice_usd_per_1000_characters:w?.voice_usd_per_1000_characters||null,sfx_models:w?.sfx_models||[],sfx_usd_per_second:w?.sfx_usd_per_second||null,intelligence_worker_ready:w?.production_version===2,models:VIDEO_MODELS, brains:catalog.ids, default_brain:DEFAULT_OPENAI_MODEL, default_reasoning:DEFAULT_REASONING, reasoning_levels:REASONING_LEVELS, model_catalog:{source:catalog.source,checked_at:catalog.checked_at},narration_styles:NARRATION_STYLES.map(({id,label})=>({id,label})),durations:[60,90,120],shot_seconds:15,openai_configured:!!env.OPENAI_API_KEY,fal_configured:!!env.FAL_KEY,worker_ready:!!(w?.fal&&w?.eleven),voice_id:w?.voice_id||null,eleven_pricing:ELEVEN_API_PRICING});});
   app.get(PREFIX+'/plans',options.guard,async c=>{const r=await pool.query('SELECT p.*,j.status AS job_status,e.number AS episode_number FROM text_video_plans p LEFT JOIN jobs j ON j.id=p.job_id LEFT JOIN episodes e ON e.id=j.episode_id ORDER BY p.created_at DESC LIMIT 30');const readOnly=c.get('workforceRead') || c.req.header('x-workforce-read-only')==='1';return c.json({plans:(readOnly?r.rows:await Promise.all(r.rows.map(reconcileSound))).map(shape)});});

@@ -49,7 +49,7 @@ def test_ledger_accepted_fal_id_resumes_but_unknown_post_stays_blocked():
     class Conn:
         def transaction(self):return nullcontext()
         def execute(self,sql,args):
-            value={'status':'RUNNING','package':{}} if 'SELECT status,package' in sql else {'max_usd':1,'allocations':{'vision':1}} if 'SELECT * FROM creative_approvals' in sql else old
+            value={'status':'RUNNING','kind':'reverse','package':{}} if 'FROM jobs WHERE id' in sql else {'max_usd':1,'allocations':{'vision':1}} if 'SELECT * FROM creative_approvals' in sql else old
             return SimpleNamespace(fetchone=lambda:value)
     ctx=SimpleNamespace(db=SimpleNamespace(lock=threading.Lock(),conn=Conn()),job={'id':'job'})
     with patch('motion_worker.creative_ledger.digest',return_value='same'):

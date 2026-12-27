@@ -1,7 +1,7 @@
 import {workforceAuthorized} from "./workforce-access.js";
 import { Hono, type Context, type Next } from 'hono';
 import { serve } from '@hono/node-server';
-import pg from 'pg';
+import { databaseReady, openPool } from './database.js';
 import { z } from 'zod';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
@@ -26,6 +26,7 @@ import { registerUgc } from './ugc.js';
 import { registerReverse } from './reverse.js';
 import { registerCommunity } from './community.js';
 import { retryCreativeJob } from './creative-retry.js';
+import { resumeWithoutLedger } from './voice-retry.js';
 import * as notion from './notion.js';
 
 const env = process.env;
@@ -35,11 +36,11 @@ const INTERNAL_TOKEN = env.MOTION_INTERNAL_TOKEN || '';
 const MAX_CREDITS = Number(env.MOTION_MAX_CREDITS_PER_EPISODE || 6000);
 const PUBLIC_URL = env.MOTION_PUBLIC_URL || (env.RAILWAY_PUBLIC_DOMAIN ? `https://${env.RAILWAY_PUBLIC_DOMAIN}` : `http://localhost:${PORT}`);
 
-const pool = new pg.Pool({
+const pool = openPool({
   connectionString: env.DATABASE_URL,
   ssl: env.PGSSL === 'require' ? { rejectUnauthorized: false } : undefined,
   max: 5,
-});
+}, 'motion-api');
 
 // ---------------------------------------------------------------- migrations
 async function migrate() {
@@ -200,7 +201,7 @@ app.get('/health', async (c) => {
   try {
     const r = await pool.query('SELECT count(*)::int AS jobs FROM jobs');
     const g = await pool.query("SELECT 1 FROM integrations WHERE provider='google_drive'");
-    return c.json({ ok: true, db: 'up', jobs: r.rows[0].jobs, drive_connected: g.rowCount === 1, auth_configured: !!API_TOKEN, ui_enabled: !!env.MOTION_UI_PASSWORD, buffer_configured: buffer.configured(), notion_configured: notion.configured(), studio: studioConfigured(), alerts_configured: !!env.MOTION_ALERT_WEBHOOK_URL, retention_days: Number(env.MOTION_RETENTION_DAYS || 0) || null });
+    return c.json({ ok: true, db: 'up', jobs: r.rows[0].jobs, drive_connected: g.rowCount === 1, auth_configured: !!API_TOKEN, ui_enabled: !!env.MOTION_UI_PASSWORD, buffer_configured: buffer.configured(), buffer_enabled: buffer.enabled(), notion_configured: notion.configured(), studio: studioConfigured(), alerts_configured: !!env.MOTION_ALERT_WEBHOOK_URL, retention_days: Number(env.MOTION_RETENTION_DAYS || 0) || null });
   } catch (e) {
     return c.json({ ok: false, error: String(e) }, 503);
   }
@@ -350,7 +351,7 @@ async function retryJob(id: string): Promise<{ ok: boolean; status?: string; err
   if (j.package?.ugc) return {ok:false,error:'เปิด UGC AI เพื่อยืนยันราคาซ่อมก่อนลองใหม่'};
   if (j.kind === 'text_video') return {ok:false,error:'เปิด Text to Video แล้วตรวจราคาซ่อมเฉพาะส่วนและยืนยันใหม่ก่อนลองต่อ'};
   const resume = j.stage || 'GENERATING_AUDIO';
-  await pool.query('UPDATE jobs SET status=$2, error=NULL, attempts=0, locked_by=NULL, locked_until=NULL, updated_at=now() WHERE id=$1', [j.id, resume]);
+  if (!await resumeWithoutLedger(pool, j.id, resume)) return { ok: false, error: 'งานนี้เริ่มทำต่อแล้ว' };
   await event(j.id, 'retry requested; resuming from last completed stage', null, 'info', resume);
   return { ok: true, status: resume };
 }
@@ -434,6 +435,7 @@ app.get('/internal/google/access-token', requireInternal, async (c) => {
   return c.json({ access_token: tok.access_token, expires_in: tok.expires_in });
 });
 
+await databaseReady(pool, 'motion-api');
 await migrate();
 const ui = registerUi(app, pool, { API_TOKEN, retryJob });
 registerReverse(app,pool,{guard:ui.requireUi});
@@ -490,6 +492,9 @@ textVideo.start().catch(e=>console.error('text video startup', e instanceof Erro
 const checkCaptionRules=()=>reviewRules(pool,monthlySlot()).catch(()=>console.error('caption rule review unavailable'));
 setTimeout(checkCaptionRules,12000).unref();
 setInterval(checkCaptionRules,60_000).unref();
+// Switched off (BUFFER_ENABLED) or with nothing pending, a round makes no Buffer request at all.
+if (buffer.flag() === 'invalid') console.error('BUFFER_ENABLED has an unrecognised value; Buffer stays switched off');
+console.log(`Buffer integration: ${buffer.status().state}`);
 setInterval(() => {
   syncPosts(pool).then((r) => notion.syncLater(pool, r.changed)).catch((e) => console.error('post sync', e instanceof Error ? e.message : e));
 }, 10 * 60_000).unref();

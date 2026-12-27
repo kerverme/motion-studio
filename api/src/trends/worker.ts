@@ -1,17 +1,15 @@
-import pg from 'pg';
+import {databaseReady,openPool} from '../database.js';
 import {createServer} from 'node:http';
 import {readFile,readdir} from 'node:fs/promises';
 import {Alexandria,verifyResearchModel} from './alexandria.js';
-import {randomUUID} from 'node:crypto';
-import {processResearchQueue} from './run-job.js';
-import {syncNotion} from './notion.js';
-import {reconcileUsage} from './provider.js';
+import {createTick} from './tick.js';
 
-const pool=new pg.Pool({connectionString:process.env.DATABASE_URL,max:5});
+const pool=openPool({connectionString:process.env.DATABASE_URL,max:5},'alexandria-trend-research');
 const log=(event:string,data:any={})=>console.log(JSON.stringify({event,at:new Date().toISOString(),...data}));
-let ready=false,busy=false;const workerId=randomUUID();let health:any={adapter:'firecrawl-alexandria',stage:'ready',busy:false};
+let ready=false;const health:any={adapter:'firecrawl-alexandria',stage:'ready',busy:false};
 createServer((req,res)=>{res.writeHead(req.url==='/health'?(ready?200:503):404,{'Content-Type':'application/json'}).end(JSON.stringify({ok:ready,...health}));}).listen(Number(process.env.PORT)||8080,'0.0.0.0');
 async function start(){
+ await databaseReady(pool,'alexandria-trend-research');
  const db=await pool.connect();
  try{await db.query('SELECT pg_advisory_lock(424242)');
   const done=new Set((await db.query('SELECT name FROM schema_migrations')).rows.map(r=>r.name));
@@ -36,18 +34,5 @@ async function start(){
  ready=true;log('research_worker_ready',health);await recordHealth();void tick();setInterval(()=>void tick(),10000).unref();
 }
 async function recordHealth(){await pool.query("INSERT INTO integrations(provider,data) VALUES('alexandria_worker',$1) ON CONFLICT(provider) DO UPDATE SET data=EXCLUDED.data,updated_at=now()",[JSON.stringify({...health,ready,checked_at:new Date().toISOString()})]);}
-async function tick(){
- if(busy||!ready)return;busy=true;health.busy=true;const db=await pool.connect();let locked=false;
- try{
-  // Shared with the old service during cutover: one consumer/Notion writer at a time.
-  locked=Boolean((await db.query('SELECT pg_try_advisory_lock(424249) AS locked')).rows[0].locked);if(!locked)return;
-  health.last_tick=new Date().toISOString();
-  await processResearchQueue(pool,db,workerId,log);
-  await db.query("UPDATE trend_sources SET status='Expired',notion_synced_at=NULL WHERE status='Active' AND last_trend_evidence_at<now()-interval '7 days'");
-  for(const row of (await db.query("SELECT * FROM trend_sources WHERE notion_synced_at IS NULL ORDER BY last_checked DESC LIMIT 10")).rows){try{await syncNotion(db,row);}catch{log('notion_sync_pending',{source_id:row.id});}}
-  try{await reconcileUsage(db);}catch{log('usage_reconciliation_pending');}
-  health.error=null;
- }catch(e){health.error=e instanceof Error?e.message.slice(0,200):'Worker failed';log('worker_error',{error:health.error});}
- finally{if(locked)await db.query('SELECT pg_advisory_unlock(424249)').catch(()=>{});db.release();busy=false;health.busy=false;await recordHealth().catch(()=>{});}
-}
+const tick=createTick(pool,health,recordHealth,log);
 start().catch(e=>{log('startup_failed',{error:e instanceof Error?e.message:'startup failed'});process.exit(1);});

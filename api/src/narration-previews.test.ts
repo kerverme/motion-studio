@@ -7,7 +7,13 @@ import {Hono} from 'hono';
 import {canResumePreview,parseNarrationExample,registerNarrationPreviews} from './narration-previews.js';
 process.env.OPENAI_API_KEY='mock-secret';
 const db=new PGlite(),nativeFetch=globalThis.fetch;
-const pool:any={query:(sql:string,args:any[]=[])=>db.query(sql,args)};
+let away=false,lose='';
+const pool:any={query:async(sql:string,args:any[]=[])=>{
+ if(away)throw Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});
+ const answer=await db.query(sql,args);
+ if(lose&&sql.startsWith(lose)&&answer.rows.length){lose='';throw new Error('Connection terminated unexpectedly');}
+ return answer;
+}};
 const calls:{method:string,body:any,url:string}[]=[];
 let queued=false,fail=false,malformed=false,pollFailure=false,seq=0;
 const example={text:'ลองนึกว่าร่างกายมีนาฬิกาเล็ก ๆ คอยบอกว่าเมื่อไรควรตื่นและเมื่อไรควรพัก นี่เป็นคำเปรียบเทียบเพื่อให้เห็นภาพ ไม่ใช่นาฬิกาจริงที่อยู่ในตัวเรา การนอนจึงมีทั้งเรื่องเวลาและความต้องการที่แตกต่างกันในแต่ละคน',notes:['ตัวอย่างนี้แสดงสไตล์การเล่า ยังไม่ได้ตรวจข้อกล่าวอ้างกับแหล่งต้นฉบับ']};
@@ -123,4 +129,17 @@ test('accepted paid create survives exhausted polling outage and explicit resume
   const completed=await done(id);assert.equal(completed.status,'done');assert.equal(completed.response_id,paused.response_id);
   assert.equal(calls.filter(x=>x.method==='POST').length,n+1);
  }finally{pollFailure=false;queued=false;globalThis.setTimeout=nativeTimeout;}
+});
+
+test('an answer that arrives while the database is away is saved, not paid for again',async()=>{
+ const {app}=server(),id=randomUUID(),provider=globalThis.fetch,sent=()=>calls.filter(x=>x.method==='POST').length,before=sent();
+ globalThis.fetch=async(...args)=>{const answer=await provider(...args);away=true;setTimeout(()=>{away=false;},300);return answer;};
+ try{await post(app,{request_id:id,topic:'ทำไมคนเราต้องนอน'});assert.equal((await done(id)).status,'done');}
+ finally{globalThis.fetch=provider;away=false;}
+ assert.equal(sent(),before+1);
+});
+
+test('a request that was taken as the connection was cut is worked on, not left behind',async()=>{
+ const {app}=server(),id=randomUUID();lose="UPDATE narration_previews SET status='running'";
+ await post(app,{request_id:id,topic:'ทำไมคนเราต้องฝัน'});assert.equal((await done(id)).status,'done');assert.equal(lose,'');
 });

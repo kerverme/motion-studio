@@ -36,6 +36,14 @@ test('Classic split pricing conserves totals and leaves old aggregate usage inta
   assert.equal(legacy.usd,split.usd);
   assert.equal(split.next_usd,.001);
 });
+test('A refused request costs nothing in the list, but only a receipt counts as confirmed',()=>{
+  const voice={category:'narration',model:'eleven_v4',call_key:'a'.repeat(64),status:'complete',actual_usd:null,chars:100};
+  const refused={...voice,call_key:voice.call_key+':refused:1',status:'reconciled',actual_usd:'0',chars:null};
+  const report=completedCosts({calls:[voice,refused,refused]});
+  assert.deepEqual(report.lines.filter(l=>l.category==='narration').map(({usd,basis,units,note})=>({usd,basis,units,note})),
+    [{usd:.008,basis:'estimate',units:100,note:''},{usd:0,basis:'estimate',units:2,note:'ผู้ให้บริการไม่รับคำขอนี้'}]);
+  assert.deepEqual([report.usd,report.actual_usd],[.008,null]);
+});
 test('Provider receipts override estimates including zero, and raw cached tokens are counted only once',()=>{
   const report=completedCosts({...planner,engine:'lemo',calls:[
     {...call,actual_usd:'0.00'}, {...call,call_key:'pack:s02',usage:{outputs:4,resolution:'2K',total_input_tokens:1000,total_thought_tokens:100}},

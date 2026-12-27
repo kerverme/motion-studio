@@ -28,8 +28,49 @@ const rates:Record<string,[number,number,number,number?]>={
   'claude-opus-4-6':[5,25,.5,6.25],'claude-opus-4-5':[5,25,.5,6.25],
   'claude-sonnet-5':[2,10,.2,2.5],'claude-sonnet-4-6':[3,15,.3,3.75],
   'claude-sonnet-4-5':[3,15,.3,3.75],'claude-haiku-4-5':[1,5,.1,1.25],
-  'gemini-3.1-pro-preview':[2,12,.2],'gemini-3-flash-preview':[.5,3,.05]
+  'gemini-3.1-pro-preview':[2,12,.2],'gemini-3-flash-preview':[.5,3,.05],
+  // Anthropic list prices checked on platform.claude.com/docs/en/about-claude/pricing (2026-12-17).
+  // Cache writes use the standard 1.25x five-minute rate like the other Claude rows.
+  'claude-sonnet-5-5':[2,10,.1,2.5],'claude-fable-5-2':[8,40,.2,10],'claude-fable-5-1':[10,50,.25,12.5],
+  // Same page, checked 2026-12-23.
+  'claude-opus-5-6':[4,20,.2,5],'claude-sonnet-5-6':[2,10,.1,2.5]
 };
+// Rates that depend on the size of each request. Planner usage is summed over many
+// requests, so these are only applied per request (see turnCost) and never to totals.
+const tiers:Record<string,{limit:number;low:[number,number,number,number?];high:[number,number,number,number?]}>={
+  'claude-haiku-5-5':{limit:100_000,low:[.1,.5,.01,.125],high:[.5,2.5,.05,.625]},
+};
+// Display only: the owner-facing price card for a model, per million tokens.
+export function modelPricing(model:string){
+  const rate=rates[model],tier=tiers[model];
+  if(tier)return {input:tier.low[0],output:tier.low[1],cache_read:tier.low[2],cache_write:tier.low[3]??null,above_tokens:tier.limit,above:{input:tier.high[0],output:tier.high[1],cache_read:tier.high[2]}};
+  if(!rate)return null;
+  return {input:rate[0],output:rate[1],cache_read:rate[2],cache_write:rate[3]??null,
+    ...(model==='gemini-3.1-pro-preview'?{above_tokens:200_000,above:{input:4,output:18,cache_read:.4}}:{})};
+}
+// The dearest rates a single request to this model can be billed at: every input token at the
+// higher of the input and cache-write rates, long-request tiers included. Used to reserve a
+// request's maximum cost before it is sent (planner-spend.ts). Null when the model has no rate.
+export function reserveRates(model:string):{input:number;output:number}|null{
+  const tier=tiers[model];
+  const rows:[number,number,number,number?][]=tier?[tier.low,tier.high]:rates[model]?[rates[model]]:[];
+  if(model==='gemini-3.1-pro-preview'&&rows.length)rows.push([4,18,.4]);
+  if(!rows.length)return null;
+  return {input:Math.max(...rows.map(r=>Math.max(r[0],r[3]??0))),output:Math.max(...rows.map(r=>r[1]))};
+}
+// What a finished request cost at most at those rates. The Lemo worker counts the same way (request_cost in lemo-worker/lemo_worker/coding.py).
+export function reservedCost(rates:{input:number;output:number},u:Usage){
+  return ((n(u.input_tokens)+n(u.cache_read_input_tokens)+n(u.cache_creation_input_tokens)+n(u.promptTokenCount))*rates.input
+    +(n(u.output_tokens)+n(u.candidatesTokenCount)+n(u.thoughtsTokenCount))*rates.output)/1e6;
+}
+// USD estimate for one planner request from its uncached/cached/written input and output.
+export function turnCost(model:string,u:{input_tokens:number;output_tokens:number;cache_read_input_tokens:number;cache_creation_input_tokens:number}){
+  const prompt=n(u.input_tokens)+n(u.cache_read_input_tokens)+n(u.cache_creation_input_tokens);
+  const tier=tiers[model];
+  const rate=tier?(prompt>tier.limit?tier.high:tier.low):model==='gemini-3.1-pro-preview'&&prompt>200_000?[4,18,.4] as [number,number,number]:rates[model];
+  if(!Array.isArray(rate)||(n(u.cache_creation_input_tokens)>0&&rate[3]==null))return null;
+  return (n(u.input_tokens)*rate[0]+n(u.output_tokens)*rate[1]+n(u.cache_read_input_tokens)*rate[2]+n(u.cache_creation_input_tokens)*(rate[3]??0))/1e6;
+}
 function tokens(model:string,u:Usage,planner=false){
   const gemini=u.promptTokenCount!=null;
   const cached=n(u.cache_read_input_tokens??u.input_tokens_details?.cached_tokens??u.cachedContentTokenCount);
@@ -48,7 +89,7 @@ function tokens(model:string,u:Usage,planner=false){
 function illustrationRate(resolution:string){
   return resolution==='1K'||resolution==='2K'?IMAGE_USD[resolution]:null;
 }
-function audioRate(category:string,model:string){
+export function audioRate(category:string,model:string){
   if(category==='narration'&&['eleven_v4','eleven_v3','eleven_multilingual_v2'].includes(model))return .08/1000;
   if(['ambience','sfx'].includes(category)&&['eleven_text_to_sound_v2','eleven_text_to_sound_v3'].includes(model))return .12/60;
   if(category==='music'&&model==='music_v1')return .15/60;
@@ -66,6 +107,7 @@ function report(){
       usd:usd==null?null:round(usd+n(old?.usd))});
   }
   function planning(model:string,u:Usage={},classic=false){
+    if(Array.isArray(u?.stages)&&u.stages.length){stagedPlanning(u);return;}
     const draw=u?.drawing_usage;
     if(classic&&draw){
       const split=tokens(model,draw,true);
@@ -80,12 +122,28 @@ function report(){
     if(n(u?.web_searches))add('search','OpenAI Web Search',n(u.web_searches),'ครั้ง',n(u.web_searches)*.01);
     if(n(u?.firecrawl_calls))add('search','Firecrawl',n(u.firecrawl_calls),'ครั้ง',null,'คิดตามแพ็กเกจ');
   }
+  // Drafts with per-stage records price each stage with its own provider and model.
+  // Planner tokens have no provider invoice here, so they stay estimates; promotional
+  // credits (for example Claude Max) are never deducted without verified evidence.
+  function stagedPlanning(u:Usage){
+    for(const s of u.stages){
+      const tokens=n(s.input_tokens)+n(s.output_tokens)+n(s.cache_read_input_tokens)+n(s.cache_creation_input_tokens);
+      const priced=s.unpriced_turns===0&&amount(s.usd_estimate)!=null;
+      const label=[s.provider==='anthropic'?'Claude':s.provider==='gemini'?'Gemini':'OpenAI',s.reasoning?'reasoning '+s.reasoning:'',
+        s.provider==='anthropic'?'ราคามาตรฐาน ไม่หักเครดิตโปรโมชัน':''].filter(Boolean).join(' · ');
+      add(s.stage,s.model,tokens,'โทเค็น',priced?n(s.usd_estimate):null,priced?label:'ยังไม่มีราคาอ้างอิงของโมเดลนี้ · '+label);
+    }
+    if(n(u?.web_searches))add('search','OpenAI Web Search',n(u.web_searches),'ครั้ง',n(u.web_searches)*.01);
+    if(n(u?.firecrawl_calls))add('search','Firecrawl',n(u.firecrawl_calls),'ครั้ง',null,'คิดตามแพ็กเกจ');
+  }
   function recorded(calls:Call[],context:any={}){
     for(const c of calls){
       const u=c.usage||{},key=c.call_key.split(':')[0];
       const category=c.category==='images'?({main:'main',reference:'references',pack:'layers',layer:'layers'} as Record<string,string>)[key]||'images':
         c.category==='sfx'&&key==='ambience'?'ambience':c.category;
-      const actual=amount(c.actual_usd),verified=actual!=null;
+      // The ledger frees a request that the provider refused. No invoice confirms that zero.
+      const refused=c.call_key.includes(':refused:');
+      const actual=amount(c.actual_usd),verified=actual!=null&&!refused;
       let units=1,unit='ครั้ง',estimate:number|null=null,note='';
       if(category==='compute'&&n(u.wall_seconds)>0){units=n(u.wall_seconds);unit='วินาที';}
       const complete=['complete','reconciled'].includes(c.status);
@@ -121,6 +179,7 @@ function report(){
         }else if(n(u.character_cost)>0){units=n(u.character_cost);unit='เครดิต';}
       }
       if(!complete&&!verified){estimate=null;note='รอตรวจผลคำขอ';}
+      if(refused)note='ผู้ให้บริการไม่รับคำขอนี้';
       add(category,c.model,units,unit,actual??estimate,verified?'':note,'recorded',verified);
     }
   }

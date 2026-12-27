@@ -873,7 +873,12 @@ def T_outro(img, d, t, seg, sp):
             put(img, im, 540, y + im.height / 2, pop(t, tl))
         y += im.height + 24
     tc = at(seg, sp.get('icon_at'), 0.3)
-    comment_icon(d, 540, max(y + 200, 1000) + bob(t, 0, 12), 2.3 * pop(t, tc) if t >= tc else 0.01)
+    if sp.get('_classic_motion'):
+        # The closing picture stands in the middle below the text. The big bubble used to cover it, faces included.
+        cy, size = y + 70 + bob(t, 0, 5), 1.15
+    else:
+        cy, size = max(y + 200, 1000) + bob(t, 0, 12), 2.3
+    comment_icon(d, 540, cy, size * pop(t, tc) if t >= tc else 0.01)
 
 
 def T_chat(img, d, t, seg, sp):

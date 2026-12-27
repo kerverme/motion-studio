@@ -1,12 +1,13 @@
-import json, os, signal, socket, threading, time
+import json, os, signal, socket, threading, time, traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import psycopg
 from motion_worker import config, pipeline
 from motion_worker.db import DB, Heartbeat, lemo_claim_guard
 from motion_worker.storage import get_storage
 from .catalog import enabled, GATES
 from .activity import ClaimLost
 from .render import ExecutorTemporarilyUnavailable, RepairInspectionUpdated, stage_render, stage_recompose, stage_retype, preflight
-from .scene_providers import KEYS
+from .scene_providers import KEYS, ProviderBusy
 from .subtitles import VERSION as CAPTION_VERSION
 from .typography import REPAIR_VERSIONS
 
@@ -109,9 +110,13 @@ def run_claimed_job(db, store, job):
         run(pipeline.Ctx(db,store,job))
     except ClaimLost:
         return
-    except ExecutorTemporarilyUnavailable as error:
-        # Defer this same approval. Only the readiness GET is eligible for backoff.
+    except (ExecutorTemporarilyUnavailable, ProviderBusy) as error:
+        # Defer this same approval. Neither a readiness GET nor a refused request started any work.
         db.fail(job,str(error),job['attempts'] >= job['max_attempts'])
+    except psycopg.OperationalError as error:
+        # The database failed, not the job. As after a restart of this process, the next attempt goes on from the
+        # saved stages and paid answers.
+        db.fail(job,'ฐานข้อมูลขัดข้องระหว่างทำงาน: '+str(error),job['attempts'] >= job['max_attempts'])
     except Exception as error:
         db.fail(job,str(error),True)
 
@@ -136,20 +141,30 @@ def main():
     db=None;store=None;queue_ready=False
     while not STOP.is_set():
         if not enabled():STOP.wait(5);continue
-        if db is None:db=DB();store=get_storage(signed_writes=True)
-        job=claim_job(db,'lemo:'+config.WORKER_ID)
-        if not job and os.getenv('PARALLAX_ENABLED')=='true':
-            from .parallax.production import claim
-            job=claim(db,'lemo:'+config.WORKER_ID)
-            if not job:
-                from .parallax.trial import claim as claim_trial
-                job=claim_trial(db,'lemo:'+config.WORKER_ID)
+        try:
+            if db is None:db=DB();store=get_storage(signed_writes=True)
+            job=claim_job(db,'lemo:'+config.WORKER_ID)
+            if not job and os.getenv('PARALLAX_ENABLED')=='true':
+                from .parallax.production import claim
+                job=claim(db,'lemo:'+config.WORKER_ID)
+                if not job:
+                    from .parallax.trial import claim as claim_trial
+                    job=claim_trial(db,'lemo:'+config.WORKER_ID)
+        except Exception as error:
+            # A database restart or DNS blip must not end the process: Railway
+            # restarts this service at most three times. Claiming changes nothing
+            # until it succeeds, so waiting and polling again is safe.
+            print('Lemo claim error',type(error).__name__,str(error)[:300],flush=True)
+            STOP.wait(10);continue
         if not queue_ready:
             print('Lemo queue poll succeeded',flush=True)
             queue_ready=True
         if not job:STOP.wait(3);continue
         heartbeat=Heartbeat(db,job['id'],'lemo:'+config.WORKER_ID);heartbeat.start()
         try:run_claimed_job(db,store,job)
+        except Exception:
+            # Not even the failure could be saved. The job is claimed again when its lease ends, and the queue goes on.
+            traceback.print_exc()
         finally:heartbeat.stop.set();heartbeat.join(timeout=2)
 
 

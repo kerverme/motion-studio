@@ -67,6 +67,7 @@ async function test(browser,mobile){
       if(p.endsWith('/repair')){state.revision='r3';state.job=null;}
       if(p.endsWith('/cancel'))state.job.status='CANCELLED';
       if(p.endsWith('/resume'))state.job.status='RUNNING';
+      if(p.endsWith('/settle')){state.job=null;state.revision='r6';}
       return response(state);
     }
     if(post)unexpected.push(p);
@@ -222,6 +223,67 @@ async function test(browser,mobile){
     await prices.screenshot({path:path.join(output,name+'-done-cost.png')});
     assert.equal(await btn('ทำต่อในวงเงินเดิม').count(),0);
     assert.equal(await by('ความคืบหน้าการผลิต').getAttribute('value'),'1');
+    state.job=null;state.revision='r4';state.quote={...quote,confirm:['music_rights']};abortApproval=false;
+    await page.reload();
+    const rights=page.locator('.px-consent');
+    await rights.waitFor();
+    assert.match(await rights.innerText(),/ยังไม่ได้ยืนยันสิทธิ์ใช้เพลง/);
+    assert.equal(await rights.evaluate(n=>getComputedStyle(n).borderTopColor),await page.evaluate(()=>{
+      const probe=document.createElement('span');probe.style.color='var(--bad)';document.body.append(probe);
+      const color=getComputedStyle(probe).color;probe.remove();return color;}));
+    await rights.screenshot({path:path.join(output,name+'-music-rights.png')});
+    await by('ยืนยันวงเงินผลิต').check();
+    assert.ok(await approve.isDisabled());
+    await by('ยืนยันสิทธิ์ใช้เพลง').check();
+    assert.equal(await approve.isDisabled(),false);
+    await by('ยืนยันสิทธิ์ใช้เพลง').uncheck();
+    assert.ok(await approve.isDisabled());
+    await by('ยืนยันสิทธิ์ใช้เพลง').check();
+    await approve.click();
+    await by('ความคืบหน้าการผลิต').waitFor();
+    assert.deepEqual(events.at(-1).data,{revision:'r4',confirm:true,music_rights:true});
+    state.job=null;state.revision='r5';
+    state.quote={...quote,max_usd:10,estimated_usd:32.8905,required_usd:32.8905,available:false,
+      reason:'วงเงินไม่พอ · เพดาน $10.00 แต่แผนนี้ต้องใช้ $32.90 เพิ่มเพดานหรือลดจำนวนเลเยอร์'};
+    await page.reload();
+    const raise=btn('ปรับเพดานเป็น $33.00 แล้วขอราคาใหม่');
+    await raise.waitFor();
+    assert.equal(await approve.count(),0);
+    await page.locator('.px-budget').screenshot({path:path.join(output,name+'-budget.png')});
+    const saves=events.length;
+    await raise.click();
+    for(let i=0;i<50&&events.length===saves;i++)await page.waitForTimeout(100);
+    assert.equal(events.at(-1).p.endsWith('/save'),true);
+    assert.equal(events.at(-1).data.revision,'r5');
+    assert.equal(events.at(-1).data.board.settings.max_usd,33);
+    const lost='5c1d597e-5e26-4db7-af25-dc34ad2f5a68';
+    state.quote={...quote};
+    state.job={...structuredClone(job),status:'RECONCILIATION',stage:'MAIN',scene_id:'s01',
+      error:'main · ImageProviderError · response_too_large · รอตรวจผลคำขอเดิม '+lost,
+      unresolved:[{id:lost,item:'main:s01',category:'images',reserved_usd:.31,error:'ImageProviderError'}]};
+    await page.reload();
+    const settle=btn('ปิดคำขอเดิมและขอใบราคาใหม่');
+    await settle.waitFor();
+    assert.ok(await settle.isDisabled());
+    assert.match(await page.locator('.px-settle').innerText(),/ภาพหลัก · ฉาก s01[\s\S]*\$0\.31/);
+    await page.locator('.px-settle').screenshot({path:path.join(output,name+'-settle.png')});
+    await by('ยอมรับยอดคำขอเดิม ภาพหลัก · ฉาก s01').check();
+    const before=events.length;
+    await settle.click();
+    for(let i=0;i<50&&events.length===before;i++)await page.waitForTimeout(100);
+    assert.equal(events.at(-1).p.endsWith('/settle'),true);
+    assert.deepEqual(events.at(-1).data,{job_id:job.id,call_id:lost,confirm:true});
+    state.revision='r7';
+    state.job={...structuredClone(job),status:'FAILED',stage:'visual_qa',scene_id:'s01',assets:[],
+      error:'visual_qa · ValueError · composite misalignment or missing content: MAE 21.407, changed area 16.4%, most in l3 62%'};
+    await page.reload();
+    const picker=by('ส่วนที่ต้องซ่อม s01');
+    await picker.waitFor();
+    assert.equal(await picker.inputValue(),'l3');
+    const advice=page.locator('[data-scene="s01"] .px-warning',{hasText:'ภาพซ้อนไม่ตรงภาพหลัก'});
+    assert.match(await advice.innerText(),/เลเยอร์ 3 มากที่สุด 62%/);
+    await advice.screenshot({path:path.join(output,name+'-layer-qa.png')});
+    assert.equal(await by('ส่วนที่ต้องซ่อม s02').inputValue(),'render');
     state.job=null;state.quote={...quote,estimated_usd:null,available:false,reason:'ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย'};
     await page.reload();
     await page.getByText('ยังไม่ได้ยืนยันเพดานค่าใช้จ่าย',{exact:true}).waitFor();
@@ -257,7 +319,8 @@ async function trial(browser){
           result:done?{video:{ok:true,size:[1080,1920],duration:4.7,frames:141,fps:30,integrated_lufs:-14}}:{errors:{main:legacy?'http_400':'http_402'}}},
           calls:[],media:[],retry:done?null:legacy?{revision:'corrected',resume:'images-400',maxUsd:1.46}:{revision:'recover',resume:'images-402',maxUsd:1.46}}});
       }
-      return route.fulfill({json:requests?{job:{quote,status:'FAILED',result:{errors:{decompose:'timeout'}}},calls:[],media:[]}:{revision:'trial',quote}});
+      const refused={call_key:'voice:refused:'+id,status:'reconciled',actual_usd:'0',model:'eleven_v4'};
+      return route.fulfill({json:requests?{job:{quote,status:'FAILED',result:{errors:{decompose:'timeout'}}},calls:[refused],media:[]}:{revision:'trial',quote}});
     }
     return route.abort();
   });
@@ -272,6 +335,7 @@ async function trial(browser){
   await page.getByText('ทดสอบได้ไม่ครบ').waitFor();
   await page.reload();
   await page.getByText(/ไม่ผ่าน · timeout/).waitFor();
+  await page.getByText('พากย์ภาษาไทย · eleven_v4',{exact:true}).waitFor();
   assert.equal(await send.count(),0);
   assert.equal(requests,1);
   paidRefusal=true;

@@ -6,6 +6,8 @@
   const graphemes = new Intl.Segmenter('th',{granularity:'grapheme'});
   const weights = {headline: 800, body: 700, label: 700};
   const proportions = {headline: .104, body: .07, label: .052};
+  // v1 had no text roles. v2 breaks a line that is one pixel too wide. Saved clips keep the behaviour they were made with.
+  const roles = version !== 'all-text-kanit-v1', fits = roles && version !== 'all-text-kanit-v2';
   let fontsReady = false, sceneReady = false, renderScene;
   const faces = [[700, '__KANIT_700__'], [800, '__KANIT_800__']].map(([weight, data]) => {
     const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
@@ -40,7 +42,7 @@
   }
   proto.measureText = function (text) { font(this); return measure.call(this, text); };
   function paint(ctx, method, text, x, y, maxWidth) {
-    if (version==='all-text-kanit-v2') throw Error('Draw scene text with MotionText.drawRole so its role and safe area are known');
+    if (roles) throw Error('Draw scene text with MotionText.drawRole so its role and safe area are known');
     ctx.save();
     try {
       font(ctx);
@@ -60,8 +62,8 @@
   }
   proto.fillText = function (text, x, y, maxWidth) { return paint(this, fill, text, x, y, maxWidth); };
   proto.strokeText = function (text, x, y, maxWidth) { return paint(this, stroke, text, x, y, maxWidth); };
-  window.MotionText = Object.freeze({ready, version, drawRole(ctx, text, x, y, options = {}) {
-    const {role = 'label', size, color = '#193D4E', maxWidth, align = 'center'} = options;
+  function placeRole(ctx, text, options, use) {
+    const {role = 'label', size, maxWidth, align = 'center'} = options;
     if (!Object.hasOwn(proportions, role) || !['left', 'center', 'right'].includes(align)) throw Error('Invalid text role or alignment');
     const canvas = ctx.canvas, bounds = canvas.getBoundingClientRect();
     const sx = bounds.width / canvas.width, sy = bounds.height / canvas.height;
@@ -82,20 +84,33 @@
       apply();
       const paragraphs=String(text).split(/\r?\n/);
       const width=s=>measure.call(ctx,s).width;
-      const widest=Math.max(...paragraphs.map(width));
-      if(widest>limit){pixels=Math.max(minimum,Math.floor(pixels*limit/widest));apply();}
+      const widest=()=>Math.max(...paragraphs.map(width));
+      const wide=widest();
+      if(wide>limit){pixels=Math.max(minimum,Math.floor(pixels*limit/wide));apply();}
+      if(fits && widest()>limit){
+        // A label drawn for one line looks better slightly smaller than broken in two.
+        const before=pixels;
+        pixels=Math.floor(pixels*limit/widest());apply();
+        // Hinted letters do not shrink evenly with the font size.
+        while(widest()>limit && pixels>=minimum*.88){pixels--;apply();}
+        if(pixels<minimum*.88){pixels=before;apply();}
+      }
       const lines=[];
       for(const paragraph of paragraphs){
         let line='';
         const append=part=>{
-          if(line && width(line+part)>limit){lines.push(line.trimEnd());line='';}
+          if(line && width(fits ? (line+part).trimEnd() : line+part)>limit){lines.push(line.trimEnd());line='';}
           line+=line ? part : part.trimStart();
         };
-        for(const {segment} of words.segment(paragraph)){
-          if(width(segment)<=limit) append(segment);
-          else for(const {segment:g} of graphemes.segment(segment)){
-            if(width(g)>limit) throw Error('A character cannot fit the text area');
-            append(g);
+        // The word list does not know foreign names and cuts them anywhere. Spaces are where the author allows a break.
+        for(const phrase of fits ? paragraph.split(/(?<=[ \t])/) : [paragraph]){
+          if(fits && width(phrase.trimEnd())<=limit){append(phrase);continue;}
+          for(const {segment} of words.segment(phrase)){
+            if(width(segment)<=limit) append(segment);
+            else for(const {segment:g} of graphemes.segment(segment)){
+              if(width(g)>limit) throw Error('A character cannot fit the text area');
+              append(g);
+            }
           }
         }
         lines.push(line.trimEnd());
@@ -107,6 +122,17 @@
       const descent=Math.max(...metrics.map(v=>v.actualBoundingBoxDescent),pixels*.5);
       const height=ascent+descent+(lines.length-1)*leading;
       if(height>bottom-top)throw Error('Shorten the copy or split it across scenes');
+      return use({sx,sy,m,zoom,left,right,top,bottom,pixels,lines,metrics,leading,ascent,descent,height});
+    } finally { ctx.restore(); }
+  }
+  window.MotionText = Object.freeze({ready, version, measureRole(ctx, text, options = {}) {
+    // Centred on the anchor, so that a plate of this size encloses the marks above and below every line.
+    return placeRole(ctx,text,options,({zoom,pixels,lines,metrics,leading,ascent,descent}) => ({
+      width:Math.max(...metrics.map(v=>v.actualBoundingBoxLeft+v.actualBoundingBoxRight),1)/zoom,
+      height:((lines.length-1)*leading+2*Math.max(ascent,descent))/zoom,lines:lines.length,size:pixels/zoom}));
+  }, drawRole(ctx, text, x, y, options = {}) {
+    const {color = '#193D4E'} = options;
+    return placeRole(ctx,text,options,({sx,sy,m,zoom,left,right,top,bottom,pixels,lines,metrics,leading,ascent,height}) => {
       const y0=Math.max(top+ascent,Math.min(bottom-height+ascent,(m.b*x+m.d*y+m.f)*sy-(lines.length-1)*leading/2));
       ctx.shadowBlur=ctx.shadowOffsetX=ctx.shadowOffsetY=0;
       ctx.fillStyle=color;
@@ -122,9 +148,9 @@
         fill.call(ctx,line,xx,y0+i*leading);
       }
       return pixels/zoom;
-    } finally { ctx.restore(); }
+    });
   }, draw(ctx, text, x, y, size = 74, color = '#193D4E', outline = null, maxWidth = 960) {
-    if (version==='all-text-kanit-v2') {
+    if (roles) {
       return this.drawRole(ctx,text,x,y,{role:size>=72?'headline':size>=50?'body':'label',size,color:outline||color,maxWidth});
     }
     ctx.save();

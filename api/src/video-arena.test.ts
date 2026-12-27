@@ -272,3 +272,41 @@ test('durable synchronization coalesces across replicas, verifies every Top 10 r
     await db.close();
   }
 });
+
+test('a model guide that was paid for is saved when the database is back', async () => {
+  const db = new PGlite();
+  let away = false;
+  const pool = {
+    query: async (sql: string, params?: any[]) => {
+      if (away) {
+        away = false;
+        throw new Error('Connection terminated unexpectedly');
+      }
+      const result = await db.query(sql, params);
+      return { ...result, rowCount: result.affectedRows ?? result.rows.length };
+    }
+  } as pg.Pool;
+  try {
+    await db.exec(await readFile(new URL('../migrations/035_video_arena.sql', import.meta.url), 'utf8'));
+    let guide!: Promise<any>;
+    const sync = createArenaSync(pool, {
+      request: async (input) =>
+        new URL(String(input)).hostname === 'huggingface.co'
+          ? Response.json({ id: 'lmarena-ai/leaderboard-dataset', sha })
+          : source(ranked),
+      createDiscovery: () => async (name, category) =>
+        ({ name, category, available: true, endpoint_id: 'provider/' + name }) as FalVideoModel,
+      knowledge: async (guides) => {
+        away = true;
+        guide = guides.query("SELECT 'saved' AS guide");
+        await guide;
+      }
+    });
+    await (
+      await sync.begin(true)
+    ).done;
+    assert.deepEqual((await guide).rows, [{ guide: 'saved' }]);
+  } finally {
+    await db.close();
+  }
+});

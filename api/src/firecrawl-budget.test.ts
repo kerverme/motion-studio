@@ -47,6 +47,27 @@ test('mixed endpoints cumulatively reserve before dispatch and never send a requ
   
 });
 
+test('a page that was paid for is booked and returned when the connection ends while it is read',async()=>{
+  const {db}=await database();let calls=0,connections=0,ended=false;const released:unknown[]=[];
+  const query=(sql:string,args:any[]=[])=>db.query(sql,args);
+  const connect=async()=>{
+    const number=++connections;
+    if(number===2)throw Object.assign(new Error('connect ECONNREFUSED'),{code:'ECONNREFUSED'});
+    return {release:(destroy:boolean)=>released.push([number,!!destroy]),query:async(sql:string,args?:any[])=>{
+      if(number===1 && ended)throw new Error('Client has encountered a connection error and is not queryable');
+      return query(sql,args);
+    }};
+  };
+  const fc=api(new PgResearchBudget({query,connect} as any),async()=>{calls++;ended=true;return Response.json({...page(),creditsUsed:1});});
+  const read=()=>fc.request(job,'/v2/scrape',{url:'https://official.example/Report'},fallback);
+  const first=await read();
+  assert.equal(first.payload.data.markdown,'Verified published source text.');
+  assert.deepEqual([first.cache_hit,first.budget.reserved,first.budget.reported,first.budget.blocked_reason],[false,0,1,null]);
+  assert.deepEqual(released,[[3,false],[1,true]]);
+  assert.equal((await read()).cache_hit,true);
+  assert.equal(calls,1);
+});
+
 test('cached extraction retains URLs and collection time and makes no paid request',async()=>{
   const {db,store}=await database();let calls=0;
   const fc=api(store,async()=>{calls++;return Response.json(page());});
@@ -107,6 +128,20 @@ test('HTTP errors, blocked pages and hidden PDFs never become evidence or retry 
     await assert.rejects(fc.request(job,'/v2/scrape',{url:'https://official.example/hidden'},fallback));
     assert.equal(calls,1);assert.equal((await store.snapshot(job)).committed,3);assert.equal((await db.query('SELECT * FROM firecrawl_cache')).rows.length,0);
     
+  }
+});
+
+test('an unusable page keeps the charge Firecrawl reported for it, and a charge above the maximum blocks the job',async()=>{
+  for(const data of [{markdown:'',metadata:{statusCode:200}},{markdown:'Forbidden',metadata:{statusCode:403}},{markdown:'text',metadata:{error:'blocked',statusCode:200}}]){
+    const {db,store}=await database();let calls=0;
+    const fc=api(store,async()=>{calls++;return Response.json({success:true,creditsUsed:calls===1?1:4,data});});
+    await assert.rejects(fc.request(job,'/v2/scrape',{url:'https://official.example/one'},fallback),/no usable text/);
+    let b=await store.snapshot(job);assert.deepEqual([b.reported,b.committed,b.blocked_reason],[1,3,null]);
+    await assert.rejects(fc.request(job,'/v2/scrape',{url:'https://official.example/two'},fallback),/no usable text/);
+    b=await store.snapshot(job);assert.deepEqual([b.reported,b.committed,b.blocked_reason],[5,6,'cost_mismatch']);
+    assert.equal((await db.query('SELECT * FROM firecrawl_cache')).rows.length,0,'unusable content is never cached');
+    await assert.rejects(fc.request(job,'/v2/scrape',{url:'https://official.example/three'},fallback));
+    assert.equal(calls,2);
   }
 });
 
