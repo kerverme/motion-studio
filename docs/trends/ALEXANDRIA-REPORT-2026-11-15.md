@@ -1,7 +1,6 @@
 # รายงานย้ายระบบค้นหาเทรนด์เป็น Firecrawl Alexandria
 
-> หมายเหตุสถานะ (16 ธ.ค. 2026): รายงานนี้เก็บไว้ตามเดิม ปัจจุบันถอดโค้ด `trend-worker/` ออกจาก production base แล้ว
-> และบริการ Jev อยู่ระหว่างปลดระวาง ดู [JEV-RETIREMENT.md](JEV-RETIREMENT.md)
+> รายงานนี้เก็บไว้ตามเดิม ต่อมาเลิกใช้ Jev และถอดโค้ด `trend-worker/` ออกแล้ว ดู [JEV-RETIREMENT.md](JEV-RETIREMENT.md)
 
 ตรวจวันที่ 15 พฤศจิกายน 2026 เวลาประมาณ 13:55 น. กรุงเทพฯ
 

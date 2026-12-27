@@ -11,7 +11,8 @@ export function createTick(pool:pg.Pool,health:any,recordHealth:()=>Promise<void
   if(busy)return;busy=true;health.busy=true;let db:pg.PoolClient|undefined,locked=false;
   try{
    db=await pool.connect();
-   // Shared with the old service during cutover: one consumer/Notion writer at a time.
+   // One container at a time. A redeploy has two up for a moment, and the new one would take over the job that the
+   // old one is still working on.
    locked=Boolean((await db.query('SELECT pg_try_advisory_lock(424249) AS locked')).rows[0].locked);if(!locked)return;
    health.last_tick=new Date().toISOString();
    await processResearchQueue(pool,db,workerId,log);

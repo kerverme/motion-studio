@@ -1,9 +1,9 @@
 # Trend Research operations — Alexandria migration
 
 Production UI: https://studio.cloudbath.co/app
-Railway builds the web API (`motion-api`) and the research worker (`alexandria-trend-research`) from `codex/prompt-ab-sol-20261114`, each service pinned to its own commit (Railway service config, 2026-12-16).
+Railway builds the web API (`motion-api`) and the research worker (`alexandria-trend-research`) from `codex/prompt-ab-sol-20261114`. A merge deploys nothing by itself: each service runs the commit it was last deployed with.
 
-The legacy Jev worker (`trend-worker/`, Chrome and Socai) is retired and its code is removed from the production base. Never restart or redeploy the Railway service `jev-trend-research`; its removal is an owner action. See [JEV-RETIREMENT.md](JEV-RETIREMENT.md).
+The old Jev worker (`trend-worker/`, Chrome and Socai) is retired. While the Railway service `jev-trend-research` still exists, never restart or redeploy it: see [JEV-RETIREMENT.md](JEV-RETIREMENT.md).
 
 ## Current rollout gate
 
@@ -23,7 +23,7 @@ On the same day, run `ccc279b2-3d98-4090-9a11-80a1f150d21c` recovered from the f
 ## Research and billing
 
 1. The owner submits topic, audience, platform and a requested result count. All times are stored in UTC and shown in Bangkok time. A requested count is a target, not a reason to invent results.
-2. Durable request aliases and a content/time slot reuse one job across duplicate clicks, concurrent tabs and response loss. A separate queue (`trend_alexandria_jobs`) keeps these jobs apart from the retired Jev queue. Advisory lock `424249` serializes research and Notion writes; the Alexandria worker is now its only user.
+2. Durable request aliases and a content/time slot reuse one job across duplicate clicks, concurrent tabs and response loss. A separate queue (`trend_alexandria_jobs`) keeps these jobs apart from the retired Jev queue. Advisory lock `424249` serializes research and Notion writes, also while a redeploy has two Alexandria containers up.
 3. Free `firecrawl/find-tools` discovery validates options, per-call pricing and documented maximum. Read-only `/v2/team/credit-usage` checks the account balance. Reviewed ScrapeCreators tools use a fixed price of 1 or 2 credits per call. The adapter requires the live base price and documented maximum to match, and reserves that amount. A recent job that stopped solely on price before any social request can recheck once using its existing web plan and budget. Oriane starts at 35 and is excluded from the 25-credit budget.
 4. The research worker polls each accepted OpenAI response by its saved ID and releases the queue between reads. After 30 minutes of waiting it parks the run for a manual status check. A confirmed cancellation can receive one owner-requested replacement for the same stage. Both attempts keep their usage records, and scoring reuses the saved social evidence and original Firecrawl budget. OpenAI Web Search runs first. Thai and English social queries are selected from verified tool contracts, at most two per requested platform. There is no automatic pagination, provider agent or uncontrolled repair loop.
 5. Every paid call first reserves its maximum in the existing PostgreSQL research ledger. Lock `731125` serializes Firecrawl calls across jobs. All operations sharing the Research Job count together, including later script research and rewrites. Database triggers forbid raising a trend job above 25. Credits do not transfer between jobs.
@@ -41,4 +41,4 @@ Provider metrics are observations, not independent fact verification. Confidence
 
 Run `npm run typecheck` and `node --import tsx --test --test-concurrency=1 src/*.test.ts` in `api/`. Automated provider fixtures come from official contracts recorded on 2026-11-15; mocks are not proof of live social access.
 
-For cutover, verify a live eligible pattern reaches Notion and that selecting it into a draft with `auto_produce=false` carries the original research budget. The 2026-11-23 run covered paid TikTok retrieval, model selection, same-job recovery and spending 2 of the 25 available credits. Jev retirement: run the read-only `scripts/ops/jev-retirement-check.sql` and follow [JEV-RETIREMENT.md](JEV-RETIREMENT.md). Historical validation reports retain their original dates and outcomes.
+For cutover, verify a live eligible pattern reaches Notion and that selecting it into a draft with `auto_produce=false` carries the original research budget. The 2026-11-23 run covered paid TikTok retrieval, model selection, same-job recovery and spending 2 of the 25 available credits. Historical validation reports retain their original dates and outcomes.
