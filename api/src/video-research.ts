@@ -14,9 +14,11 @@ export async function cachedDirectorResearch(pool:pg.Pool,input:Input):Promise<R
   return (await pool.query("SELECT result FROM video_director_research WHERE input_hash=$1 AND verified_at>now()-interval '24 hours'",[inputHash(input)])).rows[0]?.result || null;
 }
 const clean = (s:string) => s.normalize('NFKC').replace(/\s+/g,' ').trim();
+/** The citation itself was not confirmed. Any other error says nothing about it, for example a lost database connection. */
+export class UnverifiedSource extends Error {}
 export async function verifyDirectorSources(pool:pg.Pool,planId:string,response:any,sources:Citation[],input:Input,options:{firecrawlKey?:string;fetch?:typeof fetch}={}):Promise<Result> {
   if(!sources.length) return {sources:[],evidence:[]};
-  if(sources.length>12) throw new Error('แหล่งข้อมูลเกินจำนวนที่ระบบตรวจได้ต่อแผน');
+  if(sources.length>12) throw new UnverifiedSource('แหล่งข้อมูลเกินจำนวนที่ระบบตรวจได้ต่อแผน');
   const cached=await cachedDirectorResearch(pool,input);
   const web=extractWebEvidence(response);
   const observed=new Set(web.sources.map(s=>sourceKey(s.url)));
@@ -31,7 +33,7 @@ export async function verifyDirectorSources(pool:pg.Pool,planId:string,response:
   for(const citation of sources) {
     const url=sourceKey(citation.url);
     const claim=clean(String(citation.claim || ''));
-    if(!url || !claim) throw new Error('แหล่งข้อมูลต้องมี URL และข้อความที่ใช้อ้างอิง');
+    if(!url || !claim) throw new UnverifiedSource('แหล่งข้อมูลต้องมี URL และข้อความที่ใช้อ้างอิง');
     const proofKey=createHash('sha256').update(JSON.stringify([url,claim])).digest('hex');
     const previous=cached?.evidence.find(s=>sourceKey(s.url)===url && s.claim===claim) || await store.webRead(planId,proofKey);
     if(previous) {evidence.push(previous);continue;}
@@ -39,15 +41,15 @@ export async function verifyDirectorSources(pool:pg.Pool,planId:string,response:
     if(opened.has(url)) {
       proof={url,claim,method:'openai_page',checked_at:new Date().toISOString()};
     } else {
-      if(!completed.length || (!observed.has(url) && !pasted.has(url))) throw new Error('ยังไม่มีหลักฐานจากเครื่องมือค้นเว็บสำหรับแหล่งข้อมูลที่อ้างถึง');
-      if(!key) throw new Error('เปิดหน้าต้นฉบับไม่สำเร็จและยังไม่ได้ตั้งค่า Firecrawl');
+      if(!completed.length || (!observed.has(url) && !pasted.has(url))) throw new UnverifiedSource('ยังไม่มีหลักฐานจากเครื่องมือค้นเว็บสำหรับแหล่งข้อมูลที่อ้างถึง');
+      if(!key) throw new UnverifiedSource('เปิดหน้าต้นฉบับไม่สำเร็จและยังไม่ได้ตั้งค่า Firecrawl');
       // A search result alone is insufficient. Require supporting text in the retrieved page.
       const quote=clean(String(citation.supporting_quote || claim));
-      if(quote.length<12) throw new Error('ข้อความสนับสนุนสั้นเกินไปที่จะตรวจสอบกับต้นฉบับ');
-      if((await store.snapshot(planId)).limit!==RESEARCH_CREDIT_LIMIT) throw new Error('ขอบเขตงบวิจัยวิดีโอต้องเป็น 25 เครดิตต่องาน');
+      if(quote.length<12) throw new UnverifiedSource('ข้อความสนับสนุนสั้นเกินไปที่จะตรวจสอบกับต้นฉบับ');
+      if((await store.snapshot(planId)).limit!==RESEARCH_CREDIT_LIMIT) throw new UnverifiedSource('ขอบเขตงบวิจัยวิดีโอต้องเป็น 25 เครดิตต่องาน');
       const read=await fc.request(planId,'/v2/scrape',{url},{webAttempted:true,reason:'OpenAI search located the source but has no confirmed page open.'});
       const page=clean(String(read.payload?.data?.markdown || ''));
-      if(!page.includes(quote)) throw new Error('ไม่พบข้อความสนับสนุนที่ตรงกับต้นฉบับ จึงยังยืนยันคำกล่าวอ้างไม่ได้');
+      if(!page.includes(quote)) throw new UnverifiedSource('ไม่พบข้อความสนับสนุนที่ตรงกับต้นฉบับ จึงยังยืนยันคำกล่าวอ้างไม่ได้');
       proof={url,claim,method:'firecrawl_passage',checked_at:new Date(read.collected_at).toISOString(),supporting_quote:quote};
     }
     await store.saveWebRead(planId,proofKey,proof);

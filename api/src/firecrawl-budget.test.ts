@@ -92,6 +92,7 @@ test('unknown-cost endpoints/options/PDF/X/enrichment are blocked before dispatc
     ['/v2/agent',{}],['/v2/extract',{}],['/v2/crawl',{}],['/v2/batch/scrape',{}],
     ['/v2/scrape',{url:'https://x.com/account/status/123'}],['/v2/scrape',{url:'https://mobile.twitter.com/user'}],
     ['/v2/scrape',{url:'https://linkedin.com/in/person'}],['/v2/scrape',{url:'https://example.org/large.PDF?download=1'}],
+    ['/v2/scrape',{url:'https://example.org/50%-off/large%2Epdf'}],['/v2/scrape',{url:'https://example.org/large.%50%44%46'}],
     ['/v2/scrape',{url:'https://example.org/page',parsers:['pdf']}],['/v2/search',{query:'q',scrapeOptions:{formats:['markdown']}}],
   ] as [string,any][])await assert.rejects(fc.request(job,path,body,fallback));
   assert.equal(calls,0);assert.equal((await store.snapshot(job)).committed,0);

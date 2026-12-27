@@ -74,12 +74,15 @@ export function patient(pool: pg.Pool, service: string, log: Log = console.log):
 }
 
 /**
- * Takes the oldest waiting row of a queue. Through a patient pool the statement can run twice, and when the first run
- * was stored and only its answer was lost, the row would stay taken with nobody working on it. The time written into
- * the row belongs to this call alone, and by it the second run finds the row again.
+ * A time that belongs to one call alone, for a statement that takes a row. Through a patient pool the statement can run
+ * twice, and when the first run was stored and only its answer was lost, the row would stay taken with nobody working on
+ * it. By the time written into the row the second run finds it again.
  */
+export const ownTime = () => new Date().toISOString().replace('Z', String(randomInt(1000)).padStart(3, '0') + 'Z');
+
+/** Takes the oldest waiting row of a queue. */
 export async function claimNext(db: Queryable, table: string, working: string): Promise<any> {
-  const mark = new Date().toISOString().replace('Z', String(randomInt(1000)).padStart(3, '0') + 'Z');
+  const mark = ownTime();
   return (await db.query(`UPDATE ${table} SET status='${working}',updated_at=$1 WHERE id=(SELECT id FROM ${table}
     WHERE status='queued' OR (status='${working}' AND updated_at=$1)
     ORDER BY status='queued',created_at LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING *`, [mark])).rows[0];

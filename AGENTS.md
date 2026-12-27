@@ -77,7 +77,8 @@ Parallax trial is not taken again, and trend searches wait in a table of their o
      (topic suggestions, previews, scripts, captions). The logs show part of it: `claimed job` and then its end in
      `motion-worker`, `research_started` and then `research_finished` or `research_failed` in
      `alexandria-trend-research`. For the rest ask the owner.
-   - The daily look-up of video model guides shows nowhere. It is no reason to wait, because it sends nothing twice.
+   - Look-ups of video model guides show only in their card on the Text to Video page. The next container goes on with
+     them and sends nothing twice, but one that is cut off while Firecrawl reads a page for it can read no other page.
 4. Switches such as `LEMO_ENABLED` (switched off, it stops Parallax too), `PARALLAX_ENABLED`, `PARALLAX_PRODUCTION`,
    `PARALLAX_CAPS_JSON` and `BUFFER_ENABLED` belong to the owner and are changed apart from the code. A changed variable
    deploys the service again, so point 3 counts for it as well. For Parallax see `docs/parallax/RELEASE.md`.
@@ -161,10 +162,8 @@ scripts/ci/reset-test-db.sh --migrate lemo_test
 OpenAI, Anthropic, Gemini, ElevenLabs, fal and Firecrawl cost the owner money.
 
 1. **Approval first.** Paid work starts only when the owner starts or approves it. A production has a fixed maximum, a
-   draft has one if the owner sets it, and nothing raises a maximum by itself. Two things in `motion-api` start without
-   the owner: the draft of a winning topic from the Community website, and a daily look-up of guides for the ranked
-   video models, for each fal endpoint once a month and again when its documentation or input fields change
-   (`api/src/video-director-guides.ts`). Add no third one without the owner's agreement.
+   draft has one if the owner sets it, and nothing raises a maximum by itself. One thing in `motion-api` starts without
+   the owner: the draft of a winning topic from the Community website. Add no second one without the owner's agreement.
 2. **Reserve before sending.** The ledger row is written before the request: `creative_calls` with
    `UNIQUE(job_id, call_key)` and a `request_hash`, or the feature's own table. Another attempt uses the same key.
 3. **A change of the request is for new jobs only.** Key and hash are made from the content of the request. With other

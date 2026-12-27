@@ -22,7 +22,9 @@ export function priceRequest(path: string, input: Record<string, any>): SafeRequ
     const url = new URL(key), hostname = url.hostname.toLowerCase();
     if (isIP(hostname.replace(/^\[|\]$/g,'')) || !hostname.includes('.') || hostname.endsWith('.local') || hostname.endsWith('.internal') || url.port && !['80','443'].includes(url.port)) reject('Only public source domains are allowed.');
     if (['x.com','twitter.com','t.co','linkedin.com','lnkd.in'].some(h => hostname === h || hostname.endsWith('.'+h))) reject('X/Twitter and provider-routed extraction have no approved maximum charge.');
-    if (/\.pdf(?:$|[/?&#])/i.test(decodeURIComponent(key))) reject('PDF parsing is disabled until its maximum cost is explicitly known.');
+    // decodeURIComponent would throw on an address with a stray %.
+    const plain = key.replace(/%([2-7][0-9a-f])/gi, (_,hex) => String.fromCharCode(parseInt(hex,16)));
+    if (/\.pdf(?:$|[/?&#])/i.test(plain)) reject('PDF parsing is disabled until its maximum cost is explicitly known.');
     // Explicitly disable all document parsers, including extensionless/redirected PDFs.
     // Reserve base 1 + up to 2 for an account-level threat scan. No LLM extraction,
     // actions, agent, media, ZDR, or proxy escalation. Pricing: docs.firecrawl.dev/billing.

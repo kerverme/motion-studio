@@ -32,7 +32,9 @@ function renderTextVideo(cfg,plans){
   }
   route.addEventListener('change',()=>{manualBox.hidden=route.value!=='manual';manual.required=!manualBox.hidden;updateResolutions();});
   manual.addEventListener('change',updateResolutions);resolution.addEventListener('change',updateResolutions);
+  const guides=tvGuidesPanel();
   const arena=tvArenaPanel(info=>{
+    if(!info.refreshing)guides.load();
     const previous=manual.value,choices=tvArenaOptions(info);
     put(manual,h('option',{value:''},'เลือกโมเดล'),choices);
     if([...manual.options].some(o=>o.value===previous&&!o.disabled))manual.value=previous;updateResolutions();
@@ -54,7 +56,7 @@ function renderTextVideo(cfg,plans){
     h('div',{class:'tv-actions'},create,h('small',{class:'sub'},'ขั้นนี้ใช้ OpenAI วางแผน คุณจะเห็นราคาและยืนยันก่อนผลิตวิดีโอและเสียง')),err);
   const brainHeading=form.querySelectorAll('.tv-fold summary')[1];brain.addEventListener('change',()=>brainHeading.textContent='สมองวางแผน · '+generationModelLabel(brain.value));
   put(mainEl,h('h1',{},'Text to Video'),h('p',{class:'lede'},'วางบท เลือกโมเดลรายฉาก และตรวจราคาก่อนผลิต'),
-    form,arena,h('section',{id:'tv-plans',class:'drafts'}),tvHistoryPanel());
+    form,arena,guides.panel,h('section',{id:'tv-plans',class:'drafts'}),tvHistoryPanel());
   renderTextVideoList(plans);
 }
 function renderTextVideoList(plans){const el=document.getElementById('tv-plans');if(!el)return;put(el,h('h2',{},'บทและคลิป Text to Video'),plans.length?plans.map(p=>h('button',{class:'btn',style:'display:block;width:100%;text-align:left;margin:10px 0',on:{click:()=>openTextVideo(p.id)}},
@@ -193,6 +195,96 @@ function tvArenaPanel(onSync,onSelect){
     finally{inFlight=false;refresh.disabled=false;if(panel.isConnected)render();}
   }
   render();setTimeout(()=>{if(panel.isConnected)void sync(false);},0);return panel;
+}
+/* A guide costs money to look up, so the service looks one up only after the red box of this card is ticked and its button pressed. */
+const TV_GUIDES='/app/api/video-intelligence/guides';
+const TV_GUIDE_PAID={yes:'คิดเงินแล้ว',no:'ไม่เสียเงิน',maybe:'อาจถูกคิดเงินไปแล้ว ถ้าค้นใหม่อาจจ่ายซ้ำ'};
+function tvGuidesPanel(){
+  let data=null,loading=false,sending=false,presses=0,priced='';
+  const picked=new Set(),known=new Set(),unfolded={};
+  const state=h('p',{class:'sub',role:'status'},'กำลังโหลด…'),err=h('div',{class:'err',role:'alert'}),list=h('div'),price=h('div',{class:'tv-stack'}),refused=h('div',{class:'err',role:'alert'});
+  const panel=h('section',{class:'tv-panel tv-arena tv-guides','aria-label':'คู่มือของโมเดลวิดีโอ'},h('h2',{},'คู่มือของโมเดลวิดีโอ'),
+    h('p',{class:'sub'},'คำแนะนำจากเว็บของผู้ผลิต ช่วยให้ระบบเขียนคำสั่งตรงกับโมเดลแต่ละรุ่น ไม่มีคู่มือก็ทำวิดีโอได้ตามปกติ · การค้นมีค่าใช้จ่าย ระบบจะค้นเมื่อคุณกดเท่านั้น'),
+    state,err,list,price,refused);
+  const running=m=>['waiting','running'].includes(m.last?.status),idle=()=>data.models.filter(m=>!running(m));
+  const category=m=>TV_CATEGORIES[m.category]||m.category,line=(text,kind='sub')=>h('small',{class:kind},text);
+  function row(m){
+    const tick=h('input',{type:'checkbox',checked:picked.has(m.endpoint_id),disabled:!m.version||!!data.blocked});
+    tick.onchange=()=>{if(tick.checked)picked.add(m.endpoint_id);else picked.delete(m.endpoint_id);confirmation();};
+    const {guide,last}=m;
+    return h('label',{class:'check tv-guide'},tick,h('span',{},h('b',{},m.name),line(category(m)),
+      guide?line('มีคำแนะนำ '+guide.passages+' ข้อ · ค้นเมื่อ '+tvDate(guide.found_at)):null,
+      guide?.outdated?line('fal.ai เปลี่ยนข้อมูลของรุ่นนี้หลังวันที่ค้น ระบบยังใช้คู่มือเดิมอยู่'):null,
+      last?.reason?line('ค้นล่าสุด '+tvDate(last.at)+' · '+last.reason+' · '+TV_GUIDE_PAID[last.paid],last.paid==='maybe'?'err':'sub'):null,
+      m.version?null:line(m.unread?'อ่านข้อมูลของรุ่นนี้จาก fal.ai ไม่ได้ ระบบจะลองใหม่เอง':'รออ่านข้อมูลของรุ่นนี้จาก fal.ai')));
+  }
+  function group(title,models,open){
+    if(!models.length)return null;
+    const rows=models.map(row),ticks=rows.map(r=>r.querySelector('input')).filter(t=>!t.disabled);
+    const all=h('input',{type:'checkbox',checked:ticks.every(t=>t.checked)});
+    all.onchange=()=>ticks.forEach(t=>{t.checked=all.checked;t.onchange();});
+    const fold=h('details',{class:'tv-fold',open:unfolded[title]??open},h('summary',{},title+' · '+models.length+' รุ่น'),
+      h('div',{class:'tv-stack'},ticks.length>1?h('label',{class:'check tv-guide'},all,'เลือกทั้ง '+ticks.length+' รุ่น'):null,rows));
+    fold.addEventListener('change',()=>{all.checked=ticks.every(t=>t.checked);});
+    fold.addEventListener('toggle',()=>{unfolded[title]=fold.open;});
+    return fold;
+  }
+  // The tick belongs to the models and the amount beside it, so another choice asks for it again.
+  function confirmation(){
+    const chosen=idle().filter(m=>picked.has(m.endpoint_id)).map(m=>m.endpoint_id),n=chosen.length,most=Math.round(data.maximum_usd*100)*n/100;
+    const show=!data.blocked&&(n||idle().some(m=>m.version&&!m.guide)),key=[show,most,...chosen].join();
+    if(key===priced)return;
+    priced=key;
+    const tick=h('input',{type:'checkbox','aria-label':'ยอมรับค่าใช้จ่ายค้นคู่มือ'}),word=h('b',{},'ยังไม่ได้ยืนยันค่าใช้จ่าย · ');
+    const go=h('button',{type:'button',class:'btn primary',disabled:true,on:{click:()=>send(most)}},n?'ค้นคู่มือ '+n+' รุ่น':'เลือกรุ่นที่จะค้นคู่มือ');
+    tick.onchange=()=>{go.disabled=!tick.checked;word.textContent=tick.checked?'ยืนยันค่าใช้จ่ายแล้ว · ':'ยังไม่ได้ยืนยันค่าใช้จ่าย · ';};
+    put(price,show&&n?h('label',{class:'check px-consent'},tick,h('span',{},word,'ยอมรับให้ค้น '+n+' รุ่น จ่ายไม่เกิน '+clipMoney(most),
+      data.usual_usd==null?null:' (ที่ผ่านมาเฉลี่ยรุ่นละไม่เกิน '+clipMoney(Math.ceil(data.usual_usd*100)/100)+')')):null,show?h('div',{class:'tv-actions'},go):null);
+  }
+  function show(next){
+    if(JSON.stringify(next)===JSON.stringify(data))return;
+    data=next;
+    for(const m of data.models){
+      // A model that was never looked up is what this card is for. Paying for another look-up is the owner's own choice.
+      if(m.version&&!known.has(m.endpoint_id)){known.add(m.endpoint_id);if(!m.last)picked.add(m.endpoint_id);}
+      if(running(m)||!m.version)picked.delete(m.endpoint_id);
+    }
+    const active=data.models.filter(running),missing=idle().filter(m=>!m.guide),found=idle().filter(m=>m.guide);
+    state.textContent=!data.models.length?'ยังไม่มีโมเดลในอันดับ กดรีเฟรชอันดับด้านบนก่อน':active.length?'กำลังค้น '+active.length+' รุ่น · ปิดหน้านี้ได้ ระบบทำต่อเอง':
+      missing.length?'มีคู่มือแล้ว '+found.length+' จาก '+data.models.length+' รุ่น':'มีคู่มือครบทุกรุ่นแล้ว ไม่ต้องทำอะไร';
+    put(list,active.map(m=>h('div',{class:'tv-guide'},h('b',{},m.name),line(category(m)+' · '+(m.last.status==='waiting'?'รอคิว':'กำลังค้น')))),
+      group('ยังไม่มีคู่มือ',missing,missing.some(m=>picked.has(m.endpoint_id))),group('มีคู่มือแล้ว',found,false),
+      data.blocked?h('p',{class:'tv-notice'},data.blocked):null);
+    confirmation();
+  }
+  /** Reads the state, and again every three seconds while something is under way or the state cannot be read. */
+  async function load(){
+    if(loading)return;
+    loading=true;
+    for(let done=false;!done&&panel.isConnected;){
+      const before=presses;
+      try{
+        const next=await api(TV_GUIDES);
+        err.textContent='';
+        // An answer that was on its way during a press can be older than the press.
+        if(before===presses){show(next);done=!next.models.some(m=>running(m)||!m.version&&!m.unread);}
+      }catch(x){err.textContent='โหลดสถานะคู่มือไม่สำเร็จ · '+x.message;if(!data)state.textContent='';}
+      if(!done)await new Promise(resolve=>setTimeout(resolve,3000));
+    }
+    loading=false;
+  }
+  async function send(maximum_usd){
+    if(sending)return;
+    sending=true;refused.textContent='';
+    price.querySelectorAll('input,button').forEach(el=>{el.disabled=true;});
+    const lookups=idle().filter(m=>picked.has(m.endpoint_id)).map(m=>({endpoint_id:m.endpoint_id,after:m.last?.id??null}));
+    try{show(await api(TV_GUIDES,{method:'POST',body:JSON.stringify({lookups,maximum_usd,accept_cost:true})}));}
+    // Without the service's own answer the press may have been stored all the same.
+    catch(x){refused.textContent=x.status<500?x.message:'ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่ ดูสถานะล่าสุดในการ์ดนี้ก่อนกดใหม่';}
+    sending=false;presses++;priced='';confirmation();void load();
+  }
+  setTimeout(()=>{if(panel.isConnected)void load();},0);
+  return {panel,load};
 }
 
 const tvFlatText=value=>Array.isArray(value)?value.map(tvFlatText).filter(Boolean).join(' · '):value&&typeof value==='object'?Object.values(value).map(tvFlatText).filter(Boolean).join(' · '):value==null?'':String(value);
