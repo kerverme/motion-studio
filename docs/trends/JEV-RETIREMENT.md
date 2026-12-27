@@ -72,8 +72,8 @@ The lock itself stays: it keeps two Alexandria containers apart while a redeploy
 - **Step 2, Alexandria does not become ready:** Railway keeps the running container until the new one answers `/health`
   with 200, so the page goes on. The database address or the OpenAI key referred to Jev after all: set it as on
   `motion-api`.
-- **Step 2, ready but Notion is not:** `http_status` 401 means the token, so set `NOTION_TOKEN` as on `motion-api`.
-  Any other number means the ID.
+- **Step 2, ready but Notion is not:** `http_status` 400 or 404 means the ID. 401 means the token, so set
+  `NOTION_TOKEN` as on `motion-api`.
 - **Alexandria fails later:** roll back to its previous deployment, which restores its variables too. Jev cannot stand
   in, because the page creates Alexandria jobs only and Jev never takes those.
 - **The code is needed again:** `git revert -m 1` with the merge commit of the pull request that removed it. That
