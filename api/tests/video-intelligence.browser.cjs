@@ -105,6 +105,7 @@ const guides={maximum_usd:1.05,usual_usd:0.0412,blocked:null,models:[
   assert.match(await card.textContent(),/ค้น 1 รุ่น จ่ายไม่เกิน \$1\.05 · ฿35\.70 \(ที่ผ่านมาเฉลี่ยรุ่นละไม่เกิน \$0\.05 · ฿1\.70\)/);
   await card.getByText('ยังไม่ได้ยืนยันค่าใช้จ่าย · ').waitFor();assert.ok(await go(1).isDisabled());
   await consent.check();await card.getByText('ยืนยันค่าใช้จ่ายแล้ว · ').waitFor();assert.ok(await go(1).isEnabled());
+  await consent.uncheck();await card.getByText('ยังไม่ได้ยืนยันค่าใช้จ่าย · ').waitFor();assert.ok(await go(1).isDisabled());await consent.check();
   await page.evaluate(()=>Object.assign(fixtureGuides.models[3],{endpoint_id:'fal-ai/kling-newer',name:'Kling Newer'}));
   await btn('รีเฟรชอันดับ').click();await tick(/Newer/).waitFor();
   assert.deepEqual([await tick(/Newer/).isChecked(),await consent.isChecked()],[true,false],'another model for the same amount is confirmed again');

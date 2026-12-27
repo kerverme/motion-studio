@@ -176,7 +176,8 @@ export function createGuideLookups(pool: pg.Pool, opts: GuideOptions & { pauseMs
    */
   async function round() {
     const { rows } = await db.query<Lookup & { sent: boolean; late: boolean }>(`SELECT id,endpoint_id,base_version,request,response_id,
-        sent_at IS NOT NULL AS sent,COALESCE(sent_at<now()-interval '15 minutes',false) AS late,COALESCE(sent_at,approved_at)<now()-interval '24 hours' AS expired
+        usage IS NOT NULL AS billed,sent_at IS NOT NULL AS sent,COALESCE(sent_at<now()-interval '15 minutes',false) AS late,
+        COALESCE(sent_at,approved_at)<now()-interval '24 hours' AS expired
       FROM video_model_guide_research WHERE approved_at IS NOT NULL AND status IN ('submitting','researching') ORDER BY sent_at IS NULL,approved_at,id`);
     let sent = rows.filter((job) => job.sent && !job.late).length,
       smooth = true;

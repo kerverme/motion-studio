@@ -59,8 +59,8 @@ export function guideRequest(model:Pick<ResearchModel,'endpoint_id'|'name'|'cate
 }
 
 export type GuideOptions={response?:typeof openaiResponse;key?:string;verify?:typeof verifyDirectorSources};
-/** An approved look-up that is not finished. `expired`: after a day this is the last try. */
-export type Lookup={id:string;endpoint_id:string;base_version:string;request:any;response_id:string|null;expired:boolean};
+/** An approved look-up that is not finished. `billed`: its answer was read before. `expired`: after a day this is the last try. */
+export type Lookup={id:string;endpoint_id:string;base_version:string;request:any;response_id:string|null;billed:boolean;expired:boolean};
 const connection=(opts:GuideOptions)=>({apiKey:opts.key??process.env.OPENAI_API_KEY??'',baseUrl:process.env.OPENAI_BASE_URL||'https://api.openai.com',pollOnce:true});
 
 /** Ends a look-up without a guide. `failed` without a response ID: OpenAI did not take the request, so nothing was paid. */
@@ -68,9 +68,9 @@ export async function closeLookup(db:DirectorDB,id:string,status:'failed'|'unkno
   await db.query("UPDATE video_model_guide_research SET status=$2,error=$3,checked_at=now() WHERE id=$1 AND status IN ('submitting','researching')",[id,status,error]);
 }
 
-/** Sends no other request that is approved so far. The owner reads the reason and presses again. */
-async function stopSending(db:DirectorDB,reason:string){
-  await db.query("UPDATE video_model_guide_research SET status='failed',error=$1,checked_at=now() WHERE approved_at IS NOT NULL AND status='submitting' AND sent_at IS NULL",[reason]);
+/** Sends no other request that was approved so far, or by the time given. The owner reads the reason and may press again. */
+async function stopSending(db:DirectorDB,reason:string,approvedBy?:Date){
+  await db.query("UPDATE video_model_guide_research SET status='failed',error=$1,checked_at=now() WHERE approved_at<=COALESCE($2,now()) AND status='submitting' AND sent_at IS NULL",[reason,approvedBy??null]);
 }
 
 /** Sends the request of a look-up, once. */
@@ -101,12 +101,13 @@ export async function readLookup(db:DirectorDB,job:Lookup,opts:GuideOptions={}):
     await closeLookup(db,job.id,'failed','OpenAI ไม่มีคำตอบของคำขอนี้แล้ว');return true;
   }
   if(['queued','in_progress'].includes(r.status))return true;
+  // The maximum rests on an assumption about the size of the pages that a search reads. The first reading of a higher bill
+  // stops the rest, before the bill is stored. What the owner approves after that may be sent.
+  const bill=responseCost('openai',job.request.model,r).usd,dearer='ไม่ได้ส่ง เพราะรุ่นก่อนหน้าคิดเงินเกินที่ประเมินไว้';
+  if(!job.billed&&bill!==null&&bill>requestBound('openai',job.request.model,job.request).usd)await stopSending(db,dearer);
   // Account for provider usage even if evidence verification or parsing fails below.
   const usage={...r.usage,web_search_calls:(r.output||[]).filter((x:any)=>x?.type==='web_search_call').length};
   await db.query('UPDATE video_model_guide_research SET usage=$2 WHERE id=$1',[job.id,JSON.stringify(usage)]);
-  // The maximum rests on an assumption about the size of the pages that a search reads.
-  const bill=responseCost('openai',job.request.model,r).usd,dearer='ไม่ได้ส่ง เพราะรุ่นก่อนหน้าคิดเงินเกินที่ประเมินไว้';
-  if(bill!==null&&bill>requestBound('openai',job.request.model,job.request).usd)await stopSending(db,dearer);
   if(r.status!=='completed'){
     await closeLookup(db,job.id,'failed',r.status==='incomplete'?'คำตอบของ OpenAI ถูกตัดก่อนจบ':'OpenAI ทำงานไม่สำเร็จ');return true;
   }
@@ -139,7 +140,9 @@ export async function readLookup(db:DirectorDB,job:Lookup,opts:GuideOptions={}):
         nothing='พบคำแนะนำ แต่เครดิต Firecrawl หมด จึงยืนยันไม่ได้';
         await stopSending(db,'ไม่ได้ส่ง เพราะเครดิต Firecrawl หมด');
       }else if(['provider_error','uncertain_charge'].includes(e.code))nothing='พบคำแนะนำ แต่อ่านหน้าเว็บผ่าน Firecrawl ไม่สำเร็จ จึงยืนยันไม่ได้';
-      if(e.code==='cost_mismatch')await stopSending(db,dearer);
+      // The ledger knows what a page has cost, also when the page was of no use.
+      const dear=(await db.query('SELECT completed_at FROM firecrawl_requests WHERE research_job_id=$1 AND reported_credits>reserved_credits',[job.id])).rows[0];
+      if(dear)await stopSending(db,dearer,dear.completed_at);
     }
   }
   const docs=[...new Map(papers.map(p=>[JSON.stringify(p),p])).values()];
