@@ -38,9 +38,11 @@ Checked on 2026-12-27, in the code of the production base `9cf00c7` and read-onl
   Alexandria use all of these modules, so they stay, and so do the migrations.
 
 Not checked: whether a variable of another service refers to one of Jev's, because looking shows secret values.
-`OPERATIONS.md` says that Alexandria's keys refer to `motion-api`. Two more names exist on Jev and Alexandria but not on
-`motion-api`: `NOTION_TREND_DATABASE_ID`, which `OPERATIONS.md` records, and `TREND_DAILY_BUDGET_USD`, without which the
-code allows 2 USD a day. So no value is lost for good, and step 2 shows whether the ID was borrowed.
+`motion-api` cannot need Jev's keys: its code has used an OpenAI key and a Notion token since 8 November, and Jev was
+first deployed on 14 November. `OPERATIONS.md` says that Alexandria's keys refer to `motion-api`. Two more names exist
+on Jev and Alexandria but not on `motion-api`: `NOTION_TREND_DATABASE_ID`, which `OPERATIONS.md` records, and
+`TREND_DAILY_BUDGET_USD`, without which the code allows 2 USD a day. So no value is lost for good, and step 2 shows
+whether the ID was borrowed.
 
 The plan of November ([ALEXANDRIA-MIGRATION.md](ALEXANDRIA-MIGRATION.md)) kept Jev until Alexandria had brought one real
 TikTok or Instagram trend into Notion. That is still open, because the page only starts searches of the web
