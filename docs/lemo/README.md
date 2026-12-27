@@ -1,6 +1,6 @@
 # Lemo Creative Motion
 
-This integration is deployed and Lemo is enabled after the owner confirmed coordinator credential scope and real production testing. Current code is on `main` and `codex/lemo-production-validation`. [Live verification](LIVE-VERIFICATION.md) records exact deployed commits, actual test results and any remaining limitations. See [the audit](AUDIT.md) for the original production baseline and [the clarified private film permission](LICENSING-SCOPE.md) for the current licensing scope.
+This integration is deployed and Lemo is enabled after the owner confirmed coordinator credential scope and real production testing. The code is in the production base ([AGENTS.md](../../AGENTS.md)). [Live verification](LIVE-VERIFICATION.md) records exact deployed commits, actual test results and any remaining limitations. See [the audit](AUDIT.md) for the original production baseline and [the clarified private film permission](LICENSING-SCOPE.md) for the current licensing scope.
 
 See [Railway recovery evidence](RAILWAY-RECOVERY-20261113.md) for the previous runtime verification and handoff.
 
@@ -115,8 +115,8 @@ Run from the repository root with Node 22+ and Python 3.12, FFmpeg/ffprobe, Dock
 npm --prefix api ci
 npm --prefix api run typecheck
 (cd api && node --import tsx --test src/*.test.ts)
-python -m pip install -r worker/requirements.txt
-PYTHONPATH=worker:lemo-worker TEXT_VIDEO_FULL_TEST=1 python -m unittest discover -s worker/tests -v
+python -m pip install -r worker/requirements.txt pytest==8.4.2
+PYTHONPATH=worker:lemo-worker TEXT_VIDEO_FULL_TEST=1 python -m pytest -q worker/tests
 
 docker run -d --name lemo-test-postgres -p 127.0.0.1:55432:5432 \
   -e POSTGRES_PASSWORD=local-test-only -e POSTGRES_DB=lemo_test postgres:17-alpine
@@ -134,12 +134,15 @@ Renderer builds behind a corporate certificate proxy can supply `--secret id=bui
 
 ## Release checklist
 
+This is the checklist of the first release in November 2026. The two approvals in it were for that release. Every new paid
+test and every new deployment needs the owner's approval again ([AGENTS.md](../../AGENTS.md)).
+
 - Confirm the applicable upstream permission and third-party assets/dependencies. This owner's private social-video workflow is covered by the upstream additional film permission; see [scope and configuration](LICENSING-SCOPE.md). A broader commercial style service requires separate permission. No upstream demo voices, trademark characters or films are bundled.
 - Dedicated executor with verified CPU, memory, disk, pids, timeout, filesystem and network isolation. Investigate resource enforcement rather than setting a flag to bypass failure. Pin the approved renderer image digest.
-- Owner approval for real-provider tests has been given. Model availability and two bounded production provider responses are recorded in [live verification](LIVE-VERIFICATION.md). Verify account rates before claiming a dollar ceiling.
+- Owner approval for the real-provider tests of that release was given. Model availability and two bounded production provider responses are recorded in [live verification](LIVE-VERIFICATION.md). Verify account rates before claiming a dollar ceiling.
 - Real Thai v4 voice quality/alignment, SFX v3, mixing and subtitle review; retain the chosen voice and do not fall back silently.
 - Real coding-agent evaluation on all three stories, identity continuity, per-scene repairs, cancellation and restart/reconciliation tests on the approved executor.
 - Staging migration/health/R2/Notion handoff verification and Classic/fal regression checks at the release commit. No automatic publishing.
-- Owner production deployment approval has been given. Keep unverified gates in `.env.example` false until their evidence is recorded.
+- Owner approval for that production deployment was given. Keep unverified gates in `.env.example` false until their evidence is recorded.
 
 Official references checked: [Lemo pinned license](https://github.com/lemomo-ai/lemo-opuscar/blob/3a7132b996be0241c1ea0ab180d519f06e6f10b6/LICENSE), [ElevenLabs OpenAPI](https://api.elevenlabs.io/openapi.json), [Text-to-Dialogue timestamps](https://elevenlabs.io/docs/api-reference/text-to-dialogue/convert-with-timestamps), [NHLBI sleep stages](https://www.nhlbi.nih.gov/health/sleep/stages-of-sleep), [BORA](https://www.bora.dopa.go.th/).

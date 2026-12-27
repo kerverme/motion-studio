@@ -14,4 +14,4 @@
   in the code or the logs before you act on them.
 - Answer in the owner's language: Thai when they write Thai. Keep what you checked apart from what you infer. Say which
   commands ran, and which checks did not run and why.
-- Commit messages and pull requests do not name the model.
+- Commit messages and pull requests do not name the model, also not in the `Co-Authored-By` line.

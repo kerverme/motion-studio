@@ -1,8 +1,9 @@
 # Classic separate brains: paid smoke test plan
 
-**Status: plan only. Nothing in this plan has been run, and no paid request has been sent.**
-Running it needs the owner's approval of this plan and its cap in the current conversation
-(AGENTS.md, "Paid providers", rule 6). Owner-facing labels are quoted in Thai as the app shows them.
+**Status: run once, on 2026-12-17, with the owner's approval. It cost $2.24 of the $5 cap.** Both brains and the cap
+worked as planned; one scene had a drawing defect. This page keeps the plan. Running it again needs the owner's approval
+of the plan and its cap in the current conversation ([AGENTS.md](../../AGENTS.md), "Paid requests"). Owner-facing labels
+are quoted in Thai as the app shows them.
 
 ## What it tests
 
