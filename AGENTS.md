@@ -1,231 +1,212 @@
-# Motion Studio — shared engineering guide
+# Motion Studio: shared engineering guide
 
-This is the shared reference for every engineer and coding agent working in this
-repository (the owner, Codex and Claude). It describes how Motion Studio is built,
-tested, deployed and kept safe. Feature documentation lives in `README.md` and
-`docs/`; when this guide and a feature document disagree about *process*, this
-guide wins, and the disagreement should be fixed in the same pull request.
+For everyone who changes this repository: the owner, Codex and Claude. It says how Motion Studio is built, tested,
+deployed and kept safe. `README.md` and `docs/` describe the features: read the document of an area before you change
+it. Where a document describes the process differently, this guide counts; correct the document in the same pull request.
 
-Motion Studio (`studio.cloudbath.co`) is a separate product from **Re:Video Studio**
-(`video.cloudbath.co`, its own repository). Do not apply Re:Video's workflows,
-branch rules, release checklists or conventions here, and do not change the
-Re:Video repository from work in this one. See [Re:Video boundary](#revideo-boundary).
+Motion Studio (`studio.cloudbath.co`) is not Re:Video Studio (`video.cloudbath.co`, a repository of its own). Re:Video's
+workflow, branch rules and release steps do not apply here, and work here changes nothing there. See
+[Re:Video](#revideo).
 
 ## Branches
 
 | Branch | Role |
 |---|---|
-| `codex/prompt-ab-sol-20261114` | **Production base.** The commit running on Railway comes from this branch. Every pull request targets it. |
-| `main` | Stale (far behind the production base). Do not base work on it and do not open pull requests into it. |
-| `codex/*` | Codex working branches. |
-| `claude/*` | Claude working branches. |
-| `feat/*`, `fix/*` | Older owner/agent feature branches. Treat open ones as someone else's work in progress. |
+| `codex/prompt-ab-sol-20261114` | **Production base.** The services are built from it, and every pull request goes into it. |
+| `main` | Out of date, but still GitHub's default branch. Choose the production base yourself when you open a pull request. |
+| `codex/*`, `claude/*` | Working branches of Codex and of Claude. |
+| `feat/*`, `fix/*` | Older branches. Treat an open one as someone else's work. |
 
-Rules:
+- Push only to branches with your own prefix. On another agent's branch, leave a review comment: never push to it,
+  rebase it or repair it.
+- One topic per branch and pull request. Open pull requests as drafts.
+- The owner decides about every merge and deployment. An agent merges, deploys, restarts a service, changes a Railway
+  variable or deletes something only when the owner asks for exactly that in the current conversation.
+- A merge deploys nothing, and the services can run different commits. What runs in production is written in the
+  deployments on Railway (one commit per service), not in a branch.
 
-- Work only on your own prefix. Never push to, rebase, force-push or "fix up" another
-  agent's branch or pull request; leave a review comment instead.
-- One focused change per branch and per pull request. Open pull requests as drafts.
-- Only the owner merges and deploys. Agents never merge, deploy, restart services,
-  change Railway variables or delete services unless the owner asks for that
-  specific action in the current task.
-- Before relying on "what is in production", confirm it from Railway deployment
-  metadata (deployment commit per service), not from a branch name. Services are
-  deployed individually and can run different commits.
-
-Ownership:
-
-| Area | Owner |
+| Area | Who |
 |---|---|
-| Creative rendering pipeline, Lemo engine, HyperFrames, animation quality, Parallax 2.5D | Codex |
-| Platform reliability, CI and automated tests, production safety, independent review | Claude |
+| Creative rendering, Lemo, HyperFrames, animation quality, Parallax | Codex |
+| Reliability, tests and CI, production safety, independent review | Claude |
 | Product decisions, merges, deployments, credentials, paid tests | Owner |
 
-Changes that cross an ownership line are proposed in a pull request and reviewed by
-the owning side; they are not slipped into an unrelated pull request.
+A change to the other agent's area is a pull request of its own, which that agent reviews. A task that the owner gives
+you directly counts more than this table.
 
-## Services (Railway project `motion-studio`, environment `production`)
+## Services
 
-| Service | Source | Runtime | Notes |
+Railway project `motion-studio`, environment `production`, one replica of each service.
+
+| Service | Built from | What it does | Log line when it is ready |
 |---|---|---|---|
-| `motion-api` | `api/` (`api/Dockerfile`) | Node 22, Hono, `tsx` | Serves `/app`, `/jobs`, `/health`. **Applies `api/migrations/*.sql` at boot.** Custom domain `studio.cloudbath.co`. |
-| `motion-worker` | `worker/` | Python 3.12, FFmpeg | Claims every job kind except `lemo` and `lemo_director`: episode (Classic), text_video, UGC, reverse, test jobs. |
-| `lemo-worker` | repo root, `lemo-worker/Dockerfile` | Python 3.12, FFmpeg | Claims `lemo` jobs and Parallax (`lemo_director` with `creative.engine = parallax_25d`). Imports `worker/motion_worker`, so `worker/motion_worker/**` changes redeploy it (`lemo-worker/railway.toml`). |
-| `lemo-render-executor` | `lemo-worker/sandbox/railway-controller.ts` | Railway Function | Isolated render sandbox controller. |
-| `alexandria-trend-research` | `api/Dockerfile.research` | Node | Trend research worker. Its predecessor `jev-trend-research` was removed on 2026-12-27: `docs/trends/JEV-RETIREMENT.md`. |
-| Postgres | Railway Postgres 18 | | Single database shared by all services. |
-| `motion-assets` | Railway bucket | | Private artifacts. Final delivery may use Cloudflare R2. |
+| `motion-api` | `api/Dockerfile`, Node 22 | The page `/app`, the API and the planner | `motion-api listening on` |
+| `motion-worker` | `worker/Dockerfile`, Python 3.12 | Every job that `lemo-worker` does not take: Classic (`episode`), Text to Video and UGC (`text_video`), `reverse`, test jobs | `db + storage ready` |
+| `lemo-worker` | `lemo-worker/Dockerfile`, Python 3.12 | Lemo (`lemo`) and Parallax (`lemo_director`). It contains `worker/` as well, so a change there is deployed to both workers | `Lemo queue poll succeeded` |
+| `alexandria-trend-research` | `api/Dockerfile.research`, Node 24 | Trend research | `research_worker_ready` |
+| `lemo-render-executor` | `lemo-worker/sandbox/railway-controller.ts` | Starts the isolated render sandbox. A Railway Function: its code is stored in the service, so deploying a commit does not change it | |
+| `lemo-provider-check-20261112` | not in this repository | A check from November. Nothing here uses it | |
+| `Postgres` | PostgreSQL 18 | The one database of all services | |
 
-The job queue is the Postgres `jobs` table (`FOR UPDATE SKIP LOCKED`, 10-minute lease
-renewed by a heartbeat). There is one replica per worker.
+Work in progress is kept in the Railway bucket `motion-assets`, finished clips in Cloudflare R2, their records in
+PostgreSQL and Notion. Google Drive is not used (the owner's decision of 2026-12-18).
 
-### Deployment order
+Jobs wait in the table `jobs`. A worker takes one for ten minutes (`FOR UPDATE SKIP LOCKED`) and renews that every
+minute while it works. After a worker was stopped, its job is taken again when that time is over, and goes on from the
+stages that were saved.
 
-The owner deploys each service separately, pinned to a commit.
+### Deployment
 
-1. Every change must work in **either order**: the previous worker against the
-   new schema, and the new worker against the previous schema. Migrations
-   are additive. A worker must not require a column that the same release adds.
-2. Default order: `lemo-worker` → `motion-worker` (only if `worker/` changed) →
-   `motion-api` (runs the migrations at boot) → other services.
-3. After a deploy that adds columns to a table the workers read with `SELECT *`
-   or `RETURNING *` (`jobs`, `creative_calls`, `creative_approvals`,
-   `creative_cache`, `episodes`, `audio_cache`), restart `motion-worker` and
-   `lemo-worker`. psycopg's cached prepared plans fail with
-   `cached plan must not change result type` until the connection is replaced. This
-   stopped the queue after migration 042 and failed a job attempt after migration 052.
-   Remove this step only after the workers stop using server-side prepared
-   statements for those queries.
-4. Feature flags (`PARALLAX_ENABLED`, `PARALLAX_PRODUCTION`, `PARALLAX_CAPS_JSON`, …)
-   are switched separately from code deploys and only by the owner. Parallax
-   specifics: `docs/parallax/RELEASE.md`.
+1. Each service is deployed on its own, with the full hash of a commit of the production base. Until the last one is
+   done, old and new run side by side. So every change has to work in both directions: old code with the new schema, and
+   new code with the old schema.
+2. Usual order: `lemo-worker`, `motion-worker`, `motion-api`, `alexandria-trend-research`, and only those that changed.
+   A service that has to understand something new goes before the one that writes it. The pull request gives the order.
+3. Deploy a worker while none of its jobs is running (tab กำลังทำ on the page). Otherwise the job waits up to ten
+   minutes before it goes on, and a paid request that is cut off has an unknown outcome.
+4. Switches such as `LEMO_ENABLED`, `PARALLAX_ENABLED`, `PARALLAX_PRODUCTION`, `PARALLAX_CAPS_JSON` and
+   `BUFFER_ENABLED` belong to the owner and are changed apart from the code. For Parallax see `docs/parallax/RELEASE.md`.
+5. When `motion-api` starts, it imports new files in `api/drafts-inbox/` as drafts.
 
-### Database migrations
+### Migrations
 
-- New file `api/migrations/NNN_description.sql` with the next number. Never edit or
-  rename an applied migration, and never write a down migration.
-- `motion-api` applies pending files at boot inside an advisory lock (424242), one
-  transaction per file, recorded in `schema_migrations`. A failing migration stops
-  the API from booting. Keep migrations idempotent (`IF NOT EXISTS`) and short.
-  Avoid long table rewrites and locks on `jobs`.
-- Additive only: add nullable columns or columns with defaults, new tables, and
-  indexes. Removing or renaming anything that a deployed service still reads
-  takes two releases: stop reading it, then remove it later.
-- Never run SQL against production from an agent session. Investigations use
-  Railway logs and metrics. Data fixes are written as reviewed scripts and run by the owner.
+- A new file `api/migrations/NNN_description.sql` gets the next free number of the production base. Look again before
+  the merge: another pull request may have taken it.
+- Applied files are recorded by name in `schema_migrations`. Never change, rename or delete one, and write no down
+  migrations.
+- `motion-api` and `alexandria-trend-research` apply new files when they start, whichever comes first: under advisory
+  lock 424242, one transaction per file (so `CREATE INDEX CONCURRENTLY` is not possible). When a file fails, the new
+  version does not start and the old one keeps running.
+- Only add: tables, indexes, columns that are nullable or have a default, with `IF NOT EXISTS`. What a deployed service
+  still reads is removed in two releases: first nothing reads it any more, then it is dropped.
+- No long locks on `jobs` and no rewrite of a large table.
+- The workers need no restart afterwards. They use no server-side prepared statements (`prepare_threshold=None` in
+  `worker/motion_worker/db.py`); keep it that way.
+- No agent runs SQL against production. Use Railway's logs and metrics. A correction of data is a reviewed script that
+  the owner runs.
 
-## Testing
+## Tests
 
-All tests run against local fakes and disposable databases. **No test may contact
-a paid provider or production.** Database suites refuse any database whose name is
-not the expected `*_test` name. Never point them at Railway.
+`.github/workflows/ci.yml` runs every test, with the variables and databases each one needs, on every pull request and
+after every merge into the production base: types and API tests, both workers, the suites with PostgreSQL, the real
+`motion-api` killed and restarted during paid requests, and the page in browsers. It takes about seven minutes. A newer
+push stops the run of the older one.
 
-The CI workflow (`.github/workflows/ci.yml`) runs everything below. Locally:
+**No test contacts a paid provider or production.** Tests use local stand-ins for the providers and local databases, and
+the suites refuse a database that does not have the `*_test` name they expect.
+
+A new test file, or a new variable that switches a test on, needs a step in `ci.yml`. Without it
+`scripts/ci/every-test-has-a-job.sh` fails. `scripts/ci/no-skips.sh` fails when a suite left a test out.
+
+Locally, from the root of the repository. Tests that need a database or a browser skip themselves here:
 
 ```bash
-# API: typecheck and regression tests (database suites skip without their URLs)
-cd api && npm ci && npm run typecheck
-cd api && env -u DATABASE_URL -u OPENAI_API_KEY -u ANTHROPIC_API_KEY node --import tsx --test --test-concurrency=4 src/*.test.ts
+# Stops when a provider key or a database address is set, and names the variables to unset
+scripts/ci/assert-no-provider-keys.sh && scripts/ci/every-test-has-a-job.sh
 
-# Workers (Python 3.12; install worker/requirements.txt, lemo-worker/requirements.txt and pytest)
-cd worker && python -m pytest -q tests
-PYTHONPATH="$PWD/worker:$PWD/lemo-worker" python -m pytest -q lemo-worker/tests
+# API: Node 22
+(cd api && npm ci && npm run typecheck && node --import tsx --test --test-concurrency=4 src/*.test.ts)
 
-# Render controller and browser smoke checks (playwright on NODE_PATH; CHROME_BIN = a Chromium headless shell)
-node --test lemo-worker/tests/executor-readiness.test.mjs
-cd api && node tests/classic-confirm.browser.cjs && node tests/parallax.browser.cjs
+# Workers: Python 3.12, with ffmpeg, fonts-noto-core, libraqm0 and libcairo2 installed
+python3.12 -m venv /tmp/venv-worker && /tmp/venv-worker/bin/pip install -q -r worker/requirements.txt pytest==8.4.2
+(cd worker && /tmp/venv-worker/bin/python -m pytest -q tests)
+python3.12 -m venv /tmp/venv-lemo && /tmp/venv-lemo/bin/pip install -q --only-binary=:all: -r lemo-worker/requirements.txt pytest==8.4.2
+PYTHONPATH="$PWD/worker:$PWD/lemo-worker" /tmp/venv-lemo/bin/python -m pytest -q lemo-worker/tests
 ```
 
-PostgreSQL suites need an empty local database with the exact name shown.
-`scripts/ci/reset-test-db.sh` recreates one, and with `--migrate` also applies the migrations:
+For every other suite, copy its step from `ci.yml`. An example with PostgreSQL at 127.0.0.1:5432 (password in
+`PGPASSWORD`; `TEST_PGHOST`, `TEST_PGPORT` and `TEST_PGUSER` give the script another server), and one with a browser:
 
-| Variable | Database | Suites |
-|---|---|---|
-| `LEMO_TEST_DATABASE_URL` | `lemo_test` (pre-migrated for the API suites) | `api/src/lemo-repair-pg`, `parallax-routes`, `parallax-trial`; `lemo-worker/tests/test_ledger.py` |
-| `LEMO_CANCEL_TEST_DATABASE_URL` | `lemo_cancelled_test` | `lemo-worker/tests/test_cancelled_recovery.py` |
-| `CLASSIC_TEST_DATABASE_URL` | `lemo_test` | `worker/tests/test_classic_compute_retry.py` |
-| `UGC_TEST_DATABASE_URL` | `ugc_test` | `api/src/ugc.test.ts` (also set `UGC_TEST_PYTHON`) |
-| `REVIDEO_TEST_DATABASE_URL` | `revideo_import_test` | `api/src/revideo.test.ts` |
-| `CAPTION_TEST_DATABASE_URL` | `caption_test` | `api/src/social-captions.test.ts` (`CAPTION_TEST_BROWSER=1` adds the browser check) |
-| `STUDIO_PLANNER_TEST_DATABASE_URL` | `studio_planner_test` | `api/src/studio-planner-scheduling.test.ts` |
-| `TOP_FIVE_TEST_DATABASE_URL` | `trend_search_test` | `api/src/trend-top-five.test.ts` (`TOP_FIVE_TEST_BROWSER=1` adds the browser check) |
+```bash
+scripts/ci/reset-test-db.sh --migrate lemo_test
+(cd api && LEMO_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:5432/lemo_test \
+  node --import tsx --test --test-concurrency=1 src/lemo-repair-pg.test.ts)
 
-Parallax API suites also need `PARALLAX_FIXTURE_PYTHON` pointing at a Python that has
-`lemo-worker/requirements.txt` installed.
+# Playwright on NODE_PATH, CHROME_BIN = a Chromium headless shell
+(cd api && node tests/classic-confirm.browser.cjs)
+```
 
-Expectations for every pull request:
+- A bug fix comes with a test that fails without it.
+- Never skip, delete or loosen a test to get green. When behaviour changed on purpose, change the test in the same pull
+  request and say why.
+- A change to the page is looked at in a browser, at desktop and at mobile width.
 
-- Run the suites that cover what you changed and report the commands and results in
-  the pull request. A bug fix comes with a test that fails without it.
-- Do not skip, delete or loosen a failing test to get green. If a test is stale
-  because behaviour changed on purpose, update it in the same pull request and
-  name the commit that changed the behaviour.
-- UI changes: run the relevant `api/tests/*.browser.cjs` or `lemo-worker/tests/ui_smoke.cjs`
-  at desktop and mobile widths.
+## The page
 
-## Paid providers: preventing duplicate and unapproved charges
+- Texts and errors are Thai. They say what happened and what the owner can do next; the raw error goes to the log.
+- What nobody has confirmed yet (a price, usage rights, a lost request) is shown in red, with a tick box right there by
+  which the owner accepts it.
 
-Providers include OpenAI, Anthropic, Gemini, ElevenLabs, fal, Firecrawl, Buffer
-publishing and Railway compute. The rules:
+## Paid requests
 
-1. **Quote, then explicit owner approval.** Paid work starts only after the owner
-   approves a quote that has a hard USD cap (`creative_approvals`, per-feature budgets,
-   Firecrawl's 25 credits per research job). There is no silent auto-raise of a cap.
-2. **Reserve before you send.** Write the ledger row (`creative_calls` with
-   `UNIQUE(job_id, call_key)` and a `request_hash`, or the feature's equivalent) *before*
-   the provider request. Reuse the same key on retry, never a new one.
-3. **Unknown outcome = no resend.** A timeout, connection reset or 5xx after the request
-   left the process means the charge may have happened. Mark the call
-   `uncertain`/`unknown`, stop the job for reconciliation, and resume only by *reading*
-   (poll with the saved provider id). Never retry a paid POST automatically. Retrying
-   on HTTP 429 is allowed only where the existing code already does so.
-4. **Not sent = not ambiguous.** Failures raised before the request leaves the process
-   (cancellation, validation, preflight GETs) must not be recorded as ambiguous spend.
-5. **Budget checks count reservations** until a verified actual cost replaces them.
-6. **No paid calls from tests, CI, health checks or agent sessions.** Use the existing
-   fakes (`MOTION_FAKE_ELEVEN=1`, local storage, HTTP fixtures). A real paid test needs the
-   owner's specific approval of that test and its cost in the current conversation.
-7. New paid integrations follow this pattern and include a test that a simulated
-   timeout after the request produces exactly one provider request across retries.
+OpenAI, Anthropic, Gemini, ElevenLabs, fal and Firecrawl cost the owner money.
 
-## Production verification and rollback
+1. **Approval first.** Paid work needs the owner's approval, with a fixed maximum. Nothing raises a maximum by itself.
+2. **Reserve before sending.** The ledger row is written before the request: `creative_calls` with
+   `UNIQUE(job_id, call_key)` and a `request_hash`, or the feature's own table. Another attempt uses the same key.
+3. **No clear answer means it may be paid, so it is not sent again.** After a timeout, a broken connection or a server
+   error, mark the call `uncertain` or `unknown` and stop. The work goes on when the result is read with the provider's
+   saved ID, or when the owner accepts the possible loss. Only an answer that surely cost nothing (a refusal, or "busy"
+   such as HTTP 429) can be followed by another attempt. Which answers these are is written in the code for each
+   provider, for example `REFUSED` and `BUSY` in `lemo-worker/lemo_worker/scene_providers.py`; add none without the
+   provider's documentation. Publishing follows the same rule: no second post after an unclear answer.
+4. **Not sent means not paid.** A failure before the request leaves (cancelled, invalid, a failed GET) is not recorded
+   as unknown.
+5. Budget checks count a reservation in full until the real cost is known.
+6. **Save what was paid for.** An answer exists only in memory until it is saved. `savePaid` and `patient` in
+   `api/src/database.ts` and `DB` in `worker/motion_worker/db.py` wait for a database that is away.
+7. **Nothing paid from tests, CI, health checks or agent sessions.** That includes requests to Buffer: they use up the
+   quota that the owner needs for publishing. A real paid test needs the owner's approval of that test and its cost in
+   the current conversation.
+8. A new paid integration follows these rules and has a test which shows that a timeout after the request leads to
+   exactly one request, however often the job is repeated.
 
-After the owner deploys:
+## After a deployment
 
-- Check each changed service's deployment status and logs in Railway: boot,
-  `migration applied:` lines, queue polling, and no repeated errors over at least one
-  poll interval. Check `motion-api` `GET /health` and the HTTP error rate.
-- Verify with read-only requests and existing jobs. Do not create paid jobs to
-  "test production".
-- Watch for: `cached plan must not change result type` (restart the workers), Buffer
-  `401/403` (key rejected), `EAI_AGAIN postgres.railway.internal` (DNS blip).
+- The deployment has the expected commit and succeeded, its log shows the line from the table above, and no error
+  repeats. For `motion-api` also `GET /health` and the number of 5xx answers.
+- `database is away, waiting` followed by `database is back after` is a restart of PostgreSQL. The services wait for up
+  to 30 minutes by themselves.
+- Check with read-only requests and existing jobs. No paid job is started to test production.
 
-Rollback:
+To go back:
 
-- Redeploy the previous successful deployment of the **same service** in Railway. Do
-  not roll back the database. Additive migrations let the previous code run on
-  the new schema.
-- Keep tables, ledger rows, buckets and volumes. Never requeue a job whose paid call is
-  `uncertain`; reconcile it first.
-- Before rolling back a worker, stop new work of the affected kind from being created,
-  and let running jobs finish or cancel them.
+- Deploy the last good commit of that service again. Railway's own *Rollback* is offered for recent deployments only, and
+  it brings back the variables of that time as well.
+- The database stays as it is. Migrations only add, so the previous code runs on the new schema.
+- Before a worker goes back, stop new jobs of its kind, and let the running ones end or cancel them.
+- Keep ledger rows, buckets and volumes. A job with a paid request of unknown outcome is not queued again before that
+  request is settled.
 
-## Security and secrets
+## Secrets
 
-- Never print, log, commit or paste secret values (Railway variables, API keys,
-  tokens, OAuth secrets). Refer to variables by name only, and use tools that
-  show names rather than values.
-- Do not modify production credentials. Rotating or replacing a key is an owner action;
-  write down which variable on which service needs it.
-- Owner-facing UI text and errors are Thai. Show an actionable Thai message, not a raw
-  English exception, and keep raw details in logs.
+- **This repository is public.** Anyone can read the code, pull requests, comments and CI logs. No secret, no signed
+  address, no personal data and no unpublished work of the owner goes in there, also not in a screenshot.
+- Never print, log or paste the value of a secret. Write the name of the variable, and use tools that show names only.
+- Only the owner changes credentials. Say which variable of which service is needed.
 
-## Re:Video boundary
+## Re:Video
 
-Re:Video Studio is a separate repository, service and product. Its own documentation,
-branch policy and release process apply only there. Motion Studio's integration with
-it is limited to two contracts:
+Two contracts connect the two products. A change to one of them needs the matching change in Re:Video, and the owner
+coordinates both.
 
-1. **Reverse bridge**: Re:Video's server calls Motion API with
-   `x-reverse-bridge-token` (`api/src/reverse.ts`). Motion owns the reverse job state,
-   which `motion-worker` processes.
-2. **Finish-clip import**: Studio imports finished MP4s from Re:Video for posting
-   (migration `047_revideo_import.sql`, `api/src/revideo.test.ts`).
-
-A change to either contract needs a matching change and deployment in Re:Video and is
-coordinated by the owner. Everything else in this repository is decided here.
+1. **Reverse bridge:** Re:Video's server calls `motion-api` with the header `x-reverse-bridge-token`
+   (`api/src/reverse.ts`). Motion Studio owns the state of the `reverse` jobs.
+2. **Import of finished clips:** the page takes finished MP4s from Re:Video for publishing (`api/src/revideo.ts`,
+   migration 047).
 
 ## Pull requests
 
-Use this body layout (the existing convention):
+A pull request is ready for the owner's decision when it contains the current production base, CI is green on its last
+commit, someone who did not write it has reviewed it, and its text is up to date. The text:
 
 ```
 ## Owner experience
-What changes for the owner, in plain language (Thai is fine).
+What changes for the owner, in plain words (Thai is fine).
 
 ## Verification
-Exact commands run and their results; what was not verified and why.
+Which commands ran, with which result, and what was not checked and why.
 
 ## Rollout
-Services to deploy and in what order, migrations, flags, restart needs, rollback.
+Which services to deploy and in which order, migrations, switches, and how to go back.
 ```
