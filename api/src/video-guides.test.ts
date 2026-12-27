@@ -248,9 +248,14 @@ test('one press sends one request for each model and keeps what the pages of its
 
   const before = (await call()).data as GuideState;
   assert.deepEqual(before.models.map((m) => [m.name, m.guide, m.last]), names.map((name) => [name, null, null]));
-  assert.ok(before.maximum_usd! > 0.5 && before.maximum_usd! < 2, 'the searches, the answer and 25 Firecrawl credits');
+  assert.ok(before.maximum_usd! > 0.5 && before.maximum_usd! < 2, 'the searches, the answer and the pages');
   assert.equal(before.usual_usd, null);
   const press = { lookups: before.models.map((m) => ({ endpoint_id: m.endpoint_id, after: null })), maximum_usd: before.maximum_usd! * 5, accept_cost: true };
+  process.env.FIRECRAWL_USD_PER_CREDIT = '0.04';
+  t.after(() => delete process.env.FIRECRAWL_USD_PER_CREDIT);
+  assert.equal(Math.round(((await call()).data.maximum_usd - before.maximum_usd!) * 100), 50, '25 credits, each two cents dearer');
+  delete process.env.FIRECRAWL_USD_PER_CREDIT;
+  assert.equal((await call({ ...press, maximum_usd: before.maximum_usd! * 4.99 })).status, 409, 'the maximum counts for each model');
   for (const wrong of ['{', { ...press, accept_cost: false }, { ...press, lookups: [press.lookups[0], press.lookups[0]] }, { ...press, lookups: [] }])
     assert.equal((await call(wrong)).status, 400);
   assert.equal(paid.length, 0, 'nothing is sent before the press');
@@ -305,42 +310,131 @@ test('a second press, an old picture, a lower maximum and a model without docume
   assert.deepEqual(added.map((d) => d.text), ['Name the lens first. Evidence: Describe the opening frame.']);
   const months = (await db.query<any>(`SELECT (refresh_month-date_trunc('month',now())::date)::int AS day FROM video_model_guide_research ORDER BY 1`)).rows;
   assert.deepEqual(months.map((r) => r.day), [0, 1], 'an earlier version finds the first look-up of the month and does not pay again');
-  // Models that fal does not offer now have no place in the card.
+  // A model that fal does not offer has no place in the card. One that fal gives no data of at the moment keeps it.
   const entries = [
-    { rank: 2, fal: { ...kling, endpoint_id: 'fal-ai/closed', available: false } },
-    { rank: 3, fal: { ...kling, endpoint_id: 'fal-ai/broken' }, fal_error: 'HTTP 500' },
+    { rank: 2, fal: { ...kling, endpoint_id: 'fal-ai/closed', endpoint_available: false } },
+    { rank: 3, fal: { ...kling, name: 'Unread', endpoint_id: 'fal-ai/unread', endpoint_available: true, available: false }, fal_error: 'HTTP 500' },
     { rank: 4, fal: null, fal_error: 'No match' },
-    { rank: 5, fal: null, fal_error: 'No match', video_to_video: { ...kling, name: 'Editor', endpoint_id: 'fal-ai/editor', category: 'video-to-video' } }
+    { rank: 5, fal: null, fal_error: 'No match', video_to_video: { ...kling, name: 'Editor', endpoint_id: 'fal-ai/editor', category: 'video-to-video' }, video_to_video_error: 'HTTP 500' },
+    { rank: 6, fal: null, fal_error: 'No match', video_to_video: { ...kling, name: 'Editor', endpoint_id: 'fal-ai/editor', category: 'video-to-video' } }
   ];
   await db.query('UPDATE video_arena_snapshots SET models=models||$1::jsonb', [JSON.stringify(entries)]);
-  assert.deepEqual((await readGuides(pool)).models.map((m) => m.name), ['Kling 3', 'Editor']);
+  const shown = (await readGuides(pool)).models;
+  assert.deepEqual(shown.map((m) => [m.name, m.unread]), [['Kling 3', false], ['Unread', true], ['Editor', false]]);
+  await db.exec(`UPDATE video_arena_snapshots SET models=jsonb_set(models,'{0,fal_error}','"HTTP 500"')`);
+  const unread = (await readGuides(pool)).models[0];
+  assert.deepEqual([unread.version, unread.unread, unread.guide!.outdated], [null, true, false]);
+  await assert.rejects(approveGuides(pool, { ...press, lookups: [{ endpoint_id: kling3.endpoint_id, after: unread.last!.id }] }), /fal\.ai/);
+  await db.exec(`UPDATE video_arena_snapshots SET models=models#-'{0,fal_error}'`);
   // A model that has just appeared: fal's documentation is not stored yet.
   await db.exec("UPDATE video_arena_snapshots SET models=jsonb_set(models,'{0,fal,schema_hash}','\"new\"')");
   await assert.rejects(approveGuides(pool, { ...press, lookups: [{ endpoint_id: kling3.endpoint_id, after: (await readGuides(pool)).models[0].last!.id }] }), /fal\.ai/);
 });
 
-test('two services send each request once, a lost answer is not asked for again, and a refusal costs nothing', async (t) => {
-  const refusal = (code: string, status: number) => Response.json({ error: { code } }, { status });
+const refusal = (code: string, status: number) => Response.json({ error: { code } }, { status });
+test('two services send each request once and keep the first result, and a refusal costs nothing', async (t) => {
   const paid = providers(t, {
     create: (endpoint) =>
-      endpoint.includes('lost') ? new TypeError('fetch failed') : endpoint.includes('gateway') ? refusal('bad_gateway', 502) :
-        endpoint.includes('credit') ? refusal('insufficient_quota', 429) : endpoint.includes('wrong') ? refusal('invalid_request_error', 400) :
-          // By the time its answer comes, the other service has given it up.
-          db.query("UPDATE video_model_guide_research SET status='unknown' WHERE endpoint_id=$1", [endpoint]).then(() => undefined)
+      endpoint.includes('credit') ? refusal('insufficient_quota', 429) : endpoint.includes('wrong') ? refusal('invalid_request_error', 400) :
+        // By the time its answer comes, the other service has given it up.
+        db.query("UPDATE video_model_guide_research SET status='unknown' WHERE endpoint_id=$1", [endpoint]).then(() => undefined)
   });
-  const endpoints = await approved('Lost', 'Gateway', 'Credit', 'Wrong', 'Late');
+  const endpoints = await approved('Credit', 'Wrong', 'Late');
   await Promise.all([createGuideLookups(pool).work(), createGuideLookups(pool).work()]);
   await createGuideLookups(pool).work();
   assert.deepEqual(paid.sort(), endpoints.sort());
   const state = await readGuides(pool);
-  const unclear = { status: 'unknown', paid: 'maybe', reason: 'ส่งคำขอแล้ว แต่ไม่ได้รับคำตอบจาก OpenAI ว่ารับหรือไม่' };
-  assert.deepEqual([0, 1, 2, 3, 4].map((i) => last(state, i)), [
-    unclear,
-    unclear,
+  assert.deepEqual([0, 1, 2].map((i) => last(state, i)), [
     { status: 'failed', paid: 'no', reason: 'เครดิต OpenAI หมด' },
     { status: 'failed', paid: 'no', reason: 'OpenAI ไม่รับคำขอ (HTTP 400: invalid_request_error)' },
     { status: 'ready', paid: 'yes', reason: null }
   ]);
+
+  await db.exec('DELETE FROM video_model_guide_research');
+  await approved('Kling 3');
+  let finish = () => {},
+    slower: Promise<void>;
+  await new Promise<void>((reading) => {
+    const verify = () => (reading(), new Promise<any>((resolve) => (finish = () => resolve({ sources: [], evidence: [] }))));
+    slower = createGuideLookups(pool, { verify }).work();
+  });
+  await createGuideLookups(pool).work();
+  finish();
+  await slower!;
+  assert.equal((await readGuides(pool)).models[0].guide!.passages, 1);
+});
+
+const notSent = (why: string) => ({ status: 'failed', paid: 'no', reason: 'ไม่ได้ส่ง เพราะ' + why });
+test('an outage of OpenAI leaves one request in doubt, not the whole press, and none is sent again', async (t) => {
+  const unclear = { status: 'unknown', paid: 'maybe', reason: 'ส่งคำขอแล้ว แต่ไม่ได้รับคำตอบจาก OpenAI ว่ารับหรือไม่' };
+  const cause = Object.assign(new Error('getaddrinfo ENOTFOUND api.openai.com'), { code: 'ENOTFOUND' });
+  let outage: () => Response | Error;
+  const paid = providers(t, { create: () => outage() });
+  for (const [answered, first] of [
+    [() => new TypeError('fetch failed'), unclear],
+    [() => refusal('bad_gateway', 502), unclear],
+    [() => new TypeError('fetch failed', { cause }), { status: 'failed', paid: 'no', reason: 'ติดต่อ OpenAI ไม่ได้' }]
+  ] as const) {
+    outage = answered;
+    paid.length = 0;
+    await db.exec('DELETE FROM video_model_guide_research');
+    const endpoints = await approved('V1', 'V2', 'V3', 'Sending', 'Begun', 'Stopped');
+    const sending = (sql: string) => db.exec(`UPDATE video_model_guide_research SET ${sql} WHERE endpoint_id='${endpoints[3]}'`);
+    await sending('sent_at=now()'); // By another service, which is still waiting for the answer.
+    await db.exec(`UPDATE video_model_guide_research SET approved_at=NULL WHERE endpoint_id='${endpoints[4]}'; -- By an earlier version.
+      UPDATE video_model_guide_research SET status='failed',error='An earlier stop' WHERE endpoint_id='${endpoints[5]}'`);
+    const work = createGuideLookups(pool).work();
+    const open = async () => (await readGuides(pool)).models.filter((m) => ['waiting', 'running'].includes(m.last!.status)).length;
+    for (let i = 0; i < 200 && (await open()) > 1; i++) await new Promise((r) => setTimeout(r, 10));
+    await sending(`status='researching',response_id='resp_${Buffer.from(endpoints[3]).toString('hex')}'`);
+    await work;
+    await createGuideLookups(pool).work();
+    assert.equal(paid.length, 1);
+    const state = await readGuides(pool);
+    assert.deepEqual(endpoints.map((_, i) => last(state, i)), [
+      ...endpoints.slice(0, 3).map((e) => (e === paid[0] ? first : notSent(' OpenAI ไม่ตอบรุ่นก่อนหน้า'))),
+      { status: 'ready', paid: 'yes', reason: null },
+      { status: 'unknown', paid: 'maybe', reason: 'ระบบรุ่นก่อนเริ่มค้นไว้ แต่ไม่ได้อ่านผล' },
+      { status: 'failed', paid: 'no', reason: 'An earlier stop' }
+    ]);
+  }
+});
+
+test('while OpenAI cannot be asked for the look-ups it has, no other one is sent', async (t) => {
+  let away = true;
+  const paid = providers(t, { read: (endpoint) => (away ? 503 : answer(endpoint)) });
+  const [waiting, accepted] = await approved('Waiting', 'Accepted');
+  await db.query("UPDATE video_model_guide_research SET status='researching',response_id=$2,sent_at=now() WHERE endpoint_id=$1", [accepted, 'resp_' + Buffer.from(accepted).toString('hex')]);
+  await createGuideLookups(pool).work();
+  assert.deepEqual(paid, []);
+  away = false;
+  await createGuideLookups(pool).work();
+  assert.deepEqual(paid, [waiting]);
+  assert.deepEqual((await readGuides(pool)).models.map((m) => m.last!.status), ['ready', 'ready']);
+});
+
+test('the rest of a press is not sent when Firecrawl has no credit or a bill was higher than expected', async (t) => {
+  let usage: object, page: () => Response | undefined;
+  const paid = providers(t, { read: (endpoint) => ({ ...answer(endpoint, [finding], false), usage }), page: () => page() });
+  const models = await board('V1', 'V2', 'V3', 'V4', 'V5');
+  const text = { data: { markdown: 'Describe the opening frame.', metadata: { statusCode: 200 } } };
+  for (const [input_tokens, firecrawl, found, why] of [
+    [2_000_000, () => undefined, null, 'รุ่นก่อนหน้าคิดเงินเกินที่ประเมินไว้'],
+    [10_000, () => Response.json({ success: true, creditsUsed: 156, ...text }), 'พบคำแนะนำ แต่ยืนยันกับหน้าเว็บของผู้ผลิตไม่ได้', 'รุ่นก่อนหน้าคิดเงินเกินที่ประเมินไว้'],
+    [10_000, () => Response.json({ success: false }, { status: 402 }), 'พบคำแนะนำ แต่เครดิต Firecrawl หมด จึงยืนยันไม่ได้', 'เครดิต Firecrawl หมด']
+  ] as const) {
+    usage = { input_tokens, output_tokens: 500 };
+    page = firecrawl;
+    paid.length = 0;
+    await db.exec('DELETE FROM video_model_guide_research; DELETE FROM firecrawl_cache; DELETE FROM video_director_research');
+    const { maximum_usd } = await readGuides(pool);
+    await approveGuides(pool, { lookups: models.map((m) => ({ endpoint_id: m.endpoint_id, after: null })), maximum_usd: maximum_usd! * 5, accept_cost: true });
+    await createGuideLookups(pool).work();
+    const sent = paid.filter((p) => !p.startsWith('page '));
+    assert.equal(sent.length, 3, 'as many as are with OpenAI at the same time, and they are read to their end');
+    const state = await readGuides(pool);
+    assert.deepEqual(models.map((_, i) => last(state, i)), models.map((m) => (sent.includes(m.endpoint_id) ? { status: 'ready', paid: 'yes', reason: found } : notSent(why))));
+  }
 });
 
 test('a restart reads the accepted look-ups, sends the waiting ones and never a request that was on its way', async (t) => {
@@ -379,7 +473,7 @@ test('a restart reads the accepted look-ups, sends the waiting ones and never a 
 });
 
 test('a look-up that brings nothing ends with its reason, and the guide found before stays in use', async (t) => {
-  const docsPage = 'https://klingai.com/docs/camera';
+  const [docsPage, brokenPage] = ['https://klingai.com/docs/camera', 'https://klingai.com/docs/broken'];
   const paid = providers(t, {
     read: (endpoint) =>
       endpoint.includes('failed') ? { status: 'failed', error: { code: 'server_error' } } :
@@ -388,12 +482,18 @@ test('a look-up that brings nothing ends with its reason, and the guide found be
       endpoint.includes('words') ? { ...answer(endpoint), output: [{ type: 'message', content: [{ type: 'output_text', text: 'Sorry.' }] }] } :
       endpoint.includes('other') ? answer('fal-ai/another-model') :
       endpoint.includes('weak') ? answer(endpoint, [{ ...finding, quote: 'This sentence is on no page.' }], false) :
-      endpoint.includes('empty') ? answer(endpoint, [{ ...finding, url: docsPage }], false, docsPage) :
+      endpoint.includes('broken') ? answer(endpoint, [{ ...finding, url: brokenPage }], false, brokenPage) :
+      endpoint.includes('halted') ? answer(endpoint, [{ ...finding, url: docsPage }], false, docsPage) :
       answer(endpoint, []),
-    page: (url) => (url === docsPage ? Response.json({ success: false }, { status: 402 }) : undefined)
+    // This page does not say what it cost.
+    page: (url) => (url === brokenPage ? Response.json({ success: false }, { status: 500 }) : Response.json({ success: true, data: { markdown: 'Another text.', metadata: { statusCode: 200 } } }))
   });
-  const names = ['Failed', 'Cut', 'Gone', 'Words', 'Nothing', 'Other', 'Weak', 'Empty'];
+  const names = ['Failed', 'Cut', 'Gone', 'Words', 'Nothing', 'Other', 'Weak', 'Broken', 'Halted'];
   const endpoints = await approved(...names);
+  // The service ended while Firecrawl was reading a page of this one, and its ledger then allows no other page.
+  await db.exec(`INSERT INTO research_jobs(id,committed_credits) SELECT id,3 FROM video_model_guide_research WHERE endpoint_id LIKE '%halted%';
+    INSERT INTO firecrawl_requests(id,research_job_id,endpoint,cache_key,source_urls,reserved_credits,state)
+      SELECT id,id,'/v2/scrape','halted','[]',3,'reserved' FROM video_model_guide_research WHERE endpoint_id LIKE '%halted%'`);
   await db.query(
     `INSERT INTO video_model_guide_research(endpoint_id,base_version,refresh_month,status,model,enriched_profile,checked_at)
     SELECT endpoint_id,version,'2026-11-01','ready','gpt-6.2-sol',jsonb_set(profile,'{documents}',profile->'documents'||$1::jsonb),now()-interval '30 days' FROM video_prompt_knowledge`,
@@ -401,7 +501,7 @@ test('a look-up that brings nothing ends with its reason, and the guide found be
   );
   await createGuideLookups(pool).work();
   await createGuideLookups(pool).work();
-  assert.deepEqual(paid.sort(), [...endpoints, 'page ' + docsPage, 'page ' + guidePage].sort());
+  assert.deepEqual(paid.sort(), [...endpoints, 'page ' + brokenPage, 'page ' + guidePage].sort());
   const state = await readGuides(pool);
   assert.deepEqual(names.map((_, i) => last(state, i)), [
     { status: 'failed', paid: 'maybe', reason: 'OpenAI ทำงานไม่สำเร็จ' },
@@ -411,11 +511,38 @@ test('a look-up that brings nothing ends with its reason, and the guide found be
     { status: 'ready', paid: 'yes', reason: 'ไม่พบคำแนะนำของรุ่นนี้ในเว็บของผู้ผลิต' },
     { status: 'failed', paid: 'yes', reason: 'คำตอบของ OpenAI ไม่อยู่ในรูปแบบที่ใช้ได้' },
     { status: 'ready', paid: 'yes', reason: 'พบคำแนะนำ แต่ยืนยันกับหน้าเว็บของผู้ผลิตไม่ได้' },
-    { status: 'ready', paid: 'yes', reason: 'เครดิต Firecrawl หมด จึงอ่านหน้าเว็บของผู้ผลิตไม่ได้' }
+    ...Array(2).fill({ status: 'ready', paid: 'yes', reason: 'พบคำแนะนำ แต่อ่านหน้าเว็บผ่าน Firecrawl ไม่สำเร็จ จึงยืนยันไม่ได้' })
   ]);
-  assert.deepEqual(state.models.map((m) => m.guide!.passages), Array(8).fill(1));
-  // Only what OpenAI has reported counts, so neither the first nor the third. One page was read, for one credit.
-  assert.ok(Math.abs(state.usual_usd! - (0.024002 + 0.025 + 4 * 0.035 + 0.02) / 6) < 1e-9, String(state.usual_usd));
+  assert.deepEqual(state.models.map((m) => m.guide!.passages), Array(9).fill(1));
+  // Only what OpenAI has reported counts, so neither the first nor the third. A page without a reported cost counts in
+  // full, with three credits: the one of "Weak", the one of "Broken" and the one of "Halted".
+  assert.ok(Math.abs(state.usual_usd! - (0.024002 + 0.025 + 5 * 0.035 + 3 * 0.06) / 7) < 1e-9, String(state.usual_usd));
+});
+
+test('an address with a stray % is read like any other, and an error that stays costs its own finding only', async (t) => {
+  const odd = 'https://klingai.com/docs/save-50%-prompting';
+  const paid = providers(t, { read: (endpoint) => answer(endpoint, [{ ...finding, url: odd }], false, odd) });
+  const [endpoint] = await approved('Kling 3');
+  await createGuideLookups(pool).work();
+  assert.deepEqual(paid, [endpoint, 'page ' + odd]);
+  assert.equal((await readGuides(pool)).models[0].guide!.passages, 1);
+
+  await db.exec('DELETE FROM video_model_guide_research');
+  await approved('Kling 3');
+  const both = [finding, { ...finding, advice: 'Name one camera move.' }];
+  t.mock.method(globalThis, 'fetch', async (_url: any, init: any) => Response.json({ id: 'resp_1', status: 'queued', ...(init.method === 'GET' ? answer(endpoint, both) : {}) }));
+  const lookups = createGuideLookups(pool, {
+    verify: async (_db, _id, _response, citations) => {
+      if (citations[0].claim === finding.advice) throw new RangeError('of this citation');
+      return { sources: citations, evidence: citations.map((c) => ({ url: c.url, claim: c.claim!, method: 'openai_page' as const, checked_at: new Date().toISOString() })) };
+    }
+  });
+  await lookups.work();
+  assert.equal((await readGuides(pool)).models[0].last!.status, 'running', 'it may be the database, so the next minute tries again');
+  await db.exec("UPDATE video_model_guide_research SET sent_at=now()-interval '16 minutes'");
+  await lookups.work();
+  const [model] = (await readGuides(pool)).models;
+  assert.deepEqual([model.last!.status, model.guide!.passages], ['ready', 1]);
 });
 
 test('an answer that was paid for survives a database restart, a busy page reader and an OpenAI outage', async (t) => {
@@ -460,18 +587,32 @@ test('an answer that was paid for survives a database restart, a busy page reade
 
 test('look-ups that earlier versions started by themselves are shown and never continued', async (t) => {
   const paid = providers(t);
-  await approved('Accepted', 'Sending', 'Empty');
+  await approved('Accepted', 'Sending', 'Empty', 'Unusable', 'Unsent');
   await db.exec(`UPDATE video_model_guide_research SET approved_at=NULL,request=NULL;
     UPDATE video_model_guide_research SET status='researching',response_id='resp_1' WHERE endpoint_id LIKE '%accepted%';
+    UPDATE video_model_guide_research SET status='failed',response_id='resp_2' WHERE endpoint_id LIKE '%unusable%';
+    UPDATE video_model_guide_research SET status='unknown' WHERE endpoint_id LIKE '%unsent%';
     UPDATE video_model_guide_research SET status='ready',usage='{"input_tokens":10000,"output_tokens":500}',enriched_profile=
       (SELECT profile FROM video_prompt_knowledge k WHERE k.endpoint_id=video_model_guide_research.endpoint_id) WHERE endpoint_id LIKE '%empty%'`);
   await createGuideLookups(pool).work();
   assert.deepEqual(paid, []);
   const state = await readGuides(pool);
   const abandoned = { status: 'unknown', paid: 'maybe', reason: 'ระบบรุ่นก่อนเริ่มค้นไว้ แต่ไม่ได้อ่านผล' };
-  assert.deepEqual([0, 1, 2].map((i) => last(state, i)), [abandoned, abandoned, { status: 'ready', paid: 'yes', reason: 'ค้นแล้วแต่ไม่ได้คำแนะนำที่ยืนยันได้' }]);
-  assert.deepEqual(state.models.map((m) => m.guide), [null, null, null]);
+  assert.deepEqual([0, 1, 2, 3, 4].map((i) => last(state, i)), [
+    abandoned,
+    abandoned,
+    { status: 'ready', paid: 'yes', reason: 'ค้นแล้วแต่ไม่ได้คำแนะนำที่ยืนยันได้' },
+    { status: 'failed', paid: 'maybe', reason: 'ค้นไม่สำเร็จ' },
+    { status: 'unknown', paid: 'maybe', reason: 'ไม่ทราบว่า OpenAI รับคำขอหรือไม่' }
+  ]);
+  assert.deepEqual(state.models.map((m) => m.guide), Array(5).fill(null));
   assert.ok(Math.abs(state.usual_usd! - (0.02 + 0.005 + 0.03)) < 1e-9, 'without a count of the searches, the most there can have been');
+
+  // During a deployment an earlier version may end its own look-up after the press. It must not hide the open one.
+  await db.exec(`INSERT INTO video_model_guide_research(endpoint_id,base_version,refresh_month,status,model,request,approved_at)
+      SELECT endpoint_id,base_version,refresh_month+1,'submitting',model,'{}',now() FROM video_model_guide_research WHERE endpoint_id LIKE '%sending%';
+    UPDATE video_model_guide_research SET status='ready',checked_at=now()+interval '1 minute' WHERE endpoint_id LIKE '%sending%' AND approved_at IS NULL`);
+  assert.equal(last(await readGuides(pool), 1).status, 'waiting');
 });
 
 const scene: DirectionInput = {

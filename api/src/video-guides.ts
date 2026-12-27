@@ -27,6 +27,8 @@ type Guide = {
   source_url: string;
   /** fal's documentation as it is stored now. A look-up belongs to it. */
   version: string | null;
+  /** fal did not answer for this model at the last check of the leaderboard. The next check asks again. */
+  unread: boolean;
   guide: { found_at: string; passages: number; outdated: boolean } | null;
   last: {
     id: string;
@@ -40,7 +42,7 @@ export type GuideState = {
   models: Guide[];
   /** The most one look-up can cost, in whole cents. */
   maximum_usd: number | null;
-  /** What the look-ups so far have cost on average. */
+  /** What the look-ups so far have cost on average, at most. */
   usual_usd: number | null;
   /** Why no look-up can be sent now. */
   blocked: string | null;
@@ -51,12 +53,12 @@ const cents = (usd: number) => Math.round(usd * 100);
 export async function readGuides(db: Db, key = process.env.OPENAI_API_KEY): Promise<GuideState> {
   const { rows } = await db.query(`WITH ranked AS (
       SELECT DISTINCT ON (m->>'endpoint_id') m->>'endpoint_id' AS endpoint_id,m->>'name' AS name,m->>'category' AS category,
-        m->>'source_url' AS source_url,m->>'schema_hash' AS schema_hash,(entry->>'rank')::int AS rank
+        m->>'source_url' AS source_url,m->>'schema_hash' AS schema_hash,problem IS NOT NULL AS unread,(entry->>'rank')::int AS rank
       FROM video_arena_snapshots CROSS JOIN LATERAL jsonb_array_elements(models) entry
       CROSS JOIN LATERAL (VALUES (entry->'fal',entry->>'fal_error'),(entry->'video_to_video',entry->>'video_to_video_error')) found(m,problem)
-      WHERE problem IS NULL AND COALESCE(m->>'endpoint_available',m->>'available')='true'
+      WHERE COALESCE(m->>'endpoint_available',m->>'available')='true'
         AND m->>'schema_hash'<>'' AND jsonb_typeof(m->'input_schema'->'properties')='object'
-      ORDER BY m->>'endpoint_id',(entry->>'rank')::int
+      ORDER BY m->>'endpoint_id',problem IS NOT NULL,(entry->>'rank')::int
     )
     SELECT r.*,k.version,guide.base_version AS guide_version,guide.checked_at AS guide_at,jsonb_array_length(guide.passages) AS passages,
       last.id AS last_id,last.checked_at AS last_at,last.status AS last_status,last.error,last.response_id,last.usage,last.approved_at,last.sent_at,last.id=guide.id AS last_is_guide
@@ -72,7 +74,8 @@ export async function readGuides(db: Db, key = process.env.OPENAI_API_KEY): Prom
     name: row.name,
     category: row.category,
     source_url: row.source_url,
-    version: row.version,
+    version: row.unread ? null : row.version,
+    unread: row.unread,
     guide: row.guide_version
       ? { found_at: new Date(row.guide_at).toISOString(), passages: row.passages, outdated: row.guide_version !== row.version }
       : null,
@@ -97,12 +100,13 @@ function outcome(row: any): Omit<NonNullable<Guide['last']>, 'id' | 'at'> {
   if (row.last_status === 'submitting' && !row.sent_at) return { status: 'waiting', paid: 'no', reason: null };
   if (['submitting', 'researching'].includes(row.last_status)) return { status: 'running', paid: 'maybe', reason: null };
   if (row.last_status === 'ready') return { status: 'ready', paid: 'yes', reason: row.last_is_guide ? null : (row.error ?? 'ค้นแล้วแต่ไม่ได้คำแนะนำที่ยืนยันได้') };
-  if (row.last_status === 'failed') return { status: 'failed', paid: !row.response_id ? 'no' : row.usage?.input_tokens ? 'yes' : 'maybe', reason: row.error };
-  return { status: 'unknown', paid: 'maybe', reason: row.error };
+  if (row.last_status === 'failed') return { status: 'failed', paid: !row.response_id ? 'no' : row.usage?.input_tokens ? 'yes' : 'maybe', reason: row.error ?? 'ค้นไม่สำเร็จ' };
+  return { status: 'unknown', paid: 'maybe', reason: row.error ?? 'ไม่ทราบว่า OpenAI รับคำขอหรือไม่' };
 }
 
 async function usualCost(db: Db) {
-  const { rows } = await db.query(`SELECT g.model,g.usage,(SELECT COALESCE(sum(reported_credits),0)::int FROM firecrawl_requests WHERE research_job_id=g.id) AS credits
+  // A page without a reported cost counts in full.
+  const { rows } = await db.query(`SELECT g.model,g.usage,(SELECT COALESCE(sum(COALESCE(reported_credits,reserved_credits)),0)::int FROM firecrawl_requests WHERE research_job_id=g.id) AS credits
     FROM video_model_guide_research g WHERE (g.usage->>'input_tokens')::int>0 ORDER BY g.checked_at DESC LIMIT 100`);
   const costs = rows.flatMap((row) => {
     // Earlier versions did not count the searches. Three is the most a look-up may make.
@@ -166,18 +170,21 @@ export function createGuideLookups(pool: pg.Pool, opts: GuideOptions & { pauseMs
   const db = patient(pool, 'model guides');
   let working = false;
 
-  /** One step for each approved look-up that is not finished. False: nothing left, or nothing to gain from asking again soon. */
+  /**
+   * One step for each approved look-up that is not finished, those that were sent first: when one of them cannot be read
+   * now, no other one is sent. False: nothing left, or nothing to gain from asking again soon.
+   */
   async function round() {
-    const { rows } = await db.query<Lookup & { sent: boolean; late: boolean; expired: boolean }>(`SELECT id,endpoint_id,base_version,request,response_id,
+    const { rows } = await db.query<Lookup & { sent: boolean; expired: boolean }>(`SELECT id,endpoint_id,base_version,request,response_id,
         sent_at IS NOT NULL AS sent,COALESCE(sent_at<now()-interval '15 minutes',false) AS late,COALESCE(sent_at,approved_at)<now()-interval '24 hours' AS expired
-      FROM video_model_guide_research WHERE approved_at IS NOT NULL AND status IN ('submitting','researching') ORDER BY approved_at,id`);
+      FROM video_model_guide_research WHERE approved_at IS NOT NULL AND status IN ('submitting','researching') ORDER BY sent_at IS NULL,approved_at,id`);
     let sent = rows.filter((job) => job.sent && !job.late).length,
       smooth = true;
     for (const job of rows) {
       try {
         if (job.response_id) smooth = (await readLookup(db, job, opts)) && smooth;
         else if (job.late) await closeLookup(db, job.id, 'unknown', 'บริการหยุดระหว่างส่งคำขอ จึงไม่ทราบว่า OpenAI รับหรือไม่');
-        else if (!job.sent && !job.expired && sent < TOGETHER) {
+        else if (!job.sent && !job.expired && smooth && sent < TOGETHER) {
           sent++;
           await sendLookup(db, job, opts);
         }

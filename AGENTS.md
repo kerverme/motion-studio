@@ -77,8 +77,8 @@ Parallax trial is not taken again, and trend searches wait in a table of their o
      (topic suggestions, previews, scripts, captions). The logs show part of it: `claimed job` and then its end in
      `motion-worker`, `research_started` and then `research_finished` or `research_failed` in
      `alexandria-trend-research`. For the rest ask the owner.
-   - Look-ups of video model guides show only in their card on the Text to Video page. They are no reason to wait: the
-     next container reads the accepted ones, and nothing is sent twice.
+   - Look-ups of video model guides show only in their card on the Text to Video page. The next container goes on with
+     them and sends nothing twice, but one that is cut off while Firecrawl reads a page for it can read no other page.
 4. Switches such as `LEMO_ENABLED` (switched off, it stops Parallax too), `PARALLAX_ENABLED`, `PARALLAX_PRODUCTION`,
    `PARALLAX_CAPS_JSON` and `BUFFER_ENABLED` belong to the owner and are changed apart from the code. A changed variable
    deploys the service again, so point 3 counts for it as well. For Parallax see `docs/parallax/RELEASE.md`.
