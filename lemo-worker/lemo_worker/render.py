@@ -4,10 +4,11 @@ import requests
 from motion_worker import pipeline, rendering, timeline
 from motion_worker.creative_ledger import digest, cached_call, Ledger
 from motion_worker.storage import sha256_file
-from .coding import generate_scene
+from .coding import generate_scene, write_scene
 from .activity import ClaimLost, record_activity
 from .scene_providers import KEYS, scene_brain
 from .catalog import style_spec
+from .previous import in_plan_order, take_over
 from . import subtitles, typography, transitions
 
 
@@ -25,7 +26,13 @@ def executor_tls():
 class ExecutorTemporarilyUnavailable(RuntimeError):
     """Only an executor readiness check, before this attempt sends provider work."""
 
-class SceneStartupTimeout(RuntimeError):
+class SceneFailed(RuntimeError):
+    """The sandbox ran this scene and its own code failed. `reason` is what the renderer saw."""
+    def __init__(self,message,reason=None):
+        super().__init__(message)
+        self.reason=reason or message
+
+class SceneStartupTimeout(SceneFailed):
     """The authenticated executor saw this scene miss its READY deadline."""
 
 class RepairInspectionUpdated(Exception):
@@ -68,7 +75,7 @@ def preflight(ctx):
         signed=ctx.db.one('SELECT revision,quote FROM creative_approvals WHERE job_id=%s',(ctx.job['id'],))
         if (not signed or signed['revision']!=creative.get('revision')
                 or any(signed['quote'].get(k)!=creative.get(k)
-                       for k in ('scene_brain','writing_brain','visual_version'))):
+                       for k in ('scene_brain','writing_brain','visual_version','scene_review','drawing_rates'))):
             raise RuntimeError('สมองเขียนฉากของงานไม่ตรงกับใบอนุมัติ ต้องขอราคาใหม่')
     provider=(approved.get('brain') if approved else scene_brain(creative))['provider']
     if (not approved or approved['write']) and not os.environ.get(KEYS[provider]):raise RuntimeError(f'{provider} ยังไม่ได้ตั้งค่าบน lemo-worker')
@@ -126,6 +133,12 @@ def extract(data, folder):
         for member in members:(Path(folder)/member.name).write_bytes(archive.extractfile(member).read())
 
 
+def scene_error(failure):
+    """The scene's own exception, without the stack and the sandbox state around it."""
+    named=re.findall(r'(?m)^\s*((?:page\.\w+: )?(?:[A-Z]\w*)?Error: .+)$',failure)
+    return (named[-1] if named else failure[-400:]).strip()[:400]
+
+
 def remote_render(spec, folder):
     url=os.environ['LEMO_EXECUTOR_URL'].rstrip('/')
     if not url.startswith('https://') and os.environ.get('LEMO_DEVELOPMENT')!='true':raise RuntimeError('Executor requires authenticated TLS')
@@ -136,9 +149,15 @@ def remote_render(spec, folder):
                     failure=r.json().get('error')
                 except (ValueError,AttributeError):
                     failure=None
-                if (isinstance(failure,str) and failure.startswith('Sandbox render failed:')
-                        and re.search(r'\npage\.waitForFunction: Timeout \d+ms exceeded\.\s+at /renderer/render\.mjs:',failure)):
-                    raise SceneStartupTimeout('ฉากเริ่มวาดภาพไม่ทันเวลาที่ renderer กำหนด กรุณาตรวจผลคำขอเดิม')
+                if isinstance(failure,str) and failure.startswith('Sandbox render failed:'):
+                    if re.search(r'\npage\.waitForFunction: Timeout \d+ms exceeded\.\s+at /renderer/render\.mjs:',failure):
+                        raise SceneStartupTimeout('ฉากเริ่มวาดภาพไม่ทันเวลาที่ renderer กำหนด กรุณาตรวจผลคำขอเดิม',
+                                                  'window.render was not callable or window.READY was not true within 15 seconds')
+                    # The sandbox can also fail before it starts any scene code. Those messages never name the harness.
+                    if 'Render execution time exceeded' in failure:
+                        raise SceneFailed('Renderer: '+r.text[:1800],'rendering took longer than 300 seconds')
+                    if '/renderer/render.mjs:' in failure:
+                        raise SceneFailed('Renderer: '+r.text[:1800],scene_error(failure))
             raise RuntimeError('Renderer: '+r.text[:1800])
         data=bytearray()
         for chunk in r.iter_content(65536):
@@ -175,9 +194,9 @@ def artifact_prefix(job_id,identity,call_id,payload):
 def stage_render(ctx, render=remote_render, code=generate_scene):
     T=pipeline.load_timeline(ctx);creative=ctx.pkg['creative']
     text_version=creative.get('typography_version',typography.LEGACY_VERSION)
-    partial=ctx.r.get('LEMO_RENDER',{'scenes':[]});done={s['seg']:s for s in partial['scenes']};parts=[]
+    specs=list(scene_specs(ctx,T));done,codes=take_over(ctx,specs);parts=[]
     repair=ctx.r.get('LEMO_REPAIR',{}).get('quote',{})
-    for i,scene,duration,identity in scene_specs(ctx,T):
+    for i,scene,duration,identity in specs:
         previous=done.get(scene['seg'])
         if previous and previous['identity']==identity:
             parts.append(ctx.fetch(previous['video_key'],ctx.path('renders',identity,digest(previous['video_key']),'video.mp4')));continue
@@ -185,13 +204,16 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
         if repair and identity not in repair['render_identities']:
             raise RuntimeError('ฉากเปลี่ยนหลังยืนยันราคา กรุณาตรวจใหม่')
         replacement=repair.get('replaces',{}).get(seg_id)
-        source=repair.get('sources',{}).get(seg_id)
+        source=repair.get('sources',{}).get(seg_id) if repair else codes.get(seg_id)
         record_activity(ctx,'preparing',seg_id)
         if source is None:
             if repair and seg_id not in repair['write']:raise RuntimeError('การเขียนฉากอยู่นอกใบอนุมัติ')
             if replacement:recheck_replacement(ctx,seg_id)
             record_activity(ctx,'writing',seg_id)
-            source=code(ctx,scene,duration,0,None)
+            source=write_scene(ctx,scene,duration,code)
+            if creative.get('scene_review'):
+                from .review import reviewed_scene
+                source=reviewed_scene(ctx,scene,duration,identity,source,T['timeline'][i],0 if i==0 else T['timeline'][i]['s'],render)
             record_activity(ctx,'preparing',seg_id)
         source_id=digest(source['source_key'])
         folder=ctx.path('renders',identity,source_id)
@@ -200,7 +222,9 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
             ctx.store.get_file(source['source_key'],local)
             if sha256_file(local)!=source['sha256']:raise ValueError('source เปลี่ยนหลังยืนยันใบราคาซ่อม · '+seg_id)
         html=Path(ctx.fetch(source['source_key'],local)).read_text()
-        html=typography.prepare_source(html,text_version)
+        # Code from an earlier version keeps the text rules it was drawn with.
+        scene_text=source.get('typography_version') or text_version
+        html=typography.prepare_source(html,scene_text)
         prepared_hash=hashlib.sha256(html.encode()).hexdigest()
         if source.get('prepared_sha256') and prepared_hash!=source['prepared_sha256']:
             raise RuntimeError('โค้ดพร้อมเรนเดอร์เปลี่ยนหลังยืนยันใบราคา กรุณาตรวจฉากเดิมอีกครั้ง · '+seg_id)
@@ -209,7 +233,7 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
             raise RuntimeError('โค้ดพร้อมเรนเดอร์ยังเหมือนฉากที่เริ่มวาดไม่ได้ กรุณาตรวจอีกครั้งก่อนเรนเดอร์ · '+seg_id)
         render_name=identity+('-'+source_id if repair else '')+'-render.html'
         rendered_source=ctx.path('source',render_name);Path(rendered_source).write_text(html)
-        rendered_source_key=ctx.save('lemo_render_source',rendered_source,meta={'seg':scene['seg'],'typography_version':text_version})
+        rendered_source_key=ctx.save('lemo_render_source',rendered_source,meta={'seg':scene['seg'],'typography_version':scene_text})
         # Readiness, earlier scenes and an approved rewrite can take minutes.
         # Reconcile again before creating this scene's executor reservation.
         if replacement:recheck_replacement(ctx,seg_id)
@@ -251,12 +275,12 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
             # Never silently spend a second code attempt after a render failure.
             # Preserve source/paid assets; owner can inspect and explicitly regenerate.
             raise RuntimeError(f"Scene {scene['seg']} failed ({type(exc).__name__}): {str(exc)[:1800]}; source retained for targeted repair") from exc
-        item={'seg':scene['seg'],'identity':identity,'source_key':source['source_key'],'render_source_key':rendered_source_key,'typography_version':text_version,'video_key':rendered['artifacts']['video.mp4'],'previews':[rendered['artifacts'][f'preview-{j}.png'] for j in range(3)],'metadata':rendered['usage'],'provenance':source.get('provenance',{})}
-        done[scene['seg']]=item;partial={'scenes':list(done.values())};ctx.db.save_stage(ctx.job,'LEMO_RENDER',partial)
+        item={'seg':scene['seg'],'identity':identity,'source_key':source['source_key'],'render_source_key':rendered_source_key,'typography_version':scene_text,'video_key':rendered['artifacts']['video.mp4'],'previews':[rendered['artifacts'][f'preview-{j}.png'] for j in range(3)],'metadata':rendered['usage'],'provenance':source.get('provenance',{})}
+        done[scene['seg']]=item;ctx.db.save_stage(ctx.job,'LEMO_RENDER',in_plan_order(ctx,done))
         ctx.db.status(ctx.job,'RENDERING','RENDERING',.25+.5*(i+1)/len(T['timeline']),f"Lemo rendered {i+1}/{len(T['timeline'])}")
         parts.append(str(Path(folder)/'video.mp4'))
     record_activity(ctx,'composing')
-    return Ledger(ctx).execute('lemo-composition-'+subtitles.VERSION,'infrastructure','ffmpeg','compute',{'scenes':[s['identity'] for s in partial['scenes']],'timeline':T,'captions':subtitles.VERSION},creative['allocations']['compute']/2,lambda _:compose_video(ctx,T,parts))
+    return Ledger(ctx).execute('lemo-composition-'+subtitles.VERSION,'infrastructure','ffmpeg','compute',{'scenes':[s['identity'] for s in in_plan_order(ctx,done)['scenes']],'timeline':T,'captions':subtitles.VERSION},creative['allocations']['compute']/2,lambda _:compose_video(ctx,T,parts))
 
 
 def compose_video(ctx,T,parts):

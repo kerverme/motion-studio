@@ -28,7 +28,7 @@ test('Private qualification uses one approval, never publishes or retries an unc
     const post=(revision:string,extra={})=>app.request(base,{headers,method:'POST',body:JSON.stringify({confirm:true,revision,...extra})});
     assert.equal((await app.request(base)).status,401);
     assert.equal((await app.request(base+'/media/main')).status,401);
-    const modes=process.env.PARALLAX_FIXTURE_PYTHON?['fixed','changed','recover','damaged','done','timeout']:['done'];
+    const modes=process.env.PARALLAX_FIXTURE_PYTHON?['render','fixed','changed','recover','damaged','done','timeout']:['done'];
     for(const mode of modes){
       const {revision,quote}=await get();
       assert.equal(quote.outputs,5);
@@ -54,9 +54,41 @@ test('Private qualification uses one approval, never publishes or retries an unc
         };
         const corrective=['fixed','changed'].includes(mode);
         const payment=corrective||['recover','damaged'].includes(mode);
-        run(payment?'payment':mode);
+        run(payment?'payment':mode==='render'?'renderfail':mode);
         const r=await get();
-        if(payment){
+        if(mode==='render'){
+          // Composition failed after all paid inputs were saved: a free, provider-free retry is offered.
+          assert.equal(r.job.status,'FAILED');
+          assert.match(r.job.result.errors.render,/^ValueError: Scene is outside narration boundaries/);
+          assert.deepEqual(r.retry&&{resume:r.retry.resume,maxUsd:r.retry.maxUsd},{resume:'render',maxUsd:0});
+          const paid=(await db.query('SELECT * FROM creative_calls ORDER BY id')).rows;
+          const again=(version:string)=>post(version,{resume:'render'});
+          assert.equal((await again(revision)).status,409);
+          const ids=await Promise.all(Array.from({length:3},async()=>(await (await again(r.retry.revision)).json() as any).id));
+          assert.ok(ids[0]&&ids[0]!==job.id&&ids.every(i=>i===ids[0]));
+          const queued=await get();
+          assert.equal(queued.job.id,ids[0]);
+          assert.equal(queued.job.quote.render.attempt,1);
+          assert.equal(queued.job.quote.render.source,job.id);
+          assert.equal(queued.retry,null);
+          assert.equal(queued.calls.length,3);
+          assert.ok(['main','l1','l4','voice','composite'].every(p=>queued.media.includes(p)));
+          assert.ok(!queued.media.includes('video'));
+          run('rerender');
+          const done=await get();
+          assert.equal(done.job.id,ids[0]);
+          assert.equal(done.job.status,'TRIAL_DONE');
+          assert.equal(done.retry,null);
+          assert.ok(done.media.includes('video'));
+          assert.equal((await app.request(base+'/media/video',{headers})).status,302);
+          assert.equal((await app.request(base+'/media/main',{headers})).status,302);
+          assert.deepEqual((await db.query('SELECT * FROM creative_calls ORDER BY id')).rows,paid,'no provider call or reservation');
+          assert.equal((await (await again(r.retry.revision)).json() as any).id,ids[0]);
+          assert.equal((await again(r.retry.revision)).status,200);
+          await db.query('DELETE FROM assets WHERE job_id=$1',[ids[0]]);
+          await db.query('DELETE FROM creative_approvals WHERE job_id=$1',[ids[0]]);
+          await db.query('DELETE FROM jobs WHERE id=$1',[ids[0]]);
+        }else if(payment){
           const original=(await db.query('SELECT * FROM creative_calls WHERE job_id=$1 ORDER BY id',[job.id])).rows;
           assert.equal(r.calls.length,2);
           assert.equal(r.retry?.maxUsd,1.46);

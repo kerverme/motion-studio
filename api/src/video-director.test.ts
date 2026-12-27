@@ -97,6 +97,26 @@ test('model guide uses one OpenAI search per revision, filters unofficial URLs, 
   assert.deepEqual((await db.query<any>('SELECT usage FROM video_model_guide_research WHERE endpoint_id=$1',[m.endpoint_id])).rows[0].usage,{input_tokens:321});
   await researchModelGuide(db,m,k,options);assert.equal(posts,1);
 });
+test('a model guide is still researched this month when the answer to its claim was lost',async t=>{
+  const {researchModelGuide,currentModelGuide}=await import('./video-director-guides.js');
+  const {patient}=await import('./database.js');
+  const original=setTimeout;
+  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>original(fn,ms===2000?0:ms,...args));
+  const m={...base,endpoint_id:'fal-ai/kling-video/v3/mock-guide-restart'},k=await ensureVideoKnowledge(db,m,{read:async()=>page(m)});
+  let cut=true,posts=0;
+  const guides=patient({query:async(sql:string,args:any[])=>{
+    const answer=await db.query<any>(sql,args);
+    if(cut&&sql.startsWith('INSERT INTO video_model_guide_research')){cut=false;throw new Error('Connection terminated unexpectedly');}
+    return answer;
+  }} as any,'model guides',()=>{});
+  const response=async()=>{posts++;return {id:'resp_restart',status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({endpoint_id:m.endpoint_id,findings:[]})}]}]};};
+  await researchModelGuide(guides,m,k,{key:'test-only',response});
+  assert.deepEqual([cut,posts],[false,1]);
+  assert.equal((await currentModelGuide(db,k)).version,k.version);
+  assert.deepEqual((await db.query('SELECT status,response_id FROM video_model_guide_research WHERE endpoint_id=$1',[m.endpoint_id])).rows,[{status:'ready',response_id:'resp_restart'}]);
+  await researchModelGuide(guides,m,k,{key:'test-only',response});
+  assert.equal(posts,1);
+});
 test('causal continuity checks honor motivated changes of setting and prop state',async()=>{
   const input=data(),previous=structuredClone(input.scene.direction);
   previous.closing_object_states={P1:'on floor'};input.scene.direction.opening_object_states={P1:'in hand'};

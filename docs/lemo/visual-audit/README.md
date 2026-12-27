@@ -59,14 +59,14 @@ When Claude is configured and the account grants model access and the required c
 
 | Levels | Exact Claude IDs |
 |---|---|
-| xhigh and max | `claude-fable-5-2`, `claude-mythos-5-2`, `claude-fable-5-1`, `claude-mythos-5-1`, `claude-fable-5`, `claude-mythos-5`, `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-haiku-5-5` |
+| xhigh and max | `claude-fable-5-2`, `claude-mythos-5-2`, `claude-fable-5-1`, `claude-mythos-5-1`, `claude-fable-5`, `claude-mythos-5`, `claude-opus-5-6`, `claude-sonnet-5-6` (both added 23 December 2026), `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-haiku-5-5` |
 | max only | `claude-opus-4-6`, `claude-sonnet-4-6`, `claude-mythos-preview` |
 
 Sources reviewed on 13 December 2026
 
 - [OpenAI model cards](https://developers.openai.com/api/docs/models/) and [Responses reasoning](https://developers.openai.com/api/docs/guides/reasoning). For the two 6.2 IDs the [pinned OpenAI client registry](https://github.com/openai/codex/blob/219674a394f68f29af6b2a10225c5bd176c9b74c/codex-rs/models-manager/models.json) supplies the model-specific levels. The fixed Responses options omit `ultra`. Studio excludes `none` for research-enabled writing. Read-only Models API metadata confirmed those two IDs, without generating text.
 - [Gemini thinking levels](https://ai.google.dev/gemini-api/docs/thinking) and [generateContent](https://ai.google.dev/api/generate-content). Drawing sends uppercase `thinkingConfig.thinkingLevel`.
-- [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort). Both adapters use `output_config.effort`. For Claude and Gemini `auto` omits the parameter. Old OpenAI scene requests retain the saved planner effort or the former medium fallback.
+- [Claude effort](https://platform.claude.com/docs/en/build-with-claude/effort) and, for the two 5.6 IDs, the [models overview](https://platform.claude.com/docs/en/models/overview), both read again on 23 December 2026. Both adapters use `output_config.effort`. For Claude and Gemini `auto` omits the parameter. Old OpenAI scene requests retain the saved planner effort or the former medium fallback.
 
 ## Test record
 

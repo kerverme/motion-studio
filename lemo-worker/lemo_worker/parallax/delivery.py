@@ -1,13 +1,38 @@
-"""Private Drive handoff. Reuse the existing episode counter, verified resumable upload and review queue."""
+"""Private handoff. Cloudflare R2 replaces Google Drive whenever R2_BUCKET is set, as in Classic delivery.
+Reuse the existing episode counter, verified upload and review queue."""
 import json
 import os
 from pathlib import Path
 import tarfile
 from psycopg.types.json import Jsonb
-from motion_worker import config
+from motion_worker import config, r2
 from motion_worker.db import ClaimLost, lemo_claim_guard
 from motion_worker.drive import Drive
 from .billing import live
+
+
+def r2_ready():
+    return bool(r2.enabled() and config.R2_ENDPOINT and config.R2_KEY and config.R2_SECRET and config.R2_PUBLIC_BASE_URL)
+
+
+def target():
+    """Where finished work goes, or None. A partial R2 setup never falls back to Drive."""
+    if r2.enabled():
+        return 'r2' if r2_ready() else None
+    return 'drive' if config.INTERNAL_TOKEN else None
+
+
+def check(db):
+    """Prove the destination is usable before the first paid request, without creating anything."""
+    kind=target()
+    if kind=='r2':
+        r2._client()
+        return
+    if kind is None:
+        raise RuntimeError('Delivery unavailable')
+    if not db.one("SELECT 1 FROM integrations WHERE provider='google_drive'"):
+        raise RuntimeError('Drive disconnected')
+    Drive().find(config.DRIVE_ROOT)
 
 
 def _archive(ctx, sources, clips, final):
@@ -34,10 +59,17 @@ def deliver(ctx,final,clock,report,paint,sources,clips):
     number=ctx.db.assign_episode_number(ctx.job['episode_id'])
     base=f"EP{number:03d}_Parallax"
     folder_name=base+'_'+str(ctx.job['id'])[:8]
-    drive=Drive()
-    root=drive.folder(config.DRIVE_ROOT)
-    ready=drive.folder(config.DRIVE_READY,root['id'])
-    folder=drive.folder(folder_name,ready['id'])
+    kind=target()
+    if kind is None:
+        raise RuntimeError('Delivery unavailable')
+    if kind=='r2':
+        client=r2._client()
+        prefix=config.R2_PREFIX+'/'+folder_name
+    else:
+        drive=Drive()
+        root=drive.folder(config.DRIVE_ROOT)
+        ready=drive.folder(config.DRIVE_READY,root['id'])
+        folder=drive.folder(folder_name,ready['id'])
     receipt_ids=[u['reuse'] for u in pkg['production']['plan'].values() if u.get('reuse')]
     costs=ctx.db.q("""SELECT call_key,provider,model,category,reserved_usd::text,actual_usd::text,usage,
         request_hash,result->'provenance' AS source,result->'entries' AS assets,
@@ -65,13 +97,26 @@ def deliver(ctx,final,clock,report,paint,sources,clips):
     for name,(path,mime) in files.items():
         live(ctx)
         key=ctx.save('deliverable',str(path),ctx.prefix+'/deliver/'+name,mime)
+        if kind=='r2':
+            result=r2.upload_verified(client,str(path),prefix+'/'+name,mime)
+            if not result.get('verified') or int(result.get('bytes',0))!=os.path.getsize(path):
+                raise RuntimeError('R2 verification failed')
+            records.append({'name':name,'key':result['key'],'url':result['url'],'storage_key':key,'verified':True,
+                            'bytes':int(result['bytes']),'md5':result.get('md5')})
+            continue
         result=drive.upload(str(path),name,folder['id'],mime)
         if not result.get('verified') or int(result.get('size',0))!=os.path.getsize(path):
             raise RuntimeError('Drive verification failed')
         records.append({'name':name,'drive_id':result['id'],'storage_key':key,'verified':True,
                         'bytes':int(result['size']),'md5':result.get('md5Checksum'),'link':result.get('webViewLink')})
-    url=folder.get('webViewLink') or 'https://drive.google.com/drive/folders/'+folder['id']
-    result={'files':records,'folder_id':folder['id'],'folder_url':url,'episode_number':number,'folder_name':folder_name}
+    if kind=='r2':
+        # As in Classic R2 delivery, the folder is the object prefix and its link is the video's permanent URL.
+        folder={'id':prefix}
+        url=next(r['url'] for r in records if r['name'].endswith('.mp4'))
+    else:
+        url=folder.get('webViewLink') or 'https://drive.google.com/drive/folders/'+folder['id']
+    result={'files':records,'folder_id':folder['id'],'folder_url':url,'episode_number':number,'folder_name':folder_name,
+            'storage':kind}
     guard,owner=lemo_claim_guard(ctx.job)
     stats=ctx.r['PARALLAX']
     stats['counts']['delivery']['done']=1

@@ -68,7 +68,7 @@ class CodingTests(unittest.TestCase):
             ctx=SimpleNamespace(pkg={'creative':creative,'script':[{'id':'first','text':'water'},{'id':'second','text':'umbrella'}]},job={'id':'mock-job'},r={'LEMO_RENDER':{'scenes':[{'seg':'first','source_key':'saved-first-source'}]}},db=SimpleNamespace(q=lambda *args:[]),fetch=lambda *args:str(canonical),path=lambda *parts:str(Path(folder)/parts[-1]),save=lambda *args,**kwargs:'saved-second-source')
             with patch('lemo_worker.coding.style_spec',return_value='STYLE EXAMPLE: 1000x750 monochrome'),patch('lemo_worker.coding.style_library',return_value='mock'),patch('lemo_worker.coding.cached_call',side_effect=cache),patch('lemo_worker.coding.response',return_value=({'html':'<canvas></canvas><script>window.render=t=>{};window.READY=true;</script>','description':'mock'}, {}, 'resp_mock')) as code:
                 generate_scene(ctx,scene,2)
-                prompt=code.call_args.args[2]
+                prompt=code.call_args.args[2]()
                 self.assertGreater(prompt.index('FINAL DELIVERY REQUIREMENTS'),prompt.index('1000x750 monochrome'))
                 self.assertIn('<head>...</head><body>...</body>', prompt)
                 self.assertIn('drawMintRobot',prompt)
@@ -77,6 +77,24 @@ class CodingTests(unittest.TestCase):
                 self.assertEqual(captured[0]['canonical_source'],'saved-first-source')
                 generate_scene(ctx,{'seg':'first'},2)
                 self.assertIsNone(captured[1]['canonical_source'],'the first scene must not depend on its own cached source')
+    def test_text_rules_follow_the_version_of_the_clip(self):
+        """Saved scenes are found by their exact request, so an older clip must keep every byte of its delivery rules."""
+        from lemo_worker.coding import scene_prompt,scene_request
+        scene={'seg':'one','objective':'open umbrella'}
+        requests_={}
+        for version in ('all-text-kanit-v3','all-text-kanit-v2',None):
+            creative={'model':'gpt-6.1-sol','selection':{'selected':{'id':'rubber-hose'},'plan':{'identity':{},'scenes':[scene]}},
+                      **({'typography_version':version} if version else {})}
+            ctx=SimpleNamespace(pkg={'creative':creative,'script':[{'id':'one','text':'umbrella'}]},job={'id':'mock-job'},r={},db=SimpleNamespace(q=lambda *a:[]))
+            with patch('lemo_worker.coding.style_spec',return_value='STYLE'),patch('lemo_worker.coding.style_library',return_value='mock'):
+                _,_,spec,payload=scene_request(ctx,scene,2)
+                requests_[version]=(payload['delivery'],scene_prompt(ctx,spec,payload))
+        frame={'width':1080,'height':1920,'fps':30,'layout':'full_bleed_portrait','subtitle_safe_bottom':0.2}
+        self.assertEqual(requests_['all-text-kanit-v2'][0],{'version':4,'typography':'all-text-kanit-v2',**frame})
+        self.assertEqual(requests_[None][0],{'version':3,'typography':'all-text-kanit-v1',**frame})
+        self.assertEqual(requests_['all-text-kanit-v3'][0],{'version':5,'typography':'all-text-kanit-v3',**frame})
+        self.assertIn('MotionText.measureRole(ctx,text,{role,size,maxWidth})',requests_['all-text-kanit-v3'][1])
+        for older in ('all-text-kanit-v2',None):self.assertNotIn('measureRole',requests_[older][1])
     def test_failed_security_preflight_happens_before_paid_audio(self):
         from lemo_worker import main
         with patch.object(main,'preflight',side_effect=RuntimeError('unverified limits')),patch.object(main.pipeline,'stage_audio') as audio:

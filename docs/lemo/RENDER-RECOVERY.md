@@ -15,6 +15,9 @@
 | ยืนยันว่าโปรเซสจบ ไม่มีไฟล์ และ sandbox ถูกทำลาย | ดูใบราคาของฉากที่เหลือ เลือกใช้ source เดิมของ `meet` หรือขอราคาเขียนฉากนั้นใหม่ |
 | การเชื่อมต่อหลุด ไฟล์ไม่ครบ หรือหาหลักฐานการหยุดไม่ได้ | เปิด “ข้อมูลสำหรับตรวจ executor” เก็บ job ID, call ID, request hash, source key และ renderer image ไว้ตรวจต่อ การจองเดิมยังอยู่ |
 | งานอื่นอนุมัติซ่อมคำขอนี้ไว้แล้ว | เปิดงานซ่อมที่ระบุเพื่อดูผล |
+| สมองตอบโค้ดที่ใช้ไม่ได้ครบทั้งสองครั้งที่อนุมัติ (ถูกตัด ปฏิเสธ หรือไม่ผ่านการตรวจ) | ใบราคาแสดงเหตุผลของแต่ละฉาก และขอวงเงินเขียนใหม่ฉากละ 1 ครั้ง |
+| คำขอเขียนฉากไม่ได้รับคำตอบ และไม่มีงานใดรอคำตอบนั้นแล้ว | ใบราคาบอกจำนวนคำขอที่อาจถูกคิดเงินไปแล้ว การยืนยันคือการส่งคำขอใหม่ คำขอเดิมยังอยู่ใน ledger |
+| ผู้ให้บริการไม่รับคำขอ เช่น คีย์ผิดหรือเครดิตหมด | ไม่มีค่าใช้จ่ายจากคำขอนั้น แก้บัญชีผู้ให้บริการหรือเลือกสมองอื่นในใบราคา แล้วยืนยัน |
 
 ใบราคาจะแยกฉากที่ใช้ซ้ำ ฉากที่ต้องเขียน ฉากที่ต้องเรนเดอร์ และการประกอบคลิป เมื่อราคาเฉพาะหน่วยยังตรวจไม่ได้ หน้าจอจะแสดงสถานะราคาและวงเงินที่ขออนุมัติ ค่าใช้จ่ายจริงของรอบก่อนยังอยู่ใน ledger ต้นทาง เจ้าของจึงเห็นได้ทั้งสองรอบ กดยืนยันวงเงินเมื่อพร้อมผลิต การเปลี่ยนสมองหรือเลือกเขียนฉากที่หยุดแล้วใหม่จะออกใบราคาฉบับใหม่
 
@@ -52,7 +55,7 @@
 
 | Service | Variables | ใช้ทำอะไร |
 | --- | --- | --- |
-| `lemo-worker` | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` | ตั้งเฉพาะผู้ให้บริการที่จะใช้เขียนฉาก OpenAI เป็นค่าเริ่มต้น `LEMO_CODE_MAX_OUTPUT_TOKENS` ใช้กับทั้งสาม provider |
+| `lemo-worker` | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` | ตั้งเฉพาะผู้ให้บริการที่จะใช้เขียนฉาก OpenAI เป็นค่าเริ่มต้น `LEMO_CODE_MAX_OUTPUT_TOKENS` ใช้กับทั้งสาม provider ระดับ `xhigh` และ `max` ของ OpenAI กับ Claude ได้เพดานอย่างน้อย 40,000 และ 64,000 โทเค็น ส่วน Gemini ได้ 32,000 |
 | `lemo-worker` | `BUCKET*`, `LEMO_EXECUTOR_URL`, `LEMO_EXECUTOR_TOKEN`, `LEMO_EXECUTOR_CA_PEM`, `LEMO_SANDBOX_IMAGE` | ใช้การเชื่อมต่อเดิมของ coordinator เพื่อเก็บไฟล์และตรวจ authenticated executor |
 | `motion-api` | `OPENAI_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY` | อ่าน Models API ตามบัญชี ควรอ้างอิง Railway shared variable เดียวกับ worker หน้าจอจะตรวจด้วยว่า worker ตั้งคีย์นั้นแล้ว |
 | `motion-api` | `LEMO_WORKER_HEALTH_URL` | ค่าเริ่มต้น `http://lemo-worker.railway.internal:8080/health` กำหนด URL นี้หาก private hostname หรือพอร์ตต่างออกไป |
@@ -60,7 +63,7 @@
 | `motion-api` | `MOTION_CREATIVE_RATES_JSON` | ใช้เรตที่ตรวจสอบแล้วพร้อม `source`, `checked_at` และ `valid_until` หากมี ตั้ง coding ตามชื่อ model ที่ตรงกัน สำหรับราคาซ่อมรายฉากใช้ `scene_render` ของ `canvas2d` หน่วย `scene` และ composition ของ `ffmpeg` หน่วย `job` |
 | `lemo-render-executor` | `LEMO_RECEIPT_BUCKET_ORIGIN` | HTTPS origin ที่ตรงกับ host ของ presigned PUT สำหรับ artifact bucket รวมชื่อ bucket ใน host เมื่อใช้ virtual-hosted addressing ตัวอย่างรูปแบบ `https://<bucket>.<storage-host>` |
 
-ผู้ให้บริการ OpenAI ใช้ Responses API และยังอ่านผลจาก response ID เดิมได้ Gemini ใช้ generateContent ส่วน Claude ใช้ Messages API ทั้งสามใช้ schema ของฉากและรูปอ้างอิงชุดเดียวกัน สำหรับ Gemini ตระกูลใหม่ที่ Models API ระบุเพียงวิธี generateContent ระบบอ่าน model card ทางการเพื่อยืนยันว่ารับภาพและส่ง structured output แบบข้อความได้ ปุ่มอัปเดตโมเดลตรวจรายชื่อด้วย GET บัญชีที่ไม่มีคีย์หรือไม่มีสิทธิ์โมเดลนั้นจะเห็นสถานะในหน้าตั้งค่า [Anthropic Models API](https://platform.claude.com/docs/en/api/models/list) · [Google Models API](https://ai.google.dev/api/models) · [Gemini model cards](https://aistudio.google.com/docs/models)
+ผู้ให้บริการ OpenAI ใช้ Responses API และยังอ่านผลจาก response ID เดิมได้ Gemini ใช้ streamGenerateContent ส่วน Claude ใช้ Messages API แบบ streaming ทั้งสองบันทึกใบเสร็จและจำนวนโทเค็นทันทีที่ผู้ให้บริการเริ่มตอบ ทั้งสามใช้ schema ของฉากและรูปอ้างอิงชุดเดียวกัน สำหรับ Gemini ตระกูลใหม่ที่ Models API ระบุเพียงวิธี generateContent ระบบอ่าน model card ทางการเพื่อยืนยันว่ารับภาพและส่ง structured output แบบข้อความได้ ปุ่มอัปเดตโมเดลตรวจรายชื่อด้วย GET บัญชีที่ไม่มีคีย์หรือไม่มีสิทธิ์โมเดลนั้นจะเห็นสถานะในหน้าตั้งค่า [Anthropic Models API](https://platform.claude.com/docs/en/api/models/list) · [Google Models API](https://ai.google.dev/api/models) · [Gemini model cards](https://aistudio.google.com/docs/models)
 
 ## การนำรุ่นเข้าระบบภายหลังรีวิว
 

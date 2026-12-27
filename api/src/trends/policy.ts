@@ -58,4 +58,3 @@ export function isEligible(row:any,now=Date.now()) {
   const visible=row.verification_status==='corroborated_pattern'||!!(row.notion_page_id&&row.notion_synced_at);
   return visible&&row.status==='Active'&&Number(row.trend_score)>=(Number(process.env.TREND_MIN_SCORE)||70)&&evidenceAt>=now-WINDOW_MS&&evidenceAt<=now&&checked>=now-WINDOW_MS&&checked<=now;
 }
-export const bangkokDate=(v:string)=>new Intl.DateTimeFormat('th-TH',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Bangkok'}).format(new Date(v));

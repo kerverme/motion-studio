@@ -10,9 +10,10 @@ import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import * as buffer from './buffer.js';
 import * as notion from './notion.js';
-import { analytics, syncPosts, reconcile } from './metrics.js';
+import { analytics, syncPosts, reconcile, recheckRefused } from './metrics.js';
 import {IS_STUDIO_DRAFT,DRAFT_SCENE_PROGRESS} from './studio-draft-queries.js';
 import {lemoTracking} from './lemo-tracking.js';
+import {OPEN_VOICE} from './voice-retry.js';
 import {plannerStatus} from './planner-checkpoint.js';
 
 import {removalRequest, removeStudioItems} from './studio-removal.js';
@@ -43,6 +44,33 @@ for (const endpoint of [env.UGC_R2_ENDPOINT || env.R2_ENDPOINT, env.BUCKET_ENDPO
 }
 const MEDIA_SOURCES = ["'self'", ...MEDIA_ORIGINS].join(' ');
 const AI_DISCLOSURE = (env.MOTION_AI_DISCLOSURE || 'true') !== 'false'; // narration is synthetic (ElevenLabs): label it where the platform supports it
+// Owner-facing Thai text for each Buffer state; raw details stay in the logs and in buffer_status.
+const bkk = (iso: string) => new Date(iso).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+function bufferOffNote() {
+  return buffer.configured()
+    ? 'ปิดการเชื่อมต่อ Buffer อยู่ (BUFFER_ENABLED) — ไม่มีการเรียก Buffer เลย · ประวัติการโพสต์และสถิติเดิมยังอยู่ครบ'
+    : 'ยังไม่ได้ตั้งค่า BUFFER_API_KEY บนเซิร์ฟเวอร์';
+}
+const QUOTA_ROUND = { '15m': 'รอบ 15 นาที', '24h': 'รอบ 24 ชั่วโมง', '30d': 'รอบ 30 วัน' } as const;
+// API credits lift the 24-hour and 30-day limits at once; the 15-minute limit only passes with time.
+function quotaFailure({ window, retryAt }: buffer.BufferRateLimitError) {
+  return window === '24h' || window === '30d'
+    ? `โควตาคำขอ${QUOTA_ROUND[window]}ของ Buffer หมดแล้ว จะเริ่มใช้ได้อีกประมาณ ${bkk(retryAt)} น. — ถ้าต้องการโพสต์ก่อนนั้น ซื้อ API credits ใน Buffer (Settings → API) แล้วกดโพสต์ใหม่ได้ทันที`
+    : `Buffer จำกัดจำนวนคำขออยู่${window ? ` (${QUOTA_ROUND[window]})` : ''} ลองใหม่หลัง ${bkk(retryAt)} น.`;
+}
+const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+// A Buffer failure before anything was posted: what the owner can do about it, in Thai. The raw words go to the log.
+function bufferFailure(e: unknown, what: string) {
+  const st = buffer.status();
+  if (e instanceof buffer.BufferAuthError && e.status === 403) return { error: `Buffer ไม่อนุญาตให้ API key นี้ทำรายการนี้ (HTTP 403) — ตรวจสิทธิ์ของ key และแพ็กเกจ Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway ถ้าจำเป็น · ยังไม่ได้โพสต์`, buffer_status: st };
+  if (e instanceof buffer.BufferAuthError) return { error: `Buffer ไม่รับ API key (HTTP ${e.status}) — key หมดอายุหรือถูกยกเลิก สร้าง key ใหม่ใน Buffer แล้วเปลี่ยน BUFFER_API_KEY ของ motion-api ใน Railway · ยังไม่ได้โพสต์`, buffer_status: st };
+  if (e instanceof buffer.BufferRateLimitError) return { error: quotaFailure(e) + ' · ยังไม่ได้โพสต์', buffer_status: st };
+  if (e instanceof buffer.BufferDisabledError) return { error: bufferOffNote() + ' · ยังไม่ได้โพสต์', buffer_status: st };
+  if (e instanceof buffer.BufferUnsortedError) return { error: 'Buffer ยังไม่ให้รายการโพสต์ล่าสุด จึงเช็กไม่ได้ว่าคลิปนี้ขึ้นไปแล้วหรือยัง — ลองใหม่ได้ในอีกสักครู่ · ถ้าลองครบ 3 ครั้งและนานเกิน 3 ชั่วโมงแล้วยังเป็นแบบนี้ ระบบจะโพสต์ให้ทั้งที่เช็กได้ไม่ครบ ก่อนถึงตอนนั้นให้ดูใน Buffer ว่ายังไม่มีคลิปนี้ · ยังไม่ได้โพสต์', buffer_status: st };
+  console.error('Buffer', what || 'channels', reason(e));
+  const why = !(e instanceof buffer.BufferError) ? 'ระบบขัดข้อง' : e.outcomeUnknown ? 'Buffer ไม่ตอบกลับหรือขัดข้องอยู่' : `Buffer ตอบว่า “${reason(e)}”`;
+  return { error: `${what && what + ': '}${why} — ลองใหม่ได้ในอีกสักครู่ · ยังไม่ได้โพสต์`, buffer_status: st };
+}
 
 function safeEq(a: string, b: string) {
   const x = createHash('sha256').update(a).digest(), y = createHash('sha256').update(b).digest();
@@ -238,6 +266,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   });
 
   // ---- jobs in progress / failed
+  // voice_unsaved: paid_once in worker/motion_worker/pipeline.py keeps ELEVEN_INFLIGHT until the paid audio is saved.
   app.get('/app/api/working', requireUi, async (c) => {
     const r = await pool.query(`SELECT j.id, j.kind, j.status, j.stage, j.progress, j.error, j.attempts, j.max_attempts, j.created_at, j.updated_at, j.locked_until,
         COALESCE(e.title_th, j.package->>'title_th') AS title,
@@ -256,7 +285,10 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
           'LEMO_RECOVERY_INCIDENT',j.stage_results->'LEMO_RECOVERY_INCIDENT',
           'TYPOGRAPHY_REPAIR',j.stage_results ? 'TYPOGRAPHY_REPAIR','CAPTION_REPAIR',j.stage_results ? 'CAPTION_REPAIR') END AS tracking_stages,
         CASE WHEN j.kind='lemo' THEN (SELECT count(*)::integer FROM creative_calls WHERE job_id=j.id AND actual_usd IS NULL
-          AND status IN ('started','uncertain','complete')) END AS pending_costs
+          AND status IN ('started','uncertain','complete')) END AS pending_costs,
+        j.kind IN ('lemo','episode') AND j.status='FAILED' AND j.stage_results#>>'{GENERATING_AUDIO,narration_key}' IS NULL
+          AND EXISTS(SELECT 1 FROM creative_calls c WHERE c.job_id=j.id AND ${OPEN_VOICE}) AS open_voice,
+        COALESCE(j.stage_results->'ELEVEN_INFLIGHT','{}')<>'{}' AS voice_unsaved
       FROM jobs j LEFT JOIN episodes e ON e.id = j.episode_id LEFT JOIN drafts d ON d.job_id = j.id
       WHERE j.removed_at IS NULL AND j.kind IN ('episode','text_video','lemo','lemo_director') AND j.package#>>'{creative,engine}' IS DISTINCT FROM 'parallax_trial' AND NOT COALESCE(j.package ? 'ugc',false) AND (j.status NOT IN ('READY_TO_POST','CANCELLED')
          OR (j.status='CANCELLED' AND j.updated_at > now() - interval '2 days'))
@@ -278,16 +310,21 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
 
   // ---- Buffer
   app.get('/app/api/channels', requireUi, async (c) => {
-    if (!buffer.configured()) return c.json({ configured: false, channels: [], note: 'BUFFER_API_KEY is not set on motion-api' });
+    // switched off or no key: answer from memory, without a request to Buffer
+    if (!buffer.enabled()) return c.json({ configured: buffer.configured(), enabled: false, channels: [], note: bufferOffNote(), buffer_status: buffer.status() });
     try {
       const org = await buffer.organization();
       const list = await buffer.channels(c.req.query('refresh') === '1');
-      const supported = list.filter((ch) => (buffer.SERVICES as readonly string[]).includes(buffer.normService(ch.service)))
+      const known = list.filter((ch) => (buffer.SERVICES as readonly string[]).includes(buffer.normService(ch.service)));
+      // Locked (over the plan's channel limit) and disconnected channels stay out of the panel: Buffer would refuse the post.
+      const supported = known.filter((ch) => !buffer.unavailableReason(ch))
         .map((ch) => ({ id: ch.id, name: ch.displayName || ch.name, service: buffer.normService(ch.service), avatar: ch.avatar ?? null }));
-      const missing = buffer.SERVICES.filter((s) => !supported.some((ch) => ch.service === s));
-      return c.json({ configured: true, organization: org.name, channels: supported, not_connected: missing });
+      const unavailable = known.filter((ch) => buffer.unavailableReason(ch))
+        .map((ch) => ({ id: ch.id, name: ch.displayName || ch.name, service: buffer.normService(ch.service), reason: buffer.unavailableReason(ch) }));
+      const missing = buffer.SERVICES.filter((s) => !known.some((ch) => buffer.normService(ch.service) === s));
+      return c.json({ configured: true, enabled: true, organization: org.name, channels: supported, not_connected: missing, unavailable, buffer_status: buffer.status() });
     } catch (e) {
-      return c.json({ configured: true, channels: [], error: e instanceof Error ? e.message : String(e) }, 502);
+      return c.json({ configured: true, enabled: true, channels: [], ...bufferFailure(e, '') }, 502); // the page says what failed
     }
   });
 
@@ -299,7 +336,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   });
 
   app.post('/app/api/episodes/:id/publish', requireUi, async (c) => {
-    if (!buffer.configured()) return c.json({ error: 'BUFFER_API_KEY is not set on motion-api' }, 503);
+    if (!buffer.enabled()) return c.json({ error: bufferOffNote() + ' · ยังไม่ได้โพสต์', buffer_status: buffer.status() }, 503);
     const id = c.req.param('id');
     if (!/^[0-9a-f-]{36}$/.test(id)) return c.json({ error: 'bad id' }, 400);
     const parsed = PublishBody.safeParse(await c.req.json().catch(() => null));
@@ -322,7 +359,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       return c.json({ error: 'video is not on the permanent public media domain', video_url: ep.video_url }, 422);
     }
     let live: buffer.Channel[];
-    try { live = await buffer.channels(true); } catch (e) { return c.json({ error: `cannot load Buffer channels: ${e instanceof Error ? e.message : e}` }, 502); }
+    try { live = await buffer.channels(true); } catch (e) { return c.json(bufferFailure(e, 'โหลดช่องจาก Buffer ไม่ได้'), 502); }
 
     const seen = new Set<string>();
     const rules=await readRules(pool);
@@ -334,6 +371,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
       if (!ch) return c.json({ error: `unknown Buffer channel ${p.channelId}` }, 422);
       const svc = buffer.normService(ch.service);
       if (!(buffer.SERVICES as readonly string[]).includes(svc)) return c.json({ error: `${ch.service} is not supported by this tool` }, 422);
+      const blocked = buffer.unavailableReason(ch);
+      if (blocked) return c.json({ error: `${svc} · ช่องนี้${blocked === 'locked' ? 'ถูกล็อกใน Buffer (เกินจำนวนช่องของแพ็กเกจ)' : 'หลุดการเชื่อมต่อใน Buffer'} จึงโพสต์ไม่ได้ ไม่มีอะไรถูกโพสต์` }, 422);
       const issue=checkCaption(p.text,rules[svc as Platform].rules).error;
       if(issue)return c.json({error:svc+' · '+issue},422);
       plan.push({ ch, text: p.text });
@@ -342,15 +381,21 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     // Last line of defence against double posting: ask Buffer itself whether this video is already on each channel.
     let existing: buffer.BufferPostSummary[];
     try {
-      existing = (await buffer.recentPosts({ channelIds: plan.map((x) => x.ch.id), statuses: ['needs_approval', 'scheduled', 'sending', 'sent'] }))
-        .filter((p) => buffer.postUsesVideo(p, ep.video_url!));
+      const refused = await recheckRefused(pool, id, plan.map((x) => x.ch.id));
+      existing = (await buffer.recentPosts({ channelIds: plan.map((x) => x.ch.id), statuses: ['needs_approval', 'scheduled', 'sending', 'sent'], sure: true }))
+        .filter((p) => refused.includes(p.id) || buffer.postUsesVideo(p, ep.video_url!));
+      if (existing.length) await reconcile(pool, id).catch(() => []);
     } catch (e) {
-      return c.json({ error: `cannot check Buffer for existing posts, nothing was posted: ${e instanceof Error ? e.message : e}` }, 502);
+      return c.json(bufferFailure(e, 'ตรวจโพสต์เดิมใน Buffer ไม่ได้'), 502);
     }
-    if (existing.length) await reconcile(pool, id).catch(() => []);
 
     const results: any[] = [];
+    let stop = ''; // Buffer stopped answering, its quota is used up or nothing can be reserved: why the remaining channels are not sent in this request
     for (const { ch, text } of plan) {
+      if (stop) {
+        results.push({ channel_id: ch.id, service: buffer.normService(ch.service), status: 'not_sent', error: stop });
+        continue;
+      }
       if (existing.some((p) => p.channelId === ch.id)) {
         results.push({ channel_id: ch.id, service: buffer.normService(ch.service), status: 'skipped', error: 'this clip is already on this channel in Buffer' });
         continue;
@@ -361,24 +406,63 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
          SELECT e.id,$2,$3,$4,$5,$6,$7,'pending',$8,COALESCE(a.rule_version,$9)
          FROM episodes e LEFT JOIN caption_approvals a ON a.episode_id=e.id AND a.platform=$4 WHERE e.id=$1 AND e.ui_status <> 'deleted'
          FOR UPDATE OF e ON CONFLICT DO NOTHING RETURNING id`,
-        [id, ch.id, ch.displayName || ch.name, svc, body.mode, dueIso ?? null, text,checkCaption(text,rules[svc as Platform].rules).tags,rules[svc as Platform].version]);
+        [id, ch.id, ch.displayName || ch.name, svc, body.mode, dueIso ?? null, text,checkCaption(text,rules[svc as Platform].rules).tags,rules[svc as Platform].version])
+        .catch((e) => { console.error('publish: nothing reserved, nothing sent', ch.id, reason(e)); return null; });
+      if (!ins) {
+        stop = 'ยังไม่ได้ส่ง เพราะระบบบันทึกการโพสต์ไม่ได้ในตอนนี้ — ลองใหม่ภายหลัง';
+        results.push({ channel_id: ch.id, service: svc, status: 'not_sent', error: stop });
+        continue;
+      }
       if (!ins.rowCount) { results.push({ channel_id: ch.id, service: svc, status: 'skipped', error: 'already published or pending for this channel' }); continue; }
       const logId = ins.rows[0].id;
+      let post: Awaited<ReturnType<typeof buffer.createPost>>;
       try {
-        const post = await buffer.createPost({ channel: ch, text, videoUrl: ep.video_url, mode: body.mode, dueAt: dueIso, thumbnailOffsetMs: ep.thumbnail_offset_ms, aiDisclosure: AI_DISCLOSURE });
-        await pool.query("UPDATE publish_log SET status='sent', buffer_post_id=$2 WHERE id=$1", [logId, post.id]);
-        results.push({ channel_id: ch.id, service: svc, status: 'sent', buffer_post_id: post.id });
+        post = await buffer.createPost({ channel: ch, text, videoUrl: ep.video_url, mode: body.mode, dueAt: dueIso, thumbnailOffsetMs: ep.thumbnail_offset_ms, aiDisclosure: AI_DISCLOSURE });
       } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        await pool.query("UPDATE publish_log SET status='failed', error=$2 WHERE id=$1", [logId, msg.slice(0, 500)]);
-        results.push({ channel_id: ch.id, service: svc, status: 'failed', error: msg });
+        let status = 'failed', shown = reason(e), note = shown.slice(0, 500);
+        if (e instanceof buffer.BufferError && e.outcomeUnknown) {
+          // The request left but no answer came back, or one that does not say whether the post exists. Keep the row
+          // 'pending' so this channel is not offered again; the next reconcile attaches the post if Buffer has it, or the
+          // owner checks Buffer and clears the row. Never resent automatically.
+          console.error('Buffer createPost outcome unknown', logId, reason(e));
+          const said = e.said && `Buffer ตอบว่า “${e.said.slice(0, 200)}”`;
+          status = 'uncertain';
+          note = `ยังไม่รู้ผล: ${said || 'Buffer ไม่ตอบกลับตอนส่งโพสต์'} ระบบจะหาโพสต์นี้ใน Buffer ให้`;
+          shown = `${said || 'Buffer ไม่ตอบกลับ'} — ยังไม่รู้ว่าโพสต์แล้วหรือยัง ตรวจใน Buffer ก่อน แล้วค่อยล้างสถานะค้าง`;
+          stop = `ยังไม่ได้ส่ง เพราะ Buffer ${said ? 'ตอบไม่ชัด' : 'ไม่ตอบกลับ'}ในช่องก่อนหน้า — ลองใหม่ภายหลัง`;
+        } else if (e instanceof buffer.BufferRateLimitError) {
+          // Buffer would refuse the other channels too. What was sent stays sent; publishing again sends only the rest.
+          note = `โควตาคำขอ${e.window ? QUOTA_ROUND[e.window] : ''}ของ Buffer หมด ยังไม่มีอะไรถูกส่งไป Buffer`;
+          shown = quotaFailure(e);
+          stop = 'ยังไม่ได้ส่ง เพราะโควตาคำขอของ Buffer หมดก่อนถึงช่องนี้';
+        } else if (e instanceof buffer.BufferAuthError) {
+          note = `Buffer ไม่รับ API key (HTTP ${e.status}) ยังไม่มีอะไรถูกส่งไป Buffer`;
+          shown = bufferFailure(e, '').error;
+        }
+        // A listing that ran meanwhile may have found the post and completed the row: then it is out, whatever this
+        // request came back with. A row that cannot be written stays 'pending', which keeps the channel taken.
+        const found = await pool.query(`UPDATE publish_log SET error=$2, status=$3 WHERE id=$1 AND status='pending' RETURNING id`, [logId, note, status === 'failed' ? 'failed' : 'pending'])
+          .then(async (r) => r.rowCount ? null : (await pool.query("SELECT buffer_post_id FROM publish_log WHERE id=$1 AND status='sent'", [logId])).rows[0])
+          .catch((err) => { console.error('publish: outcome not stored', logId, reason(err)); return null; });
+        results.push(found ? { channel_id: ch.id, service: svc, status: 'sent', buffer_post_id: found.buffer_post_id } : { channel_id: ch.id, service: svc, status, error: shown });
+        if (!stop) await new Promise((res) => setTimeout(res, 400));
+        continue;
       }
+      // Buffer has the post: nothing from here on may make it look failed. When it cannot be written down, even at the
+      // second try, the row stays 'pending' until a listing finds the post.
+      const store = () => pool.query("UPDATE publish_log SET status='sent', buffer_post_id=$2, error=NULL WHERE id=$1", [logId, post.id]);
+      await store().catch(store).catch((e) => console.error('publish: this post is in Buffer but not in publish_log', logId, post.id, reason(e)));
+      // Buffer has just said how a waiting post stands and when it is due: the sync need not ask again right away.
+      if (post.status && !/^(sent|error)$/i.test(post.status)) await pool.query('UPDATE publish_log SET post_status=lower($2), due_at=COALESCE($3::timestamptz, due_at), checked_at=now() WHERE id=$1',
+        [logId, post.status, post.dueAt ?? null]).catch((e) => console.error('publish: status of a new post not stored', logId, reason(e)));
+      results.push({ channel_id: ch.id, service: svc, status: 'sent', buffer_post_id: post.id });
       await new Promise((res) => setTimeout(res, 400));
     }
     const anySent = results.some((x) => x.status === 'sent');
-    if (anySent) await pool.query("UPDATE episodes SET ui_status='used', used_at=COALESCE(used_at, now()) WHERE id=$1 AND ui_status <> 'deleted'", [id]);
+    if (anySent) await pool.query("UPDATE episodes SET ui_status='used', used_at=COALESCE(used_at, now()) WHERE id=$1 AND ui_status <> 'deleted'", [id])
+      .catch((e) => console.error('publish: clip not moved to used', id, reason(e)));
     if (anySent) setTimeout(() => { syncPosts(pool, { limit: 10 }).then((x) => notion.syncLater(pool, [id, ...x.changed])).catch(() => notion.syncLater(pool, [id])); }, 5000);
-    return c.json({ ok: results.every((x) => x.status !== 'failed'), moved_to_used: anySent, results });
+    return c.json({ ok: results.every((x) => x.status === 'sent' || x.status === 'skipped'), moved_to_used: anySent, results });
   });
 
   // ---- analytics + integrations
@@ -388,7 +472,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
   });
 
   app.post('/app/api/analytics/refresh', requireUi, async (c) => {
-    const r = await syncPosts(pool, { limit: 40, force: true });
+    const r = await syncPosts(pool, { limit: 100, force: true });
     notion.syncLater(pool, r.changed);
     return c.json(r);
   });
@@ -397,7 +481,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     const n = (await pool.query(`SELECT count(*) FILTER (WHERE notion_page_id IS NOT NULL)::int AS linked, count(*) FILTER (WHERE notion_error IS NOT NULL)::int AS errors,
       max(notion_synced_at) AS last, (array_agg(notion_error) FILTER (WHERE notion_error IS NOT NULL))[1] AS error FROM episodes`)).rows[0];
     return c.json({
-      buffer: { configured: buffer.configured(), metrics_available: buffer.metricsAvailable() },
+      buffer: { configured: buffer.configured(), enabled: buffer.enabled(), flag: buffer.flag(), metrics_available: buffer.metricsAvailable(), status: buffer.status() },
       notion: { configured: notion.configured(), linked: n.linked, errors: n.errors, last_synced_at: n.last, error: n.error },
       alerts: { configured: !!env.MOTION_ALERT_WEBHOOK_URL },
     });
@@ -405,12 +489,12 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
 
   app.post('/app/api/notion/sync', requireUi, async (c) => c.json(await notion.syncAll(pool)));
 
-  // A 'pending' row is left only if the server died between calling Buffer and recording the answer.
+  // A 'pending' row is left only if Buffer never answered, or its answer could not be recorded.
   // It blocks re-posting on purpose; after checking Buffer the owner can clear it here.
   app.post('/app/api/publications/:id/clear', requireUi, async (c) => {
     const n = Number(c.req.param('id'));
     if (!Number.isInteger(n)) return c.json({ error: 'bad id' }, 400);
-    const r = await pool.query("UPDATE publish_log SET status='failed', error=COALESCE(error,'cleared manually') WHERE id=$1 AND status='pending' RETURNING id", [n]);
+    const r = await pool.query("UPDATE publish_log SET status='failed', error='ไม่ได้คำตอบที่ชัดจาก Buffer และล้างสถานะค้างเองแล้ว' WHERE id=$1 AND status='pending' RETURNING id", [n]);
     return c.json({ ok: r.rowCount === 1 });
   });
 

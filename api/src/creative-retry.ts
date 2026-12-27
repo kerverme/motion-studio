@@ -1,5 +1,6 @@
 import {randomUUID} from 'node:crypto';
 import type pg from 'pg';
+import {beforeDrawing,voiceQuote,RESUME} from './voice-retry.js';
 
 // This exact reservation represents our own Classic renderer, not a provider POST.
 const LOCAL_RENDER="call_key='classic-render-v1' AND provider='infrastructure' AND model='classic' AND category='compute'";
@@ -32,9 +33,18 @@ export async function retryCreativeJob(pool:pg.Pool,id:string,inspectionOnly=fal
     const classic=job.kind==='episode'&&job.package?.creative?.engine==='classic';
     const inspectable=job.kind==='lemo'&&!job.stage_results?.TYPOGRAPHY_REPAIR&&!job.stage_results?.CAPTION_REPAIR;
     if(inspectionOnly&&!inspectable)throw Error('ขั้นตรวจนี้รองรับงานเรนเดอร์ฉาก Lemo เท่านั้น');
+    const nothingDrawn=inspectable&&beforeDrawing(job);
+    if(inspectionOnly&&nothingDrawn&&job.stage)throw Error('คลิปนี้หยุดก่อนขั้นวาด จึงไม่มีคำขอวาดให้ตรวจ กดทำต่อได้เลย');
+    if(!inspectionOnly&&await voiceQuote(cl,job))throw Error('ElevenLabs อาจคิดเงินคำขอทำเสียงก่อนหน้านี้แล้ว เปิดคลิปนี้เพื่อดูราคาและยืนยันก่อนขอเสียงใหม่');
     if(inspectable){
       const ids=[id,job.package.creative.reference_job].filter(Boolean);
-      const ambiguous=inspectionOnly?null:await cl.query("SELECT 1 FROM creative_calls WHERE job_id=ANY($1::uuid[]) AND provider='executor' AND status IN ('started','uncertain','reserved') LIMIT 1",[ids]);
+      const ambiguous=inspectionOnly?null:await cl.query(`SELECT 1 FROM creative_calls c WHERE job_id=ANY($1::uuid[]) AND provider='executor' AND status IN ('started','uncertain','reserved')
+        AND NOT EXISTS(SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id) LIMIT 1`,[ids]);
+      // A clip that stopped at a step before the drawing does not depend on an open drawing request of the version before it.
+      if(nothingDrawn&&!inspectionOnly&&(job.stage||!ambiguous?.rowCount)){
+        await cl.query(RESUME,[id]);
+        await cl.query('COMMIT');return {ok:true,id,resumed:true,status:'NEW'};
+      }
       const repair=job.stage_results?.LEMO_REPAIR,approved=job.stage_results?.LEMO_RECOVERY?.state==='approved'&&repair?.approval_id;
       const currentAmbiguity=approved&&!inspectionOnly?await cl.query("SELECT 1 FROM creative_calls WHERE repair_id=$1 AND status IN ('reserved','started','uncertain') LIMIT 1",[repair.approval_id]):null;
       const safeResume=approved&&!currentAmbiguity?.rowCount&&!/AmbiguousCall|Matching paid asset/.test(job.error||'');

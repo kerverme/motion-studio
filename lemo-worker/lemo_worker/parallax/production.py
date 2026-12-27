@@ -5,9 +5,10 @@ import re
 import shutil
 import tempfile
 from pathlib import Path
+from psycopg import OperationalError
 from psycopg.types.json import Jsonb
 from motion_worker import config
-from motion_worker.creative_ledger import AmbiguousCall, digest
+from motion_worker.creative_ledger import AmbiguousCall, RefusedCall, digest
 from motion_worker.db import ClaimLost, lemo_claim_guard
 from motion_worker.storage import sha256_file
 from ..scene_providers import KEYS
@@ -22,8 +23,10 @@ def enabled():
 def capabilities():
     if not enabled():
         return {'version':1, 'ready':False}
-    return {'version':1, 'ready':bool(config.ELEVENLABS_API_KEY and config.BUCKET and config.INTERNAL_TOKEN),
-            'image':images.probe(), 'music':bool(os.getenv('PARALLAX_MUSIC_LICENSE_ID','').strip())}
+    from .delivery import target
+    destination=target()
+    return {'version':1, 'ready':bool(config.ELEVENLABS_API_KEY and config.BUCKET and destination),
+            'delivery':destination, 'image':images.probe(), 'music':bool(os.getenv('PARALLAX_MUSIC_LICENSE_ID','').strip())}
 
 
 def claim(db, worker_id):
@@ -144,6 +147,18 @@ def _layers(ctx, scene, art, refs, done):
     return main,paths,composition
 
 
+def _check_layers(ctx, scene, main, paths, preview):
+    from .renderer import validate_layers
+    try:
+        return validate_layers(main,paths,scene,preview)
+    except ValueError as e:
+        # Let the owner compare the failed composite with the main image before choosing a repair.
+        if str(e).startswith('composite misalignment') and os.path.exists(preview):
+            ctx.save('px_composite',preview,ctx.prefix+'/review/'+scene['id']+'/composite-failed.png','image/png',
+                     {'scene_id':scene['id'],'failed':True})
+        raise
+
+
 def _render(ctx, scene, paths, time, size, folder):
     from .renderer import render_scene
     sid=scene['id']
@@ -211,7 +226,7 @@ def produce(ctx, *, size=(1080,1920)):
         layers+=len(paths)
         preview=ctx.path('images',sid,'composite.png')
         ctx.progress('visual_qa',sid,i)
-        qa=renderer.validate_layers(main,paths,scene,preview)
+        qa=_check_layers(ctx,scene,main,paths,preview)
         if not qa.get('ok'):
             raise ValueError('Layer QA')
         ctx.save('px_composite',preview,ctx.prefix+'/review/'+sid+'/composite.png','image/png',{'scene_id':sid})
@@ -267,11 +282,9 @@ def run(ctx):
         if ctx.db.one("SELECT 1 FROM creative_calls WHERE job_id=%s AND status IN ('reserved','started','uncertain')",
                       (ctx.job['id'],)):
             raise AmbiguousCall()
-        if not ctx.db.one("SELECT 1 FROM integrations WHERE provider='google_drive'"):
-            raise RuntimeError('Drive disconnected')
-        # Check private Drive access without creating anything before the first paid request.
-        from .delivery import Drive
-        Drive().find(config.DRIVE_ROOT)
+        # Check the private destination (R2, or Drive without R2) before the first paid request.
+        from .delivery import check
+        check(ctx.db)
         with tempfile.TemporaryDirectory(dir=ctx.dir) as tmp:
             ctx.dir=tmp
             if s.get('reference'):
@@ -287,6 +300,8 @@ def run(ctx):
             produce(ctx)
     except ClaimLost:
         return
+    except OperationalError:
+        raise  # The database failed, not the clip: the worker loop tries it again.
     except Exception as e:
         ambiguous=ctx.db.one("""SELECT id FROM creative_calls WHERE job_id=%s AND status IN ('reserved','started','uncertain')
                             ORDER BY created_at DESC LIMIT 1""",(ctx.job['id'],))
@@ -297,6 +312,8 @@ def run(ctx):
         if isinstance(e,ValueError) and stage in ('visual_qa','render','painting') and re.fullmatch(
                 r'(?:l(?:[1-9]|1[0-2]): |main: |composite misalignment|invalid |unsafe |excessive |black render|Depth groups|Invalid art)[a-zA-Z0-9 :.,%–-]{1,130}',str(e)):
             message+=' · '+str(e)
+        if isinstance(e,RefusedCall):
+            message=stage+' · '+str(e)
         if isinstance(e,images.ImageProviderError):
             message+=' · '+e.code
             if e.code=='rate_limited':
