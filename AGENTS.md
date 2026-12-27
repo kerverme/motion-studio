@@ -73,10 +73,11 @@ Parallax trial is not taken again, and trend searches wait in a table of their o
    that is cut off may be paid and lost.
    - The tab กำลังทำ on the page shows the drafts that `motion-api` is writing (the newest 5) and the jobs of Classic,
      Text to Video, Lemo and Parallax (the newest 30, failed ones included).
-   - It does not show UGC, `reverse`, test jobs, the Parallax trial, trend searches, the look-up of video model guides and
-     what the page requests directly (topic suggestions, previews, scripts, captions). The logs show part of it:
-     `claimed job` and then its end in `motion-worker`, `research_started` and then `research_finished` or
-     `research_failed` in `alexandria-trend-research`. For the rest ask the owner.
+   - It does not show UGC, `reverse`, test jobs, the Parallax trial, trend searches and what the page requests directly
+     (topic suggestions, previews, scripts, captions). The logs show part of it: `claimed job` and then its end in
+     `motion-worker`, `research_started` and then `research_finished` or `research_failed` in
+     `alexandria-trend-research`. For the rest ask the owner.
+   - The daily look-up of video model guides shows nowhere. It is no reason to wait, because it sends nothing twice.
 4. Switches such as `LEMO_ENABLED` (switched off, it stops Parallax too), `PARALLAX_ENABLED`, `PARALLAX_PRODUCTION`,
    `PARALLAX_CAPS_JSON` and `BUFFER_ENABLED` belong to the owner and are changed apart from the code. A changed variable
    deploys the service again, so point 3 counts for it as well. For Parallax see `docs/parallax/RELEASE.md`.
@@ -161,9 +162,9 @@ OpenAI, Anthropic, Gemini, ElevenLabs, fal and Firecrawl cost the owner money.
 
 1. **Approval first.** Paid work starts only when the owner starts or approves it. A production has a fixed maximum, a
    draft has one if the owner sets it, and nothing raises a maximum by itself. Two things in `motion-api` start without
-   the owner: the draft of a winning topic from the Community website, and a daily look-up of video model guides, for
-   each model once a month and again when its documentation changes (`api/src/video-director-guides.ts`). Add no third
-   one without the owner's agreement.
+   the owner: the draft of a winning topic from the Community website, and a daily look-up of guides for the ranked
+   video models, for each fal endpoint once a month and again when its documentation or input fields change
+   (`api/src/video-director-guides.ts`). Add no third one without the owner's agreement.
 2. **Reserve before sending.** The ledger row is written before the request: `creative_calls` with
    `UNIQUE(job_id, call_key)` and a `request_hash`, or the feature's own table. Another attempt uses the same key.
 3. **A change of the request is for new jobs only.** Key and hash are made from the content of the request. With other
@@ -230,8 +231,9 @@ side, and the owner coordinates both.
    migration 047), through Re:Video's page `motion-picker.html` and the routes under `/integrations/revideo/imports/`.
 3. **Community website:** it sends the winning topics to `/api/community/winners` (`docs/community-api.md`). Each one
    starts a paid draft at once.
-4. **Workforce:** an outside caller with a token of its own that expires. It reads drafts, prices and the state of jobs,
-   and creates UGC drafts (`api/src/workforce-access.ts`).
+4. **Workforce:** an outside caller with a token of its own that expires. It reads drafts, prices, and the state and
+   files of jobs, asks for quotes, creates UGC drafts and copies Text to Video drafts. `api/src/workforce-access.ts`
+   lists its routes.
 
 ## Pull requests
 
