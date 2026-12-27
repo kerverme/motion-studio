@@ -19,6 +19,13 @@ const row = {id:'plan-test',status:'ready',request:{topic:'ใบไม้',dura
 const arena = {refreshing:false,categories:[{category:'text-to-video',models:[
   {rank:1,name:'Available',elo:1020,provider:'Provider',fal:{available:true,category:'text-to-video',endpoint_id:'fal-ai/test',resolutions:['720p','1080p'],durations:[5,10],audio:true,pricing_description:'Official billing documentation for multiple resolutions.',price:{unit_price:0.07,currency:'USD',unit:'second'}}},
   {rank:2,name:'Unmapped',elo:null,fal:null}],stale:true,error:'snapshot retained',last_success_at:'2026-11-20T00:00:00Z'}]};
+const guideModel=(name,more)=>({endpoint_id:'fal-ai/'+name.toLowerCase().replaceAll(' ','-'),name,category:'text-to-video',source_url:'https://fal.ai/models/x/api',version:'v1',guide:null,last:null,...more});
+const lookup=(n,status,paid,reason=null)=>({id:'00000000-0000-4000-8000-00000000000'+n,at:'2026-12-20T05:00:00Z',status,paid,reason});
+const guides={maximum_usd:1.05,usual_usd:0.0412,blocked:null,models:[
+  guideModel('Kling Known',{guide:{found_at:'2026-12-10T05:00:00Z',passages:3,outdated:true},last:lookup(1,'ready','yes')}),
+  guideModel('Kling Empty',{last:lookup(2,'ready','yes','ไม่พบคำแนะนำของรุ่นนี้ในเว็บของผู้ผลิต')}),
+  guideModel('Kling Lost',{last:lookup(3,'unknown','maybe','ส่งคำขอแล้ว แต่ไม่ได้รับคำตอบ')}),
+  guideModel('Kling New')]};
 (async()=>{
  const browser=await firefox.launch({headless:true,env:{...process.env,MOZ_DISABLE_CONTENT_SANDBOX:'1'}});
  try{
@@ -29,12 +36,14 @@ const arena = {refreshing:false,categories:[{category:'text-to-video',models:[
   await page.setContent('<!doctype html><style>'+html.match(/<style>([\s\S]*?)<\/style>/)[1]+'</style><div id="root"></div>');
   await page.addScriptTag({content:app.slice(0,app.lastIndexOf('\nstart();'))});
   await page.addScriptTag({content:src('text-video-ui.js')});
-  await page.evaluate(({cfg,arena,row})=>{
-    window.calls=[];window.row=row;window.fixtureArena=arena;
+  await page.evaluate(({cfg,arena,row,guides})=>{
+    window.calls=[];window.row=row;window.fixtureArena=arena;window.fixtureGuides=guides;
     api=async(path,opts={})=>{
       const body=opts.body?JSON.parse(opts.body):null;calls.push({path,method:opts.method||'GET',body,key:opts.headers?.['idempotency-key']});
       if(path.endsWith('/arena/refresh')){fixtureArena.categories[0].stale=false;fixtureArena.categories[0].error=null;fixtureArena.categories[0].registry_partial=true;fixtureArena.categories[0].models[0].video_to_video_error='Source video metadata timed out';fixtureArena.categories[0].models[1].fal_error='Model schema temporarily unavailable';return fixtureArena;}
       if(path.endsWith('/arena'))return fixtureArena;
+      if(path.endsWith('/video-intelligence/guides')&&opts.method==='POST')return window.pressed(body);
+      if(path.endsWith('/video-intelligence/guides')){const answer=structuredClone(fixtureGuides);await window.reading;return answer;}
       if(path.endsWith('/plans')&&opts.method==='POST')return {id:row.id};
       if(path.endsWith('/plans'))return {plans:[row]};
       if(path.endsWith('/plan-test')&&opts.method==='PATCH'){row.revision++;row.plan=body.plan;return structuredClone(row);}
@@ -50,7 +59,7 @@ const arena = {refreshing:false,categories:[{category:'text-to-video',models:[
       throw Error('Unmocked '+path);
     };
     frame();renderTextVideo(cfg,[row]);
-  },{cfg,arena,row});
+  },{cfg,arena,row,guides});
   const label=(s)=>page.getByLabel(s,{exact:true});
   const btn=(name)=>page.getByRole('button',{name,exact:true});
   assert.equal(await label('ความละเอียดที่ต้องการ').inputValue(),'720p');
@@ -79,6 +88,57 @@ const arena = {refreshing:false,categories:[{category:'text-to-video',models:[
   assert.equal(await label('เลือกโมเดลด้วยตัวเอง').inputValue(),'fal-ai/test');
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   console.log('PASS Arena availability, default budget/resolution, cache warning and forced refresh preserve mobile form');
+  const card=page.getByLabel('คู่มือของโมเดลวิดีโอ',{exact:true}),tick=name=>card.getByRole('checkbox',{name}),consent=tick('ยอมรับค่าใช้จ่ายค้นคู่มือ');
+  const go=n=>card.getByRole('button',{name:'ค้นคู่มือ '+n+' รุ่น',exact:true}),posts=()=>page.evaluate(()=>calls.filter(c=>c.path.endsWith('/guides')&&c.method==='POST').map(c=>c.body));
+  await card.getByText('มีคู่มือแล้ว 1 จาก 4 รุ่น').waitFor();
+  // Only the model that was never looked up is chosen. What was tried before says why it has no guide and whether that was paid.
+  assert.deepEqual([await tick(/New/).isChecked(),await tick(/Empty/).isChecked(),await tick(/Lost/).isChecked()],[true,false,false]);
+  assert.match(await card.textContent(),/ไม่พบคำแนะนำของรุ่นนี้ในเว็บของผู้ผลิต · คิดเงินแล้ว/);
+  assert.match(await card.textContent(),/ส่งคำขอแล้ว แต่ไม่ได้รับคำตอบ · อาจถูกคิดเงินไปแล้ว ถ้าค้นใหม่อาจจ่ายซ้ำ/);
+  assert.equal(await tick(/Known/).isVisible(),false);
+  await card.getByText('มีคู่มือแล้ว · 1 รุ่น').click();
+  await card.getByText(/ระบบยังใช้คู่มือเดิมอยู่/).waitFor();assert.equal(await tick(/Known/).isChecked(),false);
+  assert.match(await card.textContent(),/ค้น 1 รุ่น จ่ายไม่เกิน \$1\.05 · ฿35\.70 \(ที่ผ่านมาจ่ายจริงเฉลี่ยรุ่นละ \$0\.05 · ฿1\.70\)/);
+  await card.getByText('ยังไม่ได้ยืนยันค่าใช้จ่าย · ').waitFor();assert.ok(await go(1).isDisabled());
+  await consent.check();await card.getByText('ยืนยันค่าใช้จ่ายแล้ว · ').waitFor();assert.ok(await go(1).isEnabled());
+  await tick(/Empty/).check();
+  assert.equal(await consent.isChecked(),false,'another amount is confirmed again');assert.ok(await go(2).isDisabled());
+  assert.match(await card.textContent(),/ค้น 2 รุ่น จ่ายไม่เกิน \$2\.10 · ฿71\.40/);
+  await tick('เลือกทั้ง 3 รุ่น').check();assert.ok(await go(3).isDisabled());
+  await tick('เลือกทั้ง 3 รุ่น').uncheck();assert.ok(await card.getByRole('button',{name:'เลือกรุ่นที่จะค้นคู่มือ'}).isDisabled());
+  await tick(/New/).check();await tick(/Empty/).check();
+  assert.deepEqual(await posts(),[],'nothing is sent before the press');
+  // An answer that left the service before the press arrives after it.
+  await page.evaluate(()=>{
+    window.reading=new Promise(r=>{window.arrive=r;});
+    window.pressed=async body=>{
+      await new Promise(r=>setTimeout(r,80));
+      for(const {endpoint_id} of body.lookups)fixtureGuides.models.find(m=>m.endpoint_id===endpoint_id).last={id:'00000000-0000-4000-8000-00000000000'+calls.length%10,at:new Date().toISOString(),status:'running',paid:'maybe',reason:null};
+      if(window.answerLost)throw TypeError('NetworkError');
+      return structuredClone(fixtureGuides);
+    };
+  });
+  const reads=await page.evaluate(()=>calls.filter(c=>c.path.endsWith('/guides')).length);
+  await btn('รีเฟรชอันดับ').click();await page.waitForFunction(n=>calls.filter(c=>c.path.endsWith('/guides')).length>n,reads);
+  await consent.check();await go(2).evaluate(el=>{el.click();el.click();});
+  const running=n=>card.getByText('กำลังค้น '+n+' รุ่น · ปิดหน้านี้ได้ ระบบทำต่อเอง');
+  await running(2).waitFor();await page.evaluate(()=>{arrive();window.reading=null;return new Promise(r=>setTimeout(r,50));});
+  assert.ok(await running(2).isVisible());
+  assert.deepEqual(await posts(),[{lookups:[{endpoint_id:'fal-ai/kling-empty',after:guides.models[1].last.id},{endpoint_id:'fal-ai/kling-new',after:null}],maximum_usd:2.1,accept_cost:true}]);
+  assert.equal(await consent.count(),0);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  const finish=()=>page.evaluate(()=>{for(const m of fixtureGuides.models.filter(m=>m.last.status==='running')){m.last.status='ready';m.guide={found_at:m.last.at,passages:2,outdated:false};}});
+  await finish();await card.getByText('มีคู่มือแล้ว 3 จาก 4 รุ่น').waitFor();
+  // A press on an old picture is refused. One whose answer is lost is not repeated, and the page finds out what became of it.
+  await page.evaluate(()=>{window.accept=pressed;window.pressed=async()=>{throw Object.assign(Error('มีการค้นใหม่กว่าที่หน้านี้แสดง'),{status:409,body:{guides:structuredClone(fixtureGuides)}});};});
+  await tick(/Lost/).check();await consent.check();await go(1).click();
+  await card.getByText('มีการค้นใหม่กว่าที่หน้านี้แสดง').waitFor();assert.equal(await consent.isChecked(),false);assert.ok(await go(1).isDisabled());
+  await page.evaluate(()=>{window.pressed=accept;window.answerLost=true;window.reading={then:(_,no)=>no(Error('HTTP 502'))};});
+  await consent.check();await go(1).click();
+  await card.getByText(/ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่/).waitFor();await card.getByText(/โหลดสถานะคู่มือไม่สำเร็จ · HTTP 502/).waitFor();
+  await page.evaluate(()=>{window.reading=null;});await running(1).waitFor();
+  assert.equal((await posts()).length,3);await finish();await card.getByText('มีคู่มือครบทุกรุ่นแล้ว ไม่ต้องทำอะไร').waitFor();
+  assert.equal(await consent.count(),0);
+  console.log('PASS Model guides: only new models are chosen, every amount has its own red tick, a double press sends one request, and a lost answer is not repeated');
   await btn('ให้สมองวางบทและแบ่งช็อต').click();
   await btn('ตรวจแผนและอนุมัติ').waitFor();
   assert.ok(await label('ราคา ElevenLabs USD ต่อ 1000 ตัวอักษร').evaluate(el=>el.readOnly));

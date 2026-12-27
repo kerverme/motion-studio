@@ -1,5 +1,4 @@
 import {createHash} from 'node:crypto';
-import {researchModelGuide} from './video-director-guides.js';
 
 export type DirectorDB = {query:(sql:string, params?:any[])=>Promise<{rows:any[]}>};
 export interface ResearchModel {
@@ -89,10 +88,11 @@ export function ensureVideoKnowledge(db:DirectorDB,model:ResearchModel,options:K
   pending.set(key,task);return task;
 }
 
+/** Reads fal's documentation of the models, which is free. A guide costs money and waits for the owner (video-guides.ts). */
 export async function syncVideoKnowledge(db:DirectorDB,models:ResearchModel[]):Promise<void>{
   const items=[...new Map(models.filter(m=>(m.endpoint_available??m.available)&&m.schema_hash&&m.input_schema?.properties).map(m=>[m.endpoint_id,m])).values()];
   for(let i=0;i<items.length;i+=3){
-    const results=await Promise.allSettled(items.slice(i,i+3).map(async m=>{const base=await ensureVideoKnowledge(db,m);await researchModelGuide(db,m,base);}));
+    const results=await Promise.allSettled(items.slice(i,i+3).map(m=>ensureVideoKnowledge(db,m)));
     results.forEach((r,j)=>{if(r.status==='rejected')console.warn('Model documentation refresh failed',items[i+j].endpoint_id);});
   }
 }

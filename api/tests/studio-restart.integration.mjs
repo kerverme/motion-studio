@@ -11,6 +11,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as delay} from 'node:timers/promises';
+import pg from 'pg';
 
 const apiDir=fileURLToPath(new URL('../',import.meta.url));
 const tmp=mkdtempSync(join(tmpdir(),'motion-restart-'));
@@ -38,9 +39,17 @@ const posts=[],gets=[],released=new Set(),errors=[];
 let ambiguous=false, pgStarted=false;
 const pending=new Map();
 const processes=new Set();
+// Two models on the leaderboard. The guide of a model costs money and waits for the owner's press.
+const guidePage='https://klingai.com/docs/prompting';
+const ranked=['v3','v4'].map((v,i)=>({rank:i+1,name:'kling-'+v,fal:{endpoint_id:'fal-ai/kling-video/'+v+'/text-to-video',name:'Kling '+v,category:'text-to-video',available:true,
+  schema_hash:'schema-'+v,input_schema:{properties:{prompt:{type:'string',description:'Subject and action.'}}},source_url:'https://fal.ai/models/fal-ai/kling-video/'+v+'/text-to-video/api'}}));
+const guideOf=stage=>'fal-ai/kling-video/'+stage.split('_')[1]+'/text-to-video';
 
 function response(stage) {
-  const waiting=['research','nested','submit'].includes(stage)&&!released.has(stage);
+  if(stage.startsWith('guide_')&&released.has('guide'))return {id:'resp_'+stage,status:'completed',usage:{input_tokens:100,output_tokens:10},output:[
+    {type:'web_search_call',status:'completed',action:{type:'open_page',url:guidePage}},
+    {type:'message',content:[{type:'output_text',text:JSON.stringify({endpoint_id:guideOf(stage),findings:[{category:'camera',url:guidePage,quote:'Describe the opening frame.',advice:'Lead with framing.'}]})}]}]};
+  const waiting=(stage.startsWith('guide_')||['research','nested','submit'].includes(stage))&&!released.has(stage);
   return {id:'resp_'+stage,status:waiting?'in_progress':'completed',created_at:Math.floor(Date.now()/1000),usage:{input_tokens:100,output_tokens:10},output:waiting?[]:results[stage]};
 }
 function reply(res,status,obj) {
@@ -57,6 +66,11 @@ const provider=createServer(async(req,res)=>{
     assert.equal(req.method,'POST');assert.equal(req.url,'/v1/responses');
     let data='';for await(const chunk of req)data+=chunk;
     const body=JSON.parse(data);
+    if(typeof body.input==='string'){
+      const stage='guide_'+JSON.parse(body.input).endpoint_id.split('/')[2];posts.push(stage);
+      if(ambiguous){pending.set(stage,res);return;}
+      return reply(res,200,response(stage));
+    }
     const outputs=body.input.filter(x=>x.type==='function_call_output');
     const stage=ambiguous?'ambiguous':body.tool_choice?.type==='web_search'?'nested':
       outputs.some(x=>x.call_id==='call_plan_story')?'submit':
@@ -100,11 +114,15 @@ async function stop(replica){
   }
   processes.delete(replica);
 }
-async function api(replica,path,body){
-  const r=await fetch(replica.base+'/app/api/studio/drafts'+path,{method:body?'POST':'GET',
+function send(replica,path,body){
+  return fetch(replica.base+'/app/api/'+path,{method:body?'POST':'GET',
     headers:{authorization:'Bearer local-test','content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+}
+async function api(replica,path,body){
+  const r=await send(replica,'studio/drafts'+path,body);
   const data=await r.json();assert.ok(r.ok,JSON.stringify(data));return data;
 }
+const guides=async replica=>(await send(replica,'video-intelligence/guides')).json();
 function create(replica){return api(replica,'',{topic:story.topic,story_mode:'general',creative:{engine:'lemo'},presenter_kind:'context',recurring_character:false,auto_produce:false,model});}
 async function takeover(stage,oldReplica){
   const count=()=>gets.filter(s=>s===stage).length;
@@ -136,6 +154,34 @@ try{
     globalThis.fetch=(url,...args)=>new URL(url instanceof Request?url.url:url).origin===${JSON.stringify(providerUrl)}
       ?real(url,...args):Promise.reject(Error('External requests are disabled in integration tests'));`);
   let replica=await start();
+  const database=new pg.Client({connectionString:pgUrl});await database.connect();
+  try{
+    await database.query("INSERT INTO video_arena_snapshots(category,models) VALUES('text-to-video',$1) ON CONFLICT(category) DO UPDATE SET models=excluded.models",[JSON.stringify(ranked)]);
+    for(const {fal} of ranked)await database.query("INSERT INTO video_prompt_knowledge(endpoint_id,version,schema_hash,profile) VALUES($1,'base',$2,$3)",
+      [fal.endpoint_id,fal.schema_hash,JSON.stringify({endpoint_id:fal.endpoint_id,version:'base',schema_hash:fal.schema_hash,documents:[],documented:true})]);
+    const before=await guides(replica);
+    const press={lookups:before.models.map(m=>({endpoint_id:m.endpoint_id,after:null})),maximum_usd:before.maximum_usd*2,accept_cost:true};
+    const answers=await Promise.all([1,2,3].map(()=>send(replica,'video-intelligence/guides',press)));
+    assert.deepEqual(answers.map(r=>r.status).sort(),[202,409,409],'three presses at once');
+    await wait('both guides accepted',()=>['guide_v3','guide_v4'].every(s=>gets.includes(s)));
+    await stop(replica);
+    replica=await start();
+    released.add('guide');
+    await wait('both guides stored',async()=>(await guides(replica)).models.every(m=>m.guide?.passages===1));
+    assert.deepEqual(posts.toSorted(),['guide_v3','guide_v4']);
+    const [model]=(await guides(replica)).models;
+    ambiguous=true;
+    assert.equal((await send(replica,'video-intelligence/guides',{...press,lookups:[{endpoint_id:model.endpoint_id,after:model.last.id}]})).status,202);
+    await wait('the request without an answer',()=>pending.has('guide_v3'));
+    await stop(replica);ambiguous=false;
+    await database.query("UPDATE video_model_guide_research SET sent_at=sent_at-interval '15 minutes' WHERE status='submitting'");
+    replica=await start();
+    await wait('the owner is told that it may have been paid',async()=>(await guides(replica)).models[0].last.status==='unknown');
+    assert.equal((await guides(replica)).models[0].guide.passages,1);
+    assert.deepEqual(posts.toSorted(),['guide_v3','guide_v3','guide_v4']);
+    console.log('PASS Model guides: nothing sent without a press, three presses at once sent one request for each model, two SIGKILLs sent none again and lost no answer.');
+  }finally{await database.end();}
+  posts.length=0;pending.clear();
   const {id}=await create(replica);
   replica=await takeover('research',replica);
   replica=await takeover('nested',replica);

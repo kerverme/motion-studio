@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {currentModelGuide} from './video-director-guides.js';
+import {currentModelGuide,paidGuide,withPassages} from './video-director-guides.js';
 import {ensureVideoKnowledge,retrieveKnowledge,type DirectorDB,type Knowledge,type ResearchModel} from './video-director-knowledge.js';
 export {syncVideoKnowledge} from './video-director-knowledge.js';
 
@@ -100,11 +100,10 @@ export async function directorKnowledgeContext(db:DirectorDB,topic:string,note='
     WHERE m->>'available'='true' AND (entry->>'rank')::int BETWEEN 1 AND 10
     AND ($1::text IS NULL OR m->>'endpoint_id'=$1)
     ORDER BY m->>'endpoint_id',(entry->>'rank')::int
-  ) SELECT e.*,COALESCE(g.enriched_profile,k.profile) AS profile FROM eligible e
+  ) SELECT e.*,k.profile,g.passages FROM eligible e
     JOIN LATERAL (SELECT profile,version FROM video_prompt_knowledge
       WHERE endpoint_id=e.endpoint_id AND schema_hash=e.schema_hash ORDER BY checked_at DESC LIMIT 1) k ON true
-    LEFT JOIN LATERAL (SELECT enriched_profile FROM video_model_guide_research
-      WHERE endpoint_id=e.endpoint_id AND base_version=k.version AND status='ready' ORDER BY refresh_month DESC LIMIT 1) g ON true
+    LEFT JOIN LATERAL ${paidGuide('e.endpoint_id')} g ON true
     ORDER BY e.rank,e.endpoint_id`;
   const {rows}=await db.query(query,[manualEndpoint||null]).catch(()=>{
     console.warn('Video director model guide context unavailable');return {rows:[]};
@@ -114,7 +113,7 @@ export async function directorKnowledgeContext(db:DirectorDB,topic:string,note='
   for(const row of rows){
     const count=counts.get(row.category)||0;
     if(count>=2||result.length>=6)continue;
-    const profile=row.profile as Knowledge,queryTerms=topic+' '+note+' camera moving subject lighting reference temporal shot motion example';
+    const profile=withPassages(row.profile,row.passages),queryTerms=topic+' '+note+' camera moving subject lighting reference temporal shot motion example';
     const docs=retrieveKnowledge(profile,queryTerms,4);
     if(!docs.length)continue;
     counts.set(row.category,count+1);
@@ -126,15 +125,11 @@ export async function directorKnowledgeContext(db:DirectorDB,topic:string,note='
 
 async function routingKnowledge(db:DirectorDB,candidates:Candidate[]){
   const rows=(await db.query(`SELECT DISTINCT ON(k.endpoint_id,k.schema_hash) k.endpoint_id,k.schema_hash,
-      COALESCE(g.enriched_profile,k.profile) AS profile
-    FROM video_prompt_knowledge k LEFT JOIN LATERAL(
-      SELECT enriched_profile FROM video_model_guide_research
-      WHERE endpoint_id=k.endpoint_id AND base_version=k.version AND status='ready'
-      ORDER BY refresh_month DESC LIMIT 1
-    ) g ON true
+      k.profile,g.passages
+    FROM video_prompt_knowledge k LEFT JOIN LATERAL ${paidGuide('k.endpoint_id')} g ON true
     WHERE k.endpoint_id=ANY($1::text[]) ORDER BY k.endpoint_id,k.schema_hash,k.checked_at DESC`,
     [candidates.map(m=>m.endpoint_id)])).rows;
-  return new Map<string,Knowledge>(rows.filter(r=>candidates.some(c=>c.endpoint_id===r.endpoint_id&&c.schema_hash===r.schema_hash)).map(r=>[r.endpoint_id,r.profile]));
+  return new Map<string,Knowledge>(rows.filter(r=>candidates.some(c=>c.endpoint_id===r.endpoint_id&&c.schema_hash===r.schema_hash)).map(r=>[r.endpoint_id,withPassages(r.profile,r.passages)]));
 }
 
 export function routeVideoModel(input:DirectionInput,history:Map<string,Performance>=new Map(),profiles:Map<string,Knowledge>=new Map()):Ranked{

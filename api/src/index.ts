@@ -19,6 +19,7 @@ import { registerTopicSuggestions } from './topic-suggestions.js';
 import { registerNarrationPreviews } from './narration-previews.js';
 import { registerTextVideo } from './text-video.js';
 import { registerVideoArena } from './video-arena.js';
+import { registerVideoGuides } from './video-guides.js';
 import { registerSceneRevisions } from './video-derivative.js';
 import { registerVideoBenchmarks } from './video-benchmarks.js';
 import { registerProductTrends } from './product-trends.js';
@@ -443,6 +444,7 @@ const suggestions = registerTopicSuggestions(app,pool,{guard:ui.requireUi});
 const narrationPreviews = registerNarrationPreviews(app,pool,{guard:ui.requireUi});
 const textVideo = registerTextVideo(app,pool,{guard:ui.requireUi,workerGuard:requireInternal});
 const videoArena = registerVideoArena(app,pool,ui.requireUi);
+const videoGuides = registerVideoGuides(app,pool,ui.requireUi);
 registerVideoBenchmarks(app,pool,ui.requireUi);
 registerSceneRevisions(app,pool,ui.requireUi);
 registerProductTrends(app, pool, { guard: ui.requireUi });
@@ -484,6 +486,7 @@ app.onError((err, c) => {
 });
 
 videoArena.start();
+videoGuides.start();
 suggestions.start().catch(e=>console.error('topic suggestions startup', e instanceof Error ? e.message : 'failed'));
 narrationPreviews.start().catch(e=>console.error('narration previews startup', e instanceof Error ? e.message : 'failed'));
 textVideo.start().catch(e=>console.error('text video startup', e instanceof Error ? e.message : 'failed'));

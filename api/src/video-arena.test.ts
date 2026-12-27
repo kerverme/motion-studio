@@ -273,7 +273,7 @@ test('durable synchronization coalesces across replicas, verifies every Top 10 r
   }
 });
 
-test('a model guide that was paid for is saved when the database is back', async () => {
+test('the documentation of the models is stored when the database is back', async () => {
   const db = new PGlite();
   let away = false;
   const pool = {
@@ -288,7 +288,7 @@ test('a model guide that was paid for is saved when the database is back', async
   } as pg.Pool;
   try {
     await db.exec(await readFile(new URL('../migrations/035_video_arena.sql', import.meta.url), 'utf8'));
-    let guide!: Promise<any>;
+    let stored!: Promise<any>;
     const sync = createArenaSync(pool, {
       request: async (input) =>
         new URL(String(input)).hostname === 'huggingface.co'
@@ -296,16 +296,16 @@ test('a model guide that was paid for is saved when the database is back', async
           : source(ranked),
       createDiscovery: () => async (name, category) =>
         ({ name, category, available: true, endpoint_id: 'provider/' + name }) as FalVideoModel,
-      knowledge: async (guides) => {
+      knowledge: async (documentation) => {
         away = true;
-        guide = guides.query("SELECT 'saved' AS guide");
-        await guide;
+        stored = documentation.query("SELECT 'saved' AS documentation");
+        await stored;
       }
     });
     await (
       await sync.begin(true)
     ).done;
-    assert.deepEqual((await guide).rows, [{ guide: 'saved' }]);
+    assert.deepEqual((await stored).rows, [{ documentation: 'saved' }]);
   } finally {
     await db.close();
   }

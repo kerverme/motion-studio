@@ -77,46 +77,6 @@ test('schema-only docs expose actual capability evidence without inventing a pro
   assert.ok(profile.documents.every(d=>d.source===base.source_url));assert.ok(!profile.documents.some(d=>d.tag==='negative_prompt'));
 });
 
-test('model guide uses one OpenAI search per revision, filters unofficial URLs, records usage and preserves immutable evidence',async()=>{
-  const {researchModelGuide,currentModelGuide}=await import('./video-director-guides.js');
-  const m={...base,endpoint_id:'fal-ai/kling-video/v3/mock-guide'},k=await ensureVideoKnowledge(db,m,{read:async()=>page(m)});
-  const source='https://klingai.com/docs/mock-guide',spam='https://unrelated.example/third-party-page';
-  const findings=[source,spam].map(url=>({category:'camera',url,quote:'Describe the opening frame and a single camera movement.',advice:'Lead with framing and a single move.'}));
-  let posts=0,gets=0;
-  const options={key:'test-only',response:async(_body:any,options:any)=>{
-    if(!options.responseId){posts++;return {id:'resp_test',status:'queued'};}
-    gets++;
-    return {id:'resp_test',status:'completed',usage:{input_tokens:321},output:[
-      ...[source,spam].map(url=>({type:'web_search_call',status:'completed',action:{type:'open_page',url}})),
-      {type:'message',content:[{type:'output_text',text:JSON.stringify({endpoint_id:m.endpoint_id,findings})}]}]};
-  },verify:async(_db:any,_id:string,_response:any,citations:any[])=>({sources:citations,evidence:citations.map(c=>({url:c.url,claim:c.claim,method:'openai_page' as const,checked_at:new Date().toISOString()}))})};
-  await Promise.all([researchModelGuide(db,m,k,options),researchModelGuide(db,m,k,options)]);
-  const profile=await currentModelGuide(db,k);
-  assert.equal(posts,1);assert.equal(gets,1);assert.notEqual(profile.version,k.version);
-  assert.ok(profile.documents.some(p=>p.source===source));assert.ok(!profile.documents.some(p=>p.source===spam));
-  assert.deepEqual((await db.query<any>('SELECT usage FROM video_model_guide_research WHERE endpoint_id=$1',[m.endpoint_id])).rows[0].usage,{input_tokens:321});
-  await researchModelGuide(db,m,k,options);assert.equal(posts,1);
-});
-test('a model guide is still researched this month when the answer to its claim was lost',async t=>{
-  const {researchModelGuide,currentModelGuide}=await import('./video-director-guides.js');
-  const {patient}=await import('./database.js');
-  const original=setTimeout;
-  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>original(fn,ms===2000?0:ms,...args));
-  const m={...base,endpoint_id:'fal-ai/kling-video/v3/mock-guide-restart'},k=await ensureVideoKnowledge(db,m,{read:async()=>page(m)});
-  let cut=true,posts=0;
-  const guides=patient({query:async(sql:string,args:any[])=>{
-    const answer=await db.query<any>(sql,args);
-    if(cut&&sql.startsWith('INSERT INTO video_model_guide_research')){cut=false;throw new Error('Connection terminated unexpectedly');}
-    return answer;
-  }} as any,'model guides',()=>{});
-  const response=async()=>{posts++;return {id:'resp_restart',status:'completed',output:[{type:'message',content:[{type:'output_text',text:JSON.stringify({endpoint_id:m.endpoint_id,findings:[]})}]}]};};
-  await researchModelGuide(guides,m,k,{key:'test-only',response});
-  assert.deepEqual([cut,posts],[false,1]);
-  assert.equal((await currentModelGuide(db,k)).version,k.version);
-  assert.deepEqual((await db.query('SELECT status,response_id FROM video_model_guide_research WHERE endpoint_id=$1',[m.endpoint_id])).rows,[{status:'ready',response_id:'resp_restart'}]);
-  await researchModelGuide(guides,m,k,{key:'test-only',response});
-  assert.equal(posts,1);
-});
 test('causal continuity checks honor motivated changes of setting and prop state',async()=>{
   const input=data(),previous=structuredClone(input.scene.direction);
   previous.closing_object_states={P1:'on floor'};input.scene.direction.opening_object_states={P1:'in hand'};
