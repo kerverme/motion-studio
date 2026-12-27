@@ -59,8 +59,8 @@ export function guideRequest(model:Pick<ResearchModel,'endpoint_id'|'name'|'cate
 }
 
 export type GuideOptions={response?:typeof openaiResponse;key?:string;verify?:typeof verifyDirectorSources};
-/** An approved look-up that is not finished. `late`: sent more than 15 minutes ago. */
-export type Lookup={id:string;endpoint_id:string;base_version:string;request:any;response_id:string|null;late:boolean};
+/** An approved look-up that is not finished. `expired`: after a day this is the last try. */
+export type Lookup={id:string;endpoint_id:string;base_version:string;request:any;response_id:string|null;expired:boolean};
 const connection=(opts:GuideOptions)=>({apiKey:opts.key??process.env.OPENAI_API_KEY??'',baseUrl:process.env.OPENAI_BASE_URL||'https://api.openai.com',pollOnce:true});
 
 /** Ends a look-up without a guide. `failed` without a response ID: OpenAI did not take the request, so nothing was paid. */
@@ -115,8 +115,8 @@ export async function readLookup(db:DirectorDB,job:Lookup,opts:GuideOptions={}):
     const text=(r.output||[]).filter((x:any)=>x.type==='message').flatMap((x:any)=>x.content||[]).filter((x:any)=>x.type==='output_text').map((x:any)=>x.text).join('');
     const value=guideSchema.parse(JSON.parse(text.slice(text.indexOf('{'),text.lastIndexOf('}')+1)));
     if(value.endpoint_id!==job.endpoint_id)throw Error('Model guidance endpoint mismatch');
-    // One finding out of shape does not cost the others.
-    findings=value.findings.flatMap(f=>guidance.safeParse(f).data??[]).slice(0,14);
+    // One finding out of shape does not cost the others. PostgreSQL stores neither NUL nor half of a surrogate pair.
+    findings=value.findings.flatMap(f=>guidance.safeParse(f).data??[]).filter(f=>!Object.values(f).some(v=>/[\0\p{Cs}]/u.test(v))).slice(0,14);
   }catch{await closeLookup(db,job.id,'failed','คำตอบของ OpenAI ไม่อยู่ในรูปแบบที่ใช้ได้');return true;}
   const seen=new Set(extractWebEvidence(r).sources.map(s=>sourceKey(s.url)));
   const vetted=findings.filter(f=>officialModelSource(job.endpoint_id,f.url)&&seen.has(sourceKey(f.url)));
@@ -133,7 +133,7 @@ export async function readLookup(db:DirectorDB,job:Lookup,opts:GuideOptions={}):
       // Another feature is reading a page and nothing was sent. The next round goes on, and pages read by then are kept.
       if(e instanceof ResearchBudgetError&&e.code==='busy')return true;
       // It may be the database, so the next round tries again. An error that stays costs this finding only.
-      if(!(e instanceof ResearchBudgetError||e instanceof UnverifiedSource)&&!job.late)throw e;
+      if(!(e instanceof ResearchBudgetError||e instanceof UnverifiedSource)&&!job.expired)throw e;
       // Endpoint contract still applies when official guide evidence is incomplete.
       if(e.httpStatus===402){
         nothing='พบคำแนะนำ แต่เครดิต Firecrawl หมด จึงยืนยันไม่ได้';

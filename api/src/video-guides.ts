@@ -172,24 +172,24 @@ export function createGuideLookups(pool: pg.Pool, opts: GuideOptions & { pauseMs
 
   /**
    * One step for each approved look-up that is not finished, those that were sent first: when one of them cannot be read
-   * now, no other one is sent. False: nothing left, or nothing to gain from asking again soon.
+   * now, no other one is sent for 15 minutes. False: nothing left, or nothing to gain from asking again soon.
    */
   async function round() {
-    const { rows } = await db.query<Lookup & { sent: boolean; expired: boolean }>(`SELECT id,endpoint_id,base_version,request,response_id,
+    const { rows } = await db.query<Lookup & { sent: boolean; late: boolean }>(`SELECT id,endpoint_id,base_version,request,response_id,
         sent_at IS NOT NULL AS sent,COALESCE(sent_at<now()-interval '15 minutes',false) AS late,COALESCE(sent_at,approved_at)<now()-interval '24 hours' AS expired
       FROM video_model_guide_research WHERE approved_at IS NOT NULL AND status IN ('submitting','researching') ORDER BY sent_at IS NULL,approved_at,id`);
     let sent = rows.filter((job) => job.sent && !job.late).length,
       smooth = true;
     for (const job of rows) {
       try {
-        if (job.response_id) smooth = (await readLookup(db, job, opts)) && smooth;
+        if (job.response_id) smooth = ((await readLookup(db, job, opts)) || job.late) && smooth;
         else if (job.late) await closeLookup(db, job.id, 'unknown', 'บริการหยุดระหว่างส่งคำขอ จึงไม่ทราบว่า OpenAI รับหรือไม่');
         else if (!job.sent && !job.expired && smooth && sent < TOGETHER) {
           sent++;
           await sendLookup(db, job, opts);
         }
       } catch (e: any) {
-        smooth = false;
+        smooth &&= job.late;
         console.warn('Model guide look-up interrupted', job.endpoint_id, e?.code ?? e?.name);
       }
       if (job.expired) await closeLookup(db, job.id, 'failed', 'ไม่ได้ผลภายใน 24 ชั่วโมง');

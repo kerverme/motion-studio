@@ -400,9 +400,9 @@ test('an outage of OpenAI leaves one request in doubt, not the whole press, and 
   }
 });
 
-test('while OpenAI cannot be asked for the look-ups it has, no other one is sent', async (t) => {
+test('while OpenAI cannot be asked for the look-ups it has, no other one is sent for 15 minutes', async (t) => {
   let away = true;
-  const paid = providers(t, { read: (endpoint) => (away ? 503 : answer(endpoint)) });
+  const paid = providers(t, { read: (endpoint) => (away || endpoint.includes('lost') ? 503 : answer(endpoint)) });
   const [waiting, accepted] = await approved('Waiting', 'Accepted');
   await db.query("UPDATE video_model_guide_research SET status='researching',response_id=$2,sent_at=now() WHERE endpoint_id=$1", [accepted, 'resp_' + Buffer.from(accepted).toString('hex')]);
   await createGuideLookups(pool).work();
@@ -411,6 +411,12 @@ test('while OpenAI cannot be asked for the look-ups it has, no other one is sent
   await createGuideLookups(pool).work();
   assert.deepEqual(paid, [waiting]);
   assert.deepEqual((await readGuides(pool)).models.map((m) => m.last!.status), ['ready', 'ready']);
+
+  await db.exec('DELETE FROM video_model_guide_research');
+  await approved('Lost', 'Next', 'Last');
+  await db.exec("UPDATE video_model_guide_research SET status='researching',response_id='resp_'||encode(endpoint_id::bytea,'hex'),sent_at=now()-interval '16 minutes' WHERE endpoint_id LIKE '%lost%'");
+  await createGuideLookups(pool).work();
+  assert.deepEqual((await readGuides(pool)).models.map((m) => m.last!.status), ['running', 'ready', 'ready'], 'one answer that never comes');
 });
 
 test('the rest of a press is not sent when Firecrawl has no credit or a bill was higher than expected', async (t) => {
@@ -521,7 +527,9 @@ test('a look-up that brings nothing ends with its reason, and the guide found be
 
 test('an address with a stray % is read like any other, and an error that stays costs its own finding only', async (t) => {
   const odd = 'https://klingai.com/docs/save-50%-prompting';
-  const paid = providers(t, { read: (endpoint) => answer(endpoint, [{ ...finding, url: odd }], false, odd) });
+  // PostgreSQL stores neither of the other three findings.
+  const unusable = [{ advice: 'Use caf\0e9 light.' }, { advice: 'Use light \ud83c.' }, { url: odd + '\0' }];
+  const paid = providers(t, { read: (endpoint) => answer(endpoint, [{}, ...unusable].map((more) => ({ ...finding, url: odd, ...more })), false, odd) });
   const [endpoint] = await approved('Kling 3');
   await createGuideLookups(pool).work();
   assert.deepEqual(paid, [endpoint, 'page ' + odd]);
@@ -538,8 +546,16 @@ test('an address with a stray % is read like any other, and an error that stays 
     }
   });
   await lookups.work();
-  assert.equal((await readGuides(pool)).models[0].last!.status, 'running', 'it may be the database, so the next minute tries again');
-  await db.exec("UPDATE video_model_guide_research SET sent_at=now()-interval '16 minutes'");
+  // It may be the database, so each minute of a day tries again. Another look-up has to wait for 15 minutes only.
+  await approved('Next');
+  await board('Kling 3', 'Next');
+  const minutesAgo = (n: number) => db.query('UPDATE video_model_guide_research SET sent_at=now()-$1*$2::interval WHERE endpoint_id=$3', [n, '1 minute', endpoint]);
+  for (const [minutes, next] of [[1, 'waiting'], [16, 'failed'], [23 * 60, 'failed']] as const) {
+    await minutesAgo(minutes);
+    await lookups.work();
+    assert.deepEqual((await readGuides(pool)).models.map((m) => m.last!.status), ['running', next]);
+  }
+  await minutesAgo(25 * 60);
   await lookups.work();
   const [model] = (await readGuides(pool)).models;
   assert.deepEqual([model.last!.status, model.guide!.passages], ['ready', 1]);
