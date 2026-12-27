@@ -52,8 +52,7 @@ the owning side; they are not slipped into an unrelated pull request.
 | `motion-worker` | `worker/` | Python 3.12, FFmpeg | Claims every job kind except `lemo` and `lemo_director`: episode (Classic), text_video, UGC, reverse, test jobs. |
 | `lemo-worker` | repo root, `lemo-worker/Dockerfile` | Python 3.12, FFmpeg | Claims `lemo` jobs and Parallax (`lemo_director` with `creative.engine = parallax_25d`). Imports `worker/motion_worker`, so `worker/motion_worker/**` changes redeploy it (`lemo-worker/railway.toml`). |
 | `lemo-render-executor` | `lemo-worker/sandbox/railway-controller.ts` | Railway Function | Isolated render sandbox controller. |
-| `alexandria-trend-research` | `api/Dockerfile.research` | Node | Trend research worker. |
-| `jev-trend-research` | `trend-worker/` (branch `feat/jev-trend-research`) | Node | Legacy, not used by production paths. Do not restart it: its reaper and advisory lock overlap Alexandria. Retirement needs an owner decision. |
+| `alexandria-trend-research` | `api/Dockerfile.research` | Node | Trend research worker. Its predecessor `jev-trend-research` was removed on 2026-12-27: `docs/trends/JEV-RETIREMENT.md`. |
 | Postgres | Railway Postgres 18 | | Single database shared by all services. |
 | `motion-assets` | Railway bucket | | Private artifacts. Final delivery may use Cloudflare R2. |
 
