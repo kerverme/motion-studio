@@ -48,9 +48,9 @@ Railway project `motion-studio`, environment `production`, one replica of each s
 | `lemo-provider-check-20261112` | not in this repository | A check from November. Nothing here uses it | |
 | `Postgres` | PostgreSQL 18 | The one database of all services | |
 
-A commit alone never brings a change of the sandbox into production. The code of the Function is stored in the service, and
-the renderer (`lemo-worker/sandbox/render.mjs` with `lemo-worker/vendor/lemo/core/lib.js`) is part of an image that is
-built apart and pinned in `LEMO_SANDBOX_IMAGE`.
+A commit alone never brings a change of the sandbox into production. The code of the Function is stored in the service,
+and the renderer (`lemo-worker/sandbox/render.mjs` with `lemo-worker/vendor/lemo/core/lib.js`) is part of an image that
+is built apart and pinned in `LEMO_SANDBOX_IMAGE`.
 
 Work in progress is kept in the Railway bucket `motion-assets`, finished clips in Cloudflare R2, their records in
 PostgreSQL and Notion. Google Drive is not used (the owner's decision of 2026-12-18).
@@ -67,15 +67,16 @@ Parallax trial is not taken again, and trend searches wait in a table of their o
    new code with the old schema.
 2. Usual order: `lemo-worker`, `motion-worker`, `motion-api`, `alexandria-trend-research`, and only those that changed.
    A service that has to understand something new goes before the one that writes it. So the new workers run for a while
-   without the new migration. Where that is not possible, `motion-api` goes first. The pull request gives the order.
+   without the new migration. Where that is not possible, `alexandria-trend-research` goes first: it applies new
+   migrations too, and it writes no jobs for the workers. The pull request gives the order.
 3. Deploy or restart a service while none of its work is running. The first four in the table send paid requests, and one
    that is cut off may be paid and lost.
-   - The tab กำลังทำ on the page shows the drafts that `motion-api` is writing and the jobs of Classic, Text to Video,
-     Lemo and Parallax.
-   - It does not show UGC, `reverse`, test jobs, the Parallax trial, trend searches and what the page requests directly
-     (topic suggestions, previews, scripts, captions). The logs show part of it: `claimed job` and then its end in
-     `motion-worker`, `research_started` and `research_finished` in `alexandria-trend-research`. For the rest ask the
-     owner.
+   - The tab กำลังทำ on the page shows the drafts that `motion-api` is writing (the newest 5) and the jobs of Classic,
+     Text to Video, Lemo and Parallax (the newest 30, failed ones included).
+   - It does not show UGC, `reverse`, test jobs, the Parallax trial, trend searches, the look-up of video model guides and
+     what the page requests directly (topic suggestions, previews, scripts, captions). The logs show part of it:
+     `claimed job` and then its end in `motion-worker`, `research_started` and then `research_finished` or
+     `research_failed` in `alexandria-trend-research`. For the rest ask the owner.
 4. Switches such as `LEMO_ENABLED` (switched off, it stops Parallax too), `PARALLAX_ENABLED`, `PARALLAX_PRODUCTION`,
    `PARALLAX_CAPS_JSON` and `BUFFER_ENABLED` belong to the owner and are changed apart from the code. A changed variable
    deploys the service again, so point 3 counts for it as well. For Parallax see `docs/parallax/RELEASE.md`.
@@ -159,7 +160,10 @@ scripts/ci/reset-test-db.sh --migrate lemo_test
 OpenAI, Anthropic, Gemini, ElevenLabs, fal and Firecrawl cost the owner money.
 
 1. **Approval first.** Paid work starts only when the owner starts or approves it. A production has a fixed maximum, a
-   draft has one if the owner sets it, and nothing raises a maximum by itself.
+   draft has one if the owner sets it, and nothing raises a maximum by itself. Two things in `motion-api` start without
+   the owner: the draft of a winning topic from the Community website, and a daily look-up of video model guides, for
+   each model once a month and again when its documentation changes (`api/src/video-director-guides.ts`). Add no third
+   one without the owner's agreement.
 2. **Reserve before sending.** The ledger row is written before the request: `creative_calls` with
    `UNIQUE(job_id, call_key)` and a `request_hash`, or the feature's own table. Another attempt uses the same key.
 3. **A change of the request is for new jobs only.** Key and hash are made from the content of the request. With other
@@ -172,8 +176,8 @@ OpenAI, Anthropic, Gemini, ElevenLabs, fal and Firecrawl cost the owner money.
    code for each feature and provider, for example `REFUSED` and `BUSY` in `lemo-worker/lemo_worker/scene_providers.py`.
    Do not copy them to another one, and add none without the provider's documentation. Publishing follows the same rule:
    no second post after an unclear answer.
-5. **An answer that arrived was paid for, even when it cannot be used.** Save it as finished, with its cost. Another
-   request goes out only if the approval already includes it.
+5. **A result that cannot be used was paid for all the same.** Save it as finished, with its cost. Another request needs
+   an approval that includes it: the present one, as for the second attempt at a Lemo scene, or a new one of the owner.
 6. **Not sent means not paid.** A failure before the request leaves (cancelled, invalid, a failed GET) is not recorded
    as unknown.
 7. Budget checks count a reservation in full until the real cost is known.
@@ -217,14 +221,17 @@ To go back:
 
 ## Other products
 
-Three contracts connect Motion Studio with other products. A change to one of them needs the matching change on the other
+Four contracts connect Motion Studio with other products. A change to one of them needs the matching change on the other
 side, and the owner coordinates both.
 
 1. **Re:Video, reverse bridge:** Re:Video's server calls the routes under `/app/api/reverse` with the header
    `x-reverse-bridge-token` (`api/src/reverse.ts`). Motion Studio owns the state of the `reverse` jobs.
 2. **Re:Video, finished clips:** the page takes finished MP4s from Re:Video for publishing (`api/src/revideo.ts`,
    migration 047), through Re:Video's page `motion-picker.html` and the routes under `/integrations/revideo/imports/`.
-3. **Community website:** it sends the winning topics to `/api/community/winners` (`docs/community-api.md`).
+3. **Community website:** it sends the winning topics to `/api/community/winners` (`docs/community-api.md`). Each one
+   starts a paid draft at once.
+4. **Workforce:** an outside caller with a token of its own that expires. It reads drafts, prices and the state of jobs,
+   and creates UGC drafts (`api/src/workforce-access.ts`).
 
 ## Pull requests
 
