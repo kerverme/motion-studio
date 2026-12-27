@@ -3,7 +3,7 @@
 Production UI: https://studio.cloudbath.co/app
 Railway builds the web API (`motion-api`) and the research worker (`alexandria-trend-research`) from `codex/prompt-ab-sol-20261114`. A merge deploys nothing by itself: each service runs the commit it was last deployed with.
 
-The old Jev worker (`trend-worker/`, Chrome and Socai) is retired. While the Railway service `jev-trend-research` still exists, never restart or redeploy it: see [JEV-RETIREMENT.md](JEV-RETIREMENT.md).
+The old Jev worker (`trend-worker/`, Chrome and Socai) is retired, and its Railway service `jev-trend-research` was removed on 2026-12-27: see [JEV-RETIREMENT.md](JEV-RETIREMENT.md).
 
 ## Current rollout gate
 

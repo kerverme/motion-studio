@@ -1,7 +1,7 @@
 # Classic: separate writing and drawing brains
 
-Status: proposed in branch `claude/classic-multi-model-brains`, based on
-`codex/prompt-ab-sol-20261114` at `0dd9e1b`. Only `motion-api` changes; there is no migration.
+Status: in production since 2026-12-17 (pull request 40). It changed `motion-api` only and added migration
+`053_planner_spend_cap.sql`.
 
 Classic keeps its rendering engine (Python `artkit` code drawn by the planner, art checks,
 preview frames, motion review, worker render). This change only decides **which model writes

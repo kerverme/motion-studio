@@ -1,6 +1,8 @@
 # Motion Studio
 
-Topic in → narrated, subtitled, sound-designed 1080×1920 MP4 in Google Drive (`Motion Studio / Ready to Post`).
+Topic in → narrated, subtitled, sound-designed 1080×1920 MP4 in Cloudflare R2, recorded in PostgreSQL and Notion.
+How this repository is built, tested and deployed is in [AGENTS.md](AGENTS.md).
+
 The original Create flow draws visuals by code (Pillow/NumPy, SVG and FFmpeg).
 The separate **Text to Video** sidebar uses fal.ai video generation; ElevenLabs supplies narration.
 
@@ -56,13 +58,14 @@ failed-job retry preserves its version and saved artwork. Deploy the worker befo
 
 | Step | Where | Notes |
 |---|---|---|
-| Research, fact-check, Thai script, storyboard, scene code | Claude (chat) | Produces an *episode package* (`episodes/<ep>/package.json`) |
-| Job API, state, budgets, Drive OAuth | `motion-api` (Node + TS, Hono) | Authenticated; Postgres-backed |
+| Research, fact-check, Thai script, storyboard, scene code | The planner in `motion-api`, with the model that the owner chooses in `/app` | Produces an *episode package* (an early example: `episodes/ep002-tum/package.json`) |
+| Job API, state, budgets | `motion-api` (Node + TS, Hono) | Authenticated; Postgres-backed |
 | Audio, timeline, render, QA, delivery | `motion-worker` (Python, FFmpeg) | Durable; runs without a Claude session |
 | Artifacts | `motion-assets` bucket | `jobs/<job-id>/…`, `cache/{tts,sfx,music}/…` |
 
 Statuses: `NEW → RESEARCHING → FACT_CHECKING → SCRIPTING → CODING_ANIMATION → GENERATING_AUDIO → BUILDING_TIMELINE → RENDERING → QUALITY_CHECK → UPLOADING_DRIVE → READY_TO_POST`.
-The first five are completed by Claude before submission and recorded when the job is created.
+The first five are completed before submission and recorded when the job is created. `UPLOADING_DRIVE` kept its name when the
+delivery moved from Google Drive to R2.
 
 ## Engine (worker/engine)
 
@@ -88,15 +91,15 @@ The API rejects factual claims without sources and packages whose estimated Elev
 2. **BUILDING_TIMELINE** – Thai word segmentation (PyThaiNLP) on the real alignment → segments/phrases/words; SFX cues resolved to absolute times.
 3. **RENDERING** – scenes rendered in parallel processes, concatenated; numpy mix of narration + SFX + music with speech-driven ducking, loudness-normalised to −14 LUFS.
 4. **QUALITY_CHECK** – decode, spec (H.264/AAC/1080×1920/30), duration, clipping, narration present, A/V onset sync, SFX-vs-narration level (auto-repairs by lowering cues and remixing), black frames, per-scene content, cue resolution, claim sourcing.
-5. **UPLOADING_DRIVE** – episode number from a DB counter, folder `EP{nnn}_{title}_{YYYY-MM-DD}` (Asia/Bangkok), resumable uploads, md5 + size verified for: MP4, thumbnail PNG (code-rendered), script, captions (4 platforms), SRT, sources manifest, storyboard, source archive.
+5. **UPLOADING_DRIVE** – episode number from a DB counter, folder `EP{nnn}_{title}_{YYYY-MM-DD}` (Asia/Bangkok) in R2, md5, size and public address verified for: MP4, thumbnail PNG (code-rendered), script, captions (4 platforms), SRT, sources manifest, storyboard, source archive.
 
 Stages are resumable: outputs are stored in `jobs.stage_results` + the bucket; a crash or redeploy resumes at the first unfinished stage.
 
 ## API
 
 `GET /health` · `POST /jobs` · `GET /jobs` · `GET /jobs/:id` · `GET /jobs/:id/status` · `GET /jobs/:id/assets` (presigned URLs) ·
-`POST /jobs/:id/retry` · `POST /jobs/:id/cancel` · `GET /oauth/google/start?key=…` (one-time Drive connect).
-Auth: `Authorization: Bearer $MOTION_API_TOKEN`. Test jobs: `{"kind":"test_tts"|"test_render"|"test_drive","force":true}`.
+`POST /jobs/:id/retry` · `POST /jobs/:id/cancel` · `GET /oauth/google/start?key=…` (Google Drive, no longer used).
+Auth: `Authorization: Bearer $MOTION_API_TOKEN`. Test jobs: `{"kind":"test_tts"|"test_render"|"test_drive","force":true}`; `test_tts` sends a paid ElevenLabs request.
 
 ## Configuration (Railway variables)
 
@@ -218,9 +221,10 @@ New motion-api variables: `ANTHROPIC_API_KEY`, `OPENAI_API_KEY` (required for pr
 OpenAI calls use Responses background mode: create once, then poll the same response ID.
 This avoids the Node fetch default ~5 minute response-header timeout during long reasoning/search.
 Draft logs show the round, response ID and a heartbeat every minute. Transient GET failures retry
-the same response; ambiguous creation failures are not automatically resubmitted. A round has a
-15 minute deadline with best-effort cancellation. API restarts still require restarting the draft;
-this change does not persist the whole model conversation for restart recovery.
+the same response; ambiguous creation failures are not automatically resubmitted. The conversation and
+the response ID are saved with the draft: after a restart of the API it goes on with the same response.
+Do not start the draft again, because that pays again. A Claude or Gemini turn that was cut off cannot be
+read later, so that draft stops and says so (`docs/classic/BRAINS.md`, part 4).
 
 Validate the transport with `cd api && npm run typecheck && node --import tsx --test src/openai-response.test.ts`.
 
@@ -236,7 +240,7 @@ Uploaded reference images are stored in `characters.reference_image` and sent to
 
 Every scene must compile/render and the model must receive preview frames in a prior turn before the draft becomes ready. Any changed art requires a new visual review. New bespoke renders fail on drawing errors instead of substituting a generic template. Change narration via Rewrite so its storyboard and visuals are rebuilt.
 
-Validation: `cd api && npm run typecheck && node --import tsx --test src/*.test.ts`; `cd worker && python -m unittest discover -s tests -v`. Migration `012_character_reference.sql` adds nullable reference-image and storyboard fields. Deploy the worker before the API so the new portrait renderer is available when generation starts.
+Validation: `cd api && npm run typecheck && node --import tsx --test src/*.test.ts`; `cd worker && python -m pytest -q tests`. Migration `012_character_reference.sql` adds nullable reference-image and storyboard fields. Deploy the worker before the API so the new portrait renderer is available when generation starts.
 
 ### Bounded composition and source repair
 
