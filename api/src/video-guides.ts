@@ -211,7 +211,7 @@ export function registerVideoGuides(app: Hono, pool: pg.Pool, guard: (c: Context
     try {
       await approveGuides(pool, await c.req.json());
     } catch (e) {
-      if (e instanceof GuideRefusal) return c.json({ error: e.message, guides: await readGuides(pool) }, 409);
+      if (e instanceof GuideRefusal) return c.json({ error: e.message }, 409);
       if (e instanceof z.ZodError || e instanceof SyntaxError) return c.json({ error: 'คำขอไม่ครบ จึงยังไม่ได้ส่งอะไรและไม่มีค่าใช้จ่าย โปรดโหลดหน้าใหม่' }, 400);
       throw e;
     }

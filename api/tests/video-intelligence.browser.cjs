@@ -94,11 +94,11 @@ const guides={maximum_usd:1.05,usual_usd:0.0412,blocked:null,models:[
   // Only the model that was never looked up is chosen. What was tried before says why it has no guide and whether that was paid.
   assert.deepEqual([await tick(/New/).isChecked(),await tick(/Empty/).isChecked(),await tick(/Lost/).isChecked()],[true,false,false]);
   assert.match(await card.textContent(),/ไม่พบคำแนะนำของรุ่นนี้ในเว็บของผู้ผลิต · คิดเงินแล้ว/);
-  assert.match(await card.textContent(),/ส่งคำขอแล้ว แต่ไม่ได้รับคำตอบ · อาจถูกคิดเงินไปแล้ว ถ้าค้นใหม่อาจจ่ายซ้ำ/);
+  assert.match(await card.locator('.tv-guide .err').textContent(),/ส่งคำขอแล้ว แต่ไม่ได้รับคำตอบ · อาจถูกคิดเงินไปแล้ว ถ้าค้นใหม่อาจจ่ายซ้ำ/);
   assert.equal(await tick(/Known/).isVisible(),false);
   await card.getByText('มีคู่มือแล้ว · 1 รุ่น').click();
   await card.getByText(/ระบบยังใช้คู่มือเดิมอยู่/).waitFor();assert.equal(await tick(/Known/).isChecked(),false);
-  assert.match(await card.textContent(),/ค้น 1 รุ่น จ่ายไม่เกิน \$1\.05 · ฿35\.70 \(ที่ผ่านมาจ่ายจริงเฉลี่ยรุ่นละ \$0\.05 · ฿1\.70\)/);
+  assert.match(await card.textContent(),/ค้น 1 รุ่น จ่ายไม่เกิน \$1\.05 · ฿35\.70 \(ที่ผ่านมาเฉลี่ยรุ่นละประมาณ \$0\.05 · ฿1\.70\)/);
   await card.getByText('ยังไม่ได้ยืนยันค่าใช้จ่าย · ').waitFor();assert.ok(await go(1).isDisabled());
   await consent.check();await card.getByText('ยืนยันค่าใช้จ่ายแล้ว · ').waitFor();assert.ok(await go(1).isEnabled());
   await tick(/Empty/).check();
@@ -129,7 +129,7 @@ const guides={maximum_usd:1.05,usual_usd:0.0412,blocked:null,models:[
   const finish=()=>page.evaluate(()=>{for(const m of fixtureGuides.models.filter(m=>m.last.status==='running')){m.last.status='ready';m.guide={found_at:m.last.at,passages:2,outdated:false};}});
   await finish();await card.getByText('มีคู่มือแล้ว 3 จาก 4 รุ่น').waitFor();
   // A press on an old picture is refused. One whose answer is lost is not repeated, and the page finds out what became of it.
-  await page.evaluate(()=>{window.accept=pressed;window.pressed=async()=>{throw Object.assign(Error('มีการค้นใหม่กว่าที่หน้านี้แสดง'),{status:409,body:{guides:structuredClone(fixtureGuides)}});};});
+  await page.evaluate(()=>{window.accept=pressed;window.pressed=async()=>{throw Object.assign(Error('มีการค้นใหม่กว่าที่หน้านี้แสดง'),{status:409});};});
   await tick(/Lost/).check();await consent.check();await go(1).click();
   await card.getByText('มีการค้นใหม่กว่าที่หน้านี้แสดง').waitFor();assert.equal(await consent.isChecked(),false);assert.ok(await go(1).isDisabled());
   await page.evaluate(()=>{window.pressed=accept;window.answerLost=true;window.reading={then:(_,no)=>no(Error('HTTP 502'))};});

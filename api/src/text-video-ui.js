@@ -239,7 +239,7 @@ function tvGuidesPanel(){
     const go=h('button',{type:'button',class:'btn primary',disabled:true,on:{click:()=>send(most)}},n?'ค้นคู่มือ '+n+' รุ่น':'เลือกรุ่นที่จะค้นคู่มือ');
     tick.onchange=()=>{go.disabled=!tick.checked;word.textContent=tick.checked?'ยืนยันค่าใช้จ่ายแล้ว · ':'ยังไม่ได้ยืนยันค่าใช้จ่าย · ';};
     put(price,show&&n?h('label',{class:'check px-consent'},tick,h('span',{},word,'ยอมรับให้ค้น '+n+' รุ่น จ่ายไม่เกิน '+clipMoney(most),
-      data.usual_usd==null?null:' (ที่ผ่านมาจ่ายจริงเฉลี่ยรุ่นละ '+clipMoney(Math.ceil(data.usual_usd*100)/100)+')')):null,show?h('div',{class:'tv-actions'},go):null);
+      data.usual_usd==null?null:' (ที่ผ่านมาเฉลี่ยรุ่นละประมาณ '+clipMoney(Math.ceil(data.usual_usd*100)/100)+')')):null,show?h('div',{class:'tv-actions'},go):null);
   }
   function show(next){
     if(JSON.stringify(next)===JSON.stringify(data))return;
@@ -279,11 +279,8 @@ function tvGuidesPanel(){
     price.querySelectorAll('input,button').forEach(el=>{el.disabled=true;});
     const lookups=idle().filter(m=>picked.has(m.endpoint_id)).map(m=>({endpoint_id:m.endpoint_id,after:m.last?.id??null}));
     try{show(await api(TV_GUIDES,{method:'POST',body:JSON.stringify({lookups,maximum_usd,accept_cost:true})}));}
-    catch(x){
-      if(x.body?.guides)show(x.body.guides);
-      // Without the service's own answer the press may have been stored all the same.
-      refused.textContent=x.status<500?x.message:'ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่ ดูสถานะล่าสุดในการ์ดนี้ก่อนกดใหม่';
-    }
+    // Without the service's own answer the press may have been stored all the same.
+    catch(x){refused.textContent=x.status<500?x.message:'ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่ ดูสถานะล่าสุดในการ์ดนี้ก่อนกดใหม่';}
     sending=false;presses++;priced='';confirmation();void load();
   }
   setTimeout(()=>{if(panel.isConnected)void load();},0);
