@@ -54,15 +54,18 @@ const { serve } = require('@hono/node-server');
     };
     const at = (path) => (url) => url.pathname === path;
     /** The service answers the next request to this address now, but the answer arrives when the returned function is called. */
+    let holds = 0;
     const holdAnswer = async (path) => {
       let release, arrived;
+      const name = 'hold ' + ++holds;
       const held = new Promise((resolve) => { release = resolve; }), over = new Promise((resolve) => { arrived = resolve; });
-      const taken = page.waitForResponse((r) => at(path)(new URL(r.url())) && r.headers()['x-held']);
+      const taken = page.waitForResponse((r) => r.headers()['x-held'] === name);
+      taken.catch(() => {});   // a scene that fails before the answer arrives shows its own message
       await context.route(at(path), async (route) => {
         const response = await route.fetch();
         arrived();
         await held;
-        await route.fulfill({ response, headers: { ...response.headers(), 'x-held': 'yes' } });
+        await route.fulfill({ response, headers: { ...response.headers(), 'x-held': name } });
       }, { times: 1 });
       return { answered: over, arrive: async () => { release(); await (await taken).finished(); } };
     };
@@ -71,6 +74,7 @@ const { serve } = require('@hono/node-server');
       await route.fetch();
       await (broken ? route.fulfill({ status: 500, json: { error: 'internal error' } }) : route.abort());
     }, { times: 1 });
+    const ended = 'การเข้าสู่ระบบหมดอายุ ใส่รหัสผ่านแล้วกดอีกครั้ง';
 
     // Two stories have arrived. Nothing starts by itself.
     const first = await arrives('1');
@@ -164,6 +168,7 @@ const { serve } = require('@hono/node-server');
     }
 
     // The answer to a press is lost, although the service stored it: the page shows what is true and starts nothing twice.
+    await b.tick.check();
     await loseAnswer('**/redraft');
     await b.go.click();
     await row(2).getByText('กำลังเขียนร่าง').waitFor();
@@ -229,6 +234,8 @@ const { serve } = require('@hono/node-server');
       return built;
     };
     const closedOn = async (button) => (await rebuilt(button, closed)).evaluate((el) => el === document.activeElement);
+    /** The keyboard is in the open window. */
+    const inWindow = () => page.waitForFunction(() => document.activeElement.closest('.drawer'));
     const go = (view) => page.locator(`.nav [data-view=${view}]`).click();
     /** The window with the pictures, opened from the list of this view. */
     const look = async ({ chip, open }) => {
@@ -299,20 +306,43 @@ const { serve } = require('@hono/node-server');
       await page.clock.runFor(15_000);
       await thrown();
 
-      // The login ends while the window is open. It lies over the login page, so it says that itself. Behind it nothing is
-      // read or built again: the password may be half typed.
+      // The login ends while the window is open. The login page lies over it, and meanwhile nothing is read or built again.
+      // After the password the owner goes on where they were.
+      const ticked = dialog.getByRole('checkbox', { name: /ดูครบทุกฉากแล้ว/ });
       for (const press of [discard, confirmation]) {
         await look(place);
         await context.clearCookies();
         await press.click();
-        await page.getByText('การเข้าสู่ระบบหมดอายุ ปิดหน้าต่างนี้แล้วใส่รหัสผ่านอีกครั้ง').waitFor();
+        await page.getByText('สิ่งที่พิมพ์ไว้ยังอยู่').waitFor();
+        assert.ok(await password.evaluate((el) => el === document.activeElement), 'the password can be typed at once');
         await password.fill('half of it');
         from = asked.length;
-        await closed();
+        await password.press('Escape');
+        await password.press('Tab');
+        await page.keyboard.press('Tab');
+        assert.equal(await page.evaluate(() => !!document.activeElement.closest('.drawer')), false, 'the window under the login page cannot be reached');
         await page.clock.runFor(30_000);
         assert.deepEqual([await password.inputValue(), asked.slice(from)], ['half of it', []], view + ': the login page stays as it is');
+        if (press === discard) await shot('login-' + view);
+        else {
+          // The tab behind the window cannot be read. The same button tries again, and until then the window is out of reach.
+          await context.route(at(list), (route) => route.fulfill({ status: 503, json: { error: 'ระบบกำลังเริ่มใหม่' } }), { times: 1 });
+          await login();
+          await page.getByRole('status').filter({ hasText: 'ระบบกำลังเริ่มใหม่' }).waitFor();
+          await page.keyboard.press('Escape');
+          assert.equal(await page.evaluate(() => !!document.activeElement.closest('.drawer')), false, 'the keyboard stays on the login page');
+        }
         await login();
-        await chip.waitFor();
+        await password.waitFor({ state: 'detached' });
+        assert.ok(await ticked.isChecked(), view + ': the window is as it was');
+        await inWindow();
+        await press.click();
+        if (press === discard) await thrown();
+        else {
+          await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').waitFor();
+          await closed();
+          await chip.getByText(done).waitFor();
+        }
       }
     }
 
@@ -343,7 +373,7 @@ const { serve } = require('@hono/node-server');
     await drafted.thrown();
     await old.arrive();
     await page.clock.runFor(1000);
-    await drafted.thrown();
+    assert.equal(await page.locator('.draft-row').count(), 1, 'the older answer replaces nothing');
     await look(drafted);
     // The other way round: a press reads the whole tab, and a window is closed before that has arrived.
     old = await holdAnswer(drafted.list);
@@ -357,6 +387,67 @@ const { serve } = require('@hono/node-server');
     await rest.arrive();
     await rebuilt(drafted.open, old.arrive);
     await rows(2);
+
+    // A press takes its time. Its window was closed meanwhile, and the owner types in another one when the answer arrives.
+    const title = dialog.getByLabel('ชื่อคลิป'), save = dialog.getByRole('button', { name: 'บันทึกการแก้ไข' });
+    await look(drafted);
+    const { id: newestDraft } = (await query('SELECT id FROM drafts WHERE id<>$1', [draft.id])).rows[0];
+    let send;
+    const onItsWay = new Promise((resolve) => { send = resolve; });
+    await context.route(at(`/app/api/studio/drafts/${newestDraft}/discard`), async (route) => { await onItsWay; await route.continue(); }, { times: 1 });
+    await discard.click();
+    await closed();
+    await below.click();
+    await title.fill('แมวครอง');
+    await rebuilt(drafted.open, async () => send());
+    await drafted.thrown();
+    // Keys of the Latin layout: other letters would be put at the caret, wherever the keyboard is.
+    await page.keyboard.type(' 24');
+    assert.equal(await title.inputValue(), 'แมวครอง 24', 'the keyboard stays in the open window');
+
+    // A read in the background finds that the login has ended. After the password the owner types on in the same field.
+    const expire = async () => { await context.clearCookies(); await page.evaluate(() => api('/app/api/working').catch(() => {})); };
+    await expire();
+    await login();
+    await inWindow();
+    await page.keyboard.type(' 7');
+    assert.equal(await title.inputValue(), 'แมวครอง 24 7');
+
+    // The login ends before this text is saved. It is still there after the password, and the same button saves it.
+    // Saving needs a complete draft, so the answer is a stand-in.
+    const stored = [];
+    await context.route(at('/app/api/studio/drafts/' + draft.id), async (route) => {
+      if (route.request().method() !== 'PATCH' || !(await context.cookies()).length) return route.fallback();
+      stored.push(route.request().postDataJSON().title_th);
+      await route.fulfill({ json: { estimated_credits: 1 } });
+    });
+    await context.clearCookies();
+    await save.click();
+    await password.waitFor();
+    await login();
+    await dialog.getByText(ended).waitFor();
+    assert.deepEqual([await title.inputValue(), stored], ['แมวครอง 24 7', []]);
+    await save.click();
+    await page.getByRole('status').filter({ hasText: 'บันทึกแล้ว' }).waitFor();
+    assert.deepEqual(stored, ['แมวครอง 24 7']);
+    await closed();
+
+    // The answer to a press arrives under the login page. Its window closes there, and nothing is read before the password.
+    await look(drafted);
+    const under = await holdAnswer(`/app/api/studio/drafts/${newestDraft}/discard`);
+    await discard.click();
+    await under.answered;
+    await expire();
+    await password.fill('half of it');
+    const quiet = asked.length;
+    await under.arrive();
+    await dialog.waitFor({ state: 'detached' });
+    await page.clock.runFor(1000);
+    assert.deepEqual([await password.inputValue(), asked.slice(quiet)], ['half of it', []]);
+    assert.ok(await password.evaluate((el) => el === document.activeElement), 'the keyboard stays on the login page');
+    await login();
+    await drafted.thrown();
+    await query("UPDATE drafts SET status='ready', draft='{}' WHERE id=$1", [newestDraft]);
 
     // Several drafts are deleted at once. The list is built again meanwhile, and the button must not stay grey.
     await query("INSERT INTO drafts(topic,status) VALUES('หนึ่ง','failed'),('สอง','failed'),('สาม','failed')");
@@ -474,16 +565,70 @@ const { serve } = require('@hono/node-server');
     await other.locator('.nav [data-view=working][aria-current=page]').waitFor();
     await other.close();
 
+    // The answers of these tabs take longer than the time to their next read. Each is shown all the same, unless a newer one
+    // was there before it.
+    const texts = ['อ่านครั้งแรก', 'อ่านครั้งที่สอง', 'อ่านครั้งที่สาม'];
+    for (const [view, change] of [['working', "UPDATE drafts SET topic=$1 WHERE status IN ('queued','researching','writing')"],
+      ['community', `UPDATE community_winners SET payload=jsonb_set(payload,'{winner,nickname}',to_jsonb($1::text)) WHERE id='${second}'`]]) {
+      const inHand = [], reads = at(tabs[view]), hold = async (route) => {
+        const response = await route.fetch(), body = await response.text(), read = texts.findLastIndex((text) => body.includes(text));
+        await new Promise((arrive) => inHand.push({ read, arrive }));
+        await route.fulfill({ response, headers: { ...response.headers(), 'x-read': String(read) } });
+      };
+      await go('used');
+      await shown('used');
+      await context.route(reads, hold);
+      for (const read of texts.keys()) {
+        await query(change, [texts[read]]);
+        if (!read) await go(view);
+        while (!inHand.some((answer) => answer.read === read)) await page.clock.runFor(500);
+      }
+      const says = (read) => page.locator('main').getByText(texts[read]).first();
+      for (const read of [0, 2, 1]) {
+        const taken = page.waitForResponse((r) => r.headers()['x-read'] === String(read));
+        inHand.find((answer) => answer.read === read).arrive();
+        await (await taken).finished();
+        if (read !== 1) await says(read).waitFor();
+      }
+      await page.clock.runFor(1000);
+      assert.equal(await says(1).count(), 0, view + ': an older answer replaces nothing');
+      await context.unroute(reads, hold);
+      for (const { arrive } of inHand) arrive();
+    }
+
+    // The timer of a tab had asked before the owner left it. The answer has no say in the next tab, which waits for its own.
+    await go('working');
+    await shown('working');
+    const left = await holdAnswer(tabs.working), entered = await holdAnswer(tabs.product_trends);
+    await page.clock.runFor(2000);
+    await left.answered;
+    await go('product_trends');
+    await entered.answered;
+    await left.arrive();
+    await page.clock.runFor(1000);
+    assert.equal(await page.locator('.nav [data-view=product_trends][aria-current=page]').count(), 0, 'nothing was drawn');
+    await entered.arrive();
+    await shown('product_trends');
+
     // A draft that is being written says the same in its window when the login ends.
     await go('community');
     await row(2).getByRole('button', { name: 'เปิดร่าง' }).click();
     await dialog.getByText('เพดานค่าใช้จ่าย', { exact: true }).waitFor();
     await context.clearCookies();
     await page.clock.runFor(5000);
-    await dialog.getByText('การเข้าสู่ระบบหมดอายุ ปิดหน้าต่างนี้แล้วใส่รหัสผ่านอีกครั้ง').waitFor();
-    await closed();
     await login();
+    await dialog.getByText(ended).waitFor();
+    await dialog.getByRole('button', { name: 'ตรวจสถานะอีกครั้ง' }).click();
+    await dialog.getByText('เพดานค่าใช้จ่าย', { exact: true }).waitFor();
+    await closed();
     await row(2).getByText('กำลังเขียนร่าง').waitFor();
+
+    // The confirmation of a paid clip is a layer of its own. It makes way for the login page.
+    await page.evaluate(() => tvConfirmQuote({ expires_at: new Date(Date.now() + 60_000).toISOString() }, [], { approve: () => api('/app/api/working') }));
+    await context.clearCookies();
+    await page.getByRole('button', { name: 'อนุมัติและส่งผลิต' }).click();
+    await login();
+    await shown('community');
 
     // Rejecting a story also stops its draft, and says the same when its answer is an error.
     await page.clock.runFor(4000);
@@ -505,7 +650,7 @@ const { serve } = require('@hono/node-server');
     const messages = await page.evaluate(() => window.messages);
     assert.ok(messages.length > 3, 'they were recorded');
     assert.deepEqual(messages.filter((text) => !/[ก-๙]/.test(text)), [], 'the owner reads Thai');
-    assert.equal(messages.filter((text) => text.includes('ปิดหน้าต่างนี้แล้วใส่รหัสผ่าน')).length, 2, 'only where a window was open');
+    assert.equal(messages.filter((text) => text.includes('การเข้าสู่ระบบหมดอายุ')).length, 0, 'the login page says it');
     assert.deepEqual(problems, []);
     await context.close();
     console.log(device + ': ok');

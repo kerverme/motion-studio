@@ -77,7 +77,12 @@ async function open(browser,{width=1440,height=1000,state}){
     if(p==='/app/api/studio/status')return reply(state.status||status);
     if(p==='/app/api/studio/brain-models')return state.catalogDown?reply({error:'ตรวจรายชื่อโมเดลไม่สำเร็จ'},503):reply(state.catalog(url.searchParams.get('refresh')==='1'));
     if(p==='/app/api/creative/scene-models')return reply(sceneModels);
-    if(p==='/app/api/studio/drafts')return method==='POST'?reply({id:draftId},201):reply({drafts:[]});
+    if(p==='/app/api/studio/drafts'){
+      const order=method==='POST'?state.orders?.shift():null;
+      if(order==='login ended')return reply({error:'unauthorized'},401);
+      if(order==='no answer')return route.abort();
+      return method==='POST'?reply({id:draftId},201):reply({drafts:[]});
+    }
     if(p==='/app/api/studio/drafts/'+draftId+'/rewrite')return reply({id:draftId},201);
     if(p==='/app/api/studio/drafts/'+draftId)return reply(state.draft||{id:draftId,status:'queued',topic:'ทดสอบ',log:[],usage:{},creative:{engine:'classic'}});
     if(p==='/app/api/creative/'+draftId+'/estimate')return reply(quote);
@@ -420,6 +425,30 @@ test('An optional spend cap is sent as typed with its baht amount; a blank cap s
   await ready(other.page);
   assert.equal('spend_cap_usd' in await start(other.page,blank),false);
   for(const context of blank.contexts)await context.close();
+});
+
+test('An order that the ended login refused goes out with the text of the next press, and one without an answer as it was',async({browser,state})=>{
+  state.orders=['login ended'];
+  const {page}=await open(browser,{state});
+  const topic=page.getByLabel('หัวข้อเรื่อง',{exact:true}),order=async text=>{await ready(page);await topic.fill(text);await controls(page).start.click();};
+  const login=async()=>{await page.getByLabel('รหัสผ่าน').fill('test-only');await page.getByRole('button',{name:'เข้าสู่ระบบ'}).click();};
+  await order('แมวบนดวงจันทร์');
+  await login();
+  await order('ปลาในทะเลลึก');
+  await page.getByRole('dialog').getByRole('button',{name:'ปิด'}).click();
+  const [refused,sent]=drafts(state);
+  assert.deepEqual([refused.body.topic,sent.body.topic],['แมวบนดวงจันทร์','ปลาในทะเลลึก']);
+  assert.notEqual(refused.key,sent.key);
+  // The order without an answer may have been stored. The login that ended after it says nothing about that.
+  state.orders=['no answer','login ended'];
+  await order('ช้างในสวน');
+  await order('นกบนฟ้า');
+  await login();
+  await order('นกบนฟ้า');
+  await page.getByRole('dialog').waitFor();
+  const [first,...repeated]=drafts(state).slice(2);
+  assert.equal(first.body.topic,'ช้างในสวน');
+  assert.deepEqual(repeated.map(r=>[r.key,r.body]),[[first.key,first.body],[first.key,first.body]]);
 });
 
 test('A capped draft shows the cap, spend, reservations, remaining amount and a block reason',async({browser,state})=>{

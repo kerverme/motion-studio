@@ -452,7 +452,7 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .d-sticky{position:sticky;bottom:0;background:var(--surface);border-top:1px solid var(--line-2);padding:12px 22px;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin:0 -22px -40px}
 
 /* login */
-.login{min-height:100vh;display:grid;place-items:center;padding:24px}
+.login{position:fixed;inset:0;z-index:50;overflow:auto;display:grid;place-items:center;padding:24px;background:var(--page)}
 .login form{width:min(340px,100%);display:flex;flex-direction:column;gap:14px}
 .login h1{font-family:var(--serif);font-weight:600;font-size:30px;margin:0}
 .login p{margin:0 0 6px;color:var(--ink-2)}
@@ -604,7 +604,7 @@ function h(tag, attrs, ...kids){
   return e;
 }
 const put = (node, ...kids) => node.replaceChildren(...kids.flat(Infinity).filter(k=>k!=null && k!==false && k!==''));
-const LOGIN_ENDED='การเข้าสู่ระบบหมดอายุ ปิดหน้าต่างนี้แล้วใส่รหัสผ่านอีกครั้ง';
+const LOGIN_ENDED='การเข้าสู่ระบบหมดอายุ ใส่รหัสผ่านแล้วกดอีกครั้ง';
 async function api(path, opts={}){
   const r = await fetch(path, {credentials:'same-origin', ...opts, headers:{'x-motion-ui':'1','content-type':'application/json',...(opts.headers||{})}});
   let j=null; try{ j=await r.json(); }catch{}
@@ -618,6 +618,7 @@ async function draftPost(path, payload){
   const body=JSON.stringify(payload), slot='ms.request:'+path;
   let pending=draftRequests.get(slot);
   try{pending=JSON.parse(sessionStorage.getItem(slot)||'null')||pending;}catch{}
+  const again=!!pending;   // whether it was stored the first time is still unknown
   if (!pending) pending={body,key:crypto.randomUUID()};
   else toast('กำลังตรวจคำขอเดิมที่ยังไม่ทราบผล เพื่อป้องกันสร้างงานซ้ำ');
   draftRequests.set(slot,pending);
@@ -626,9 +627,9 @@ async function draftPost(path, payload){
   try{
     const result=await api(path,{method:'POST',headers:{'idempotency-key':pending.key},body:pending.body});
     clear();return result;
-  }catch(e){if(e.status>=400&&e.status<500&&e.status!==408)clear();throw e;}
+  }catch(e){if(e.status>=400&&e.status<500&&e.status!==408||e.message===LOGIN_ENDED&&!again)clear();throw e;}
 }
-function toast(msg){ if(msg===LOGIN_ENDED&&!document.querySelector('.drawer'))return;   // the login page says it, unless a window covers it
+function toast(msg){ if(msg===LOGIN_ENDED)return;   // the login page says it
   const t=h('div',{class:'toast',role:'status'},msg); document.body.append(t); setTimeout(()=>t.remove(),3200); }
 
 /* post state -> words */
@@ -650,17 +651,27 @@ function latestByService(pubs){
 
 /* ---------- login ---------- */
 // From the login page to the next accepted password nothing is read, and nothing takes the place of that page.
+// An open window stays under it with everything that was typed there, and goes on after the password.
 const signedIn=()=>!S.out;
 function login(msg){
   const there=S.out&&document.getElementById('pw');
-  S.out=true; S.liveOn=false; loadSeq++;   // an answer that is still on its way comes too late
-  if(there)return;                         // the password may be half typed
+  S.out=true; S.liveOn=false; loadShown=loadSeq;   // an answer that is still on its way comes too late
+  if(there)return;                                 // the password may be half typed
+  document.querySelector('dialog[open]')?.close();   // nothing can lie over such a dialog
+  const at=document.activeElement, under=[...document.querySelectorAll('.drawer')];
   const pw = h('input',{type:'password',id:'pw',autocomplete:'current-password',required:true,'aria-label':'รหัสผ่าน',placeholder:'รหัสผ่าน'});
   const err = h('div',{class:'err',role:'alert'},msg||'');
   const form = h('form',{on:{submit:async e=>{ e.preventDefault(); err.textContent='';
-      try{ await api('/app/api/login',{method:'POST',body:JSON.stringify({password:pw.value})}); S.out=false; start(); }
+      try{ await api('/app/api/login',{method:'POST',body:JSON.stringify({password:pw.value})}); S.out=false;
+        if(!under.length)return start();
+        await load();
+        if(pw.isConnected)return;   // the tab cannot be read yet: the same button tries again
+        for(const el of under)el.inert=false;
+        focusAgain(at.closest('.drawer')?at:under.at(-1).querySelector('button')); }
       catch(x){ err.textContent = x.message==='wrong password' ? 'รหัสผ่านไม่ถูกต้อง' : x.message==='too many attempts, try again later' ? 'ลองผิดหลายครั้งเกินไป รอ 15 นาทีแล้วลองใหม่' : x.message; pw.value=''; pw.focus(); } }}},
-    h('h1',{},'Motion Studio'), h('p',{},'คลังคลิปและการโพสต์'), pw, h('button',{class:'btn primary',type:'submit'},'เข้าสู่ระบบ'), err);
+    h('h1',{},'Motion Studio'), h('p',{},under.length?'การเข้าสู่ระบบหมดอายุ ใส่รหัสผ่านแล้วทำต่อได้ สิ่งที่พิมพ์ไว้ยังอยู่ ถ้าเพิ่งกดปุ่มใดไป ให้กดอีกครั้ง':'คลังคลิปและการโพสต์'),
+    pw, h('button',{class:'btn primary',type:'submit'},'เข้าสู่ระบบ'), err);
+  for(const el of under)el.inert=true;
   put(root, h('div',{class:'login'}, form)); pw.focus();
 }
 
@@ -679,7 +690,10 @@ function frame(){
 async function logout(){ await api('/app/api/logout',{method:'POST'}); login(); }
 function go(v){ if (v!==S.view) removalSelections[S.view]?.clear(); S.view=v; S.liveOn=false; try{ localStorage.setItem('ms.view',v); }catch{} load(); }
 
-let loadSeq=0;
+let loadSeq=0, loadShown=0;
+// An answer is late when a newer one is shown already, or when a press has asked for a newer one. The reads of a timer do not
+// make each other late, or a tab whose answers are slower than its timer would never be shown.
+const late=seq=>{ if(seq<=loadShown)return true; loadShown=seq; return false; };
 function renderProductTrends(config){
   const query = h('input',{id:'trend-query',maxlength:150,placeholder:'เช่น รองเท้าออกกำลังกาย หรือของแต่งบ้าน'});
   const model = h('select',{id:'trend-model'},config.models.map(id=>h('option',{value:id},id)));
@@ -720,39 +734,40 @@ function focusAgain(at){
   if(at&&!at.isConnected)at=at.dataset.key&&document.querySelector('[data-key="'+at.dataset.key+'"]');
   if(at)at.focus({preventScroll:true});
 }
-async function load(quiet){
+async function load(quiet,timer){
+  if(!timer)loadShown=loadSeq;
   const seq=++loadSeq, rows=++draftRefresh;
   try{
     if (S.view==='create'){
       const [st, dr, e, ch] = await Promise.all([api('/app/api/studio/status'), api('/app/api/studio/drafts'), api('/app/api/episodes?tab=ready'), api('/app/api/studio/characters')]);
-      if(seq!==loadSeq)return;
+      if(late(seq))return;
       CHARS = ch.characters||[]; S.formats=st.formats; S.counts={...e.counts, create: dr.drafts.filter(needsOwner).length||null}; frame(); studio(st, dr.drafts);
       if(rows!==draftRefresh)listAgain();   // a window was closed meanwhile: these drafts are older than what it showed
     } else if (S.view==='text_video'){
-      const [cfg, plans] = await Promise.all([api('/app/api/text-video/config'),api('/app/api/text-video/plans')]);if(seq!==loadSeq)return;frame();renderTextVideo(cfg,plans.plans);
+      const [cfg, plans] = await Promise.all([api('/app/api/text-video/config'),api('/app/api/text-video/plans')]);if(late(seq))return;frame();renderTextVideo(cfg,plans.plans);
     } else if (S.view==='ugc'){
       const [cfg,list]=await Promise.all([api('/app/api/ugc/config'),api('/app/api/ugc/drafts')]);
-      if(seq!==loadSeq)return;
+      if(late(seq))return;
       frame(); renderUgc(cfg,list.drafts);
     } else if (S.view==='product_trends'){
       const config = await api('/app/api/product-trends');
-      if(seq!==loadSeq)return;
+      if(late(seq))return;
       frame(); renderProductTrends(config);
     } else if (S.view==='community'){
       const [cm, e] = await Promise.all([api('/app/api/community'), api('/app/api/episodes?tab=ready')]);
-      if(seq!==loadSeq)return;
+      if(late(seq))return;
       const focus=document.activeElement;
       S.counts={...S.counts, ...e.counts}; frame(); community(cm);
       focusAgain(focus);
     } else if (S.view==='ready' || S.view==='used'){
-      const r = await api('/app/api/episodes?tab='+S.view); if(seq!==loadSeq)return; S.counts=r.counts; S.eps=r.episodes; frame(); clips();
+      const r = await api('/app/api/episodes?tab='+S.view); if(late(seq))return; S.counts=r.counts; S.eps=r.episodes; frame(); clips();
     } else if (S.view==='working'){
-      const [w, e] = await Promise.all([api('/app/api/working'), api('/app/api/episodes?tab=ready')]); if(seq!==loadSeq)return; S.counts={...S.counts, ...e.counts, working: (w.jobs.length + (w.drafts||[]).length) || null};
+      const [w, e] = await Promise.all([api('/app/api/working'), api('/app/api/episodes?tab=ready')]); if(late(seq))return; S.counts={...S.counts, ...e.counts, working: (w.jobs.length + (w.drafts||[]).length) || null};
       if (!S.liveOn) liveShell(); working(w);
       const badge=document.querySelector('.nav [aria-current="page"] .n'); if(badge)badge.textContent=S.counts.working||''; if (!LIVE.raf) LIVE.raf = requestAnimationFrame(tick);
     } else {
       const [a, i, e] = await Promise.all([api('/app/api/analytics?days='+S.days), api('/app/api/integrations'), api('/app/api/episodes?tab=ready')]);
-      if(seq!==loadSeq)return;
+      if(late(seq))return;
       S.counts=e.counts; frame(); analytics(a, i);
     }
   }catch(x){ if (!quiet) toast(x.message); }
@@ -889,6 +904,7 @@ function drawer(build, wide, onClose){
   const previousFocus=document.activeElement;
   const panel = h('div',{class:'drawer '+(wide?'wide':'clip-dialog'),role:'dialog','aria-modal':'true','aria-label':wide?'ร่างคลิป':'รายละเอียดคลิป'}, h('div',{class:'d-top'}, titleEl, closeBtn), body);
   const onKey = e=>{
+    if(panel.inert)return;   // the login page lies over it
     if(e.key==='Escape'){close();return;}
     if(e.key!=='Tab' || !panel.classList.contains('clip-dialog'))return;
     const items=[...panel.querySelectorAll('button:not(:disabled),a[href],select:not(:disabled),input:not(:disabled),textarea:not(:disabled),video[controls]')].filter(el=>el.getClientRects().length);
@@ -896,7 +912,8 @@ function drawer(build, wide, onClose){
     if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}
     if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}
   };
-  function close(reload){ scrim.remove(); panel.remove(); onClose?.(reload); document.removeEventListener('keydown',onKey); focusAgain(previousFocus); if(reload)listAgain(true); }
+  // A press may be answered after its window was closed. Then the keyboard is somewhere else already.
+  function close(reload){ const open=panel.isConnected; scrim.remove(); panel.remove(); onClose?.(reload); document.removeEventListener('keydown',onKey); if(open)focusAgain(previousFocus); if(reload)listAgain(true); }
   document.addEventListener('keydown',onKey);
   document.body.append(scrim, panel);
   build({body, titleEl, close});
@@ -3138,9 +3155,9 @@ async function start(){
   }catch(x){ if (signedIn()) root.textContent=x.message; }
 }
 start();
-setInterval(()=>{ if (S.view==='working' && signedIn() && !document.querySelector('.drawer') && !document.hidden) load(); }, 2000);
+setInterval(()=>{ if (S.view==='working' && signedIn() && !document.querySelector('.drawer') && !document.hidden) load(false,true); }, 2000);
 setInterval(()=>{ const at=document.activeElement, typing=at && /TEXTAREA|INPUT/.test(at.tagName) && at.type!=='checkbox';
-  if (S.view==='community' && S.commBusy && signedIn() && !document.querySelector('.drawer') && !typing) load(true); }, 5000);
+  if (S.view==='community' && S.commBusy && signedIn() && !document.querySelector('.drawer') && !typing) load(true,true); }, 5000);
 setInterval(()=>{ if (S.view==='create' && S.studioBusy && signedIn() && !removing && !document.querySelector('.drawer')) refreshDraftRows().catch(()=>{}); }, 5000);
 </script>
 </body>
