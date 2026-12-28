@@ -11,6 +11,8 @@ process.env.MOTION_LLM_PROVIDER='openai';
 process.env.OPENAI_API_KEY='mock-only';
 process.env.OPENAI_BASE_URL='https://planner-fixture.invalid';
 process.env.MOTION_OPENAI_WEB_SEARCH='true';
+// All tests of this file put their drafts into one database. Together they are more than an owner may start in a day.
+process.env.MOTION_MAX_DRAFTS_PER_DAY='1000';
 delete process.env.FIRECRAWL_API_KEY;
 const {registerStudio}=await import('./studio.js');
 
