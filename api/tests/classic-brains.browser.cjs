@@ -417,9 +417,15 @@ test('An optional spend cap is sent as typed with its baht amount; a blank cap s
   await cap.fill('5');
   await page.locator('.spend-cap').getByText('≈ ฿170',{exact:true}).waitFor();
   await noOverflow(page);
+  // The tab is drawn anew when the owner has thrown another draft away, or comes back to it. The cap stays, like the topic.
+  await page.evaluate(()=>{document.querySelector('.composer').dataset.before='yes';return load();});
+  await page.locator('.composer:not([data-before])').waitFor();
+  await ready(page);
+  await page.locator('.spend-cap').getByText('≈ ฿170',{exact:true}).waitFor();
   const body=await start(page,state);
   assert.equal(body.spend_cap_usd,'5');
   assert.equal(body.auto_produce,false);
+  assert.equal(await cap.inputValue(),'','the cap belonged to that order');
   const blank=newState();
   const other=await open(browser,{state:blank});
   await ready(other.page);
@@ -427,18 +433,27 @@ test('An optional spend cap is sent as typed with its baht amount; a blank cap s
   for(const context of blank.contexts)await context.close();
 });
 
-test('An order that the ended login refused goes out with the text of the next press, and one without an answer as it was',async({browser,state})=>{
-  state.orders=['login ended'];
+test('An order that the ended login refused goes out as the form says at the next press, and one without an answer as it was',async({browser,state})=>{
+  state.orders=['login ended','login ended'];
   const {page}=await open(browser,{state});
   const topic=page.getByLabel('หัวข้อเรื่อง',{exact:true}),order=async text=>{await ready(page);await topic.fill(text);await controls(page).start.click();};
-  const login=async()=>{await page.getByLabel('รหัสผ่าน').fill('test-only');await page.getByRole('button',{name:'เข้าสู่ระบบ'}).click();};
+  const login=async()=>{const word=page.getByLabel('รหัสผ่าน');await word.fill('test-only');await page.getByRole('button',{name:'เข้าสู่ระบบ'}).click();await word.waitFor({state:'detached'});};
+  // Everything that was typed and chosen is still there after the password, so the same button sends the same order.
+  await ready(page);
+  await page.getByLabel('เพดานค่าใช้จ่ายของร่างนี้ (USD)',{exact:true}).fill('3');
+  await page.getByLabel('โมเดลเสียง',{exact:true}).selectOption('eleven_v3');
+  await page.getByLabel('ใช้ตัวละครหลักเดียวกันทุกฉาก',{exact:true}).check();
   await order('แมวบนดวงจันทร์');
+  await login();
+  await page.getByText('คำสั่งล่าสุดยังไม่ได้ทำ เพราะการเข้าสู่ระบบหมดอายุ กดอีกครั้งได้เลย').waitFor();
+  await controls(page).start.click();
   await login();
   await order('ปลาในทะเลลึก');
   await page.getByRole('dialog').getByRole('button',{name:'ปิด'}).click();
-  const [refused,sent]=drafts(state);
-  assert.deepEqual([refused.body.topic,sent.body.topic],['แมวบนดวงจันทร์','ปลาในทะเลลึก']);
-  assert.notEqual(refused.key,sent.key);
+  const [refused,same,sent]=drafts(state);
+  assert.deepEqual([refused.body.topic,refused.body.spend_cap_usd,refused.body.creative.tts_model,refused.body.recurring_character],['แมวบนดวงจันทร์','3','eleven_v3',true]);
+  assert.deepEqual([same.body,sent.body],[refused.body,{...refused.body,topic:'ปลาในทะเลลึก'}]);
+  assert.equal(new Set([refused.key,same.key,sent.key]).size,3);
   // The order without an answer may have been stored. The login that ended after it says nothing about that.
   state.orders=['no answer','login ended'];
   await order('ช้างในสวน');
@@ -446,7 +461,7 @@ test('An order that the ended login refused goes out with the text of the next p
   await login();
   await order('นกบนฟ้า');
   await page.getByRole('dialog').waitFor();
-  const [first,...repeated]=drafts(state).slice(2);
+  const [first,...repeated]=drafts(state).slice(3);
   assert.equal(first.body.topic,'ช้างในสวน');
   assert.deepEqual(repeated.map(r=>[r.key,r.body]),[[first.key,first.body],[first.key,first.body]]);
 });

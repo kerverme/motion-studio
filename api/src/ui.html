@@ -98,6 +98,7 @@ main{padding:36px 40px 80px;min-width:0;max-width:1180px}
 
 /* drawer */
 .drawer.wide{width:min(680px,100%)}
+.drawer:focus{outline:none}
 .scrim{position:fixed;inset:0;background:rgba(12,16,14,.42);z-index:40;animation:fade .18s ease}
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(480px,100%);background:var(--surface);z-index:41;overflow:auto;box-shadow:-24px 0 60px -30px rgba(0,0,0,.5);animation:slide .22s cubic-bezier(.2,.8,.2,1)}
 @keyframes slide{from{transform:translateX(24px);opacity:.4}to{transform:none;opacity:1}}
@@ -604,11 +605,18 @@ function h(tag, attrs, ...kids){
   return e;
 }
 const put = (node, ...kids) => node.replaceChildren(...kids.flat(Infinity).filter(k=>k!=null && k!==false && k!==''));
-const LOGIN_ENDED='การเข้าสู่ระบบหมดอายุ ใส่รหัสผ่านแล้วกดอีกครั้ง';
+const LOGIN_ENDED='คำสั่งล่าสุดยังไม่ได้ทำ เพราะการเข้าสู่ระบบหมดอายุ กดอีกครั้งได้เลย';
 async function api(path, opts={}){
-  const r = await fetch(path, {credentials:'same-origin', ...opts, headers:{'x-motion-ui':'1','content-type':'application/json',...(opts.headers||{})}});
+  const read=(opts.method||'GET')==='GET';
+  if(read&&loginPage)await loginPage;
+  const asked=logins, r = await fetch(path, {credentials:'same-origin', ...opts, headers:{'x-motion-ui':'1','content-type':'application/json',...(opts.headers||{})}});
   let j=null; try{ j=await r.json(); }catch{}
-  if (r.status===401 && !path.endsWith('/login')) { login(); throw new Error(LOGIN_ENDED); }
+  // Refused before anything was done. A read goes on by itself after the password, an order needs a new press.
+  if (r.status===401 && !path.endsWith('/login')) {
+    if(asked===logins)login();   // else the refusal is older than the last password
+    if(!read)throw new Error(LOGIN_ENDED);
+    return api(path,opts);
+  }
   if (!r.ok){ const e=new Error((j&&j.error)||('HTTP '+r.status)); e.body=j; e.status=r.status; throw e; }
   return j;
 }
@@ -629,7 +637,7 @@ async function draftPost(path, payload){
     clear();return result;
   }catch(e){if(e.status>=400&&e.status<500&&e.status!==408||e.message===LOGIN_ENDED&&!again)clear();throw e;}
 }
-function toast(msg){ if(msg===LOGIN_ENDED)return;   // the login page says it
+function toast(msg){ if(msg===LOGIN_ENDED&&loginPage)return;   // that page says it
   const t=h('div',{class:'toast',role:'status'},msg); document.body.append(t); setTimeout(()=>t.remove(),3200); }
 
 /* post state -> words */
@@ -650,29 +658,31 @@ function latestByService(pubs){
 }
 
 /* ---------- login ---------- */
-// From the login page to the next accepted password nothing is read, and nothing takes the place of that page.
-// An open window stays under it with everything that was typed there, and goes on after the password.
-const signedIn=()=>!S.out;
-function login(msg){
-  const there=S.out&&document.getElementById('pw');
-  S.out=true; S.liveOn=false; loadShown=loadSeq;   // an answer that is still on its way comes too late
-  if(there)return;                                 // the password may be half typed
+// The login page lies over the tab and its windows. They stay as they are, with everything that was typed there.
+let logins=0, loginPage=null;   // while the page is there: a promise that the accepted password keeps
+const signedIn=()=>!loginPage, windows=()=>[...document.querySelectorAll('.drawer')];
+function login(){
+  if(loginPage)return;   // the password may be half typed
   document.querySelector('dialog[open]')?.close();   // nothing can lie over such a dialog
-  const at=document.activeElement, under=[...document.querySelectorAll('.drawer')];
-  const pw = h('input',{type:'password',id:'pw',autocomplete:'current-password',required:true,'aria-label':'รหัสผ่าน',placeholder:'รหัสผ่าน'});
-  const err = h('div',{class:'err',role:'alert'},msg||'');
-  const form = h('form',{on:{submit:async e=>{ e.preventDefault(); err.textContent='';
-      try{ await api('/app/api/login',{method:'POST',body:JSON.stringify({password:pw.value})}); S.out=false;
-        if(!under.length)return start();
-        await load();
-        if(pw.isConnected)return;   // the tab cannot be read yet: the same button tries again
-        for(const el of under)el.inert=false;
-        focusAgain(at.closest('.drawer')?at:under.at(-1).querySelector('button')); }
-      catch(x){ err.textContent = x.message==='wrong password' ? 'รหัสผ่านไม่ถูกต้อง' : x.message==='too many attempts, try again later' ? 'ลองผิดหลายครั้งเกินไป รอ 15 นาทีแล้วลองใหม่' : x.message; pw.value=''; pw.focus(); } }}},
-    h('h1',{},'Motion Studio'), h('p',{},under.length?'การเข้าสู่ระบบหมดอายุ ใส่รหัสผ่านแล้วทำต่อได้ สิ่งที่พิมพ์ไว้ยังอยู่ ถ้าเพิ่งกดปุ่มใดไป ให้กดอีกครั้ง':'คลังคลิปและการโพสต์'),
-    pw, h('button',{class:'btn primary',type:'submit'},'เข้าสู่ระบบ'), err);
-  for(const el of under)el.inert=true;
-  put(root, h('div',{class:'login'}, form)); pw.focus();
+  const at=document.activeElement;
+  loginPage=new Promise(goOn=>{
+    const pw = h('input',{type:'password',id:'pw',autocomplete:'current-password',required:true,'aria-label':'รหัสผ่าน',placeholder:'รหัสผ่าน'});
+    const err = h('div',{class:'err',role:'alert'});
+    const page = h('div',{class:'login'}, h('form',{on:{submit:async e=>{ e.preventDefault(); err.textContent='';
+        try{ await api('/app/api/login',{method:'POST',body:JSON.stringify({password:pw.value})}); }
+        catch(x){ err.textContent = x.message==='wrong password' ? 'รหัสผ่านไม่ถูกต้อง' : x.message==='too many attempts, try again later' ? 'ลองผิดหลายครั้งเกินไป รอ 15 นาทีแล้วลองใหม่' : x.message; pw.value=''; pw.focus(); return; }
+        if(!page.isConnected)return;   // sent twice
+        page.remove(); loginPage=null; logins++;
+        for(const el of [root,...windows()])el.inert=false;
+        // The keyboard goes back to the field it was in, unless one Enter too many would send something there.
+        const top=windows().at(-1), field=at.matches('textarea,select,input:not(form *)')&&(top||root).contains(at)?at:top;
+        field?.focus({preventScroll:true});
+        goOn(); }}},
+      h('h1',{},'Motion Studio'), h('p',{},root.firstChild?'การเข้าสู่ระบบหมดอายุ ใส่รหัสผ่านแล้วทำต่อได้ สิ่งที่พิมพ์ไว้ยังอยู่ ถ้าเพิ่งกดปุ่มใดไป ให้กดอีกครั้ง':'คลังคลิปและการโพสต์'),
+      pw, h('button',{class:'btn primary',type:'submit'},'เข้าสู่ระบบ'), err));
+    for(const el of [root,...windows()])el.inert=true;
+    document.body.append(page); pw.focus();
+  });
 }
 
 /* ---------- frame ---------- */
@@ -687,7 +697,11 @@ function frame(){
       h('div',{class:'rail-foot'}, h('a',{href:'/app/api/export',download:true},'สำรองข้อมูล (JSON)'), h('button',{on:{click:logout}},'ออกจากระบบ'))),
     h('div',{}, h('div',{class:'mobile-top'}, h('div',{class:'brand'},'Motion Studio'), h('button',{class:'btn quiet',on:{click:logout}},'ออก')), mainEl)));
 }
-async function logout(){ await api('/app/api/logout',{method:'POST'}); login(); }
+async function logout(){
+  await api('/app/api/logout',{method:'POST'});
+  S.liveOn=false; loadShown=loadSeq; put(root);   // an answer that is still on its way comes too late
+  login(); await loginPage; start();
+}
 function go(v){ if (v!==S.view) removalSelections[S.view]?.clear(); S.view=v; S.liveOn=false; try{ localStorage.setItem('ms.view',v); }catch{} load(); }
 
 let loadSeq=0, loadShown=0;
@@ -902,14 +916,14 @@ function drawer(build, wide, onClose){
   const closeBtn = h('button',{class:'btn quiet',on:{click:()=>close()}},'ปิด');
   const titleEl = h('span',{class:'sub'});
   const previousFocus=document.activeElement;
-  const panel = h('div',{class:'drawer '+(wide?'wide':'clip-dialog'),role:'dialog','aria-modal':'true','aria-label':wide?'ร่างคลิป':'รายละเอียดคลิป'}, h('div',{class:'d-top'}, titleEl, closeBtn), body);
+  const panel = h('div',{class:'drawer '+(wide?'wide':'clip-dialog'),tabindex:-1,inert:!signedIn(),role:'dialog','aria-modal':'true','aria-label':wide?'ร่างคลิป':'รายละเอียดคลิป'}, h('div',{class:'d-top'}, titleEl, closeBtn), body);
   const onKey = e=>{
     if(panel.inert)return;   // the login page lies over it
     if(e.key==='Escape'){close();return;}
     if(e.key!=='Tab' || !panel.classList.contains('clip-dialog'))return;
     const items=[...panel.querySelectorAll('button:not(:disabled),a[href],select:not(:disabled),input:not(:disabled),textarea:not(:disabled),video[controls]')].filter(el=>el.getClientRects().length);
     const first=items[0],last=items.at(-1);
-    if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}
+    if(e.shiftKey && [first,panel].includes(document.activeElement)){e.preventDefault();last?.focus();}
     if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}
   };
   // A press may be answered after its window was closed. Then the keyboard is somewhere else already.
@@ -1235,14 +1249,13 @@ function musicPanel(){
 const CSTATE = {awaiting_claude:['wait','กำลังเขียนร่าง'], claude_draft_ready:['go','รออนุมัติ'], claude_failed:['bad','เขียนร่างไม่สำเร็จ'], draft_discarded:['','ทิ้งร่างแล้ว'],
   queued_for_production:['wait','อนุมัติแล้ว · กำลังผลิต'], production_failed:['bad','ผลิตไม่สำเร็จ'], produced:['ok','ผลิตเสร็จ'], published:['ok','โพสต์แล้ว'], rejected:['bad','ปฏิเสธแล้ว']};
 // Only the service's own refusal is certain. After a lost or broken answer the press may have been stored all the same.
-const communityWhy = x => x.body&&x.body.error&&x.status!==500 ? x.message : 'ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่ ดูสถานะล่าสุดในรายการก่อนกดใหม่';
+const communityWhy = x => x.message===LOGIN_ENDED||x.body&&x.body.error&&x.status!==500 ? x.message : 'ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่ ดูสถานะล่าสุดในรายการก่อนกดใหม่';
 // Reads the list after a press, and again every few seconds until that works. Until then the answer to the press stays
 // the last word: that one read failed says nothing about it.
 const communityReload = () => { S.commBusy=true; return load(true); };
 // The window of a draft may have changed it, so the list behind it is read again, and every few seconds until that works.
 // After a press that starts or ends a draft (whole) the rest of the tab is read as well.
 function listAgain(whole){
-  if(!signedIn())return;
   if(S.view==='community')communityReload();
   else if(S.view==='create'){ S.studioBusy=true; whole?load(true):refreshDraftRows().catch(()=>{}); }
   else if(whole)load();
@@ -1265,7 +1278,6 @@ function communityOrder(w){
     try{ await api('/app/api/community/'+w.id+'/redraft',{method:'POST',body}); go.textContent='สั่งเขียนร่างแล้ว'; toast(go.textContent); }
     catch(x){
       amount.disabled=false; tick.checked=false; draw();
-      if(!signedIn())return;
       err.textContent=communityWhy(x);
     }
     await communityReload();
@@ -1295,7 +1307,7 @@ function community(cm){
     const x = w.winner||{};
     const reject = async () => {
       try{ await api('/app/api/community/'+w.id+'/reject',{method:'POST',body:JSON.stringify({note:rejNote.value})}); toast('ปฏิเสธแล้ว'); }
-      catch(x){ if(!signedIn())return; toast(communityWhy(x)); }
+      catch(x){ toast(communityWhy(x)); }
       await communityReload();
     };
     let rejNote;
@@ -1546,9 +1558,11 @@ function studio(st, drafts){
     writing:savedBrains?.writing||defaultWriter,drawing:savedBrains?.drawing||{provider:defaultWriter.provider,model:defaultWriter.model}});
   void classicPicker.load();
   // Optional hard cap: the server reserves each request's maximum cost before sending it.
-  const spendCap=h('input',{type:'text',inputmode:'decimal',autocomplete:'off',placeholder:'เช่น 5','aria-label':'เพดานค่าใช้จ่ายของร่างนี้ (USD)','aria-describedby':'spend-cap-help',on:{input:()=>drawSpendCap()}});
+  const spendCap=h('input',{type:'text',inputmode:'decimal',autocomplete:'off',placeholder:'เช่น 5','aria-label':'เพดานค่าใช้จ่ายของร่างนี้ (USD)','aria-describedby':'spend-cap-help',on:{input:()=>{try{sessionStorage.setItem('ms.spend_cap',spendCap.value);}catch{}drawSpendCap();}}});
+  try{spendCap.value=sessionStorage.getItem('ms.spend_cap')||'';}catch{}
   const spendCapThb=h('span',{class:'sub','aria-live':'polite'});
   const drawSpendCap=()=>{const v=Number(spendCap.value.trim());spendCapThb.textContent=spendCap.value.trim()&&Number.isFinite(v)&&v>0?'≈ ฿'+Math.round(v*34).toLocaleString('th-TH'):'';};
+  drawSpendCap();
   const spendPanel=h('section',{class:'spend-cap','aria-label':'เพดานค่าใช้จ่ายของร่างนี้'},
     h('label',{},'เพดานค่าใช้จ่ายของร่างนี้ (USD)',spendCap,spendCapThb),
     h('small',{id:'spend-cap-help'},'ไม่บังคับ · รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ของร่างนี้ · ระบบจองยอดสูงสุดของแต่ละคำขอก่อนส่ง และไม่ส่งคำขอที่อาจทำให้เกินเพดาน · ตั้งได้ตอนสร้างร่างเท่านั้น'));
@@ -1560,7 +1574,7 @@ function studio(st, drafts){
       if(isParallax()&&!parallaxConfig)throw Error('รอตรวจความพร้อมของ Parallax ก่อนเริ่มงาน');
       const parallax=isParallax()?parallaxConfig.value(creative):undefined;
       const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
-      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
+      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); sessionStorage.removeItem('ms.spend_cap'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
     catch(x){ err.textContent=x.message; go.disabled=false; go.textContent=startLabel(); } }}},'เริ่มค้นและเขียน');
   const heroGroup=h('label',{class:'sub'},'ชื่อตัวเอก ',heroName);
   const modeHint=h('div',{class:'sub'});
@@ -3136,7 +3150,7 @@ async function start(){
   try{
     const me = await api('/app/api/me');
     if (!me.ui_enabled){ put(root, h('div',{class:'login'}, h('div',{}, h('h1',{},'Motion Studio'), h('p',{},'หน้านี้ยังปิดอยู่ ตั้งค่า MOTION_UI_PASSWORD บน Railway แล้ว deploy ใหม่')))); return; }
-    if (!me.authed) return login();
+    if (!me.authed){ login(); await loginPage; }
     if(location.hash==='#parallax-trial')return (await parallaxUI()).trial(root);
     try{ const v=localStorage.getItem('ms.view'); if (v && VIEWS.some(x=>x[0]===v)) S.view=v; }catch{}
     const incoming=/^#revideo-(ready|used)(?:=([a-f0-9-]{36}))?$/.exec(location.hash);
@@ -3152,7 +3166,7 @@ async function start(){
       const selected=(S.eps||[]).find(ep=>ep.id===incoming[2]);
       if(selected)detail(selected);
     }
-  }catch(x){ if (signedIn()) root.textContent=x.message; }
+  }catch(x){ root.textContent=x.message; }
 }
 start();
 setInterval(()=>{ if (S.view==='working' && signedIn() && !document.querySelector('.drawer') && !document.hidden) load(false,true); }, 2000);
