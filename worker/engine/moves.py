@@ -429,17 +429,15 @@ def counting(name):
     return (lambda u: eo(u)), 1.6
 
 
-def filling(name, x):
-    """How far a bar is filled x seconds after its cue (1 = its value); heavy things need several pulls, light ones swing."""
-    if x <= 0:
-        return 0.0
+def filling(name):
+    """(how a bar comes to its height, seconds): a function of the share of time; heavy things need several pulls, light ones swing."""
     if name in ('climb', 'push', 'walk', 'deal'):
-        return _steps(x / 1.3)
+        return _steps, 1.3
     if name in ('slam', 'smash', 'drop', 'burst', 'zoom', 'halves', 'pop', 'beat', 'grow', 'swing', 'spin'):
-        return max(0.0, 1 - math.exp(-6.5 * x) * math.cos(12 * x))
+        return (lambda u: max(0.0, 1 - math.exp(-5.2 * u) * math.cos(9.6 * u))), .8
     if name in ('sink', 'melt', 'drift', 'swim', 'wave', 'rise', 'reveal'):
-        return eio(x / 1.3)
-    return eo(x / .9)
+        return eio, 1.3
+    return eo, .9
 
 
 def column(name):

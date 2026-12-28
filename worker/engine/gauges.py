@@ -316,5 +316,6 @@ def draw(c, kind, x, y, w, h, value, t, color=None, label=None, bad='low'):
     c.pop()
     if label:
         size = max(44, min(64, min(w, h) * .5))
-        c.text(0, -h / 2 - size * (.95 if w >= h else 1.15), str(label), size)
+        pole = .16 * w if kind == 'battery' and w < h else 0
+        c.text(0, -h / 2 - max(size * (.95 if w >= h else 1.15), pole + size * .85), str(label), size)
     c.pop()

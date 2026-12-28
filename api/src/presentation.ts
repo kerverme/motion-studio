@@ -46,7 +46,7 @@ Use scene.set (city, room, classroom, park, beach, office, night, brick, kitchen
 Graphic fields (all at/verdict_at/icon_at are exact narration phrases; no fabricated numbers or claims):
 - illustration: {type:"illustration"}; the bespoke illustration carries the explanation.
 - hook: {type:"hook",lines:[{text,at?,color?}]} (1–2 lines, first line already visible at frame zero).
-- number: {type:"number",value,at,prefix?,suffix?,label:{text,at},decimals?,duration?}; value must be supported by this story, never invent statistics to fill a layout.
+- number: {type:"number",value,at,prefix?,suffix?,label:{text,at},decimals?,duration?}; value must be supported by this story, never invent statistics to fill a layout. Leave duration (.4–3 seconds of counting) out unless the story needs a certain tempo: the number then counts the way its movement does, and it is always complete before its scene ends.
 - compare: {type:"compare",items:[{label,value,at,color?,display?}]} (2–3 items with supported numeric values).
 - list: {type:"list",items:[{text,at}],mark:"number"|"check"|"cross"} (2–3 short items).
 - truth: {type:"truth",statement:{text,at},verdict:boolean,verdict_text,verdict_at}; use a qualified correction when the evidence is uncertain.

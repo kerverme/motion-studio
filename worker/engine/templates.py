@@ -316,10 +316,19 @@ def opening(sp):
     return -1.2 if (sp.get('_moves') or {}).get('text') else -0.4
 
 
-def behind_cut(seg, sp, t0):
-    """Not before half of the cut into the scene is over: a word that arrives behind the old picture is not seen arriving."""
-    enter = (sp.get('_moves') or {}).get('enter')
-    return t0 if enter is None or seg == core.ORDER[0] else max(t0, core.SEG[seg]['s'] + .5 * CUTS[enter][0])
+def cue(seg, sp, a, default=0.0):
+    """When a word or a card of a layout comes: with its spoken word, but not before half of the cut into the scene is over.
+    Behind the old picture nobody would see it arriving."""
+    t0, enter = at(seg, a, default), (sp.get('_moves') or {}).get('enter')
+    return t0 if enter is None or seg == core.ORDER[0] else max(t0, SEG[seg]['s'] + .5 * CUTS[enter][0])
+
+
+def in_time(seg, t0, seconds):
+    """The seconds for something that begins at t0 and has to be complete while it can still be read; a word near the end of its scene
+    leaves less of them. Complete means before the second picture of the preview (artcheck.FRAMES)."""
+    s, k = SEG[seg], core.ORDER.index(seg) + 1
+    over = min([s['e'] + .35] + core.STARTS[k:k + 1])
+    return min(seconds, max(.12, s['s'] + .86 * (over - s['s']) - t0))
 
 
 def headline(img, t, seg, sp):
@@ -327,7 +336,7 @@ def headline(img, t, seg, sp):
     y = 300
     if h:
         h = h if isinstance(h, dict) else {'text': h}
-        th = opening(sp) if sp.get('_classic_motion') and sp.get('_opening_frame') else behind_cut(seg, sp, at(seg, h.get('at'), 0.0))
+        th = opening(sp) if sp.get('_classic_motion') and sp.get('_opening_frame') else cue(seg, sp, h.get('at'), 0.0)
         if t > th or sp.get('_moves'):      # the line below knows the height of the title before it comes
             im = tblock(h.get('text'), 88, 960, 800, col(h.get('color'), WHITE), 9, INK, 2)
             if t > th:
@@ -338,7 +347,7 @@ def headline(img, t, seg, sp):
     sb = sp.get('sub')
     if sb:
         sb = sb if isinstance(sb, dict) else {'text': sb}
-        ts = behind_cut(seg, sp, at(seg, sb.get('at'), 0.15))
+        ts = cue(seg, sp, sb.get('at'), 0.15)
         if t > ts:
             im = tblock(sb.get('text'), 70, 940, 800, col(sb.get('color'), YEL), 8, INK, 2)
             arrive(img, sp, 'text', im, 540, y + im.height / 2 - 30, t, ts, 1)
@@ -554,7 +563,7 @@ def T_hook(img, d, t, seg, sp):
     y = 480
     for i, ln in enumerate(lines[:3]):
         ln = ln if isinstance(ln, dict) else {'text': ln}
-        tl = opening(sp) if sp.get('_classic_motion') and sp.get('_opening_frame') and i == 0 else behind_cut(seg, sp, at(seg, ln.get('at'), 0.0 if i == 0 else 0.3 * i))
+        tl = opening(sp) if sp.get('_classic_motion') and sp.get('_opening_frame') and i == 0 else cue(seg, sp, ln.get('at'), 0.0 if i == 0 else 0.3 * i)
         size = 118 if i == 0 else 100
         fill = col(ln.get('color'), WHITE if i == 0 else YEL)
         im = tblock(ln.get('text'), size, 980, 900, fill, 12, INK, 2)
@@ -584,7 +593,7 @@ def T_number(img, d, t, seg, sp):
         put(img, icon(ic, 220), 540, 600 + bob(t, 1, 10), pop(t, ta - 0.2))
         cy = 880
     if (sp.get('_moves') or {}).get('items'):
-        return _moved_number(img, d, t, seg, sp, ta, size, val, cy)
+        return _moved_number(img, d, t, seg, sp, max(ta, cue(seg, sp, 0) + 0.1), size, val, cy)
     bg = card(960, 300)
     s = pop(t, ta - 0.1)
     put(img, bg, 540, cy, s)
@@ -609,6 +618,8 @@ def _moved_number(img, d, t, seg, sp, ta, size, val, cy):
         return
     blue, move, x = (40, 60, 160), sp['_moves'].get('text') or 'pop', 99.0 if UI['still'] else t - ta
     way_, dur = moves.counting(move)
+    if dur > .2:        # else the number hits the card and is there at once
+        dur = in_time(seg, ta, float(sp.get('duration') or dur))
     bg = card(960, 300)
     lab = sp.get('label')
     if way_ == 'roll':
@@ -641,6 +652,7 @@ def _rolling(txt, size, fill, u):
     f, txt = F(size, 900), clean(txt) or ' '
     l, tp, r, b = f.getbbox(txt)
     row, room, n = int(size * 1.36), int(size * .25), 0
+    wait = min(.07, .38 / max(1, len(re.findall('[0-9]', txt)) - 1))        # between two wheels; at u = 1 the last one stands
     out = Image.new('RGBA', (r - l + 12, b - tp + 12 + 2 * room), (0, 0, 0, 0))
     d = ImageDraw.Draw(out)
     for part in re.finditer('[0-9]|[^0-9]+', txt):
@@ -648,7 +660,7 @@ def _rolling(txt, size, fill, u):
         if part[0] not in '0123456789':
             d.text((x, y), part[0], font=f, fill=fill)
             continue
-        pos = (10 + int(part[0])) * eio(clamp((u - n * .07) / .62))
+        pos = (10 + int(part[0])) * eio((u - n * wait) / .619)
         n += 1
         for k in (math.floor(pos), math.floor(pos) + 1):
             c = str(k % 10)
@@ -656,17 +668,19 @@ def _rolling(txt, size, fill, u):
     return out
 
 
-def _moved_column(d, t, since, move, x, base, bw, full, c, win):
-    """One bar of a comparison in the way of its scene: built from blocks, dropped in one piece, filled like a glass or grown. -> its height now"""
+def _moved_column(d, t, since, move, x, base, bw, full, c, win, left=9.0):
+    """One bar of a comparison in the way of its scene: built from blocks, dropped in one piece, filled like a glass or grown.
+    `left` = the seconds after which it has to be complete. -> its height now"""
     edge, wide = ((255, 225, 60, 255), 12) if win else (INK + (255,), 8)
     look, x0, x1 = moves.column(move), x - bw / 2, x + bw / 2
     if since < 0:
         return 8
     if look == 'blocks':
         n = max(1, round(full / 58))
-        high, up = full / n, 0
+        high, up, wait = full / n, 0, min(.12, .9 / n)
+        since *= max(1, ((n - 1) * wait + .16) / left)
         for k in range(n):
-            u = clamp((since - k * min(.12, .9 / n)) / .16)
+            u = clamp((since - k * wait) / .16)
             if u <= 0:
                 break
             y = base - k * high - 240 * (1 - u) ** 2
@@ -678,7 +692,8 @@ def _moved_column(d, t, since, move, x, base, bw, full, c, win):
         high, fly = full * (1 - q), 1200 * (1 - u * u)
         d.rounded_rectangle((x0 - bw * q / 3, base - high - fly, x1 + bw * q / 3, base - fly), 26, fill=c + (255,), outline=edge, width=wide)
         return high
-    high = max(8, full * moves.filling(move, since))
+    way_, dur = moves.filling(move)
+    high = max(8, full * way_(since / min(dur, left)))
     if look == 'glass':
         d.rounded_rectangle((x0, base - full - 14, x1, base), 26, fill=(235, 245, 255, 70), outline=(255, 255, 255, 150), width=6)
         wild = 5 + 16 * math.exp(-2.4 * since)
@@ -705,7 +720,8 @@ def T_compare(img, d, t, seg, sp):
     thl = at(seg, sp.get('highlight_at'), 0.85) if hl is not None else None
     move = (sp.get('_moves') or {}).get('items')
     for i, it in enumerate(items):
-        ti = at(seg, it.get('at'), 0.15 + 0.3 * i)
+        ti = cue(seg, sp, it.get('at'), 0.15 + 0.3 * i)
+        left = in_time(seg, ti, 9) if move else 9
         g = eo((t - ti) / 0.9) if t >= ti else 0
         hgt = max(8, hmax * vals[i] / mx * g)
         x = xs[i]
@@ -714,11 +730,11 @@ def T_compare(img, d, t, seg, sp):
         if t >= ti - 0.05:
             if move:
                 clock, since = (0.0, 99.0 * (t >= ti)) if UI['still'] else (t, t - ti)
-                hgt = _moved_column(d, clock, since, move, x, base, bw, max(8, hmax * vals[i] / mx), c, win)
+                hgt = _moved_column(d, clock, since, move, x, base, bw, max(8, hmax * vals[i] / mx), c, win, left)
             else:
                 d.rounded_rectangle((x - bw / 2, base - hgt, x + bw / 2, base), 26, fill=c + (255,), outline=(255, 225, 60, 255) if win else INK + (255,), width=12 if win else 8)
             disp = it.get('display') or fmt_num(it.get('value', 0))
-            put(img, tblock(disp, 80 if n <= 2 else 62, bw + 60, 900, WHITE, 9, INK, 2), x, base - hgt - 62, pop(t, ti + 0.5))
+            put(img, tblock(disp, 80 if n <= 2 else 62, bw + 60, 900, WHITE, 9, INK, 2), x, base - hgt - 62, pop(t, ti + min(0.5, left)))
             if it.get('icon'):
                 put(img, icon(it['icon'], 170), x, base - hgt - 205 + bob(t, i, 6), pop(t, ti + 0.3))
             arrive(img, sp, 'items', tblock(it.get('label', ''), 58, bw + 80, 800, WHITE, 7, INK, 2), x, base + 62, t, ti, i)
@@ -778,7 +794,7 @@ def T_list(img, d, t, seg, sp):
     mark = sp.get('mark', 'number')
     for i, it in enumerate(items):
         it = it if isinstance(it, dict) else {'text': it}
-        ti = at(seg, it.get('at'), 0.08 + 0.7 * i / n)
+        ti = cue(seg, sp, it.get('at'), 0.08 + 0.7 * i / n)
         if t < ti:
             continue
         u = eo((t - ti) / 0.35)
@@ -935,7 +951,7 @@ def T_timeline(img, d, t, seg, sp):
 def T_truth(img, d, t, seg, sp):
     st = sp.get('statement') or {}
     st = st if isinstance(st, dict) else {'text': st}
-    ts = at(seg, st.get('at'), 0.02)
+    ts = cue(seg, sp, st.get('at'), 0.02)
     if t >= ts:
         im = tblock('“' + str(st.get('text', '')) + '”', 74, 860, 800, INK, 0, INK, 3)
         bg = card(960, im.height + 90)
@@ -1029,7 +1045,7 @@ def T_icons(img, d, t, seg, sp):
         cnt = min(cols, n - rr * cols)
         x = 540 + (cc - (cnt - 1) / 2) * gx
         y = y0 + rr * gy
-        ti = at(seg, it.get('at'), 0.08 + 0.7 * i / n)
+        ti = cue(seg, sp, it.get('at'), 0.08 + 0.7 * i / n)
         if t <= ti:
             continue
         lay = card(tw, th, (255, 255, 255, 235), INK + (255,), 36, 6)
@@ -1060,7 +1076,7 @@ def T_outro(img, d, t, seg, sp):
     y = 480
     for i, ln in enumerate(lines[:3]):
         ln = ln if isinstance(ln, dict) else {'text': ln}
-        tl = at(seg, ln.get('at'), 0.1 + 0.25 * i)
+        tl = cue(seg, sp, ln.get('at'), 0.1 + 0.25 * i)
         im = tblock(ln.get('text'), 92 if i == 0 else 74, 980, 900, WHITE if i == 0 else YEL, 10, INK, 2)
         if t >= tl:
             arrive(img, sp, 'text', im, 540, y + im.height / 2, t, tl, i)
@@ -1088,7 +1104,7 @@ def T_chat(img, d, t, seg, sp):
     y = y0 + 140
     for i, m in enumerate(msgs):
         m = m if isinstance(m, dict) else {'text': m}
-        tm = at(seg, m.get('at'), 0.1 + 0.8 * i / max(1, len(msgs)))
+        tm = cue(seg, sp, m.get('at'), 0.1 + 0.8 * i / max(1, len(msgs)))
         right = m.get('from', 'left' if i % 2 == 0 else 'right') == 'right'
         if t < tm - 0.6:
             break
