@@ -1263,6 +1263,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
 
   const log = (id: string, msg: string, status?: string) => writeLog(pool,id,msg,status);
   const spendStore = deps.plannerSpend ?? ((db: PlannerDb): SpendStore => new PgSpendStore(db));
+  const spendLineageOf = (row: any) => String(row.creative?.spend_lineage || row.research_job_id || row.id);
 
   function prepareCreative(row:any){
     const settings=CreativeSettings.parse(row.creative.settings),board=Storyboard.parse(row.storyboard);
@@ -1369,7 +1370,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // a trend's research job can be shared by unrelated drafts). The draft of a Community winner has one
     // from the owner's order. Every model and Firecrawl request reserves its maximum cost before it is sent.
     let spend: SpendGuard | null = null;
-    const spendLineage = String(row.creative?.spend_lineage || row.research_job_id || row.id);
+    const spendLineage = spendLineageOf(row);
     const store = spendStore(db);
     const cap = row.creative?.spend_cap_usd;
     if (cap != null) await store.ensure(spendLineage, parseSpendCap(cap)!);
@@ -2191,6 +2192,25 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     return cw.draft_id === row.id ? null : 'นี่ไม่ใช่ร่างล่าสุดของเรื่อง Community นี้';
   }
 
+  /** Why this model, or this pair of brains, cannot write this draft again, or null. A stored rewrite replaces the draft
+   *  at once, so the owner hears it before that. */
+  async function rewriteRefusal(row: any, model: string, brains?: ClassicBrainsT | null): Promise<string | null> {
+    const community = row.source_type === 'community', outdated = await communityOutdated(row);
+    if (outdated) return outdated + ' จึงเขียนใหม่ไม่ได้';
+    const store = spendStore(pool), lineage = spendLineageOf(row), spend = await store.status(lineage);
+    let why = '';
+    if (!spend) why = community ? NO_MAXIMUM : '';
+    else if (spend.blocked_reason) why = `หยุดส่งคำขอของงานนี้ไว้แล้ว: ${spend.blocked_reason}`;
+    else if (row.status !== 'failed' || !row.storyboard) {
+      // It starts from the beginning and takes the same steps. The largest one needs this much.
+      const step = await store.largest(lineage, brains ? [model, brains.drawing.model] : [model]);
+      if (step !== null && spend.committed_usd + step > spend.cap_usd + 1e-9)
+        why = `เพดานค่าใช้จ่ายของร่างนี้เหลือ ${spendMoney(Math.max(0, spend.cap_usd - spend.committed_usd))} แต่การเขียนใหม่ต้องมีเงินให้จองอย่างน้อย ${spendMoney(step)} ต่อหนึ่งคำขอ`;
+    }
+    return why && why + ' จึงเขียนใหม่ไม่ได้ · ' + (!community ? 'ถ้าต้องการบทใหม่ ให้สร้างร่างใหม่พร้อมเพดานใหม่'
+      : row.status === 'ready' ? 'ถ้าต้องการร่างใหม่ ทิ้งร่างนี้ก่อน แล้วสั่งเขียนในแท็บ Community' : 'สั่งเขียนร่างใหม่ได้ในแท็บ Community') || null;
+  }
+
   async function produce(id: string) {
     const row = (await pool.query(STUDIO_DRAFT_BY_ID, [id])).rows[0];
     if (!row) return { status: 404, body: { error: 'not found' } };
@@ -2420,7 +2440,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   };
   // The lineage's spend cap ledger for the draft view (planned research, writing, drawing and repairs).
   const spendView = async (r: any) => {
-    const lineage = String(r.creative?.spend_lineage || r.research_job_id || r.id);
+    const lineage = spendLineageOf(r);
     try {
       const status = await spendStore(pool).status(lineage);
       if (status) return {...status, remaining_usd: Math.max(0, status.cap_usd - status.committed_usd), usd_to_thb: THB_PER_USD};
@@ -2443,7 +2463,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     return c.json({ ...summary(r),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       brain_labels: draftBrainLabels(r),
-      research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r), research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
+      research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r),
+      rewrite_refusal: ['ready', 'failed'].includes(r.status) ? await rewriteRefusal(r, r.model, r.creative?.classic_brains) : null, research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
   });
 
   app.post('/app/api/studio/drafts/:id/research-budget',g,async(c)=>{
@@ -2738,10 +2759,6 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       const old = (await pool.query('SELECT id, request_hash FROM drafts WHERE request_key=$1',[request.key])).rows[0];
       if (old) return old.request_hash === request.hash ? c.json({id:old.id},201) : c.json({error:'idempotency-key already used for different input'},409);
     }
-    const outdated = await communityOutdated(row); // checked again where the rewrite is stored
-    if (outdated) return c.json({ error: outdated + ' จึงเขียนใหม่ไม่ได้' }, 409);
-    if (row.source_type === 'community' && !(await spendStore(pool).status(row.research_job_id || row.id)))
-      return c.json({ error: NO_MAXIMUM + ' จึงเขียนใหม่ไม่ได้ · ทิ้งร่างนี้ แล้วสั่งเขียนร่างใหม่ในแท็บ Community' }, 409);
     const cf = configured();
     if (!researchReady(cf)) return c.json({ error: 'ยังไม่ได้ตั้งค่า API key ใน Railway' }, 503);
     if (needsFreshPlannerConsent(row) && b.confirm_new_planning !== true) {
@@ -2808,6 +2825,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (['queued','researching','writing'].includes(row.status)) {
       return c.json({error:'ร่างนี้อยู่ระหว่างทำงาน โปรดรอผลของร่างเดิมก่อนเขียนใหม่'},409);
     }
+    const refusal = await rewriteRefusal(row, model, classicBrains); // the story and the draft are checked again where the rewrite is stored
+    if (refusal) return c.json({error: refusal}, 409);
     if(!classicBrains){
       try{validateDrawingRequest(rewriteCreative?.engine,model,b.drawing_reasoning);}
       catch(e){return c.json({error:String(e)},422);}

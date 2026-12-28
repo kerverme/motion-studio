@@ -230,6 +230,39 @@ test('rewrite keeps the lineage cap and cannot change or add one', async () => {
   assert.equal(other.rewrites.length, 0);
 });
 
+test('a rewrite that its cap cannot pay for is refused before it replaces the draft', async () => {
+  const lineage = '60000000-0000-0000-0000-000000000003', spend = new MemorySpendStore();
+  const draft = {id: '50000000-0000-0000-0000-000000000012', status: 'ready', topic: 'x', model: writing.model, reasoning: writing.reasoning,
+    creative: {engine: 'classic', settings: CreativeSettings.parse({engine: 'classic'}), classic_brains: {version: 1, ...separate}, spend_cap_usd: 5, spend_lineage: lineage},
+    storyboard: {}, log: [], research: [], characters: [], problems: [], narration_style: null, narration_custom: null, presenter_kind: 'legacy'};
+  await spend.ensure(lineage, 5);
+  for (const [stage, brain, usd, actual_usd] of [['writing', writing, 0.9, 3.5], ['drawing', drawing, 1.2, 1]] as const)
+    spend.rows.push({lineage, draft: draft.id, turn: 0, key: stage, stage, provider: brain.provider, model: brain.model, usd, state: 'settled', actual_usd, prompt_tokens: 1, output_tokens: 1});
+  const rewrite = async (row: any, body: any = {}) => {
+    const {post, rewrites} = app({OPENAI_API_KEY: 'x', ANTHROPIC_API_KEY: 'y'}, row, spend);
+    const response = await post(`/app/api/studio/drafts/${draft.id}/rewrite`, body);
+    return [response.status, rewrites.length, ((await response.json()) as any).error];
+  };
+  const other = {writing: {...writing, model: 'gpt-6.2-sol'}, drawing: {...drawing, model: 'claude-sonnet-5-5'}};
+  const change = (brains: object) => ({classic_brains: {...separate, ...brains}, confirm_brain_change: true});
+  // The larger request of the two brains counts, and another brain has other prices.
+  for (const [body, needs] of [[{}, /เหลือ \$0\.50 .*อย่างน้อย \$1\.20 .*สร้างร่างใหม่/], [change({writing: other.writing}), /อย่างน้อย \$1\.20 /], [change({drawing: other.drawing}), /อย่างน้อย \$0\.90 /]] as const) {
+    const [status, stored, error] = await rewrite(draft, body);
+    assert.deepEqual([status, stored], [409, 0]);
+    assert.match(error, needs);
+  }
+  assert.deepEqual(await rewrite(draft, change(other)), [201, 1, undefined]);
+  const view = await app({OPENAI_API_KEY: 'x', ANTHROPIC_API_KEY: 'y'}, draft, spend).hono.request(`/app/api/studio/drafts/${draft.id}`);
+  assert.match(((await view.json()) as any).rewrite_refusal, /อย่างน้อย \$1\.20 /, 'the page says it before the press');
+  // Only a failed draft goes on from its storyboard.
+  assert.deepEqual(await rewrite({...draft, status: 'failed'}), [201, 1, undefined]);
+  // Nothing at all is sent for a lineage that was stopped.
+  await spend.block(lineage, 'ตรวจยอด');
+  const stopped = await rewrite({...draft, status: 'failed'});
+  assert.deepEqual(stopped.slice(0, 2), [409, 0]);
+  assert.match(stopped[2], /ตรวจยอด/);
+});
+
 test('draft view shows the cap, spend, reservations and a block reason of the lineage', async () => {
   const lineage = '60000000-0000-0000-0000-000000000002', spend = new MemorySpendStore();
   const draft = {id: '50000000-0000-0000-0000-000000000010', status: 'failed', topic: 'x', model: writing.model, reasoning: writing.reasoning, log: [], problems: [], research: [],

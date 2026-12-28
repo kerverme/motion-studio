@@ -168,6 +168,11 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   (`creative.spend_lineage`, a new UUID per created draft). Drafts made from the same trend topic
   do not share a lineage. A rewrite keeps the cap and lineage; it cannot raise, lower or add a cap
   (422). Drafts without a cap are not affected and write no ledger rows.
+- **A rewrite that cannot be paid for is refused (409) and the draft stays.** That is the case when the
+  lineage is blocked, or when less is left than the largest request of the chosen brains reserved in
+  this lineage. A failed draft with a storyboard is only refused when the lineage is blocked, because its
+  rewrite goes on from there. `GET /app/api/studio/drafts/:id` returns the reason as `rewrite_refusal`,
+  and the draft view shows it in place of the button.
 - **What counts.** Every planner request the draft sends: OpenAI research and source checks
   (including Web Search calls at $0.01 each), writing, drawing, scene repair, approval turns, retries
   and rewrites, and the Firecrawl scrapes it starts (credits × `FIRECRAWL_USD_PER_CREDIT`, default
@@ -244,10 +249,10 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   blocking the lineage. Firecrawl's USD per credit is a configured value, not read from Firecrawl.
   A provider-side spend limit (OpenAI project budget, Anthropic workspace limit) is the recommended
   backstop for any paid test.
-- A rewrite replaces its parent draft as soon as it is queued and shares the parent's cap. Rewriting a
-  ready capped draft whose lineage has little left can therefore end with a failed child at the cap
-  while the ready parent is already marked discarded (its storyboard and artwork stay in the
-  database).
+- A rewrite replaces its parent draft as soon as it is queued and shares the parent's cap. One that
+  starts and reaches the cap before it is finished therefore ends as a failed child while the ready
+  parent is already marked discarded (its storyboard and artwork stay in the database). The draft view
+  says so, with the amount that is left, next to the button.
 - Firefox was not available in the test container; browser checks ran on Chromium only.
 
 ## 7. Pre-existing issues seen during this work (not changed here)

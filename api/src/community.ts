@@ -114,9 +114,9 @@ const publicView = (r: any) => ({
   notion_page_id: r.notion_page_id, status: r.status, episode_number: r.episode_number ?? null, received_at: r.created_at, updated_at: r.updated_at,
 });
 
-/** The stories that wait for the owner: no draft ordered yet, or a finished draft to approve. */
-const WAITS = `w.rejected_at IS NULL AND (w.draft_id IS NULL OR d.status = 'ready')`;
-export const COMMUNITY_WAITING_SQL = `SELECT count(*)::int AS n FROM community_winners w LEFT JOIN drafts d ON d.id = w.draft_id WHERE ${WAITS}`;
+/** Counts the stories that wait for the owner: no draft ordered yet, or a finished draft to approve. */
+export const COMMUNITY_WAITING_SQL = `SELECT count(*)::int AS n FROM community_winners w LEFT JOIN drafts d ON d.id = w.draft_id
+  WHERE w.rejected_at IS NULL AND (w.draft_id IS NULL OR d.status = 'ready')`;
 
 /** Says in Thai why a press started nothing. */
 export class CommunityRefusal extends Error {
@@ -193,15 +193,16 @@ export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
   const isId = (s: string) => /^[0-9a-f-]{36}$/.test(s);
 
   app.get('/app/api/community', g, async (c) => {
-    // The latest 60, and every older story that still waits for the owner.
-    const r = await pool.query(`${LIST_SQL} WHERE ${WAITS} OR w.id IN (SELECT id FROM community_winners ORDER BY created_at DESC LIMIT 60)
+    // The latest 60, and every older story until it is rejected or its draft is approved.
+    const r = await pool.query(`${LIST_SQL} WHERE w.rejected_at IS NULL AND d.status IS DISTINCT FROM 'submitted'
+        OR w.id IN (SELECT id FROM community_winners ORDER BY created_at DESC LIMIT 60)
       ORDER BY w.created_at DESC`);
     return c.json({ configured: !!TOKEN(), winners: r.rows.map((x) => ({ ...publicView(x), winner: x.payload.winner, verified_vote_count: x.verified_vote_count,
       draft_id: x.draft_id, draft_title: x.draft_title, draft_error: x.draft_error, rejected_at: x.rejected_at, reject_note: x.reject_note })) });
   });
 
-  // One press at a time for each winner. The winner is read again after the lock: a locking read that also joins the
-  // drafts would still show the draft from before the wait, and a second press would then start a second one.
+  // One press at a time for each winner. It is read after the lock: a locking read that also joins the drafts would show
+  // a draft that was linked during the wait by its id alone, without its state.
   async function withWinner<T>(id: string, work: (cl: pg.PoolClient, row: any) => Promise<T>) {
     if (!isId(id)) throw new CommunityRefusal(404, 'ไม่พบเรื่องนี้');
     const cl = await pool.connect();

@@ -708,7 +708,7 @@ function renderProductTrends(config){
     form,status,results);
 }
 
-async function load(){
+async function load(quiet){
   const seq=++loadSeq;
   try{
     if (S.view==='create'){
@@ -739,7 +739,7 @@ async function load(){
       const [a, i, e] = await Promise.all([api('/app/api/analytics?days='+S.days), api('/app/api/integrations'), api('/app/api/episodes?tab=ready')]);
       S.counts=e.counts; frame(); analytics(a, i);
     }
-  }catch(x){ if (x.message!=='unauthorized') toast(x.message); }
+  }catch(x){ if (x.message!=='unauthorized' && !quiet) toast(x.message); }
 }
 
 /* ---------- clips ---------- */
@@ -1202,8 +1202,9 @@ const CSTATE = {awaiting_claude:['wait','กำลังเขียนร่า
   queued_for_production:['wait','อนุมัติแล้ว · กำลังผลิต'], production_failed:['bad','ผลิตไม่สำเร็จ'], produced:['ok','ผลิตเสร็จ'], published:['ok','โพสต์แล้ว'], rejected:['bad','ปฏิเสธแล้ว']};
 // Only the service's own refusal is certain. After a lost or broken answer the press may have been stored all the same.
 const communityWhy = x => x.body&&x.body.error&&x.status!==500 ? x.message : 'ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่ ดูสถานะล่าสุดในรายการก่อนกดใหม่';
-// Reads the list after a press, and again every few seconds until that works.
-const communityReload = () => { S.commBusy=true; return load(); };
+// Reads the list after a press, and again every few seconds until that works. Until then the answer to the press stays
+// the last word: that one read failed says nothing about it.
+const communityReload = () => { S.commBusy=true; return load(true); };
 // Writing costs money, so it starts only with a maximum that the owner accepts here with the red tick.
 function communityOrder(w){
   const draft=w.draft_id?'ร่างใหม่':'ร่าง', title='เพดานค่าใช้จ่ายของ'+draft+'นี้ (USD)';
@@ -1219,7 +1220,7 @@ function communityOrder(w){
     const body=JSON.stringify({maximum_usd:usd(),accept_cost:true,after:w.draft_id||null});
     for(const el of [amount,tick,go])el.disabled=true;
     err.textContent='';
-    try{ await api('/app/api/community/'+w.id+'/redraft',{method:'POST',body}); toast('สั่งเขียนร่างแล้ว'); }
+    try{ await api('/app/api/community/'+w.id+'/redraft',{method:'POST',body}); go.textContent='สั่งเขียนร่างแล้ว'; toast(go.textContent); }
     catch(x){
       amount.disabled=false; tick.checked=false; draw();
       if(x.message==='unauthorized')return;
@@ -2714,7 +2715,7 @@ function openDraft(id){
           d.status==='failed'&&!receipt&&!d.uncertain_planner_charge&&d.creative?.engine==='classic'?
             classicBrainChange(d,pair=>rewrite(d,d.note||'',{classic_brains:pair,confirm_brain_change:true})):'',
           d.status==='failed'||d.status==='queued' ? h('div',{class:'actions'},
-            d.status==='failed'&&!receipt?(d.uncertain_planner_charge
+            d.status==='failed'&&!receipt?(d.rewrite_refusal ? h('p',{class:'sub'},d.rewrite_refusal) : d.uncertain_planner_charge
               ? h('div',{},h('p',{class:'sub'},'ยอดค่าใช้จ่ายของคำขอก่อนหน้ายังไม่ยืนยัน หากเริ่มร่างใหม่ อาจเสียเครดิตซ้ำ'),
                   h('button',{class:'btn',on:{click:()=>rewrite(d,d.note||'',{confirm_new_planning:true})}},'อนุมัติใช้เครดิตเริ่มร่างใหม่'))
               : h('button',{class:savedArt?'btn quiet':'btn primary',on:{click:()=>rewrite(d,d.note||'')}},savedArt?'เริ่มเขียนใหม่ด้วย AI':'ลองใหม่')):'',
@@ -2782,7 +2783,9 @@ function openDraft(id){
       const noteBox = h('textarea',{class:'field',rows:3,placeholder:'อยากให้แก้อะไร เช่น "ฮุคให้แรงกว่านี้ ตัดเรื่องโลกออก เพิ่มตัวเลขไทยปีล่าสุด"'});
       const useStoryCharacters=h('input',{type:'checkbox','aria-label':'เปลี่ยนเป็นตัวละครตามเนื้อเรื่อง'});
       const canChangeCharacterPolicy=d.story_mode==='general'&&(d.presenter_kind!=='context'||d.recurring_character);
-      const rewriteBox = h('details',{}, h('summary',{},'สั่งเขียนใหม่พร้อมคำแนะนำ'), h('div',{style:'margin-top:10px;display:flex;flex-direction:column;gap:8px'}, noteBox,
+      const usd=v=>'$'+Number(v).toFixed(2);
+      const rewriteBox = h('details',{}, h('summary',{},'สั่งเขียนใหม่พร้อมคำแนะนำ'), d.rewrite_refusal ? h('p',{class:'sub'},d.rewrite_refusal) : h('div',{style:'margin-top:10px;display:flex;flex-direction:column;gap:8px'},
+        d.spend?h('p',{class:'sub',style:'margin:0'},'เพดานเดิม '+usd(d.spend.cap_usd)+' ใช้ไปแล้ว '+usd(d.spend.committed_usd)+' เหลือ '+usd(d.spend.remaining_usd)+' · ร่างใหม่แทนที่ร่างนี้ทันที ถ้าเงินหมดก่อนเขียนเสร็จ จะไม่ได้ร่างนี้คืน'):'', noteBox,
         canChangeCharacterPolicy?h('label',{class:'check'},useStoryCharacters,h('span',{},'เปลี่ยนเป็นตัวละครตามเนื้อเรื่อง · AI เลือกตัวละครและวาดตัวอย่างใหม่ตาม storyboard')):'',
         h('div',{}, h('button',{class:'btn',on:{click:()=>rewrite(d, noteBox.value,canChangeCharacterPolicy&&useStoryCharacters.checked?{presenter_kind:'context',recurring_character:false}:{})}},'เขียนใหม่'))));
       put(body, head,
@@ -3086,7 +3089,7 @@ async function start(){
 start();
 setInterval(()=>{ if (S.view==='working' && !document.querySelector('.drawer') && !document.hidden) load(); }, 2000);
 setInterval(()=>{ const at=document.activeElement, typing=at && /TEXTAREA|INPUT/.test(at.tagName) && at.type!=='checkbox';
-  if (S.view==='community' && S.commBusy && !document.querySelector('.drawer') && !typing) load(); }, 5000);
+  if (S.view==='community' && S.commBusy && !document.querySelector('.drawer') && !typing) load(true); }, 5000);
 setInterval(()=>{ if (S.view==='create' && S.studioBusy && !removing && !document.querySelector('.drawer')) refreshDraftRows().catch(x=>toast(x.message)); }, 5000);
 </script>
 </body>

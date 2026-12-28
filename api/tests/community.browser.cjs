@@ -19,7 +19,13 @@ const { serve } = require('@hono/node-server');
     await service.reset();
     const context = await browser.newContext({ viewport, deviceScaleFactor: 2, locale: 'th-TH', timezoneId: 'Asia/Bangkok' });
     await context.route((url) => url.origin !== origin, (route) => route.abort());
-    await context.addInitScript(() => localStorage.setItem('ms.view', 'community'));
+    await context.addInitScript(() => {
+      localStorage.setItem('ms.view', 'community');
+      window.messages = [];
+      new MutationObserver((changes) => {
+        for (const c of changes) for (const el of c.addedNodes) if (el.className === 'toast') window.messages.push(el.textContent);
+      }).observe(document, { childList: true, subtree: true });
+    });
     const page = await context.newPage(), problems = [];
     page.on('pageerror', (e) => problems.push(e.message));
     await page.clock.install();
@@ -77,10 +83,12 @@ const { serve } = require('@hono/node-server');
     }
     await a.amount.fill('3.5');
     await a.tick.check();
-    // The press is stored, but the list cannot be read right after it. The page tries again by itself.
-    await context.route('**/app/api/community', (route) => route.abort(), { times: 1 });
+    // The press is stored, but the list cannot be read after it. The page says that, and tries again by itself.
+    await context.route('**/app/api/community', (route) => route.abort(), { times: 2 });
     await a.go.click();
-    await page.getByText('สั่งเขียนร่างแล้ว').waitFor();
+    const pressed = row(1).getByRole('button', { name: 'สั่งเขียนร่างแล้ว' });
+    await pressed.waitFor();
+    assert.ok(await pressed.isDisabled() && await a.amount.isDisabled());
     await later(1, 'กำลังเขียนร่าง');
     assert.ok(await row(1).evaluate((el) => el.open), 'the row stays open');
     assert.equal(await a.tick.count(), 0);
@@ -114,6 +122,28 @@ const { serve } = require('@hono/node-server');
     assert.ok(!(await row(1).evaluate((el) => el.open)), 'a closed row stays closed');
     assert.equal(await reason(1).inputValue(), 'รอดูร่างก่อน');
     assert.equal((await badge()).trim(), '2');
+
+    // A finished draft shows what a rewrite may still spend. When that is too little, the reason stands in place of the button.
+    const dialog = page.getByRole('dialog'), again = dialog.getByRole('button', { name: /^(เขียนใหม่|ลองใหม่)$/ });
+    const opened = async (left, status = 'ready') => {
+      await query("UPDATE planner_spend_requests SET state='settled', actual_usd=$1", [3.5 - left]);
+      await query('UPDATE drafts SET status=$2 WHERE id=$1', [draft.id, status]);
+      await page.evaluate((id) => openDraft(id), draft.id);
+      if (status === 'ready') await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').click();
+    };
+    const closed = () => dialog.getByRole('button', { name: 'ปิด' }).click();
+    await opened(1.25);
+    await dialog.getByText('เพดานเดิม $3.50 ใช้ไปแล้ว $2.25 เหลือ $1.25').waitFor();
+    assert.ok(await again.isEnabled());
+    await shot('rewrite');
+    await closed();
+    for (const status of ['failed', 'ready']) {
+      await opened(0.2, status);
+      await dialog.getByText(/เหลือ \$0\.20 .*จึงเขียนใหม่ไม่ได้.*Community/).waitFor();
+      assert.equal(await again.count(), 0, status);
+      await shot('no-rewrite-' + status);
+      await closed();
+    }
 
     // The answer to a press is lost, although the service stored it: the page shows what is true and starts nothing twice.
     await loseAnswer('**/redraft');
@@ -172,6 +202,9 @@ const { serve } = require('@hono/node-server');
     const sent = provider.posts.length;
     await work(3600);
     assert.equal(provider.posts.length, sent);
+    const messages = await page.evaluate(() => window.messages);
+    assert.ok(messages.length > 3, 'they were recorded');
+    assert.deepEqual(messages.filter((text) => !/[ก-๙]/.test(text)), [], 'the owner reads Thai');
     assert.deepEqual(problems, []);
     await context.close();
     console.log(device + ': ok');

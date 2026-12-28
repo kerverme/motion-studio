@@ -57,6 +57,12 @@ test('one short request per step, schedules provider transitions and uses the sa
   assert.deepEqual(methods,['POST','GET','GET','GET','GET']);
 });
 
+test('a failed draft does not say that its request is still being sent, queued or processed',()=>{
+  const label=(state:any)=>plannerStatus('failed',{key:'main',state,started_at:1,provider_status:'in_progress'},2)?.label;
+  for(const state of ['submitting','queued','in_progress','retry_read'])assert.equal(label(state),undefined,state);
+  for(const state of ['uncertain','blocked','failed','cancelled'])assert.match(label(state)!,/OpenAI/,state);
+});
+
 test('a pre-schedule receipt recovers the original clock even after a transient read and restart',async()=>{
   let checkpoint=cp({main:{response_id:'resp_old'}});
   let now=2_000_000;

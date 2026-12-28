@@ -30,7 +30,8 @@ const list = async (): Promise<any[]> => ((await (await send('/app/api/community
 const winner = async (id: string) => (await list()).find((w) => w.id === id);
 const draft = (id: string) => one('SELECT * FROM drafts WHERE id=$1', [id]);
 const drafts = async () => (await one('SELECT count(*)::int AS n FROM drafts')).n;
-const spend = async (id: string) => ((await (await send('/app/api/studio/drafts/' + id, 'owner')).json()) as any).spend;
+const view = async (id: string): Promise<any> => (await send('/app/api/studio/drafts/' + id, 'owner')).json();
+const spend = async (id: string) => (await view(id)).spend;
 const waiting = async () => ((await (await send('/app/api/episodes?tab=ready', 'owner')).json()) as any).counts.community;
 
 test('a winner from the website is stored and waits: nothing is written or paid until the owner presses', async () => {
@@ -158,36 +159,72 @@ test('a missing key and the daily limit stop the press before anything is stored
 
 test('the draft stops before it could pass its maximum, a rewrite shares it, and only a new order brings a new one', async () => {
   const id = await arrives();
-  provider.answer = () => talk(30_000);
   const first = await ordered(id, order(null, 3));
   await work();
-  const row = await draft(first);
+  await query("UPDATE drafts SET status='failed' WHERE id=$1", [first]);
+  const again = await rewrite(first);
+  assert.equal(again.status, 201, await again.clone().text());
+  const second = ((await again.json()) as any).id;
+  provider.answer = () => talk(30_000);
+  await work();
+  const row = await draft(second);
   assert.equal(row.status, 'failed');
   assert.match(row.error, /ถึงเพดานค่าใช้จ่ายของงานนี้แล้ว/);
-  const used = await spend(first);
-  assert.ok(provider.posts.length > 1, 'it could work until then');
-  assert.equal(used.requests, provider.posts.length, 'every request was counted');
+  assert.ok(provider.posts.length > 2, 'it could work until then');
+  const used = await spend(second);
+  assert.deepEqual([used.cap_usd, used.requests], [3, provider.posts.length], 'one maximum for both drafts, and every request was counted');
   assert.ok(used.committed_usd <= 3, `${used.committed_usd} of 3`);
-  assert.match((await winner(id)).draft_error, /ถึงเพดาน/);
-
-  const again = await send(`/app/api/studio/drafts/${first}/rewrite`, 'owner', {});
-  assert.equal(again.status, 201, await again.clone().text());
-  const rewrite = ((await again.json()) as any).id;
-  await work();
-  assert.match((await draft(rewrite)).error, /ถึงเพดาน/);
-  const both = await spend(rewrite);
-  assert.deepEqual([both.cap_usd, both.requests], [3, provider.posts.length], 'one maximum for both drafts');
-  assert.ok(both.committed_usd <= 3, `${both.committed_usd} of 3`);
-  assert.equal((await winner(id)).draft_id, rewrite);
+  const shown = await winner(id);
+  assert.equal(shown.draft_id, second);
+  assert.match(shown.draft_error, /ถึงเพดาน/);
 
   assert.equal((await press(id, order(first))).status, 409, 'the page showed the draft from before the rewrite');
   provider.answer = () => accepted;
   const sent = provider.posts.length;
-  const next = await ordered(id, order(rewrite, 4));
+  const next = await ordered(id, order(second, 4));
   await work();
   assert.equal(provider.posts.length, sent + 1);
   assert.equal((await spend(next)).cap_usd, 4);
-  assert.equal((await spend(rewrite)).cap_usd, 3);
+  assert.equal((await spend(second)).cap_usd, 3);
+});
+
+test('a rewrite that its maximum cannot pay for is refused, so the finished draft is not lost', async () => {
+  const id = await arrives();
+  const draftId = await ordered(id, order(null, 2));
+  await work();
+  // A rewrite takes the same steps, so it needs at least the money that one of them reserved.
+  const step = (await spend(draftId)).reserved_usd;
+  const left = (usd: number) => query("UPDATE planner_spend_requests SET state='settled', actual_usd=$1", [2 - usd]);
+  const refused = async (why: RegExp, status: string) => {
+    const answer = await rewrite(draftId);
+    assert.equal(answer.status, 409, status);
+    const { error } = (await answer.json()) as any;
+    assert.match(error, why);
+    assert.equal((await view(draftId)).rewrite_refusal, error, 'the page says it before the press');
+    assert.deepEqual([await drafts(), (await draft(draftId)).status, (await winner(id)).draft_id], [1, status, draftId]);
+  };
+  await left(step - 0.01);
+  for (const [status, instead] of [['failed', /เหลือ \$0\.\d\d .*อย่างน้อย \$0\.\d\d .*· สั่งเขียนร่างใหม่ได้ในแท็บ Community/], ['ready', /เหลือ \$0\.\d\d .*ทิ้งร่างนี้ก่อน.*Community/]] as const) {
+    await query("UPDATE drafts SET status=$2, draft='{}' WHERE id=$1", [draftId, status]);
+    await refused(instead, status);
+  }
+  await left(2);
+  await query("UPDATE planner_spend_caps SET blocked_reason='ยอดเกินที่จองไว้'");
+  await refused(/หยุดส่งคำขอของงานนี้ไว้แล้ว: ยอดเกินที่จองไว้/, 'ready');
+  await query('UPDATE planner_spend_caps SET blocked_reason=NULL');
+  assert.equal(provider.posts.length, 1);
+
+  await left(step);
+  assert.equal((await view(draftId)).rewrite_refusal, null, 'exactly enough is enough');
+  await left(2);
+  const second = ((await (await rewrite(draftId)).json()) as any).id;
+  await work();
+  assert.deepEqual([(await draft(second)).status, provider.posts.length], ['researching', 2]);
+  // A failed draft with a storyboard goes on from there, and what that needs is not known.
+  await left(0);
+  await query("UPDATE drafts SET status='failed', storyboard='{}' WHERE id=$1", [second]);
+  assert.equal((await view(second)).rewrite_refusal, null);
+  assert.equal((await rewrite(second)).status, 201);
 });
 
 for (const state of ['queued', 'researching'] as const) {
@@ -265,7 +302,7 @@ test('a Community draft without an accepted maximum, from before this change, se
     await query('UPDATE drafts SET status=$2 WHERE id=$1', [old, state]);
     const answer = await rewrite(old);
     assert.equal(answer.status, 409, state);
-    assert.match(((await answer.json()) as any).error, /ไม่มีเพดานค่าใช้จ่าย.*ทิ้งร่างนี้.*Community/, state);
+    assert.match(((await answer.json()) as any).error, /ไม่มีเพดานค่าใช้จ่าย.*สั่งเขียน.*Community/, state);
     assert.deepEqual([await drafts(), (await draft(old)).status], [1, state]);
   }
   assert.equal((await send(`/app/api/studio/drafts/${old}/discard`, 'owner', {})).status, 200);
@@ -298,7 +335,7 @@ test('only the latest draft of a story can be written again, and none of a rejec
 
 test('the number on the tab counts the stories that wait for the owner', async () => {
   assert.equal(await waiting(), null);
-  const states: [string | null, boolean][] = [[null, true], ['ready', true], ['writing', false], ['failed', false], ['submitted', false]];
+  const states: [string | null, boolean][] = [[null, true], ['ready', true], ['writing', false], ['failed', false], ['discarded', false], ['submitted', false]];
   for (const [i, [status]] of states.entries()) {
     const id = await arrives(String(i));
     if (!status) continue;
@@ -307,12 +344,14 @@ test('the number on the tab counts the stories that wait for the owner', async (
   }
   const count = states.filter(([, waits]) => waits).length;
   assert.equal(await waiting(), count);
-  // However many stories arrive later, one that waits stays on the list.
+  // However many stories arrive later, a story stays on the list until its draft is approved.
   await query(`INSERT INTO community_winners(submission_id,round_id,content_revision,notion_page_id,verified_vote_count,payload,payload_sha,rejected_at)
     SELECT 'later-'||n,'later-'||n,1,'notion-page',1,payload,payload_sha,now() FROM community_winners, generate_series(1,70) AS n WHERE round_id='round-0'`);
-  const shown = (await list()).map((w) => w.status);
-  assert.equal(shown.filter((s) => ['awaiting_claude', 'claude_draft_ready'].includes(s)).length, count);
-  assert.equal(shown.length, 60 + count, 'the latest 60 and the older ones that wait');
+  const shown = await list(), older = shown.filter((w) => !w.submission_id.startsWith('later-'));
+  assert.deepEqual(older.map((w) => w.status).sort(), ['awaiting_claude', 'awaiting_claude', 'claude_draft_ready', 'claude_failed', 'draft_discarded']);
+  assert.equal(shown.length, 60 + older.length, 'and the latest 60');
+  assert.equal(await waiting(), count);
   await query("UPDATE community_winners SET rejected_at=now()");
   assert.equal(await waiting(), null);
+  assert.equal((await list()).length, 60);
 });

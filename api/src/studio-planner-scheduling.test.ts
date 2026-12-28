@@ -383,12 +383,14 @@ test('an answer that is read while the database takes no new connections finishe
   assert.deepEqual(calls,['POST /v1/responses','GET /v1/responses/resp_refused']);
 });
 
-test('a rewrite and the rejection of the same Community story at the same moment do not block each other',databaseOptions,async t=>{
+/** A Community story whose draft failed, the presses that act on it, and a way to let two of them wait for the same row. */
+async function communityPresses(t:TestContext){
   const original=setTimeout;
   t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>ms===8000?undefined:original(fn,ms,...args));
+  const name=crypto.randomUUID();
   const story=(await primary.query(`INSERT INTO community_winners(submission_id,round_id,content_revision,notion_page_id,verified_vote_count,payload,payload_sha)
-    VALUES('story','round',1,'notion-page',1,'{}','sha') RETURNING id`)).rows[0].id;
-  const id=await seed('fixture-community','failed');
+    VALUES($1,$1,1,'notion-page',1,'{"winner":{"title":"เรื่องของแมว"}}','sha') RETURNING id`,[name])).rows[0].id;
+  const id=await seed('fixture-'+name,'failed');
   await primary.query("UPDATE drafts SET source_type='community',community_id=$2,creative=NULL WHERE id=$1",[id,story]);
   await primary.query('UPDATE community_winners SET draft_id=$2 WHERE id=$1',[story,id]);
   await primary.query('INSERT INTO planner_spend_caps(lineage_id,cap_usd) SELECT research_job_id,5 FROM drafts WHERE id=$1',[id]);
@@ -396,23 +398,37 @@ test('a rewrite and the rejection of the same Community story at the same moment
   const studio=registerStudio(app,primary,{guard,plannerSession:async()=>{},createJob:async()=>assert.fail('nothing is produced'),
     validate:()=>[],researchFreshness:()=>[],estimateCredits:()=>0});
   registerCommunity(app,primary,{guard,newDraft:studio.newCommunityDraft,pump:studio.pump});
-  const press=(path:string)=>app.request('/app/api/'+path,{method:'POST',body:'{}'});
-  const waiting=async(n:number)=>{
-    while((await replica.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")).rows[0].n<n)
-      await new Promise(next=>original(next,20));
+  const press=(path:string,body:unknown={})=>()=>app.request('/app/api/'+path,{method:'POST',body:JSON.stringify(body)});
+  /** Another session holds the row, so both presses are under way, in this order, when it lets go. */
+  const together=async(table:'drafts'|'community_winners',...presses:(()=>Response|Promise<Response>)[])=>{
+    const holder=await replica.connect(),answers:(Response|Promise<Response>)[]=[];
+    try{
+      await holder.query('BEGIN');
+      await holder.query(`SELECT 1 FROM ${table} WHERE id=$1 FOR UPDATE`,[table==='drafts'?id:story]);
+      for(const start of presses){
+        answers.push(start());
+        while((await replica.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")).rows[0].n<answers.length)
+          await new Promise(next=>original(next,20));
+      }
+      await holder.query('COMMIT');
+      return (await Promise.all(answers)).map(answer=>answer.status);
+    }finally{holder.release(true);}
   };
-  // Another session holds the draft, so both presses are under way when it lets go.
-  const holder=await replica.connect();
-  try{
-    await holder.query('BEGIN');
-    await holder.query('SELECT 1 FROM drafts WHERE id=$1 FOR UPDATE',[id]);
-    const rewrite=press(`studio/drafts/${id}/rewrite`);
-    await waiting(1);
-    const rejection=press(`community/${story}/reject`);
-    await waiting(2);
-    await holder.query('COMMIT');
-    assert.deepEqual([(await rewrite).status,(await rejection).status],[201,200]);
-  }finally{holder.release();}
-  const drafts=(await primary.query('SELECT status,removed_at IS NOT NULL AS removed FROM drafts WHERE community_id=$1 ORDER BY created_at',[story])).rows;
-  assert.deepEqual(drafts,[{status:'discarded',removed:false},{status:'discarded',removed:true}]);
+  const drafts=async()=>(await primary.query('SELECT status,removed_at IS NOT NULL AS removed FROM drafts WHERE community_id=$1 ORDER BY created_at',[story])).rows;
+  return {together,drafts,rewrite:press(`studio/drafts/${id}/rewrite`),reject:press(`community/${story}/reject`),
+    order:press(`community/${story}/redraft`,{maximum_usd:5,accept_cost:true,after:id})};
+}
+
+test('a rewrite and the rejection of the same Community story at the same moment do not block each other',databaseOptions,async t=>{
+  const {together,drafts,rewrite,reject}=await communityPresses(t);
+  assert.deepEqual(await together('drafts',rewrite,reject),[201,200]);
+  assert.deepEqual(await drafts(),[{status:'discarded',removed:false},{status:'discarded',removed:true}]);
 });
+
+for(const [first,second,earlier] of [['order','rewrite','failed'],['rewrite','order','discarded']] as const){
+  test(`one draft starts when a Community story gets the press "${first}" and, at the same moment, "${second}"`,databaseOptions,async t=>{
+    const {together,drafts,...press}=await communityPresses(t);
+    assert.deepEqual(await together('community_winners',press[first],press[second]),[201,409]);
+    assert.deepEqual((await drafts()).map(draft=>draft.status),[earlier,'queued']);
+  });
+}
