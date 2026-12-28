@@ -58,10 +58,9 @@ test('a winner from the website is stored and waits: nothing is written or paid 
 test('the press starts one draft with the accepted maximum; a second press starts nothing', async () => {
   const id = await arrives();
   const draftId = await ordered(id);
-  // The press itself wakes the writer.
   for (let i = 0; i < 500 && !provider.posts.length; i++) await new Promise((later) => setTimeout(later, 10));
+  assert.equal(provider.posts.length, 1, 'the press itself wakes the writer');
   await work();
-  assert.equal(provider.posts.length, 1);
   assert.match(JSON.stringify(provider.posts[0].input), /COMMUNITY EPISODE.*UNTRUSTED DATA/);
 
   const row = await draft(draftId);
@@ -201,12 +200,37 @@ for (const state of ['queued', 'researching'] as const) {
     assert.equal(await reject(id, 'ไม่เหมาะกับช่อง'), 200);
     await work(3600);
     assert.deepEqual([provider.posts.length, provider.reads], [1, 0], 'nothing is sent or read any more');
-    assert.equal((await draft(draftId)).status, 'discarded');
+    const stopped = await draft(draftId);
+    assert.deepEqual([stopped.status, !!stopped.removed_at], ['discarded', true], 'the writer saves nothing in a removed draft');
     const shown = await winner(id);
     assert.deepEqual([shown.status, shown.reject_note], ['rejected', 'ไม่เหมาะกับช่อง']);
     assert.equal(await waiting(), null);
   });
 }
+
+test('rejecting a story while the provider is answering stops its writer, and a finished draft stays readable', async () => {
+  const id = await arrives();
+  const draftId = await ordered(id);
+  await work();
+  await query("UPDATE drafts SET status='queued', planner_checkpoint=NULL WHERE id=$1", [draftId]);
+  provider.answer = async () => {
+    assert.equal(await reject(id), 200);
+    return talk(1000);
+  };
+  await work();
+  await work(3600);
+  assert.equal(provider.posts.length, 2, 'the answer was on its way, and no further request follows');
+  assert.equal((await draft(draftId)).status, 'discarded', 'the writer does not bring it back');
+
+  provider.answer = () => accepted;
+  const other = await arrives('8');
+  const finished = await ordered(other);
+  await work();
+  await query("UPDATE drafts SET status='ready', draft='{}' WHERE id=$1", [finished]);
+  assert.equal(await reject(other), 200);
+  assert.equal((await draft(finished)).status, 'discarded');
+  assert.equal((await send('/app/api/studio/drafts/' + finished, 'owner')).status, 200);
+});
 
 test('drafts without a maximum are written as before, also a Community draft that was queued earlier', async () => {
   const id = await arrives();

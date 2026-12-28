@@ -43,7 +43,7 @@ export async function communityService() {
   const plannerFetch = (async (_url: any, init: any) => {
     if (init.method === 'POST') provider.posts.push(JSON.parse(init.body));
     else provider.reads++;
-    return Response.json({ id: 'resp_' + provider.posts.length, created_at: 1, ...provider.answer() });
+    return Response.json({ id: 'resp_' + provider.posts.length, created_at: 1, ...(await provider.answer()) });
   }) as typeof fetch;
 
   const app = new Hono();
