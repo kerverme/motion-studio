@@ -370,7 +370,9 @@ function trendSearchPanel(settings, chooseTopic) {
       if (!live()) return;
       if ([400, 401, 403, 422].includes(e.status) || (e.status === 503 && e.body?.error)) {
         busy = false;
-        remember({ request: null });
+        // The ended login says nothing about an earlier try of the same request.
+        if (same && e.status === 401) retryInitial = true;
+        else remember({ request: null });
         state.textContent = e.message;
         return;
       }

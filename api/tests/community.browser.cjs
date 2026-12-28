@@ -481,23 +481,21 @@ const { serve } = require('@hono/node-server');
     await query("UPDATE drafts SET status='ready', draft='{}' WHERE id=$1", [newestDraft]);
 
     // A window that opens under the login page waits there like the others. After the password the keyboard is in it, although
-    // the owner had typed in the tab before. The password was sent twice: the second answer takes nothing away.
+    // the owner had typed in the tab before. However often Enter is pressed, the password is sent once: five wrong ones lock the login.
     await page.getByLabel('หัวข้อเรื่อง').focus();
     await expire();
     await page.evaluate((id) => { openDraft(id); }, draft.id);
     await dialog.waitFor();
     assert.ok(await password.evaluate((el) => el === document.activeElement), 'the keyboard stays on the login page');
-    const twice = await holdAnswer('/app/api/login');
+    const accepted = await holdAnswer('/app/api/login'), tries = asked.length;
     await password.fill('test-only');
-    await password.press('Enter');
-    await twice.answered;
-    await password.press('Enter');
+    for (let n = 0; n < 3; n++) await password.press('Enter');
+    await accepted.answered;
+    assert.deepEqual(asked.slice(tries), ['/app/api/login']);
+    await accepted.arrive();
     await password.waitFor({ state: 'detached' });
     await inWindow();
-    await title.fill('แมวครอง');
-    await twice.arrive();
-    await page.keyboard.type(' 24');
-    assert.equal(await title.inputValue(), 'แมวครอง 24');
+    await title.fill('แมวครอง 24');
     await closed();
 
     // The answer to a press arrives under the login page. Its window closes there, and nothing is read before the password.
@@ -672,7 +670,7 @@ const { serve } = require('@hono/node-server');
 
     // The read that goes on after the password fails, and so does the first one in a new tab of the browser. The page tries
     // again by itself.
-    const failsOnce = (where) => where.route(at(tabs.working), (route) => route.fulfill({ status: 503, json: { error: 'ระบบกำลังเริ่มใหม่' } }), { times: 1 });
+    const failsOnce = (where, view = 'working') => where.route(at(tabs[view]), (route) => route.fulfill({ status: 503, json: { error: 'ระบบกำลังเริ่มใหม่' } }), { times: 1 });
     await go('working');
     await shown('working');
     await context.clearCookies();
@@ -688,6 +686,20 @@ const { serve } = require('@hono/node-server');
     await other.goto(origin + '/app');
     await other.locator('.nav [data-view=working][aria-current=page]').waitFor();
     await other.close();
+    // Nothing reads the other tabs again. Without a tab that could stay, a button does, and the menu is there.
+    await go('ready');
+    await shown('ready');
+    await page.getByRole('button', { name: /^ออก(จากระบบ)?$/ }).click();
+    await password.waitFor();
+    await failsOnce(page, 'ready');
+    await login();
+    await page.getByText('อ่านหน้านี้ไม่สำเร็จ · ระบบกำลังเริ่มใหม่').waitFor();
+    await shown('ready');
+    await shot('first-read-failed');
+    const oncemore = page.getByRole('button', { name: 'ลองอีกครั้ง' });
+    await oncemore.click();
+    await oncemore.waitFor({ state: 'detached' });
+    await shown('ready');
 
     // The answers of these tabs take longer than the time to their next read. Each is shown all the same, unless a newer one
     // was there before it.
@@ -756,6 +768,65 @@ const { serve } = require('@hono/node-server');
     await page.evaluate(() => tvConfirmQuote({ expires_at: new Date(Date.now() + 60_000).toISOString() }, [], { approve: () => api('/app/api/studio/remove', { method: 'POST', body: '{}' }) }));
     await page.getByRole('button', { name: 'อนุมัติและส่งผลิต' }).click();
     await login();
+    await shown('community');
+
+    // The window of a clip asks for its state every few seconds, and a button there waits for that answer. The login has ended:
+    // the question goes on after the password, but the button is the owner's to press again, and the window says so.
+    const clip = '/app/api/creative/jobs/a-clip', orders = [];
+    await context.route((url) => url.pathname.startsWith(clip), (route) => {
+      if (route.request().method() === 'POST') orders.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ json: { status: 'FAILED', assets: [], tracking: { phase: 'failed', title: 'หยุดที่ฉากสาม', detail: 'ทำต่อได้', action: 'retry', completed_scenes: 2, total_scenes: 3 } } });
+    });
+    await page.evaluate(() => { drawer(({ body }) => { const box = h('section', {}); body.append(box); lemoJobTracker(box, { job_id: 'a-clip' }, () => {}); }, true); });
+    const goOnWithClip = dialog.getByRole('button', { name: 'ทำต่อจากจุดที่บันทึกไว้' });
+    await goOnWithClip.waitFor();
+    await context.clearCookies();
+    const question = await holdAnswer(clip);
+    await page.clock.runFor(4000);
+    await question.answered;
+    await goOnWithClip.click();
+    await question.arrive();
+    const askedOn = page.waitForResponse((r) => at(clip)(new URL(r.url())));
+    await login();
+    await askedOn;
+    await page.waitForTimeout(200);
+    assert.deepEqual(orders, []);
+    await dialog.getByText(ended).waitFor();
+    // The same words when the press itself is refused: nothing about it is unknown.
+    await context.route(at(clip + '/retry'), (route) => route.fulfill({ status: 401, json: { error: 'unauthorized' } }), { times: 1 });
+    await goOnWithClip.click();
+    await login();
+    await dialog.getByText(ended).waitFor();
+    assert.deepEqual(orders, []);
+    await goOnWithClip.click();
+    await dialog.getByText(ended).waitFor({ state: 'hidden' });
+    await page.waitForTimeout(200);
+    assert.deepEqual(orders, [clip + '/retry']);
+    await closed();
+
+    // An old UGC clip plays in a layer that nothing can lie over. Its answer arrives under the login page: it opens after the password.
+    const film = '00000000-0000-4000-8000-000000000078', player = page.locator('dialog[open]');
+    await context.route((url) => /\/ugc\/drafts\/[0-9a-f-]{36}$/.test(url.pathname), async (route) => {
+      const response = await route.fetch();
+      await route.fulfill({ response, json: { ...await response.json(), history: [{ id: film, created_at: '2026-12-01T03:00:00Z', status: 'READY_TO_POST' }] } });
+    });
+    let arrive;
+    const slow = new Promise((resolve) => { arrive = resolve; });
+    await context.route(at('/app/api/ugc/jobs/' + film), async (route) => { await slow; await route.fulfill({ json: { id: film, video: '/none.mp4', download: '/none.mp4' } }); });
+    await go('ugc');
+    await page.getByRole('button', { name: 'สร้างร่างสินค้า' }).click();
+    const made = page.locator('main details', { hasText: 'คลิปที่เคยผลิต' });
+    await made.locator('summary').click();
+    await made.getByRole('button').click();
+    await expire();
+    const filmAnswer = page.waitForResponse((r) => r.url().endsWith(film));
+    arrive();
+    await (await filmAnswer).finished();
+    await page.waitForTimeout(100);
+    assert.equal(await player.count(), 0, 'the password can be typed');
+    await login();
+    await player.getByRole('button', { name: 'ปิด' }).click();
+    await go('community');
     await shown('community');
 
     // Rejecting a story also stops its draft, and says the same when its answer is an error.

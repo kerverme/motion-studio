@@ -606,6 +606,7 @@ function h(tag, attrs, ...kids){
 }
 const put = (node, ...kids) => node.replaceChildren(...kids.flat(Infinity).filter(k=>k!=null && k!==false && k!==''));
 const LOGIN_ENDED='คำสั่งล่าสุดยังไม่ได้ทำ เพราะการเข้าสู่ระบบหมดอายุ กดอีกครั้งได้เลย';
+const loginEnded=()=>Object.assign(new Error(LOGIN_ENDED),{status:401});
 async function api(path, opts={}){
   const read=(opts.method||'GET')==='GET';
   if(read&&loginPage)await loginPage;
@@ -614,7 +615,7 @@ async function api(path, opts={}){
   // Refused before anything was done. A read goes on by itself after the password, an order needs a new press.
   if (r.status===401 && !path.endsWith('/login')) {
     if(asked===logins)login();   // else the refusal is older than the last password
-    if(!read)throw new Error(LOGIN_ENDED);
+    if(!read)throw loginEnded();
     return api(path,opts);
   }
   if (!r.ok){ const e=new Error((j&&j.error)||('HTTP '+r.status)); e.body=j; e.status=r.status; throw e; }
@@ -635,7 +636,18 @@ async function draftPost(path, payload){
   try{
     const result=await api(path,{method:'POST',headers:{'idempotency-key':pending.key},body:pending.body});
     clear();return result;
-  }catch(e){if(e.status>=400&&e.status<500&&e.status!==408||e.message===LOGIN_ENDED&&!again)clear();throw e;}
+  }catch(e){if(e.status===401?!again:e.status>=400&&e.status<500&&e.status!==408)clear();throw e;}
+}
+// The service is asked for this request first, and gets it only when it does not know it. The press before the login ended does
+// not send it any more: that question went on after the password by itself.
+async function askThenSend(path, pending){
+  const pressed=logins;
+  try{return await api(path+'/'+pending.request_id);}
+  catch(e){
+    if(e.status!==404)throw e;
+    if(pressed!==logins)throw loginEnded();
+    return api(path,{method:'POST',body:JSON.stringify(pending)});
+  }
 }
 function toast(msg){ if(msg===LOGIN_ENDED&&loginPage)return;   // that page says it
   const t=h('div',{class:'toast',role:'status'},msg); document.body.append(t); setTimeout(()=>t.remove(),3200); }
@@ -668,10 +680,10 @@ function login(){
   loginPage=new Promise(goOn=>{
     const pw = h('input',{type:'password',id:'pw',autocomplete:'current-password',required:true,'aria-label':'รหัสผ่าน',placeholder:'รหัสผ่าน'});
     const err = h('div',{class:'err',role:'alert'});
-    const page = h('div',{class:'login'}, h('form',{on:{submit:async e=>{ e.preventDefault(); err.textContent='';
+    const send = h('button',{class:'btn primary',type:'submit'},'เข้าสู่ระบบ');   // off meanwhile: Enter repeats, and five wrong passwords lock the login
+    const page = h('div',{class:'login'}, h('form',{on:{submit:async e=>{ e.preventDefault(); err.textContent=''; send.disabled=true;
         try{ await api('/app/api/login',{method:'POST',body:JSON.stringify({password:pw.value})}); }
-        catch(x){ err.textContent = x.message==='wrong password' ? 'รหัสผ่านไม่ถูกต้อง' : x.message==='too many attempts, try again later' ? 'ลองผิดหลายครั้งเกินไป รอ 15 นาทีแล้วลองใหม่' : x.message; pw.value=''; pw.focus(); return; }
-        if(!page.isConnected)return;   // sent twice
+        catch(x){ err.textContent = x.message==='wrong password' ? 'รหัสผ่านไม่ถูกต้อง' : x.message==='too many attempts, try again later' ? 'ลองผิดหลายครั้งเกินไป รอ 15 นาทีแล้วลองใหม่' : x.message; pw.value=''; send.disabled=false; pw.focus(); return; }
         page.remove(); loginPage=null; logins++;
         for(const el of [root,...windows()])el.inert=false;
         // The keyboard goes back to the field it was in, unless one Enter too many would send something there.
@@ -679,7 +691,7 @@ function login(){
         field?.focus({preventScroll:true});
         goOn(); }}},
       h('h1',{},'Motion Studio'), h('p',{},root.firstChild?'การเข้าสู่ระบบหมดอายุ ใส่รหัสผ่านแล้วทำต่อได้ สิ่งที่พิมพ์ไว้ยังอยู่ ถ้าเพิ่งกดปุ่มใดไป ให้กดอีกครั้ง':'คลังคลิปและการโพสต์'),
-      pw, h('button',{class:'btn primary',type:'submit'},'เข้าสู่ระบบ'), err));
+      pw, send, err));
     for(const el of [root,...windows()])el.inert=true;
     document.body.append(page); pw.focus();
   });
@@ -784,7 +796,12 @@ async function load(quiet,timer){
       if(late(seq))return;
       S.counts=e.counts; frame(); analytics(a, i);
     }
-  }catch(x){ if (!quiet) toast(x.message); }
+  }catch(x){
+    if(root.firstChild){ if(!quiet)toast(x.message); return; }
+    // The first read after a visit or a logout: there is no older tab that could stay.
+    frame();
+    put(mainEl,h('p',{class:'err',role:'alert'},'อ่านหน้านี้ไม่สำเร็จ · '+x.message),h('button',{class:'btn primary',on:{click:()=>load()}},'ลองอีกครั้ง'));
+  }
 }
 
 /* ---------- clips ---------- */
@@ -1636,8 +1653,7 @@ function studio(st, drafts){
   async function getIdeas(pending){
     if(suggesting)return;suggesting=true;suggestBtn.disabled=true;suggestBtn.textContent='กำลังคิดหัวข้อ…';ideaError.textContent='';ideaStatus.textContent='กำลังใช้ '+pending.model+' แนะนำเรื่อง รอผลคำขอเดิมได้แม้โหลดหน้าใหม่';
     try{
-      let job;
-      try{job=await api('/app/api/studio/topic-suggestions/'+pending.request_id);}catch(e){if(e.status!==404)throw e;job=await api('/app/api/studio/topic-suggestions',{method:'POST',body:JSON.stringify(pending)});}
+      let job=await askThenSend('/app/api/studio/topic-suggestions',pending);
       while(job.status==='queued'||job.status==='running'){
         await new Promise(resolve=>setTimeout(resolve,1500));if(!suggestPanel.isConnected)return;
         job=await api('/app/api/studio/topic-suggestions/'+pending.request_id);
@@ -1686,9 +1702,9 @@ function studio(st, drafts){
     h('div',{class:'hint'},'AI จะยกตัวอย่างสั้น ๆ ด้วยสมองที่เลือก ใช้เฉพาะการเขียนข้อความ ยังไม่ผลิตคลิป ตัวอย่างช่วยเลือกวิธีเล่า ไม่ใช่การยืนยันข้อกล่าวอ้างจากต้นฉบับ'),previewBrain,previewStatus,previewError,previewOutput);
   async function getPreview(pending){
     if(previewing)return;previewing=true;previewBtn.disabled=true;previewBtn.textContent='กำลังเขียนตัวอย่าง…';previewError.textContent='';previewStatus.textContent='กำลังใช้ '+pending.model+' · โหลดหน้าใหม่แล้วรอผลคำขอเดิมต่อได้';
+    let job;
     try{
-      let job;
-      try{job=await api('/app/api/studio/narration-previews/'+pending.request_id);}catch(e){if(e.status!==404)throw e;job=await api('/app/api/studio/narration-previews',{method:'POST',body:JSON.stringify(pending)});}
+      job=await askThenSend('/app/api/studio/narration-previews',pending);
       if(job.status==='paused')job=await api('/app/api/studio/narration-previews/'+pending.request_id+'/resume',{method:'POST',body:'{}'});
       while(job.status==='queued'||job.status==='running'){
         await new Promise(resolve=>setTimeout(resolve,1500));if(!narrationPanel.isConnected)return;
@@ -1700,7 +1716,7 @@ function studio(st, drafts){
       if(job.status!=='done'){if(job.status==='failed')savePreviewStore(previewSlot,null);throw new Error(job.error||'ยังตรวจผลตัวอย่างไม่สำเร็จ กดอีกครั้งเพื่อตรวจคำขอเดิม');}
       savePreviewStore(previewSlot,null);
       previewResult={input:pending,job};savePreviewStore(previewResultSlot,previewResult);previewStatus.textContent='ได้ตัวอย่างแล้ว · เลือกสไตล์ที่ชอบก่อนเริ่มเขียนคลิป';drawPreview();
-    }catch(e){if(e.status===422||e.status===409)savePreviewStore(previewSlot,null);previewError.textContent=e.message;previewStatus.textContent=readPreviewStore(previewSlot)?'ยังเก็บคำขอเดิมไว้ กดอีกครั้งเพื่อตรวจผลต่อโดยไม่สร้างคำขอใหม่':'';}
+    }catch(e){if(e.status===422||e.status===409||e.status===401&&!job)savePreviewStore(previewSlot,null);previewError.textContent=e.message;previewStatus.textContent=readPreviewStore(previewSlot)?'ยังเก็บคำขอเดิมไว้ กดอีกครั้งเพื่อตรวจผลต่อโดยไม่สร้างคำขอใหม่':'';}
     finally{previewing=false;previewBtn.disabled=!previewEnabled;previewBtn.textContent='ดูตัวอย่างการเล่า';}
   }
   [topic,sourceText,note,heroName,narrationCustom].forEach(el=>el.addEventListener('input',drawPreview));
@@ -2326,10 +2342,12 @@ function lemoJobTracker(production,d,close){
   }
   async function mutate(route,body){
     if(posting||needsRead)return;
+    const pressed=logins;
     posting=true;clearTimeout(timer);controls.disabled=true;check.disabled=true;actionError.hidden=true;
     try{
       // Finish any earlier GET before mutating so that its result cannot replace the new state.
       await reading;
+      if(pressed!==logins)throw loginEnded();
       if(needsRead||!production.isConnected)return;
       await api(path+'/'+route,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});
     }catch(e){

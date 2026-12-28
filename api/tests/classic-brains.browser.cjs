@@ -73,6 +73,8 @@ async function open(browser,{width=1440,height=1000,state}){
     const body=req.postData()?JSON.parse(req.postData()):undefined;
     state.requests.push({method,path:p,search:url.search,body,key:req.headers()['idempotency-key']});
     const reply=(json,code=200)=>route.fulfill({status:code,json});
+    const answer=state.answer?.(method,p,body);
+    if(answer)return reply(...answer);
     if(p==='/app/api/me')return reply({ui_enabled:true,authed:true});
     if(p==='/app/api/studio/status')return reply(state.status||status);
     if(p==='/app/api/studio/brain-models')return state.catalogDown?reply({error:'ตรวจรายชื่อโมเดลไม่สำเร็จ'},503):reply(state.catalog(url.searchParams.get('refresh')==='1'));
@@ -464,6 +466,46 @@ test('An order that the ended login refused goes out as the form says at the nex
   const [first,...repeated]=drafts(state).slice(3);
   assert.equal(first.body.topic,'ช้างในสวน');
   assert.deepEqual(repeated.map(r=>[r.key,r.body]),[[first.key,first.body],[first.key,first.body]]);
+});
+
+test('Topics and an example of the telling: the next press sends what the ended login refused, the password does not',async({browser,state})=>{
+  // The page first asks for the request that it may have sent before, and sends it when the service does not know it.
+  state.status={...status,ai_suggestions:true};
+  let ended,job={status:'failed',error:'ตัวแทนของผู้ให้บริการ'};
+  const known=new Map(),path=/^\/app\/api\/studio\/(?:topic-suggestions|narration-previews)(?:\/([0-9a-f-]{36}))?(\/resume)?$/;
+  state.answer=(method,p,body)=>{
+    const [here,asked,resume]=path.exec(p)||[],id=asked||body?.request_id;
+    if(!here)return;
+    if(ended===(resume?'resume':method)){ended=null;return [{error:'unauthorized'},401];}
+    if(method==='POST')known.set(id,resume?{status:'failed',error:'ตัวแทนตรวจคำขอเดิมแล้ว'}:job);
+    return known.has(id)?[{id,...known.get(id)}]:[{error:'not found'},404];
+  };
+  const {page}=await open(browser,{state});await ready(page);
+  const login=async()=>{const word=page.getByLabel('รหัสผ่าน');await word.fill('test-only');await page.getByRole('button',{name:'เข้าสู่ระบบ'}).click();await word.waitFor({state:'detached'});};
+  const refused=page.getByText('คำสั่งล่าสุดยังไม่ได้ทำ เพราะการเข้าสู่ระบบหมดอายุ กดอีกครั้งได้เลย'),topic=page.getByLabel('หัวข้อเรื่อง',{exact:true});
+  await page.evaluate(()=>{for(const box of document.querySelectorAll('.composer details'))box.open=true;});
+  for(const [name,kind] of [[/^(AI สุ่มหัวข้อ|สุ่มหัวข้อใหม่)$/,'topic-suggestions'],[/^ดูตัวอย่างการเล่า$/,'narration-previews']]){
+    const button=page.getByRole('button',{name}),requests=()=>state.requests.filter(r=>r.path.includes(kind)),sent=()=>requests().filter(r=>r.method==='POST').map(r=>r.body.topic);
+    const press=async(text,when)=>{ended=when;await topic.fill(text);await button.click();if(when){await login();await refused.waitFor();}else await page.getByText('ตัวแทนของผู้ให้บริการ').waitFor();};
+    await press('แมวครองเมือง','GET');
+    await page.waitForTimeout(100);
+    assert.deepEqual(sent(),[],'nothing is sent by the password');
+    await press('ปลาในทะเลลึก','POST');
+    await press('ช้างในสวน');
+    assert.deepEqual(sent(),['ปลาในทะเลลึก','ช้างในสวน'],'each press sends what the form says then');
+    assert.equal(new Set(requests().map(r=>r.path.split('/')[5]||r.body.request_id)).size,3);
+    await topic.fill('');await page.getByText('ตัวแทนของผู้ให้บริการ').evaluateAll(texts=>texts.forEach(el=>{el.textContent='';}));
+  }
+  // An example that is only paused owns an answer that was paid for. It keeps its number, whatever the login does.
+  job={status:'paused',error:'พัก'};state.requests.length=0;ended='resume';
+  await topic.fill('นกบนฟ้า');
+  const example=page.getByRole('button',{name:'ดูตัวอย่างการเล่า',exact:true});
+  await example.click();await login();await refused.waitFor();
+  await example.click();
+  await page.getByText('ตัวแทนตรวจคำขอเดิมแล้ว').waitFor();
+  const all=state.requests.filter(r=>r.path.includes('narration-previews'));
+  assert.equal(all.filter(r=>r.method==='POST'&&r.body.request_id).length,1);
+  assert.equal(new Set(all.map(r=>r.path.split('/')[5]||r.body.request_id)).size,1);
 });
 
 test('A capped draft shows the cap, spend, reservations, remaining amount and a block reason',async({browser,state})=>{
