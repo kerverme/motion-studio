@@ -1425,8 +1425,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       // Retrieval applies include[] to this GET, separately from the original POST.
       // The result saved here is subsequently replayed by the pending tool.
       await openai({include:['web_search_call.action.sources']},undefined,plannerRequest(key)).catch(e => {
-        // A failure is saved. The round that sent the request meets it again, and knows whether the pictures are ready for the owner.
-        if (!(e instanceof PlannerRecoveryError)) throw e;
+        // A failed request of the brain itself is saved. The round that sent it meets it again, and knows whether the pictures are ready for the owner.
+        // A read belongs to a tool of that round, and the round may not come to this tool again: its failure stops the draft here.
+        if (!(e instanceof PlannerRecoveryError) || !['main','draw-main'].includes(key)) throw e;
       });
     }
     const seen = new Map<string, Seen>();

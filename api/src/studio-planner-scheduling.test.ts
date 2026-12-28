@@ -6,6 +6,7 @@ import {Hono} from 'hono';
 import pg from 'pg';
 import {CreativeSettings,chooseStyle} from './creative.js';
 import {withStudioPlannerSession} from './studio-queue.js';
+import {needsFreshPlannerConsent} from './legacy-planner-resume.js';
 
 process.env.MOTION_LLM_PROVIDER='openai';
 process.env.OPENAI_API_KEY='mock-only';
@@ -312,8 +313,9 @@ const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],broken=
     assert.equal(new URL(String(url)).hostname,'planner-fixture.invalid');
     if(init?.method==='GET'){
       assert.ok(waiting);
-      if(--waiting[1])return Response.json({id:new URL(String(url)).pathname.split('/').at(-1),status:'in_progress'});
-      const [answer]=waiting;waiting=undefined;return answer;
+      if(waiting[1]>1){waiting[1]--;return Response.json({id:new URL(String(url)).pathname.split('/').at(-1),status:'in_progress'});}
+      // OpenAI keeps an answer: it can be read again by its ID.
+      return waiting[0].clone();
     }
     const step=steps[posts.length];posts.push(step?.[0]??'a request too many');assert.ok(step,'no request is left to send');
     const id='resp_pond_'+posts.length,[,answer,more={}]=step,given=answer(id);
@@ -504,10 +506,19 @@ for(const [round,before] of [['',0],[' and in the last round',38]] as const)test
   assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
 });
 
-for(const [name,change,previews] of [['at the look',[],1],['right after a change during the look',[draw('leaf',500)],2]] as [string,Step[],number][])
+// The same story written and drawn by brains that the owner chose. Its plan then names a style and the sound of each scene, too.
+const withBrains=(mode:'linked'|'separate',[plan,...rest]:Step[],options:Pond={},limits:Record<string,unknown>={}):[Step[],Pond]=>{
+  const writing={provider:'openai',model:'gpt-6.2-sol',reasoning:'high'},drawing=mode==='linked'?writing:{...writing,model:'gpt-6.3-astra'};
+  const scene=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/nik.json',import.meta.url),'utf8')).creative;
+  const creative={...scene,scenes:pondScript.map(s=>({...scene.scenes[0],seg:s.id,sound:{decision:'silence',reason:'No effects required',cues:[]}}))};
+  return [[['plan',id=>{const [web]=plan[1](id) as unknown[];return [web,use('plan_story',{...pondPlan(true),creative})];}],...rest],{...options,columns:{creative:JSON.stringify({engine:'classic',
+    settings:CreativeSettings.parse({engine:'classic'}),drawing_reasoning:'high',classic_brains:{version:1,mode,writing,drawing},...limits})}}];
+};
+for(const [name,change,previews,brains] of [['at the look',[],1],['right after a change during the look',[draw('leaf',500)],2],['at the look of a brain that only draws',[],1,'separate']] as [string,Step[],number,'separate'?][])
 test('a failure that the provider reports only at a later poll leaves the look to the owner: '+name,databaseOptions,async t=>{
-  const steps:Step[]=[...written(),...change,['request',failure,{queued:true}]],run=await pond(t,steps);
+  const steps:Step[]=[...written(),...change,['request',failure,{queued:true}]],[asked,options]=brains?withBrains(brains,steps):[steps],run=await pond(t,asked,options);
   const {planner_checkpoint:accepted}=await run.parked();
+  assert.equal(accepted.wait.key,brains?'draw-main':'main');
   let draft=await run.polled();
   for(const moment of ['when it stops','after the process ended with the failure saved and the stop not']){
     assert.equal(draft.status,'failed',moment);
@@ -531,17 +542,35 @@ test('a source that OpenAI is still opening does not repeat the round at every p
   assert.deepEqual(run.posts,steps.map(([step])=>step));
 });
 
+// Two tools in one answer: when the round runs again, the first one is done again as well, and its result may turn the second one away.
+for(const [name,left] of [
+  ['a failure that the provider reports later',(checkpoint:any)=>checkpoint],
+  ['no receipt, because the process ended',({calls,wait,...rest}:any)=>({...rest,calls:{...calls,[wait.key]:{requested_at:wait.started_at}},wait:{key:wait.key,state:'submitting',started_at:wait.started_at}})],
+] as [string,(checkpoint:any)=>any][])test('a read that has '+name+' stops the draft, also when the pictures before it have a fault this time',databaseOptions,async t=>{
+  const steps:Step[]=[...written().slice(0,-1),wrongTexts(),
+    ['submit and read',()=>[use('submit_episode',pondTexts),use('read_page',{url:pondSource+'/stream'})]],['the read',failure,{queued:true}]];
+  const run=await pond(t,steps,{faults:(preview,seg)=>preview===2&&seg==='leaf'?[slowDrawing]:[]}),{planner_checkpoint:accepted}=await run.parked();
+  assert.match(accepted.wait.key,/^research-/);
+  const draft=name.startsWith('no receipt')?await run.restart(left(accepted)):await run.polled();
+  assert.equal(draft.status,'failed');assert.deepEqual(run.posts,steps.map(([step])=>step),'no request follows');
+  assert.equal(needsFreshPlannerConsent(draft),name.startsWith('no receipt'),'the owner is told about a request that may have been paid');
+});
+
+test('an answer that arrives later and cannot be stored stops with a reason the owner can read, and the look is left to them',databaseOptions,async t=>{
+  const steps:Step[]=[...written(),['look',()=>[{type:'message',content:[{type:'output_text',text:'a\u0000b'}]},...approved()[1]('') as unknown[]],{queued:true}]];
+  const run=await pond(t,steps);await run.parked();
+  const draft=await run.polled();
+  assert.deepEqual([draft.status,draft.error],['failed','บันทึกสถานะคำขอของสมองไม่ได้ จึงหยุดก่อนส่งงานต่อ · '+lookNotice]);
+  assert.deepEqual(run.posts,steps.map(([step])=>step));
+  assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
+});
+
 // The last step is never sent: its request may cost one cent more than what is left of the maximum.
 const capped=async(t:TestContext,steps:Step[],options:Pond={})=>{
-  const brain={provider:'openai',model:'gpt-6.2-sol',reasoning:'high'};
-  const [plan,...rest]=steps,scene=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/nik.json',import.meta.url),'utf8')).creative;
-  const creative={...scene,scenes:pondScript.map(s=>({...scene.scenes[0],seg:s.id,sound:{decision:'silence',reason:'No effects required',cues:[]}}))};
-  const withCreative:Step=['plan',id=>{const [web]=plan[1](id) as unknown[];return [web,use('plan_story',{...pondPlan(true),creative})];}];
-  const attempt=async(cap:number,list:Step[],more:Pond)=>pond(t,[withCreative,...list],{...more,columns:{creative:JSON.stringify({engine:'classic',settings:CreativeSettings.parse({engine:'classic'}),
-    drawing_reasoning:'high',classic_brains:{version:1,mode:'linked',writing:brain,drawing:brain},spend_cap_usd:cap,spend_lineage:randomUUID()})}});
-  const free=await attempt(100,rest,{});await free.stopped();
+  const attempt=async(cap:number,list:Step[],more:Pond)=>pond(t,...withBrains('linked',list,more,{spend_cap_usd:cap,spend_lineage:randomUUID()}));
+  const free=await attempt(100,steps,{});await free.stopped();
   const spent=(await primary.query('SELECT reserved_usd::float8 AS reserved,actual_usd::float8 AS actual FROM planner_spend_requests WHERE draft_id=$1 ORDER BY turn LIMIT $2',[free.id,steps.length])).rows;
-  const run=await attempt(Math.floor((spent.slice(0,-1).reduce((sum,request)=>sum+request.actual,0)+spent.at(-1).reserved)*100-1)/100,rest.slice(0,-1),options);
+  const run=await attempt(Math.floor((spent.slice(0,-1).reduce((sum,request)=>sum+request.actual,0)+spent.at(-1).reserved)*100-1)/100,steps.slice(0,-1),options);
   const draft=await run.stopped(),opened=await run.opened();
   assert.deepEqual(run.posts,steps.slice(0,-1).map(([step])=>step),'the last request was not sent');
   assert.match(opened.error,/^ถึงเพดานค่าใช้จ่ายของงานนี้แล้ว/);

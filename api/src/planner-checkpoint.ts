@@ -182,9 +182,12 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
           await setWait(state,{checked_at:now()},code);
           throw new PlannerRecoveryError(waitLabels[state]+' · '+code);
         }
-        calls[key]={...calls[key],result:response};
-        if (checkpoint.wait?.key===key) delete checkpoint.wait;
-        await persist(wait?.provider_status?'อ่านคำตอบ OpenAI เดิมสำเร็จ กำลังทำขั้นถัดไป':undefined);
+        const accepted=calls[key], waited=checkpoint.wait;
+        calls[key]={...accepted,result:response};
+        if (waited?.key===key) delete checkpoint.wait;
+        // An answer that could not be saved can be read again: what stays is the accepted request, as saved.
+        try { await persist(wait?.provider_status?'อ่านคำตอบ OpenAI เดิมสำเร็จ กำลังทำขั้นถัดไป':undefined); }
+        catch (e) { calls[key]=accepted; checkpoint.wait=waited; throw e; }
         return response;
       };
     },
