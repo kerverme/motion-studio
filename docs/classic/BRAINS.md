@@ -168,15 +168,17 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   (`creative.spend_lineage`, a new UUID per created draft). Drafts made from the same trend topic
   do not share a lineage. A rewrite keeps the cap and lineage; it cannot raise, lower or add a cap
   (422). Drafts without a cap are not affected and write no ledger rows.
-- **A rewrite that its cap cannot pay for is refused (409) and the draft stays.** What the draft's brains
-  reserved for their requests in this lineage tells what a rewrite needs:
-  - Every rewrite of a finished draft takes every step again, and so does the rewrite of a failed draft whose
-    note, narration or characters change. Finished work is given up for it, so it needs the largest of those
-    requests, and a tenth more for the old script that goes along. With a brain that is new to the draft it is
-    refused, because nothing tells what that brain needs.
-  - A failed draft goes on from its storyboard and pictures, or has nothing to lose. It is only refused when
-    not even the smallest of those requests would fit, and never for that reason with a brain that is new to it.
-    The reservation before every request keeps the cap in any case.
+- **A rewrite is refused (409), and the draft stays, when the rest of its cap is too small for one request.**
+  The measure is what the draft's brains reserved for their requests in this lineage. It does not promise that
+  the money lasts to the end, and it leaves out the web research that a Claude or Gemini writer orders from
+  OpenAI:
+  - Every rewrite of a finished draft takes every step again, and so does the rewrite of a failed draft with a
+    storyboard whose note, narration or characters change. Finished work is given up for it, so the largest of
+    those requests has to fit, and a tenth more for the old script that goes along. With a brain that is new to
+    the draft it is refused, because nothing tells what that brain needs.
+  - Any other failed draft goes on from its storyboard and pictures, or starts again without any. It is only
+    refused when not even the smallest of those requests would fit, and never for that reason with a brain that
+    is new to it. The reservation before every request keeps the cap in any case.
   - In a blocked lineage every rewrite is refused.
 
   `GET /app/api/studio/drafts/:id` returns the reason as `rewrite_refusal`, and the draft view shows it in
@@ -186,7 +188,7 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   draft saved for the same storyboard (`classic-recovery.ts`). If there are none, it takes the last ones that
   were sent: these have to pass the checks first, and can be older than the last change of the story. A
   rewrite that changes the story has to draw the changed scenes again, so it can stop without all its
-  pictures. The draft view says so beside the button.
+  pictures. The draft view says so beside the button, and before a change of brains.
 - **What counts.** Every planner request the draft sends: OpenAI research and source checks
   (including Web Search calls at $0.01 each), writing, drawing, scene repair, approval turns, retries
   and rewrites, and the Firecrawl scrapes it starts (credits × `FIRECRAWL_USD_PER_CREDIT`, default

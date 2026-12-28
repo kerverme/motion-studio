@@ -2202,10 +2202,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (!spend) why = community ? NO_MAXIMUM : '';
     else if (spend.blocked_reason) why = `หยุดส่งคำขอของงานนี้ไว้แล้ว: ${spend.blocked_reason}`;
     else {
-      // What the draft's brains reserved for one request tells what a rewrite by the same brains needs. Finished work is
-      // given up only for a rewrite that can be paid for: it takes every step again, so the largest request counts, and a
-      // tenth more for the old script that goes along. Otherwise there is nothing to lose: the draft goes on with the work
-      // that is left, or starts again, and is only refused when not even the smallest request would fit.
+      // The measure is what the draft's brains reserved for one request, not what a whole rewrite costs. A rewrite that gives
+      // up finished work takes every step again, so the largest request has to fit, and a tenth more for the old script that
+      // goes along. Otherwise the draft goes on with the work that is left, or starts again, and is only refused when not even
+      // the smallest request would fit.
       const own = [row.model, row.creative?.classic_brains?.drawing.model ?? row.model], chosen = [model, brains?.drawing.model ?? model];
       const sent = await store.perRequest(lineage), unknown = own.some((m, i) => chosen[i] !== m || !sent[m]);
       const needs = unknown ? 0 : givesUp ? 1.1 * Math.max(...own.map(m => sent[m]!.most)) : Math.min(...own.map(m => sent[m]!.least));

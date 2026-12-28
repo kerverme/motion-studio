@@ -470,13 +470,22 @@ test('A capped Classic draft says beside the button what a rewrite can still use
 
 test('A stopped draft that can be approved by hand says before the press what a rewrite puts at risk',async({browser,state})=>{
   const {page}=await open(browser,{width:390,height:844,state});
-  const drawer=page.locator('.drawer'),warning=drawer.getByText('ร่างใหม่จะแทนที่ร่างนี้ทันที และคุณอาจตรวจและอนุมัติภาพที่บันทึกไว้ไม่ได้อีก',{exact:true});
-  for(const [done,button,warnings] of [[1,'เริ่มเขียนใหม่ด้วย AI',1],[0,'ลองใหม่',0]]){
+  const drawer=page.locator('.drawer'),change=drawer.locator('details.brain-change');
+  const warnings=place=>place.getByText('ร่างใหม่จะแทนที่ร่างนี้ทันที และคุณอาจตรวจและอนุมัติภาพที่บันทึกไว้ไม่ได้อีก',{exact:true}).count();
+  for(const [done,button,expected] of [[1,'เริ่มเขียนใหม่ด้วย AI',1],[0,'ลองใหม่',0]]){
     state.draft={...savedDraft,status:'failed',job_id:null,scene_progress:{done,total:1}};
     await page.reload();await ready(page);
     await page.evaluate(id=>openDraft(id),draftId);
     await drawer.getByRole('button',{name:button,exact:true}).waitFor();
-    assert.equal(await warning.count(),warnings,button);
+    assert.equal(await warnings(drawer.locator('.actions')),expected,button);
+    // A change of brains starts a new draft as well.
+    await change.locator('summary').click();
+    const level=change.getByLabel('ระดับการคิดสมองวาดฉาก',{exact:true});
+    await level.locator('option[value=high]:enabled').waitFor({state:'attached'});
+    await level.selectOption('high');
+    await change.getByRole('button',{name:'ตรวจสมองใหม่',exact:true}).click();
+    await change.getByRole('button',{name:'ยืนยันเปลี่ยนสมอง',exact:true}).waitFor();
+    assert.equal(await warnings(change.locator('.brain-summary[role=status]')),expected,'a change of brains');
     await noOverflow(page);
     if(output)await drawer.locator('.actions').screenshot({path:path.join(output,'mobile-stopped-'+done+'.png'),animations:'disabled'});
   }
