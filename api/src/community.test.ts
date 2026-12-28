@@ -383,6 +383,51 @@ test('a draft that stopped with every picture saved waits for the owner, who see
   assert.equal('waits_for_review' in read.winners[0], false, 'the website is told nothing new');
 });
 
+test('a draft that was given up asks for no look at its pictures any more, and still says why it stopped', async () => {
+  const why = 'ค่าใช้จ่ายครบเพดาน $5.00', other = 'ผู้ให้บริการตอบไม่สำเร็จ';
+  let round = 0;
+  for (const [error, left] of [[REVIEW_NOTICE, null], [withReviewNotice(why), why], [other, other]]) {
+    for (const how of ['rejected', 'draft_discarded']) {
+      const id = await arrives(String(++round)), draftId = await ordered(id);
+      await query("UPDATE drafts SET status='failed', error=$2 WHERE id=$1", [draftId, error]);
+      if (how === 'rejected') assert.equal(await reject(id), 200);
+      else assert.equal((await send(`/app/api/studio/drafts/${draftId}/discard`, 'owner', {})).status, 200);
+      const card = await winner(id), window = await view(draftId);
+      assert.deepEqual([card.status, card.draft_error, window.error], [how, left, left], `${how}: ${error}`);
+    }
+  }
+});
+
+test('a new draft takes the place of the one that stopped, which leaves the list and cannot be confirmed any more', async () => {
+  const id = await arrives(), first = await ordered(id);
+  await query(`UPDATE drafts SET status='failed', error=$2, storyboard='{"shots":[{}]}', artwork='{"scenes":[{}]}' WHERE id=$1`, [first, REVIEW_NOTICE]);
+  const listed = async () => ((await (await send('/app/api/studio/drafts', 'owner')).json()) as any).drafts.map((d: any) => [d.id, d.status, d.waits_for_review]);
+  const before = [[first, 'failed', true]];
+  assert.deepEqual(await listed(), before);
+
+  // An order that is refused takes nothing away.
+  await query("INSERT INTO drafts(topic,status) SELECT 'earlier today','discarded' FROM generate_series(1,20)");
+  assert.equal((await press(id, order(first))).status, 429);
+  await query("DELETE FROM drafts WHERE topic='earlier today'");
+  assert.deepEqual(await listed(), before);
+
+  const second = await ordered(id, order(first));
+  assert.deepEqual((await listed()).map(([draftId]: string[]) => draftId), [second]);
+  const look = await send(`/app/api/studio/drafts/${first}/classic-review/approve`, 'owner', { review_id: id, reviewed: true, motion_review: 'เจ้าของดูภาพและการเคลื่อนไหวครบทุกฉากแล้ว' });
+  assert.equal(look.status, 409, 'it could not be produced, so it asks for nothing');
+  assert.equal((await draft(first)).status, 'discarded');
+});
+
+test('an order loses against a confirmation of the pictures that is stored in the same moment', async () => {
+  const id = await arrives(), first = await ordered(id);
+  await query("UPDATE drafts SET status='failed', error=$2 WHERE id=$1", [first, REVIEW_NOTICE]);
+  service.meanwhile.once = () => query("UPDATE drafts SET status='ready', error=NULL, draft='{}' WHERE id=$1", [first]);
+  const answer = await press(id, order(first));
+  assert.equal(answer.status, 409);
+  assert.match(((await answer.json()) as any).error, /เพิ่งเปลี่ยนสถานะ.*ไม่ได้เริ่มเขียนร่างใหม่/);
+  assert.deepEqual([await drafts(), (await winner(id)).draft_id], [1, first]);
+});
+
 test('the number on the tab counts the stories that wait for the owner', async () => {
   assert.equal(await waiting(), null);
   const states: [string | null, boolean][] = [[null, true], ['ready', true], ['writing', false], ['failed', false], ['discarded', false], ['submitted', false]];

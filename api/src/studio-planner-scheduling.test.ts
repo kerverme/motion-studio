@@ -758,16 +758,20 @@ async function communityPresses(t:TestContext){
     validate:()=>[],researchFreshness:()=>[],estimateCredits:()=>0});
   registerCommunity(app,primary,{guard,newDraft:studio.newCommunityDraft,pump:studio.pump});
   const press=(path:string,body:unknown={})=>()=>app.request('/app/api/'+path,{method:'POST',body:JSON.stringify(body)});
-  /** Another session holds the row, so both presses are under way, in this order, when it lets go. */
-  const together=async(table:'drafts'|'community_winners',...presses:(()=>Response|Promise<Response>)[])=>{
+  const hold={drafts:'SELECT 1 FROM drafts WHERE id=$1 FOR UPDATE',community_winners:'SELECT 1 FROM community_winners WHERE id=$1 FOR UPDATE',
+    confirmation:"UPDATE drafts SET status='ready',error=NULL WHERE id=$1"};
+  /** Another session holds the row, so the presses are under way, in this order, when it lets go. */
+  const together=async(held:keyof typeof hold,...presses:(()=>Response|Promise<Response>)[])=>{
     const holder=await replica.connect(),answers:(Response|Promise<Response>)[]=[];
     try{
       await holder.query('BEGIN');
-      await holder.query(`SELECT 1 FROM ${table} WHERE id=$1 FOR UPDATE`,[table==='drafts'?id:story]);
+      await holder.query(hold[held],[held==='community_winners'?story:id]);
       for(const start of presses){
         answers.push(start());
-        while((await replica.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")).rows[0].n<answers.length)
+        for(let i=0;(await replica.query("SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")).rows[0].n<answers.length;i++){
+          assert.ok(i<500,'this press does not wait for the row');
           await new Promise(next=>original(next,20));
+        }
       }
       await holder.query('COMMIT');
       return (await Promise.all(answers)).map(answer=>answer.status);
@@ -784,10 +788,18 @@ test('a rewrite and the rejection of the same Community story at the same moment
   assert.deepEqual(await drafts(),[{status:'discarded',removed:false},{status:'discarded',removed:true}]);
 });
 
-for(const [first,second,earlier] of [['order','rewrite','failed'],['rewrite','order','discarded']] as const){
-  test(`one draft starts when a Community story gets the press "${first}" and, at the same moment, "${second}"`,databaseOptions,async t=>{
-    const {together,drafts,...press}=await communityPresses(t);
-    assert.deepEqual(await together('community_winners',press[first],press[second]),[201,409]);
-    assert.deepEqual((await drafts()).map(draft=>draft.status),[earlier,'queued']);
+for(const [first,second] of [['order','rewrite'],['rewrite','order']] as const){
+  test(`one draft starts, in the place of the earlier one, when a Community story gets the press "${first}" and, at the same moment, "${second}"`,databaseOptions,async t=>{
+    for(const row of ['community_winners','drafts'] as const){
+      const {together,drafts,...press}=await communityPresses(t);
+      assert.deepEqual(await together(row,press[first],press[second]),[201,409],row);
+      assert.deepEqual((await drafts()).map(draft=>draft.status),['discarded','queued'],row);
+    }
   });
 }
+
+test('pictures of a Community story that are confirmed at the same moment win over the order for a new draft',databaseOptions,async t=>{
+  const {together,drafts,order}=await communityPresses(t);
+  assert.deepEqual(await together('confirmation',order),[409]);
+  assert.deepEqual(await drafts(),[{status:'ready',removed:false}]);
+});

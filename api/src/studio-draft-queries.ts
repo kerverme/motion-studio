@@ -16,6 +16,10 @@ export const waitsForReview = (draft: {status: string; error?: string | null; pr
 /** The same rule for a query that calls the drafts d. */
 export const WAITS_FOR_REVIEW = `(d.status = 'failed' AND right(d.error, ${REVIEW_NOTICE.length}) = '${REVIEW_NOTICE}'
   AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(d.problems) = 'array' THEN d.problems ELSE '[]' END) AS problem WHERE problem LIKE 'custom scene %'))`;
+/** What the owner reads as the error of a draft. Where the look can still be taken the page asks for it itself, and a draft that
+ *  was given up asks for nothing: both show only the reason. A failed draft whose picture has a fault keeps the whole text. */
+export const shownError = (status: string, waits: boolean, error: string | null) =>
+  !error?.endsWith(REVIEW_NOTICE) || status === 'failed' && !waits ? error : reasonBeforeNotice(error);
 
 // Only counts leave the list and live-status queries. The saved drawing code stays in the draft.
 export const DRAFT_SCENE_PROGRESS = `CASE WHEN d.creative->>'engine' IS DISTINCT FROM 'lemo' AND jsonb_typeof(d.storyboard->'shots')='array'

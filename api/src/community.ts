@@ -16,7 +16,7 @@ import type pg from 'pg';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { parseSpendCap } from './planner-spend.js';
-import { reasonBeforeNotice, WAITS_FOR_REVIEW } from './studio-draft-queries.js';
+import { shownError, WAITS_FOR_REVIEW } from './studio-draft-queries.js';
 import type { PlannerDb } from './studio-queue.js';
 
 const env = process.env;
@@ -199,7 +199,7 @@ export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
         OR w.id IN (SELECT id FROM community_winners ORDER BY created_at DESC LIMIT 60)
       ORDER BY w.created_at DESC`);
     return c.json({ configured: !!TOKEN(), winners: r.rows.map((x) => ({ ...publicView(x), winner: x.payload.winner, verified_vote_count: x.verified_vote_count,
-      draft_id: x.draft_id, draft_title: x.draft_title, waits_for_review: x.waits_for_review, draft_error: x.waits_for_review ? reasonBeforeNotice(x.draft_error) : x.draft_error, rejected_at: x.rejected_at, reject_note: x.reject_note })) });
+      draft_id: x.draft_id, draft_title: x.draft_title, waits_for_review: x.waits_for_review, draft_error: shownError(x.draft_status, x.waits_for_review, x.draft_error), rejected_at: x.rejected_at, reject_note: x.reject_note })) });
   });
 
   // One press at a time for each winner. It is read after the lock: a locking read that also joins the drafts would show
@@ -239,6 +239,11 @@ export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
         if (row.draft_id !== order.data.after) throw new CommunityRefusal(409, 'เรื่องนี้มีร่างใหม่กว่าที่หน้านี้แสดง จึงไม่ได้เริ่มเขียนซ้ำ โปรดดูรายการล่าสุด');
         if (row.rejected_at || row.draft_id && !['claude_failed', 'draft_discarded'].includes(row.status)) {
           throw new CommunityRefusal(409, `${NO_NEW_DRAFT[row.status] ?? 'เรื่องนี้ส่งผลิตแล้ว'} จึงไม่ได้เริ่มเขียนร่างใหม่`);
+        }
+        // The new draft takes the place of this one, which could not be produced any more and leaves the list, like after a
+        // rewrite. Pictures that were confirmed a moment ago win: nothing is ordered over a finished draft.
+        if (row.draft_status === 'failed' && !(await cl.query("UPDATE drafts SET status='discarded', updated_at=now() WHERE id=$1 AND status='failed'", [row.draft_id])).rowCount) {
+          throw new CommunityRefusal(409, 'ร่างของเรื่องนี้เพิ่งเปลี่ยนสถานะ จึงไม่ได้เริ่มเขียนร่างใหม่ โปรดดูรายการล่าสุด');
         }
         return deps.newDraft(cl, row.id, row.payload, maximum);
       });

@@ -10,6 +10,8 @@ const { serve } = require('@hono/node-server');
 (async () => {
   const { communityService } = await import('./community-fixture.ts');
   const service = await communityService(), { arrives, provider, query, work } = service;
+  // The page also asks the service for the lists of models. Nothing here leaves the computer.
+  globalThis.fetch = async (url) => { throw Error('blocked: ' + url); };
   const server = await new Promise((resolve) => { const s = serve({ fetch: service.app.fetch, hostname: '127.0.0.1', port: 0 }, () => resolve(s)); });
   const origin = 'http://127.0.0.1:' + server.address().port;
   const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN });
@@ -183,19 +185,76 @@ const { serve } = require('@hono/node-server');
     const still = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a78cAAAAASUVORK5CYII=';
     await context.route('**/classic-review', (route) => route.fulfill({ json: { status: 'done', review_id: 'seen', needs_motion_review: true,
       scenes: [{ seg: 'one', narration: 'แมวนั่งเก้าอี้เจ้านาย', images: ['data:image/png;base64,' + still] }] } }));
+    let answer = null, refusal = '';
     await context.route('**/classic-review/approve', async (route) => {
+      await answer;
       await query("UPDATE drafts SET status='ready', error=NULL, draft='{}' WHERE id<>$1", [draft.id]);
-      await route.fulfill({ json: { status: 'ready' } });
+      await route.fulfill(refusal ? { status: 409, json: { error: refusal } } : { json: { status: 'ready' } });
     });
-    await row(2).getByRole('button', { name: 'ตรวจภาพและยืนยัน' }).click();
-    await dialog.getByRole('heading', { name: 'ภาพครบแล้ว · รอคุณตรวจ' }).waitFor();
-    await dialog.getByRole('checkbox', { name: /ดูครบทุกฉากแล้ว/ }).check();
-    await dialog.getByRole('button', { name: 'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท' }).click();
-    await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').waitFor();
-    assert.equal(await b.chip.innerText(), 'ภาพครบแล้ว · รอคุณตรวจ');
-    await closed();
-    await row(2).getByText('รออนุมัติ').waitFor();
-    assert.ok(await row(2).getByRole('button', { name: 'ตรวจร่างและอนุมัติ' }).isVisible());
+    // Two lists show this draft. Whenever the window closes, the one behind it says what is true, after one more read, and
+    // the keyboard is still on the draft.
+    const asked = [];
+    page.on('request', (r) => asked.push(new URL(r.url()).pathname));
+    const newest = page.locator('.draft-row').first(), waits = 'ภาพครบแล้ว · รอคุณตรวจ';
+    const places = {
+      community: { list: '/app/api/community', chip: b.chip, open: row(2).getByRole('button', { name: /^ตรวจ(ภาพและยืนยัน|ร่างและอนุมัติ)$/ }), done: 'รออนุมัติ' },
+      create: { list: '/app/api/studio/drafts', chip: newest.locator('.chip'), open: newest.locator('button.draft'), done: 'รอตรวจ' }
+    };
+    for (const [view, { list, chip, open, done }] of Object.entries(places)) {
+      await page.locator(`.nav [data-view=${view}]`).click();
+      const confirm = async () => {
+        await failed(withReviewNotice('ค่าใช้จ่ายครบเพดานของร่างนี้'));
+        await chip.getByText(waits).waitFor();
+        await open.click();
+        await dialog.getByRole('heading', { name: waits }).waitFor();
+        await dialog.getByRole('checkbox', { name: /ดูครบทุกฉากแล้ว/ }).check();
+        await dialog.getByRole('button', { name: 'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท' }).click();
+      };
+      const reads = async (from, want, when) => {
+        await page.clock.runFor(60_000);
+        for (const place of Object.values(places)) assert.equal(asked.slice(from).filter((path) => path === place.list).length, place.list === list ? want : 0, `${view}, ${when}: ${place.list}`);
+      };
+      await confirm();
+      await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').waitFor();
+      assert.equal(await chip.innerText(), waits);
+      let from = asked.length;
+      await closed();
+      await chip.getByText(done).waitFor();
+      assert.ok(await open.evaluate((el) => el === document.activeElement), view + ': the keyboard stays on the draft');
+      await reads(from, 1, 'closed after the answer');
+
+      // The window is closed while the confirmation is on its way.
+      let arrive;
+      answer = new Promise((resolve) => { arrive = resolve; });
+      await confirm();
+      await closed();
+      await page.clock.runFor(10_000);
+      assert.equal(await chip.innerText(), waits);
+      from = asked.length;
+      arrive();
+      await chip.getByText(done).waitFor();
+      await reads(from, 1, 'closed before the answer');
+
+      // Its answer is a refusal, because the pictures were confirmed elsewhere. It has no other place than a message.
+      answer = new Promise((resolve) => { arrive = resolve; });
+      refusal = 'ร่างเปลี่ยนแล้ว กรุณาเปิดใหม่';
+      await confirm();
+      await closed();
+      arrive();
+      await page.getByRole('status').filter({ hasText: refusal }).waitFor();
+      await chip.getByText(done).waitFor();
+      refusal = '';
+
+      // The list cannot be read when the window closes: the page tries again by itself.
+      await confirm();
+      await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').waitFor();
+      await context.route('**' + list, (route) => route.abort(), { times: 1 });
+      await closed();
+      await page.clock.runFor(10_000);
+      await chip.getByText(done).waitFor();
+    }
+    await page.locator('.nav [data-view=community]').click();
+    await row(2).getByRole('button', { name: 'ตรวจร่างและอนุมัติ' }).waitFor();
     await failed('ผู้ให้บริการตอบไม่สำเร็จ');
     await row(2).locator('summary').first().click();
     assert.equal(await b.chip.innerText(), 'เขียนร่างไม่สำเร็จ');
@@ -223,6 +282,22 @@ const { serve } = require('@hono/node-server');
     await row(2).getByText('กำลังเขียนร่าง').waitFor();
     await unsure.waitFor();
     assert.equal(await drafts(), 3);
+
+    // While a draft is written, three lists read themselves again. When the login ends meanwhile, they leave the login page
+    // alone, and they are back after it.
+    const password = page.getByLabel('รหัสผ่าน');
+    for (const [view, there] of [['create', newest], ['working', page.locator('#live')], ['community', row(2).getByText('กำลังเขียนร่าง')]]) {
+      await page.locator(`.nav [data-view=${view}]`).click();
+      await there.waitFor();
+      await context.clearCookies();
+      await page.clock.runFor(5000);
+      await password.fill('half of it');
+      await password.blur();
+      await page.clock.runFor(30_000);
+      assert.equal(await password.inputValue(), 'half of it', view + ': the login page stays as it is');
+      await login();
+      await there.waitFor();
+    }
 
     // Rejecting a story also stops its draft, and says the same when its answer is an error.
     await page.clock.runFor(4000);

@@ -627,7 +627,8 @@ async function draftPost(path, payload){
     clear();return result;
   }catch(e){if(e.status>=400&&e.status<500&&e.status!==408)clear();throw e;}
 }
-function toast(msg){ const t=h('div',{class:'toast',role:'status'},msg); document.body.append(t); setTimeout(()=>t.remove(),3200); }
+function toast(msg){ if(msg==='unauthorized')return;   // the login page is there already
+  const t=h('div',{class:'toast',role:'status'},msg); document.body.append(t); setTimeout(()=>t.remove(),3200); }
 
 /* post state -> words */
 function postState(p){
@@ -648,6 +649,7 @@ function latestByService(pubs){
 
 /* ---------- login ---------- */
 function login(msg){
+  S.liveOn=false;
   const pw = h('input',{type:'password',id:'pw',autocomplete:'current-password',required:true,'aria-label':'รหัสผ่าน',placeholder:'รหัสผ่าน'});
   const err = h('div',{class:'err',role:'alert'},msg||'');
   const form = h('form',{on:{submit:async e=>{ e.preventDefault(); err.textContent='';
@@ -708,6 +710,11 @@ function renderProductTrends(config){
     form,status,results);
 }
 
+// Puts the keyboard back after a list was built again: on the control that it was on, or on the one that took its place.
+function focusAgain(at){
+  if(at&&!at.isConnected)at=at.dataset.key&&document.querySelector('[data-key="'+at.dataset.key+'"]');
+  if(at)at.focus({preventScroll:true});
+}
 async function load(quiet){
   const seq=++loadSeq;
   try{
@@ -728,7 +735,7 @@ async function load(quiet){
       if(seq!==loadSeq)return;
       const focus=document.activeElement;
       S.counts={...S.counts, ...e.counts}; frame(); community(cm);
-      if(focus&&focus.isConnected)focus.focus({preventScroll:true});
+      focusAgain(focus);
     } else if (S.view==='ready' || S.view==='used'){
       const r = await api('/app/api/episodes?tab='+S.view); S.counts=r.counts; S.eps=r.episodes; frame(); clips();
     } else if (S.view==='working'){
@@ -880,7 +887,7 @@ function drawer(build, wide, onClose){
     if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}
     if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}
   };
-  function close(reload){ scrim.remove(); panel.remove(); onClose?.(); document.removeEventListener('keydown',onKey); if(previousFocus?.isConnected)previousFocus.focus(); if(reload) load(); }
+  function close(reload){ scrim.remove(); panel.remove(); onClose?.(reload); document.removeEventListener('keydown',onKey); if(previousFocus?.isConnected)previousFocus.focus(); if(reload) load(); }
   document.addEventListener('keydown',onKey);
   document.body.append(scrim, panel);
   build({body, titleEl, close});
@@ -1206,6 +1213,11 @@ const communityWhy = x => x.body&&x.body.error&&x.status!==500 ? x.message : '�
 // Reads the list after a press, and again every few seconds until that works. Until then the answer to the press stays
 // the last word: that one read failed says nothing about it.
 const communityReload = () => { S.commBusy=true; return load(true); };
+// The window of a draft may have changed it, so the list behind it is read again, and every few seconds until that works.
+function listAgain(){
+  if(S.view==='community')communityReload();
+  if(S.view==='create'){ S.studioBusy=true; refreshDraftRows().catch(()=>{}); }
+}
 // Writing costs money, so it starts only with a maximum that the owner accepts here with the red tick.
 function communityOrder(w){
   const draft=w.draft_id?'ร่างใหม่':'ร่าง', title='เพดานค่าใช้จ่ายของ'+draft+'นี้ (USD)';
@@ -1270,7 +1282,7 @@ function community(cm){
       look ? h('details',{}, h('summary',{},'สั่งเขียนร่างใหม่แทนร่างนี้ (มีค่าใช้จ่าย)'), communityOrder(w)) :
         waiting || ['claude_failed','draft_discarded'].includes(w.status) ? communityOrder(w) : '',
       h('div',{class:'row',style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px'},
-        w.draft_id && !['rejected'].includes(w.status) ? h('button',{class:'btn'+(look||w.status==='claude_draft_ready'?' primary':''),on:{click:()=>openDraft(w.draft_id)}}, look?'ตรวจภาพและยืนยัน':w.status==='claude_draft_ready'?'ตรวจร่างและอนุมัติ':'เปิดร่าง') : '',
+        w.draft_id && !['rejected'].includes(w.status) ? h('button',{class:'btn'+(look||w.status==='claude_draft_ready'?' primary':''),'data-key':'open-'+w.id,on:{click:()=>openDraft(w.draft_id)}}, look?'ตรวจภาพและยืนยัน':w.status==='claude_draft_ready'?'ตรวจร่างและอนุมัติ':'เปิดร่าง') : '',
         !['queued_for_production','produced','published','rejected'].includes(w.status) ? [
           rejNote = h('input',{type:'text',class:'field reject-note',style:'width:auto;flex:1;min-width:160px;padding:8px 10px',placeholder:'เหตุผลที่ปฏิเสธ (ไม่บังคับ)','aria-label':'เหตุผลที่ปฏิเสธ'}),
           h('button',{class:'btn quiet',on:{click:reject}},writing(w)?'ปฏิเสธและหยุดเขียน':'ปฏิเสธ')] : ''));
@@ -1365,7 +1377,7 @@ function draftList(drafts) {
   S.studioBusy=drafts.some(inProgress);
   return drafts.length ? h('section',{class:'drafts',id:'recent-drafts'}, h('h2',{},'ร่างล่าสุด'),controls.bar,drafts.map(d=>{
     const [cls,txt]=draftState(d), {box,del}=controls.row('d'+d.id,title(d));
-    const open=h('button',{class:'draft',on:{click:()=>openDraft(d.id)}},
+    const open=h('button',{class:'draft','data-key':'open-'+d.id,on:{click:()=>openDraft(d.id)}},
       h('b',{},d.parallax?'Parallax 2.5D · ':d.source_type==='community'?'[Community] ':'',title(d)),h('span',{class:'chip '+cls},inProgress(d)?h('i',{class:'pulse','aria-hidden':'true'}):'',txt),
       h('span',{class:'sub planner-timing'},((inProgress(d)||d.status==='failed')&&plannerTiming(d))||fmtD(d.created_at)+(d.last?' · '+d.last:'')),clipCostShort(d.costs));
     return h('div',{class:'draft-row'},box,open,del);
@@ -1382,7 +1394,9 @@ async function refreshDraftRows(){
   S.counts.create=ready||null;
   const badge=document.querySelector('.nav [aria-current="page"] .n');
   if(badge) badge.textContent=ready||'';
+  const focus=document.activeElement;
   rows.replaceWith(draftList(drafts));
+  focusAgain(focus);
 }
 
 // Keep the optional Parallax client out of the Classic and Lemo startup path.
@@ -2617,7 +2631,10 @@ function classicReviewPanel(draft, onReady) {
       busy=true; approve.disabled=true;err.textContent='';
       try{await api(path+'/approve',{method:'POST',body:JSON.stringify({review_id:state.review_id,reviewed:true,
         motion_review:state.needs_motion_review?[CHECKED,note.value.trim()].filter(Boolean).join(' · '):''})});await onReady();}
-      catch(e){err.textContent=e.message;}finally{busy=false;enable();}
+      catch(e){
+        err.textContent=e.message;
+        if(!err.isConnected&&e.message!=='unauthorized'){toast(e.message);listAgain();}   // the window was closed before this answer
+      }finally{busy=false;enable();}
     },true);
     function enable(){approve.disabled=busy||(state.needs_motion_review&&!checked.checked);}
     if(state.needs_motion_review)controls.append(h('label',{class:'check px-consent',style:'margin:12px 0'},checked,h('span',{},'ดูครบทุกฉากแล้ว ภาพและการเคลื่อนไหวตรงกับบทพูด')),
@@ -2645,7 +2662,7 @@ function classicReviewPanel(draft, onReady) {
 
 
 function openDraft(id){
-  let trackingHash='#lemo-job='+id, previousStatus, changed=false;
+  let trackingHash='#lemo-job='+id, previousStatus;
   drawer(({body, titleEl, close})=>{
     let timer=null, dirty=false;
     const panel=body.closest('.drawer');
@@ -2680,7 +2697,6 @@ function openDraft(id){
       if (dirty) return;
       const scroll=panel.scrollTop;
       const justReady=d.creative?.engine==='lemo'&&d.status==='ready'&&['queued','researching','writing'].includes(previousStatus);
-      changed||=!!previousStatus&&previousStatus!==d.status;
       previousStatus=d.status;
       if(trackingLemo||(d.creative&&d.draft&&!['failed','queued','researching','writing'].includes(d.status))){
         await creativeDraftView(body,d,refresh,close);
@@ -2730,7 +2746,7 @@ function openDraft(id){
           receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):d.waits_for_review?
             [d.error?h('p',{},d.error):'',h('p',{},'บทและภาพครบทุกฉากแล้ว '+(d.error?'':'AI ทำงานครบเพดานของร่างนี้ก่อนตรวจภาพเสร็จ ')+'คุณตรวจเองได้ข้างล่างนี้ โดยไม่เสียเครดิต AI เพิ่ม')]:
             (d.error?h('div',{class:'err'},d.error):''),
-          resumeButton,resumeError, savedArt?classicReviewPanel(d,refresh):'', !d.waits_for_review&&d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
+          resumeButton,resumeError, savedArt?classicReviewPanel(d,()=>body.isConnected?refresh():listAgain()):'', !d.waits_for_review&&d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
           logList(d), usage(d),
           d.status==='failed'&&!receipt&&!d.uncertain_planner_charge&&!d.spend?.blocked_reason&&d.creative?.engine==='classic'?
             classicBrainChange(d,pair=>rewrite(d,d.note||'',{classic_brains:pair,confirm_brain_change:true}),warning):'',
@@ -2832,11 +2848,9 @@ function openDraft(id){
     async function discard(d){ try{ await api('/app/api/studio/drafts/'+d.id+'/discard',{method:'POST',body:'{}'}); toast('ทิ้งร่างแล้ว'); close(true); }catch(x){ toast(x.message); } }
     put(body, h('div',{class:'sub'},'กำลังโหลด…'));
     refresh();
-  },true,()=>{
+  },true,reload=>{
     if(location.hash===trackingHash)history.replaceState(null,'',location.pathname+location.search);
-    // The list behind the window still shows the draft as it was before.
-    if(changed&&S.view==='create')refreshDraftRows().catch(()=>{});
-    if(changed&&S.view==='community')communityReload();
+    if(!reload)listAgain();
   });
 }
 
@@ -3112,10 +3126,12 @@ async function start(){
   }catch(x){ if (x.message!=='unauthorized') root.textContent=x.message; }
 }
 start();
-setInterval(()=>{ if (S.view==='working' && !document.querySelector('.drawer') && !document.hidden) load(); }, 2000);
+// The timers rest while the login page is shown. It would be built again with every answer, under the hands of the owner.
+const signedIn=()=>!!mainEl&&mainEl.isConnected;
+setInterval(()=>{ if (S.view==='working' && signedIn() && !document.querySelector('.drawer') && !document.hidden) load(); }, 2000);
 setInterval(()=>{ const at=document.activeElement, typing=at && /TEXTAREA|INPUT/.test(at.tagName) && at.type!=='checkbox';
-  if (S.view==='community' && S.commBusy && !document.querySelector('.drawer') && !typing) load(true); }, 5000);
-setInterval(()=>{ if (S.view==='create' && S.studioBusy && !removing && !document.querySelector('.drawer')) refreshDraftRows().catch(x=>toast(x.message)); }, 5000);
+  if (S.view==='community' && S.commBusy && signedIn() && !document.querySelector('.drawer') && !typing) load(true); }, 5000);
+setInterval(()=>{ if (S.view==='create' && S.studioBusy && signedIn() && !removing && !document.querySelector('.drawer')) refreshDraftRows().catch(x=>toast(x.message)); }, 5000);
 </script>
 </body>
 </html>
