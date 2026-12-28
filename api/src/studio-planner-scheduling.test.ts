@@ -336,7 +336,8 @@ const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],broken=
     }
     const {status,error,problems,log}=await row(id);return assert.fail(JSON.stringify({status,error,problems,log:log.slice(-4),posts}));
   };
-  const stopped=()=>until(draft=>['ready','failed'].includes(draft.status));
+  // After this draft the planner still looks for another one. A draft added meanwhile, for another planner, would be taken by this one.
+  const stopped=async()=>{const draft=await until(one=>['ready','failed'].includes(one.status));await service.startup;return draft;};
   return {id,posts,previews:()=>previews,until,stopped,
     opened:()=>read(service,id),
     listed:async()=>(await (await service.app.request('/app/api/studio/drafts')).json()).drafts as any[],
