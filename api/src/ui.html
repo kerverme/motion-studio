@@ -604,10 +604,11 @@ function h(tag, attrs, ...kids){
   return e;
 }
 const put = (node, ...kids) => node.replaceChildren(...kids.flat(Infinity).filter(k=>k!=null && k!==false && k!==''));
+const LOGIN_ENDED='การเข้าสู่ระบบหมดอายุ ปิดหน้าต่างนี้แล้วใส่รหัสผ่านอีกครั้ง';
 async function api(path, opts={}){
   const r = await fetch(path, {credentials:'same-origin', ...opts, headers:{'x-motion-ui':'1','content-type':'application/json',...(opts.headers||{})}});
   let j=null; try{ j=await r.json(); }catch{}
-  if (r.status===401 && !path.endsWith('/login')) { login(); throw new Error('unauthorized'); }
+  if (r.status===401 && !path.endsWith('/login')) { login(); throw new Error(LOGIN_ENDED); }
   if (!r.ok){ const e=new Error((j&&j.error)||('HTTP '+r.status)); e.body=j; e.status=r.status; throw e; }
   return j;
 }
@@ -627,7 +628,7 @@ async function draftPost(path, payload){
     clear();return result;
   }catch(e){if(e.status>=400&&e.status<500&&e.status!==408)clear();throw e;}
 }
-function toast(msg){ if(msg==='unauthorized')return;   // the login page is there already
+function toast(msg){ if(msg===LOGIN_ENDED&&!document.querySelector('.drawer'))return;   // the login page says it, unless a window covers it
   const t=h('div',{class:'toast',role:'status'},msg); document.body.append(t); setTimeout(()=>t.remove(),3200); }
 
 /* post state -> words */
@@ -648,12 +649,16 @@ function latestByService(pubs){
 }
 
 /* ---------- login ---------- */
+// From the login page to the next accepted password nothing is read, and nothing takes the place of that page.
+const signedIn=()=>!S.out;
 function login(msg){
-  S.liveOn=false;
+  const there=S.out&&document.getElementById('pw');
+  S.out=true; S.liveOn=false; loadSeq++;   // an answer that is still on its way comes too late
+  if(there)return;                         // the password may be half typed
   const pw = h('input',{type:'password',id:'pw',autocomplete:'current-password',required:true,'aria-label':'รหัสผ่าน',placeholder:'รหัสผ่าน'});
   const err = h('div',{class:'err',role:'alert'},msg||'');
   const form = h('form',{on:{submit:async e=>{ e.preventDefault(); err.textContent='';
-      try{ await api('/app/api/login',{method:'POST',body:JSON.stringify({password:pw.value})}); start(); }
+      try{ await api('/app/api/login',{method:'POST',body:JSON.stringify({password:pw.value})}); S.out=false; start(); }
       catch(x){ err.textContent = x.message==='wrong password' ? 'รหัสผ่านไม่ถูกต้อง' : x.message==='too many attempts, try again later' ? 'ลองผิดหลายครั้งเกินไป รอ 15 นาทีแล้วลองใหม่' : x.message; pw.value=''; pw.focus(); } }}},
     h('h1',{},'Motion Studio'), h('p',{},'คลังคลิปและการโพสต์'), pw, h('button',{class:'btn primary',type:'submit'},'เข้าสู่ระบบ'), err);
   put(root, h('div',{class:'login'}, form)); pw.focus();
@@ -716,20 +721,23 @@ function focusAgain(at){
   if(at)at.focus({preventScroll:true});
 }
 async function load(quiet){
-  const seq=++loadSeq;
+  const seq=++loadSeq, rows=++draftRefresh;
   try{
     if (S.view==='create'){
       const [st, dr, e, ch] = await Promise.all([api('/app/api/studio/status'), api('/app/api/studio/drafts'), api('/app/api/episodes?tab=ready'), api('/app/api/studio/characters')]);
       if(seq!==loadSeq)return;
       CHARS = ch.characters||[]; S.formats=st.formats; S.counts={...e.counts, create: dr.drafts.filter(needsOwner).length||null}; frame(); studio(st, dr.drafts);
+      if(rows!==draftRefresh)listAgain();   // a window was closed meanwhile: these drafts are older than what it showed
     } else if (S.view==='text_video'){
-      const [cfg, plans] = await Promise.all([api('/app/api/text-video/config'),api('/app/api/text-video/plans')]);frame();renderTextVideo(cfg,plans.plans);
+      const [cfg, plans] = await Promise.all([api('/app/api/text-video/config'),api('/app/api/text-video/plans')]);if(seq!==loadSeq)return;frame();renderTextVideo(cfg,plans.plans);
     } else if (S.view==='ugc'){
       const [cfg,list]=await Promise.all([api('/app/api/ugc/config'),api('/app/api/ugc/drafts')]);
-      if (seq===loadSeq && S.view==='ugc') { frame(); renderUgc(cfg,list.drafts); }
+      if(seq!==loadSeq)return;
+      frame(); renderUgc(cfg,list.drafts);
     } else if (S.view==='product_trends'){
       const config = await api('/app/api/product-trends');
-      if (S.view==='product_trends') { frame(); renderProductTrends(config); }
+      if(seq!==loadSeq)return;
+      frame(); renderProductTrends(config);
     } else if (S.view==='community'){
       const [cm, e] = await Promise.all([api('/app/api/community'), api('/app/api/episodes?tab=ready')]);
       if(seq!==loadSeq)return;
@@ -737,16 +745,17 @@ async function load(quiet){
       S.counts={...S.counts, ...e.counts}; frame(); community(cm);
       focusAgain(focus);
     } else if (S.view==='ready' || S.view==='used'){
-      const r = await api('/app/api/episodes?tab='+S.view); S.counts=r.counts; S.eps=r.episodes; frame(); clips();
+      const r = await api('/app/api/episodes?tab='+S.view); if(seq!==loadSeq)return; S.counts=r.counts; S.eps=r.episodes; frame(); clips();
     } else if (S.view==='working'){
       const [w, e] = await Promise.all([api('/app/api/working'), api('/app/api/episodes?tab=ready')]); if(seq!==loadSeq)return; S.counts={...S.counts, ...e.counts, working: (w.jobs.length + (w.drafts||[]).length) || null};
       if (!S.liveOn) liveShell(); working(w);
       const badge=document.querySelector('.nav [aria-current="page"] .n'); if(badge)badge.textContent=S.counts.working||''; if (!LIVE.raf) LIVE.raf = requestAnimationFrame(tick);
     } else {
       const [a, i, e] = await Promise.all([api('/app/api/analytics?days='+S.days), api('/app/api/integrations'), api('/app/api/episodes?tab=ready')]);
+      if(seq!==loadSeq)return;
       S.counts=e.counts; frame(); analytics(a, i);
     }
-  }catch(x){ if (x.message!=='unauthorized' && !quiet) toast(x.message); }
+  }catch(x){ if (!quiet) toast(x.message); }
 }
 
 /* ---------- clips ---------- */
@@ -887,7 +896,7 @@ function drawer(build, wide, onClose){
     if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}
     if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}
   };
-  function close(reload){ scrim.remove(); panel.remove(); onClose?.(reload); document.removeEventListener('keydown',onKey); if(previousFocus?.isConnected)previousFocus.focus(); if(reload) load(); }
+  function close(reload){ scrim.remove(); panel.remove(); onClose?.(reload); document.removeEventListener('keydown',onKey); focusAgain(previousFocus); if(reload)listAgain(true); }
   document.addEventListener('keydown',onKey);
   document.body.append(scrim, panel);
   build({body, titleEl, close});
@@ -1214,9 +1223,12 @@ const communityWhy = x => x.body&&x.body.error&&x.status!==500 ? x.message : '�
 // the last word: that one read failed says nothing about it.
 const communityReload = () => { S.commBusy=true; return load(true); };
 // The window of a draft may have changed it, so the list behind it is read again, and every few seconds until that works.
-function listAgain(){
+// After a press that starts or ends a draft (whole) the rest of the tab is read as well.
+function listAgain(whole){
+  if(!signedIn())return;
   if(S.view==='community')communityReload();
-  if(S.view==='create'){ S.studioBusy=true; refreshDraftRows().catch(()=>{}); }
+  else if(S.view==='create'){ S.studioBusy=true; whole?load(true):refreshDraftRows().catch(()=>{}); }
+  else if(whole)load();
 }
 // Writing costs money, so it starts only with a maximum that the owner accepts here with the red tick.
 function communityOrder(w){
@@ -1236,7 +1248,7 @@ function communityOrder(w){
     try{ await api('/app/api/community/'+w.id+'/redraft',{method:'POST',body}); go.textContent='สั่งเขียนร่างแล้ว'; toast(go.textContent); }
     catch(x){
       amount.disabled=false; tick.checked=false; draw();
-      if(x.message==='unauthorized')return;
+      if(!signedIn())return;
       err.textContent=communityWhy(x);
     }
     await communityReload();
@@ -1266,7 +1278,7 @@ function community(cm){
     const x = w.winner||{};
     const reject = async () => {
       try{ await api('/app/api/community/'+w.id+'/reject',{method:'POST',body:JSON.stringify({note:rejNote.value})}); toast('ปฏิเสธแล้ว'); }
-      catch(x){ if(x.message==='unauthorized')return; toast(communityWhy(x)); }
+      catch(x){ if(!signedIn())return; toast(communityWhy(x)); }
       await communityReload();
     };
     let rejNote;
@@ -1310,7 +1322,7 @@ const NARRATION_PRESETS = [
 ];
 const narrationLabel=id=>(NARRATION_PRESETS.find(x=>x.id===id)||NARRATION_PRESETS[0]).label;
 
-const removalSelections = {create:new Set(), working:new Set()};
+const removalSelections = {create:new Set(), working:new Set()}, removalShown = {};
 let removing = false;
 function removalControls(view) {
   const selected = removalSelections[view];
@@ -1357,7 +1369,7 @@ function removalControls(view) {
         }
       }
     } catch (error) { toast(error.message); }
-    finally { removing=false; sync(); }
+    finally { removing=false; removalShown[view](); }   // the list may have been built again meanwhile
   }
   function row(key, title) {
     const box=h('input',{type:'checkbox','aria-label':'เลือก '+title,on:{change:()=>{
@@ -1367,7 +1379,7 @@ function removalControls(view) {
     const del=h('button',{type:'button',class:'btn quiet remove-btn','aria-label':'ลบ '+title,on:{click:()=>remove([key])}},'ลบ');
     return {box,del};
   }
-  return {bar,row,show(items){visible=new Map(items);sync();}};
+  return {bar,row,show(items){visible=new Map(items);removalShown[view]=sync;sync();}};
 }
 const needsOwner=d=>d.status==='ready'||!!d.waits_for_review;
 function draftList(drafts) {
@@ -2633,7 +2645,7 @@ function classicReviewPanel(draft, onReady) {
         motion_review:state.needs_motion_review?[CHECKED,note.value.trim()].filter(Boolean).join(' · '):''})});await onReady();}
       catch(e){
         err.textContent=e.message;
-        if(!err.isConnected&&e.message!=='unauthorized'){toast(e.message);listAgain();}   // the window was closed before this answer
+        if(!err.isConnected){toast(e.message);listAgain();}   // the window was closed before this answer
       }finally{busy=false;enable();}
     },true);
     function enable(){approve.disabled=busy||(state.needs_motion_review&&!checked.checked);}
@@ -3123,15 +3135,13 @@ async function start(){
       const selected=(S.eps||[]).find(ep=>ep.id===incoming[2]);
       if(selected)detail(selected);
     }
-  }catch(x){ if (x.message!=='unauthorized') root.textContent=x.message; }
+  }catch(x){ if (signedIn()) root.textContent=x.message; }
 }
 start();
-// The timers rest while the login page is shown. It would be built again with every answer, under the hands of the owner.
-const signedIn=()=>!!mainEl&&mainEl.isConnected;
 setInterval(()=>{ if (S.view==='working' && signedIn() && !document.querySelector('.drawer') && !document.hidden) load(); }, 2000);
 setInterval(()=>{ const at=document.activeElement, typing=at && /TEXTAREA|INPUT/.test(at.tagName) && at.type!=='checkbox';
   if (S.view==='community' && S.commBusy && signedIn() && !document.querySelector('.drawer') && !typing) load(true); }, 5000);
-setInterval(()=>{ if (S.view==='create' && S.studioBusy && signedIn() && !removing && !document.querySelector('.drawer')) refreshDraftRows().catch(x=>toast(x.message)); }, 5000);
+setInterval(()=>{ if (S.view==='create' && S.studioBusy && signedIn() && !removing && !document.querySelector('.drawer')) refreshDraftRows().catch(()=>{}); }, 5000);
 </script>
 </body>
 </html>

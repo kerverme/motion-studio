@@ -26,7 +26,10 @@ export const talk = (output_tokens: number) => ({
 export async function communityService() {
   const { registerCommunity } = await import('../src/community.js');
   const { FALLBACK_MODELS } = await import('../src/openai-models.js');
+  const { registerProductTrends } = await import('../src/product-trends.js');
   const { registerStudio } = await import('../src/studio.js');
+  const { registerTextVideo } = await import('../src/text-video.js');
+  const { registerUgc } = await import('../src/ugc.js');
   const { registerUi } = await import('../src/ui.js');
 
   const db = new PGlite();
@@ -74,6 +77,10 @@ export async function communityService() {
       createJob: async () => assert.fail('nothing may be produced')
     });
     registerCommunity(app, pool, { guard: ui.requireUi, newDraft: studio.newCommunityDraft, pump: studio.pump });
+    const tab = { guard: ui.requireUi, models: FALLBACK_MODELS as any };
+    registerTextVideo(app, pool, tab);
+    registerProductTrends(app, pool, tab);
+    registerUgc(app, pool, { ...tab, workerGuard: ui.requireUi, storage: null, references: null });
   } finally {
     globalThis.setTimeout = later;
   }

@@ -22,14 +22,16 @@ const { serve } = require('@hono/node-server');
     const context = await browser.newContext({ viewport, deviceScaleFactor: 2, locale: 'th-TH', timezoneId: 'Asia/Bangkok' });
     await context.route((url) => url.origin !== origin, (route) => route.abort());
     await context.addInitScript(() => {
-      localStorage.setItem('ms.view', 'community');
+      if (!localStorage.getItem('ms.view')) localStorage.setItem('ms.view', 'community');
       window.messages = [];
       new MutationObserver((changes) => {
         for (const c of changes) for (const el of c.addedNodes) if (el.className === 'toast') window.messages.push(el.textContent);
       }).observe(document, { childList: true, subtree: true });
     });
-    const page = await context.newPage(), problems = [];
+    const page = await context.newPage(), problems = [], asked = [];
     page.on('pageerror', (e) => problems.push(e.message));
+    page.on('request', (r) => asked.push(new URL(r.url()).pathname));
+    page.on('dialog', (d) => d.accept());
     await page.clock.install();
     const row = (id) => page.locator('details.panel').filter({ hasText: 'story-' + id });
     const part = (id) => ({
@@ -49,6 +51,20 @@ const { serve } = require('@hono/node-server');
     const login = async () => {
       await page.getByLabel('รหัสผ่าน').fill('test-only');
       await page.getByRole('button', { name: 'เข้าสู่ระบบ' }).click();
+    };
+    const at = (path) => (url) => url.pathname === path;
+    /** The service answers the next request to this address now, but the answer arrives when the returned function is called. */
+    const holdAnswer = async (path) => {
+      let release, arrived;
+      const held = new Promise((resolve) => { release = resolve; }), over = new Promise((resolve) => { arrived = resolve; });
+      const taken = page.waitForResponse((r) => at(path)(new URL(r.url())) && r.headers()['x-held']);
+      await context.route(at(path), async (route) => {
+        const response = await route.fetch();
+        arrived();
+        await held;
+        await route.fulfill({ response, headers: { ...response.headers(), 'x-held': 'yes' } });
+      }, { times: 1 });
+      return { answered: over, arrive: async () => { release(); await (await taken).finished(); } };
     };
     /** The service stores the next press at this address, but its answer never arrives, or it is an error. */
     const loseAnswer = (url, broken) => context.route(url, async (route) => {
@@ -188,46 +204,63 @@ const { serve } = require('@hono/node-server');
     let answer = null, refusal = '';
     await context.route('**/classic-review/approve', async (route) => {
       await answer;
+      if (!(await context.cookies()).length) return route.fulfill({ status: 401, json: { error: 'unauthorized' } });
       await query("UPDATE drafts SET status='ready', error=NULL, draft='{}' WHERE id<>$1", [draft.id]);
       await route.fulfill(refusal ? { status: 409, json: { error: refusal } } : { json: { status: 'ready' } });
     });
     // Two lists show this draft. Whenever the window closes, the one behind it says what is true, after one more read, and
     // the keyboard is still on the draft.
-    const asked = [];
-    page.on('request', (r) => asked.push(new URL(r.url()).pathname));
     const newest = page.locator('.draft-row').first(), waits = 'ภาพครบแล้ว · รอคุณตรวจ';
+    const rows = (n) => page.waitForFunction((want) => document.querySelectorAll('.draft-row').length === want, n);
     const places = {
-      community: { list: '/app/api/community', chip: b.chip, open: row(2).getByRole('button', { name: /^ตรวจ(ภาพและยืนยัน|ร่างและอนุมัติ)$/ }), done: 'รออนุมัติ' },
-      create: { list: '/app/api/studio/drafts', chip: newest.locator('.chip'), open: newest.locator('button.draft'), done: 'รอตรวจ' }
+      community: { list: '/app/api/community', chip: b.chip, open: row(2).getByRole('button', { name: /^ตรวจ(ภาพและยืนยัน|ร่างและอนุมัติ)$/ }), done: 'รออนุมัติ',
+        thrown: () => b.chip.getByText('ทิ้งร่างแล้ว').waitFor() },
+      create: { list: '/app/api/studio/drafts', chip: newest.locator('.chip'), open: newest.locator('button.draft'), done: 'รอตรวจ',
+        thrown: () => rows(1) }
     };
-    for (const [view, { list, chip, open, done }] of Object.entries(places)) {
-      await page.locator(`.nav [data-view=${view}]`).click();
-      const confirm = async () => {
-        await failed(withReviewNotice('ค่าใช้จ่ายครบเพดานของร่างนี้'));
-        await chip.getByText(waits).waitFor();
-        await open.click();
-        await dialog.getByRole('heading', { name: waits }).waitFor();
-        await dialog.getByRole('checkbox', { name: /ดูครบทุกฉากแล้ว/ }).check();
-        await dialog.getByRole('button', { name: 'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท' }).click();
-      };
+    const password = page.getByLabel('รหัสผ่าน'), discard = dialog.getByRole('button', { name: 'ทิ้ง' });
+    const confirmation = dialog.getByRole('button', { name: 'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท' });
+    /** Does this, and waits until the list with this button was built again. */
+    const rebuilt = async (button, step) => {
+      await button.evaluate((el) => { el.dataset.before = 'yes'; });
+      await step();
+      const built = button.and(page.locator(':not([data-before])'));
+      await built.waitFor();
+      return built;
+    };
+    const closedOn = async (button) => (await rebuilt(button, closed)).evaluate((el) => el === document.activeElement);
+    const go = (view) => page.locator(`.nav [data-view=${view}]`).click();
+    /** The window with the pictures, opened from the list of this view. */
+    const look = async ({ chip, open }) => {
+      await failed(withReviewNotice('ค่าใช้จ่ายครบเพดานของร่างนี้'));
+      await chip.getByText(waits).waitFor();
+      await open.click();
+      await dialog.getByRole('heading', { name: waits }).waitFor();
+      await dialog.getByRole('checkbox', { name: /ดูครบทุกฉากแล้ว/ }).check();
+    };
+    for (const [view, place] of Object.entries(places)) {
+      const { list, chip, open, done, thrown } = place;
+      await go(view);
+      const confirm = async () => { await look(place); await confirmation.click(); };
       const reads = async (from, want, when) => {
         await page.clock.runFor(60_000);
-        for (const place of Object.values(places)) assert.equal(asked.slice(from).filter((path) => path === place.list).length, place.list === list ? want : 0, `${view}, ${when}: ${place.list}`);
+        for (const other of Object.values(places)) assert.equal(asked.slice(from).filter((path) => path === other.list).length, other.list === list ? want : 0, `${view}, ${when}: ${other.list}`);
       };
       await confirm();
       await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').waitFor();
       assert.equal(await chip.innerText(), waits);
       let from = asked.length;
-      await closed();
-      await chip.getByText(done).waitFor();
-      assert.ok(await open.evaluate((el) => el === document.activeElement), view + ': the keyboard stays on the draft');
+      assert.ok(await closedOn(open), view + ': the keyboard stays on the draft');
+      assert.equal(await chip.innerText(), done);
       await reads(from, 1, 'closed after the answer');
 
       // The window is closed while the confirmation is on its way.
       let arrive;
       answer = new Promise((resolve) => { arrive = resolve; });
       await confirm();
+      const read = page.waitForResponse((r) => at(list)(new URL(r.url())));
       await closed();
+      await (await read).finished();
       await page.clock.runFor(10_000);
       assert.equal(await chip.innerText(), waits);
       from = asked.length;
@@ -248,12 +281,113 @@ const { serve } = require('@hono/node-server');
       // The list cannot be read when the window closes: the page tries again by itself.
       await confirm();
       await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').waitFor();
-      await context.route('**' + list, (route) => route.abort(), { times: 1 });
+      await context.route(at(list), (route) => route.abort(), { times: 2 });
       await closed();
-      await page.clock.runFor(10_000);
+      await page.clock.runFor(15_000);
       await chip.getByText(done).waitFor();
+
+      // The same after the owner has thrown the draft away in its window.
+      await look(place);
+      from = asked.length;
+      await discard.click();
+      await thrown();
+      await reads(from, 1, 'thrown away');
+      await look(place);
+      await context.route(at(list), (route) => route.abort(), { times: 2 });
+      await discard.click();
+      await dialog.waitFor({ state: 'detached' });
+      await page.clock.runFor(15_000);
+      await thrown();
+
+      // The login ends while the window is open. It lies over the login page, so it says that itself. Behind it nothing is
+      // read or built again: the password may be half typed.
+      for (const press of [discard, confirmation]) {
+        await look(place);
+        await context.clearCookies();
+        await press.click();
+        await page.getByText('การเข้าสู่ระบบหมดอายุ ปิดหน้าต่างนี้แล้วใส่รหัสผ่านอีกครั้ง').waitFor();
+        await password.fill('half of it');
+        from = asked.length;
+        await closed();
+        await page.clock.runFor(30_000);
+        assert.deepEqual([await password.inputValue(), asked.slice(from)], ['half of it', []], view + ': the login page stays as it is');
+        await login();
+        await chip.waitFor();
+      }
     }
-    await page.locator('.nav [data-view=community]').click();
+
+    // In the list of drafts another window is open when the answer to a confirmation arrives and the rows are built again.
+    const below = page.locator('.draft-row').nth(1).locator('button.draft'), drafted = places.create;
+    let late;
+    answer = new Promise((resolve) => { late = resolve; });
+    await look(drafted);
+    await confirmation.click();
+    await closed();
+    await page.clock.runFor(1000);
+    await below.click();
+    await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').waitFor();
+    late();
+    await drafted.chip.getByText(drafted.done).waitFor();
+    assert.ok(await closedOn(below), 'the keyboard is on the draft of the last window');
+
+    // The answers to two reads come in the wrong order. The older one has no say.
+    await look(drafted);
+    await closed();
+    await page.clock.runFor(1000);
+    let old = await holdAnswer(drafted.list);
+    await below.click();
+    await closed();
+    await old.answered;
+    await drafted.open.click();
+    await discard.click();
+    await drafted.thrown();
+    await old.arrive();
+    await page.clock.runFor(1000);
+    await drafted.thrown();
+    await look(drafted);
+    // The other way round: a press reads the whole tab, and a window is closed before that has arrived.
+    old = await holdAnswer(drafted.list);
+    const rest = await holdAnswer('/app/api/studio/characters');
+    await discard.click();
+    await Promise.all([old.answered, rest.answered]);
+    await query("UPDATE drafts SET status='ready', draft='{}' WHERE id<>$1", [draft.id]);
+    await below.click();
+    await closed();
+    await drafted.chip.getByText(drafted.done).waitFor();
+    await rest.arrive();
+    await rebuilt(drafted.open, old.arrive);
+    await rows(2);
+
+    // Several drafts are deleted at once. The list is built again meanwhile, and the button must not stay grey.
+    await query("INSERT INTO drafts(topic,status) VALUES('หนึ่ง','failed'),('สอง','failed'),('สาม','failed')");
+    await go('create');
+    const several = (disabled) => page.getByRole('button', { name: 'ลบที่เลือก (2)', disabled });
+    const third = page.locator('button.draft').filter({ hasText: 'สาม' });
+    for (const name of ['หนึ่ง', 'สอง']) await page.getByRole('checkbox', { name: 'เลือก ' + name }).check();
+    let fail;
+    const failing = new Promise((resolve) => { fail = resolve; });
+    await context.route(at('/app/api/studio/remove'), async (route) => { await failing; await route.fulfill({ status: 500, json: { error: 'ลบไม่สำเร็จ' } }); }, { times: 1 });
+    await several(false).click();
+    await third.click();
+    assert.ok(await closedOn(third));
+    await several(true).waitFor();
+    fail();
+    await page.getByRole('status').filter({ hasText: 'ลบไม่สำเร็จ' }).waitFor();
+    await several(false).waitFor();
+    await page.getByRole('button', { name: 'ลบ สาม' }).click();
+    await third.waitFor({ state: 'detached' });
+    await several(false).click();
+    await page.getByRole('status').filter({ hasText: 'ลบแล้ว 2 รายการ' }).waitFor();
+    await query('DELETE FROM drafts WHERE removed_at IS NOT NULL');
+
+    // Every other tab is read again when its window closes after a press: this clip has left the list.
+    await query(`WITH clip AS (INSERT INTO episodes(topic,title_th) VALUES('แมว','แมวเป็นเจ้านาย') RETURNING id)
+      INSERT INTO publication_handoffs(episode_id,files) SELECT id, '[{"name":"clip.mp4","url":"https://clips.test/clip.mp4"}]' FROM clip`);
+    await go('ready');
+    await page.getByRole('button', { name: /^เปิด .*แมวเป็นเจ้านาย$/ }).click();
+    await dialog.getByRole('button', { name: 'ย้ายไปเสร็จแล้ว' }).click();
+    await page.getByText('ยังไม่มีคลิปรอโพสต์').waitFor();
+    await go('community');
     await row(2).getByRole('button', { name: 'ตรวจร่างและอนุมัติ' }).waitFor();
     await failed('ผู้ให้บริการตอบไม่สำเร็จ');
     await row(2).locator('summary').first().click();
@@ -268,12 +402,17 @@ const { serve } = require('@hono/node-server');
     await query("DELETE FROM drafts WHERE topic='earlier today'");
 
     // The login ended before the press: nothing was stored, and the card works again after the next login.
-    await context.clearCookies();
-    await b.tick.check();
-    await b.go.click();
-    await login();
-    await b.amount.waitFor();
-    assert.deepEqual([await drafts(), await unsure.count(), await b.amount.isEnabled()], [2, 0, true]);
+    for (const [name, press] of [['redraft', async () => { await b.tick.check(); await b.go.click(); }], ['reject', () => row(2).getByRole('button', { name: 'ปฏิเสธ' }).click()]]) {
+      await context.clearCookies();
+      const from = asked.length;
+      await press();
+      await password.waitFor();
+      await page.waitForTimeout(200);
+      assert.deepEqual([asked.slice(from), await unsure.count()], [[`/app/api/community/${second}/${name}`], 0]);
+      await login();
+      await b.amount.waitFor();
+      assert.deepEqual([await drafts(), await b.amount.isEnabled()], [2, true]);
+    }
 
     // An error of the service is no refusal: it may have stored the press.
     await b.tick.check();
@@ -283,21 +422,68 @@ const { serve } = require('@hono/node-server');
     await unsure.waitFor();
     assert.equal(await drafts(), 3);
 
-    // While a draft is written, three lists read themselves again. When the login ends meanwhile, they leave the login page
-    // alone, and they are back after it.
-    const password = page.getByLabel('รหัสผ่าน');
-    for (const [view, there] of [['create', newest], ['working', page.locator('#live')], ['community', row(2).getByText('กำลังเขียนร่าง')]]) {
-      await page.locator(`.nav [data-view=${view}]`).click();
-      await there.waitFor();
+    // The answer of a tab arrives after the owner has logged out. It leaves the login page alone.
+    const tabs = { create: '/app/api/studio/drafts', text_video: '/app/api/text-video/plans', ugc: '/app/api/ugc/drafts', product_trends: '/app/api/product-trends',
+      ready: '/app/api/episodes', used: '/app/api/episodes', working: '/app/api/working', analytics: '/app/api/analytics', community: '/app/api/community' };
+    assert.deepEqual(Object.keys(tabs).sort(), (await page.locator('.nav [data-view]').evaluateAll((all) => all.map((el) => el.dataset.view))).sort());
+    const shown = (view) => page.locator(`.nav [data-view=${view}][aria-current=page]`).waitFor();
+    for (const [view, list] of Object.entries(tabs)) {
+      const slow = await holdAnswer(list);
+      await go(view);
+      await slow.answered;
+      await page.getByRole('button', { name: /^ออก(จากระบบ)?$/ }).click();
+      await password.fill('half of it');
+      await password.blur();
+      await slow.arrive();
+      await page.clock.runFor(1000);
+      assert.equal(await password.inputValue(), 'half of it', view + ': the login page stays as it is');
+      await login();
+      await shown(view);
+      if (!['create', 'text_video', 'working', 'community'].includes(view)) continue;
+
+      // This tab reads its list again by itself. It stops when the login ends, and goes on after the next one.
+      const from = asked.length;
+      await page.clock.runFor(10_000);
+      assert.ok(asked.slice(from).includes(list), view);
+      const beside = view === 'working' ? await holdAnswer('/app/api/episodes') : null;
       await context.clearCookies();
       await page.clock.runFor(5000);
       await password.fill('half of it');
       await password.blur();
+      await beside?.arrive();
+      const rest = asked.length;
       await page.clock.runFor(30_000);
-      assert.equal(await password.inputValue(), 'half of it', view + ': the login page stays as it is');
+      assert.deepEqual([await password.inputValue(), asked.slice(rest)], ['half of it', []], view + ': the login page stays as it is, and nothing is asked');
       await login();
-      await there.waitFor();
+      await shown(view);
     }
+
+    // The first read of the live view fails, after a login and in a new tab of the browser. The page tries again by itself.
+    const failsOnce = (where) => where.route(at(tabs.working), (route) => route.fulfill({ status: 503, json: { error: 'ระบบกำลังเริ่มใหม่' } }), { times: 1 });
+    await go('working');
+    await shown('working');
+    await context.clearCookies();
+    await page.clock.runFor(5000);
+    await failsOnce(page);
+    await login();
+    await page.clock.runFor(5000);
+    await shown('working');
+    const other = await context.newPage();
+    await failsOnce(other);
+    await other.goto(origin + '/app');
+    await other.locator('.nav [data-view=working][aria-current=page]').waitFor();
+    await other.close();
+
+    // A draft that is being written says the same in its window when the login ends.
+    await go('community');
+    await row(2).getByRole('button', { name: 'เปิดร่าง' }).click();
+    await dialog.getByText('เพดานค่าใช้จ่าย', { exact: true }).waitFor();
+    await context.clearCookies();
+    await page.clock.runFor(5000);
+    await dialog.getByText('การเข้าสู่ระบบหมดอายุ ปิดหน้าต่างนี้แล้วใส่รหัสผ่านอีกครั้ง').waitFor();
+    await closed();
+    await login();
+    await row(2).getByText('กำลังเขียนร่าง').waitFor();
 
     // Rejecting a story also stops its draft, and says the same when its answer is an error.
     await page.clock.runFor(4000);
@@ -319,6 +505,7 @@ const { serve } = require('@hono/node-server');
     const messages = await page.evaluate(() => window.messages);
     assert.ok(messages.length > 3, 'they were recorded');
     assert.deepEqual(messages.filter((text) => !/[ก-๙]/.test(text)), [], 'the owner reads Thai');
+    assert.equal(messages.filter((text) => text.includes('ปิดหน้าต่างนี้แล้วใส่รหัสผ่าน')).length, 2, 'only where a window was open');
     assert.deepEqual(problems, []);
     await context.close();
     console.log(device + ': ok');

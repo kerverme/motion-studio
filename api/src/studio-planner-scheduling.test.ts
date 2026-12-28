@@ -798,6 +798,14 @@ for(const [first,second] of [['order','rewrite'],['rewrite','order']] as const){
   });
 }
 
+test('an order for a new Community draft that is refused after its first change leaves the earlier draft as it was',databaseOptions,async t=>{
+  const {drafts,order}=await communityPresses(t),key=process.env.OPENAI_API_KEY;
+  t.after(()=>{process.env.OPENAI_API_KEY=key;});
+  delete process.env.OPENAI_API_KEY;
+  assert.equal((await order()).status,503);
+  assert.deepEqual(await drafts(),[{status:'failed',removed:false}]);
+});
+
 test('pictures of a Community story that are confirmed at the same moment win over the order for a new draft',databaseOptions,async t=>{
   const {together,drafts,order}=await communityPresses(t);
   assert.deepEqual(await together('confirmation',order),[409]);
