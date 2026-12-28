@@ -25,7 +25,7 @@ const ordered = async (id: string, body = order()): Promise<string> => {
   assert.equal(answer.status, 201, await answer.clone().text());
   return ((await answer.json()) as any).draft_id;
 };
-const rewrite = (id: string) => send(`/app/api/studio/drafts/${id}/rewrite`, 'owner', {});
+const rewrite = (id: string, body = {}) => send(`/app/api/studio/drafts/${id}/rewrite`, 'owner', body);
 const list = async (): Promise<any[]> => ((await (await send('/app/api/community', 'owner')).json()) as any).winners;
 const winner = async (id: string) => (await list()).find((w) => w.id === id);
 const draft = (id: string) => one('SELECT * FROM drafts WHERE id=$1', [id]);
@@ -191,40 +191,61 @@ test('the draft stops before it could pass its maximum, a rewrite shares it, and
 test('a rewrite that its maximum cannot pay for is refused, so the finished draft is not lost', async () => {
   const id = await arrives();
   const draftId = await ordered(id, order(null, 2));
+  await query("UPDATE drafts SET status='failed' WHERE id=$1", [draftId]);
+  assert.equal((await view(draftId)).rewrite_refusal, null, 'nothing was sent yet, so nothing tells what a request needs');
+  await query("UPDATE drafts SET status='queued' WHERE id=$1", [draftId]);
   await work();
-  // A rewrite takes the same steps, so it needs at least the money that one of them reserved.
-  const step = (await spend(draftId)).reserved_usd;
-  const left = (usd: number) => query("UPDATE planner_spend_requests SET state='settled', actual_usd=$1", [2 - usd]);
-  const refused = async (why: RegExp, status: string) => {
-    const answer = await rewrite(draftId);
+  const least = (await spend(draftId)).reserved_usd, most = least + 0.2;
+  await query(`INSERT INTO planner_spend_requests (lineage_id,draft_id,turn,call_key,stage,provider,model,reserved_usd)
+    SELECT lineage_id,draft_id,turn+1,call_key,stage,provider,model,$1 FROM planner_spend_requests`, [most]);
+  const left = (usd: number) => query("UPDATE planner_spend_requests SET state='settled', actual_usd=(2-$1::numeric)/(SELECT count(*) FROM planner_spend_requests)", [usd]);
+  const refused = async (why: RegExp, status: string, body = {}) => {
+    const answer = await rewrite(draftId, body);
     assert.equal(answer.status, 409, status);
     const { error } = (await answer.json()) as any;
     assert.match(error, why);
     assert.equal((await view(draftId)).rewrite_refusal, error, 'the page says it before the press');
     assert.deepEqual([await drafts(), (await draft(draftId)).status, (await winner(id)).draft_id], [1, status, draftId]);
   };
-  await left(step - 0.01);
-  for (const [status, instead] of [['failed', /เหลือ \$0\.\d\d .*อย่างน้อย \$0\.\d\d .*· สั่งเขียนร่างใหม่ได้ในแท็บ Community/], ['ready', /เหลือ \$0\.\d\d .*ทิ้งร่างนี้ก่อน.*Community/]] as const) {
-    await query("UPDATE drafts SET status=$2, draft='{}' WHERE id=$1", [draftId, status]);
-    await refused(instead, status);
+  // A failed draft goes on from what it saved, or starts again with nothing to lose, as long as one request can be sent. A
+  // finished draft is given up for a rewrite that takes every step again, with the old script in its requests.
+  for (const [status, storyboard, needs, instead] of [['failed', null, least, /· สั่งเขียนร่างใหม่ได้ในแท็บ Community/], ['failed', '{}', least, /· สั่งเขียนร่างใหม่ได้ในแท็บ Community/],
+    ['ready', '{}', most * 1.1, /ทิ้งร่างนี้ก่อน.*Community/]] as const) {
+    await query("UPDATE drafts SET status=$2, storyboard=$3, draft='{}' WHERE id=$1", [draftId, status, storyboard]);
+    await left(needs);
+    assert.equal((await view(draftId)).rewrite_refusal, null, 'exactly enough is enough');
+    await left(needs - 0.01);
+    await refused(new RegExp(`เหลือ \\$\\d\\.\\d\\d .*ประมาณ \\$${needs.toFixed(2)} .*${instead.source}`), status);
   }
+  await refused(/ประมาณ/, 'ready', { model: 'gpt-6.2-astra' }); // a brain that has sent nothing yet
   await left(2);
   await query("UPDATE planner_spend_caps SET blocked_reason='ยอดเกินที่จองไว้'");
   await refused(/หยุดส่งคำขอของงานนี้ไว้แล้ว: ยอดเกินที่จองไว้/, 'ready');
   await query('UPDATE planner_spend_caps SET blocked_reason=NULL');
   assert.equal(provider.posts.length, 1);
 
-  await left(step);
-  assert.equal((await view(draftId)).rewrite_refusal, null, 'exactly enough is enough');
-  await left(2);
   const second = ((await (await rewrite(draftId)).json()) as any).id;
   await work();
   assert.deepEqual([(await draft(second)).status, provider.posts.length], ['researching', 2]);
-  // A failed draft with a storyboard goes on from there, and what that needs is not known.
   await left(0);
-  await query("UPDATE drafts SET status='failed', storyboard='{}' WHERE id=$1", [second]);
-  assert.equal((await view(second)).rewrite_refusal, null);
-  assert.equal((await rewrite(second)).status, 201);
+  assert.equal((await view(second)).rewrite_refusal, null, 'nothing to rewrite while it is written');
+});
+
+test('a draft can be read when its ledger cannot, and it is not replaced', async () => {
+  const draftId = await ordered(await arrives());
+  await work();
+  await query("UPDATE drafts SET status='ready', draft='{}' WHERE id=$1", [draftId]);
+  await query('ALTER TABLE planner_spend_caps RENAME TO planner_spend_caps_away');
+  try {
+    const answer = await send('/app/api/studio/drafts/' + draftId, 'owner');
+    assert.equal(answer.status, 200, await answer.clone().text());
+    const shown = (await answer.json()) as any;
+    assert.deepEqual([shown.status, shown.spend, shown.rewrite_refusal], ['ready', null, null]);
+    assert.equal((await rewrite(draftId)).status, 500);
+    assert.deepEqual([await drafts(), (await draft(draftId)).status], [1, 'ready']);
+  } finally {
+    await query('ALTER TABLE planner_spend_caps_away RENAME TO planner_spend_caps');
+  }
 });
 
 for (const state of ['queued', 'researching'] as const) {

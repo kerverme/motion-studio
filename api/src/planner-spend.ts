@@ -156,8 +156,8 @@ export interface SpendStore {
   status(lineage: string): Promise<SpendStatus | null>;
   /** Largest earlier settled request (prompt plus output) of one conversation of a draft. */
   prior(draft: string, key: string, turn: number): Promise<Prior | null>;
-  /** The most that one request of these models reserved in this lineage, or null when they sent none. */
-  largest(lineage: string, models: string[]): Promise<number | null>;
+  /** What one request of these models reserved in this lineage: the least and the most, or null when they sent none. */
+  perRequest(lineage: string, models: string[]): Promise<{least: number; most: number} | null>;
   /** Throws SpendCapError when blocked or when the request does not fit. An existing reservation for the same call is kept. */
   reserve(r: Reservation): Promise<void>;
   pending(draft: string, turn: number, key: string): Promise<PendingRow | null>;
@@ -193,8 +193,9 @@ export class MemorySpendStore implements SpendStore {
     const best = rows.reduce((a, b) => (b.prompt_tokens! + b.output_tokens!) > (a.prompt_tokens! + a.output_tokens!) ? b : a);
     return {prompt_tokens: best.prompt_tokens!, output_tokens: best.output_tokens!};
   }
-  async largest(lineage: string, models: string[]) {
-    return this.rows.filter(r => r.lineage === lineage && models.includes(r.model)).reduce<number | null>((most, r) => Math.max(most ?? 0, r.usd), null);
+  async perRequest(lineage: string, models: string[]) {
+    const usd = this.rows.filter(r => r.lineage === lineage && models.includes(r.model)).map(r => r.usd);
+    return usd.length ? {least: Math.min(...usd), most: Math.max(...usd)} : null;
   }
   async reserve(r: Reservation) {
     const status = await this.status(r.lineage);
@@ -240,9 +241,10 @@ export class PgSpendStore implements SpendStore {
       WHERE draft_id=$1 AND call_key=$2 AND turn<$3 AND state='settled' ORDER BY prompt_tokens+output_tokens DESC LIMIT 1`, [draft, key, turn])).rows[0];
     return row ?? null;
   }
-  async largest(lineage: string, models: string[]) {
-    const row = (await this.db.query('SELECT max(reserved_usd)::float8 AS usd FROM planner_spend_requests WHERE lineage_id=$1 AND model=ANY($2)', [lineage, models])).rows[0];
-    return row?.usd ?? null;
+  async perRequest(lineage: string, models: string[]) {
+    const row = (await this.db.query(`SELECT min(reserved_usd)::float8 AS least, max(reserved_usd)::float8 AS most
+      FROM planner_spend_requests WHERE lineage_id=$1 AND model=ANY($2)`, [lineage, models])).rows[0];
+    return row?.least == null ? null : row;
   }
   async reserve(r: Reservation) {
     await this.db.query('BEGIN');

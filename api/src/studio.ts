@@ -2201,11 +2201,17 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let why = '';
     if (!spend) why = community ? NO_MAXIMUM : '';
     else if (spend.blocked_reason) why = `หยุดส่งคำขอของงานนี้ไว้แล้ว: ${spend.blocked_reason}`;
-    else if (row.status !== 'failed' || !row.storyboard) {
-      // It starts from the beginning and takes the same steps. The largest one needs this much.
-      const step = await store.largest(lineage, brains ? [model, brains.drawing.model] : [model]);
-      if (step !== null && spend.committed_usd + step > spend.cap_usd + 1e-9)
-        why = `เพดานค่าใช้จ่ายของร่างนี้เหลือ ${spendMoney(Math.max(0, spend.cap_usd - spend.committed_usd))} แต่การเขียนใหม่ต้องมีเงินให้จองอย่างน้อย ${spendMoney(step)} ต่อหนึ่งคำขอ`;
+    else {
+      // A finished draft is given up for one that takes every step again: the largest request so far, and a tenth more
+      // for the old script that goes along. The brains that wrote it count too, because a new one has sent nothing yet.
+      // A failed draft goes on from what it saved, or starts again with nothing to lose: it is only refused when not
+      // even the smallest request so far would fit.
+      const ready = row.status === 'ready', models = [model, brains?.drawing.model];
+      if (ready) models.push(row.model, row.creative?.classic_brains?.drawing.model);
+      const one = await store.perRequest(lineage, models.filter((m): m is string => !!m));
+      const needs = !one ? 0 : ready ? one.most * 1.1 : one.least;
+      if (spend.committed_usd + needs > spend.cap_usd + 1e-9)
+        why = `เพดานค่าใช้จ่ายของร่างนี้เหลือ ${spendMoney(Math.max(0, spend.cap_usd - spend.committed_usd))} แต่การเขียนใหม่ต้องมีเงินให้จองประมาณ ${spendMoney(needs)} ต่อหนึ่งคำขอ`;
     }
     return why && why + ' จึงเขียนใหม่ไม่ได้ · ' + (!community ? 'ถ้าต้องการบทใหม่ ให้สร้างร่างใหม่พร้อมเพดานใหม่'
       : row.status === 'ready' ? 'ถ้าต้องการร่างใหม่ ทิ้งร่างนี้ก่อน แล้วสั่งเขียนในแท็บ Community' : 'สั่งเขียนร่างใหม่ได้ในแท็บ Community') || null;
@@ -2448,6 +2454,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const cap = Number(r.creative?.spend_cap_usd);
     return Number.isFinite(cap) && cap > 0 ? {lineage_id: lineage, cap_usd: cap, committed_usd: 0, settled_usd: 0, reserved_usd: 0, remaining_usd: cap, blocked_reason: null, requests: 0, usd_to_thb: THB_PER_USD} : null;
   };
+  // The press checks this again. A ledger that cannot be read must not hide the draft.
+  const refusalView = async (r: any) => {
+    if (!['ready', 'failed'].includes(r.status)) return null;
+    try { return await rewriteRefusal(r, r.model, r.creative?.classic_brains); }
+    catch (e) { console.error('studio rewrite check', r.id, e instanceof Error ? e.message : e); return null; }
+  };
   app.get('/app/api/studio/drafts/:id', g, async (c) => {
     const id = c.req.param('id');
     if (!isId(id)) return c.json({ error: 'not found' }, 404);
@@ -2464,7 +2476,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     return c.json({ ...summary(r),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       brain_labels: draftBrainLabels(r),
       research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r),
-      rewrite_refusal: ['ready', 'failed'].includes(r.status) ? await rewriteRefusal(r, r.model, r.creative?.classic_brains) : null, research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
+      rewrite_refusal: await refusalView(r), research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
   });
 
   app.post('/app/api/studio/drafts/:id/research-budget',g,async(c)=>{

@@ -1678,10 +1678,11 @@ async function classicDraftView(body,d,refresh){
     return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),h('p',{},line.text),scene?h('p',{class:'sub'},scene.objective):'',scene?h('p',{class:'sub'},'เสียง: '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])):'');
   }));
   const edit=h('details',{},h('summary',{},'ปรับบทเพิ่มเติม (ไม่บังคับ)'));
-  if(d.status==='ready'){
+  if(d.rewrite_refusal)edit.append(h('p',{class:'sub'},d.rewrite_refusal));
+  else if(d.status==='ready'){
     const note=h('textarea',{class:'field',rows:3,maxlength:1000,'aria-label':'สิ่งที่ต้องการปรับในบท',placeholder:'เช่น ย่อบทให้กระชับ หรือแก้มุกตอนจบ'});
     let rewriting=false;
-    edit.append(h('p',{class:'sub'},'การปรับบทจะให้สมองที่บันทึกไว้เขียนใหม่และตรวจภาพให้ตรงกับบท มีค่าใช้จ่าย LLM เพิ่มตามการใช้งาน'),note,h('button',{class:'btn',on:{click:async function(){
+    edit.append(h('p',{class:'sub'},'การปรับบทจะให้สมองที่บันทึกไว้เขียนใหม่และตรวจภาพให้ตรงกับบท มีค่าใช้จ่าย LLM เพิ่มตามการใช้งาน'),rewriteTerms(d),note,h('button',{class:'btn',on:{click:async function(){
       if(rewriting)return;if(!note.value.trim()){error.textContent='ระบุสิ่งที่ต้องการปรับก่อน';note.focus();return;}
       rewriting=true;this.disabled=true;error.textContent='';
       try{const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{note:note.value.trim(),auto_produce:false});openDraft(r.id);}catch(e){error.textContent=e.message;}finally{rewriting=false;this.disabled=false;}
@@ -2112,6 +2113,11 @@ function classicSpend(s){
     h('div',{},h('strong',{},'เพดานค่าใช้จ่าย'),' ',m(s.cap_usd)+' · ใช้แล้ว '+m(s.settled_usd)+' · จองไว้ '+m(s.reserved_usd)+' · เหลือ '+m(s.remaining_usd)+' · '+fmtN(s.requests||0)+' คำขอ'),
     h('small',{},'รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ · ยอดจองคือราคาสูงสุดของคำขอที่ยังไม่ได้ผล คำขอที่ผลไม่แน่นอนนับเต็มจำนวน'),
     s.blocked_reason?h('div',{class:'warn'},'หยุดส่งคำขอ: '+s.blocked_reason):null);
+}
+// Stands beside every button that writes a finished draft with a maximum again.
+function rewriteTerms(d){
+  const usd=v=>'$'+Number(v).toFixed(2);
+  return d.spend?h('p',{class:'sub',style:'margin:0'},'เพดานเดิม '+usd(d.spend.cap_usd)+' ใช้ไปแล้ว '+usd(d.spend.committed_usd)+' เหลือ '+usd(d.spend.remaining_usd)+' · ร่างใหม่แทนที่ร่างนี้ทันที ถ้าเงินหมดก่อนเขียนเสร็จ จะไม่ได้ร่างนี้คืน'):'';
 }
 function legacyClassicBrains(d){
   const model=String(d.model||''),provider=model.startsWith('claude-')?'anthropic':model.startsWith('gemini-')?'gemini':'openai';
@@ -2712,7 +2718,7 @@ function openDraft(id){
           receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):(d.error?h('div',{class:'err'},d.error):''),
           resumeButton,resumeError, savedArt?classicReviewPanel(d,refresh):'', d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
           logList(d), usage(d),
-          d.status==='failed'&&!receipt&&!d.uncertain_planner_charge&&d.creative?.engine==='classic'?
+          d.status==='failed'&&!receipt&&!d.uncertain_planner_charge&&!d.spend?.blocked_reason&&d.creative?.engine==='classic'?
             classicBrainChange(d,pair=>rewrite(d,d.note||'',{classic_brains:pair,confirm_brain_change:true})):'',
           d.status==='failed'||d.status==='queued' ? h('div',{class:'actions'},
             d.status==='failed'&&!receipt?(d.rewrite_refusal ? h('p',{class:'sub'},d.rewrite_refusal) : d.uncertain_planner_charge
@@ -2783,9 +2789,8 @@ function openDraft(id){
       const noteBox = h('textarea',{class:'field',rows:3,placeholder:'อยากให้แก้อะไร เช่น "ฮุคให้แรงกว่านี้ ตัดเรื่องโลกออก เพิ่มตัวเลขไทยปีล่าสุด"'});
       const useStoryCharacters=h('input',{type:'checkbox','aria-label':'เปลี่ยนเป็นตัวละครตามเนื้อเรื่อง'});
       const canChangeCharacterPolicy=d.story_mode==='general'&&(d.presenter_kind!=='context'||d.recurring_character);
-      const usd=v=>'$'+Number(v).toFixed(2);
       const rewriteBox = h('details',{}, h('summary',{},'สั่งเขียนใหม่พร้อมคำแนะนำ'), d.rewrite_refusal ? h('p',{class:'sub'},d.rewrite_refusal) : h('div',{style:'margin-top:10px;display:flex;flex-direction:column;gap:8px'},
-        d.spend?h('p',{class:'sub',style:'margin:0'},'เพดานเดิม '+usd(d.spend.cap_usd)+' ใช้ไปแล้ว '+usd(d.spend.committed_usd)+' เหลือ '+usd(d.spend.remaining_usd)+' · ร่างใหม่แทนที่ร่างนี้ทันที ถ้าเงินหมดก่อนเขียนเสร็จ จะไม่ได้ร่างนี้คืน'):'', noteBox,
+        rewriteTerms(d), noteBox,
         canChangeCharacterPolicy?h('label',{class:'check'},useStoryCharacters,h('span',{},'เปลี่ยนเป็นตัวละครตามเนื้อเรื่อง · AI เลือกตัวละครและวาดตัวอย่างใหม่ตาม storyboard')):'',
         h('div',{}, h('button',{class:'btn',on:{click:()=>rewrite(d, noteBox.value,canChangeCharacterPolicy&&useStoryCharacters.checked?{presenter_kind:'context',recurring_character:false}:{})}},'เขียนใหม่'))));
       put(body, head,

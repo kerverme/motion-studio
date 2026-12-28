@@ -168,11 +168,15 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   (`creative.spend_lineage`, a new UUID per created draft). Drafts made from the same trend topic
   do not share a lineage. A rewrite keeps the cap and lineage; it cannot raise, lower or add a cap
   (422). Drafts without a cap are not affected and write no ledger rows.
-- **A rewrite that cannot be paid for is refused (409) and the draft stays.** That is the case when the
-  lineage is blocked, or when less is left than the largest request of the chosen brains reserved in
-  this lineage. A failed draft with a storyboard is only refused when the lineage is blocked, because its
-  rewrite goes on from there. `GET /app/api/studio/drafts/:id` returns the reason as `rewrite_refusal`,
-  and the draft view shows it in place of the button.
+- **A rewrite that its cap cannot pay for is refused (409) and the draft stays.** What the brains'
+  requests reserved in this lineage so far tells what a rewrite needs. A finished draft is written from the
+  beginning, so it needs the largest of them, and a tenth more for the old script that goes along. A failed
+  draft goes on from its storyboard and pictures, or starts again, so it is only refused when not even the
+  smallest one would fit. In a blocked lineage every rewrite is refused. `GET /app/api/studio/drafts/:id`
+  returns the reason as `rewrite_refusal`, and the draft view shows it in place of the button.
+- **A stopped draft with all its pictures can still be approved by hand after such a rewrite.** The rewrite
+  takes over the storyboard and the pictures. If it stops before it has texts of its own, the review uses the
+  ones that an earlier draft of the lineage saved for the same storyboard (`classic-recovery.ts`).
 - **What counts.** Every planner request the draft sends: OpenAI research and source checks
   (including Web Search calls at $0.01 each), writing, drawing, scene repair, approval turns, retries
   and rewrites, and the Firecrawl scrapes it starts (credits × `FIRECRAWL_USD_PER_CREDIT`, default

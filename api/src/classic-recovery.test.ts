@@ -14,9 +14,10 @@ function fixture() {
       {msg:'ส่งภาพที่โมเดลเขียนโค้ดให้ worker ลองวาด'},
       {msg:'รอคิว OpenAI · OpenAI รับคำขอแล้ว [resp_final_repair]'},
       {msg:'บันทึกภาพฉาก tin แล้ว (2/2)'}]};
-  const checks:any[]=[],reads:string[]=[];
+  const checks:any[]=[],reads:string[]=[],parents:Record<string,any>={};
   const db:any={query:async(sql:string,a:any[]=[])=>{
     if(sql.startsWith('SELECT *,updated_at::text'))return {rows:a[0]===id?[structuredClone(row)]:[]};
+    if(sql.startsWith('SELECT parent_id,storyboard,planner_checkpoint FROM drafts'))return {rows:parents[a[0]]?[parents[a[0]]]:[]};
     if(sql.startsWith('SELECT * FROM art_checks')) return {rows:checks.filter(c=>c.payload.owner_review.revision===a[1]).slice(-1)};
     if(sql.startsWith('INSERT INTO art_checks')) {
       const check={id:randomUUID(),status:'pending',payload:JSON.parse(a[1]),created_at:new Date()};checks.push(check);return {rows:[check]};
@@ -37,7 +38,7 @@ function fixture() {
   const post=async(body:any,suffix='')=>app.request(path+suffix,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   const finish=()=>{const c=checks.at(-1);c.status='done';c.result={presentation_version:1,scenes:script.map(({id},i)=>({
     seg:id,errors:[],frames:Array(i===0?3:2).fill('ZnJhbWU='),motion:{samples:3,complete:true},motion_strip:'c3RyaXA='}))};};
-  return {app,path,row,checks,reads,post,finish};
+  return {app,path,row,checks,reads,parents,post,finish};
 }
 
 test('local Classic review resumes one archived submission, then uses the last repaired art and explicit reviewed frames',async()=>{
@@ -73,6 +74,23 @@ test('a saved checkpoint avoids provider reads and stale or incomplete previews 
   row.revision='new';assert.equal((await post({...approval,review_id:second.review_id},'/approve')).status,409);
   row.status='writing';assert.equal((await post({})).status,409);
   assert.deepEqual(reads,[]);assert.equal(checks.length,2);
+});
+test('a rewrite that stopped before it wrote texts is reviewed with the texts saved for the same storyboard',async()=>{
+  const {row,parents,post,reads,checks}=fixture(), texts={state:{classicSubmit:metadata}};
+  Object.assign(row,{parent_id:'second',log:[]});
+  parents.second={parent_id:'first',storyboard:{script},planner_checkpoint:null};
+  parents.first={parent_id:null,storyboard:{script:script.slice(1)},planner_checkpoint:texts};
+  assert.equal((await post({})).status,422,'the texts of another storyboard');
+  parents.first={parent_id:null,storyboard:{script},planner_checkpoint:null};
+  assert.equal((await post({})).status,422,'no draft before it has texts');
+  assert.equal(checks.length,0);
+  parents.first.planner_checkpoint=texts;
+  assert.equal((await post({})).status,200);
+  assert.deepEqual(checks[0].payload.owner_review.metadata,metadata);
+  // Its own texts come first.
+  row.revision='later';row.planner_checkpoint=texts;parents.second.planner_checkpoint={state:{classicSubmit:{title_th:'ชื่อเดิม'}}};
+  assert.equal((await post({})).status,200);
+  assert.deepEqual([checks[1].payload.owner_review.metadata,reads],[metadata,[]]);
 });
 test('unrelated receipt IDs, ambiguous submissions and non-Classic drafts cannot open a new worker check',async()=>{
   const {row,post,reads,checks}=fixture();

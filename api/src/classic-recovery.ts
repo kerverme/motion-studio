@@ -69,6 +69,17 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
   async function getRow(id:string) {
     return uuid.safeParse(id).success ? (await pool.query(selectDraft,[id])).rows[0] : null;
   }
+  // A rewrite of a stopped draft goes on with its storyboard and pictures. Until the rewrite has texts of its own, those
+  // saved for the same storyboard still fit, so it can be approved without another paid request.
+  async function earlierSubmission(row:any) {
+    for(let id=row.parent_id;id;) {
+      const parent=(await pool.query('SELECT parent_id,storyboard,planner_checkpoint FROM drafts WHERE id=$1',[id])).rows[0];
+      if(!parent || !isDeepStrictEqual(parent.storyboard,row.storyboard)) return;
+      const meta=checkpointSubmission(parent);
+      if(meta) return meta;
+      id=parent.parent_id;
+    }
+  }
   function unavailable(row:any) {
     return row.status!=='failed' || needsFreshPlannerConsent(row) || (row.creative && row.creative.engine!=='classic') || !row.storyboard;
   }
@@ -89,7 +100,7 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
     if(previous && (body.retry!==true || localReview(previous).status!=='error')) return c.json(localReview(previous));
     let input:Record<string,unknown>, payload:any;
     try {
-      let meta=checkpointSubmission(row) || previous?.payload.owner_review.metadata;
+      let meta=checkpointSubmission(row) || previous?.payload.owner_review.metadata || await earlierSubmission(row);
       if(!meta) {
         // Older checkpoints may omit the successful tool arguments. Read the receipt immediately preceding
         // the last art check; only the server's acceptance log may authorize a provider retrieval.
