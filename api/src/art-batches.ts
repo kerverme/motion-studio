@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { personCalls, DepictedSubjects, depictionProblems, type StoryboardT } from './storyboard.js';
 import {presentationSceneProblems,LAYOUTS} from './presentation.js';
+import {CAMERAS,CUTS,MOVES,VERB_NAMES} from './motion-language.js';
 
 const Name = z.string().trim().min(1).max(20);
 const Id = z.string().regex(/^[a-z0-9_]{1,24}$/);
@@ -37,11 +38,13 @@ export const ARTWORK_TOOLS = [
   {
     name: 'draw_scene', description: 'Draw ONE saved storyboard shot as custom code. Replaces only this scene; reuse saved portraits and art helpers.',
     input_schema: { type: 'object', required: ['scene'], additionalProperties: false, properties: {
-      scene: { type: 'object', required: ['seg', 'type', 'code'], properties: {
+      scene: { type: 'object', required: ['seg', 'type', 'code', 'motion'], properties: {
         seg: { type: 'string', maxLength: 24 }, type: { type: 'string', enum: ['custom'] }, code: { type: 'string', maxLength: 6000 },
         depicted_subjects:{type:'array',maxItems:8,items:{type:'string',pattern:'^[a-z0-9_]{1,24}$'},description:'For a shot with subjects: exact ids of subjects actually drawn. A label or pointing presenter is insufficient. Check the rendered images before final approval.'},
         graphic:{type:'object',required:['type'],properties:{type:{type:'string',enum:[...LAYOUTS]}},additionalProperties:true,description:'Classic motion graphics matching the saved shot.layout. Fields follow the presentation instructions; story illustration is still drawn in code.'},
         headline:{type:'object',required:['text'],properties:{text:{type:'string',maxLength:44},at:{type:'string'},color:{type:'string'}},additionalProperties:false},
+        motion:{type:'object',required:['verb'],properties:{verb:{type:'string',enum:VERB_NAMES,description:'What happens in this scene, different from its neighbours. The engine moves the cut, words, cards and camera in the manner of this verb.'},
+          enter:{type:'string',enum:[...CUTS]},text:{type:'string',enum:[...MOVES]},items:{type:'string',enum:[...MOVES]},camera:{type:'string',enum:[...CAMERAS]}},additionalProperties:false},
       }, additionalProperties: true },
     } },
   },

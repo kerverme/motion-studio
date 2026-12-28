@@ -3,10 +3,12 @@ import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {Hono} from 'hono';
 import {checkpointSubmission,registerClassicRecovery} from './classic-recovery.js';
+import {withMotion} from './motion-language.js';
 
 const metadata={title_th:'ซื้อของขวัญวันพ่อ พ่อขอใบเสร็จ'}, receipt='resp_original_submit';
 const script=['open','tin'].map(id=>({id,text:id+' narration'}));
-function fixture() {
+/** `scenes`: the drawn scenes. Then the draft gets its movements the way studio.ts writes them. */
+function fixture(scenes?:Record<string,any>[]) {
   const app=new Hono(), id=randomUUID(), path='/app/api/studio/drafts/'+id+'/classic-review';
   const row:any={id,status:'failed',revision:'old',storyboard:{script},draft:null,actualArt:'current drawing',
     creative:{engine:'classic'},log:[
@@ -29,9 +31,9 @@ function fixture() {
   registerClassicRecovery(app,db,{guard:async(_,next)=>next(),
     readReceipt:async id=>{reads.push(id);assert.equal(id,receipt);return {id,status:'completed',output:[
       {type:'function_call',name:'submit_episode',arguments:JSON.stringify(metadata)}]};},
-    build:async(row,input)=>{assert.deepEqual(input,metadata);return {
-      draft:{...input,real_art:row.actualArt},estimated:12,
-      payload:{script,cast:[],art:row.actualArt,presentation_version:1,motion_review:true,opening_frame_cover:true}
+    build:async(row,input,_note,shown)=>{assert.deepEqual(input,metadata);const moved=scenes?{scenes:withMotion({script,scenes:scenes as any},shown).scenes}:{};return {
+      draft:{...input,real_art:row.actualArt,...moved},estimated:12,
+      payload:{script,cast:[],art:row.actualArt,...moved,presentation_version:1,motion_review:true,opening_frame_cover:true}
     };}
   });
   const post=async(body:any,suffix='')=>app.request(path+suffix,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
@@ -73,6 +75,23 @@ test('a saved checkpoint avoids provider reads and stale or incomplete previews 
   row.revision='new';assert.equal((await post({...approval,review_id:second.review_id},'/approve')).status,409);
   row.status='writing';assert.equal((await post({})).status,409);
   assert.deepEqual(reads,[]);assert.equal(checks.length,2);
+});
+test('the owner approves the movements of the preview, also when they would be chosen differently today',async()=>{
+  const drawn=[{seg:'open',type:'custom',code:'one'},{seg:'tin',type:'custom',code:'two'}];
+  const approve=async(change:(scenes:any[])=>void)=>{
+    const {row,post,checks,finish}=fixture(drawn);
+    row.planner_checkpoint={state:{classicSubmit:metadata}};
+    const first=await (await post({})).json() as any;
+    assert.ok(checks[0].payload.scenes.every((s:any)=>s.motion?.enter&&s.motion.camera),'the preview is drawn with its movements');
+    change(checks[0].payload.scenes);finish();
+    const answer=await post({review_id:first.review_id,reviewed:true,motion_review:'a specific scene review of the artwork and movement'},'/approve');
+    return {status:answer.status,scenes:row.draft?.scenes,shown:checks[0].payload.scenes};
+  };
+  const later=await approve(scenes=>{scenes[1].motion={verb:'eat',enter:'splash',text:'wave',items:'swim',camera:'right'};});
+  assert.equal(later.status,200);assert.deepEqual(later.scenes,later.shown);
+  const before=await approve(scenes=>{for(const s of scenes)delete s.motion;});
+  assert.equal(before.status,200);assert.deepEqual(before.scenes,drawn,'a preview from before the movements is produced as it was seen');
+  assert.equal((await approve(scenes=>{scenes[1].code='another drawing';})).status,409,'any other difference still needs a new preview');
 });
 test('unrelated receipt IDs, ambiguous submissions and non-Classic drafts cannot open a new worker check',async()=>{
   const {row,post,reads,checks}=fixture();

@@ -256,7 +256,9 @@ test('a scene queued for 31 minutes survives restart with its script, drawings a
   assert.equal(ready.job_id,null);
   assert.deepEqual(ready.storyboard,initial.storyboard);
   assert.deepEqual(ready.draft.script,script);
-  assert.deepEqual(ready.draft.scenes,scenes);
+  // Finished scenes also carry the movements that fit what happens in them; the drawings themselves are untouched.
+  assert.deepEqual(ready.draft.scenes.map(({motion,...drawn}:any)=>drawn),scenes);
+  assert.ok(ready.draft.scenes.every((s:any)=>s.motion.enter&&s.motion.text&&s.motion.camera));
   assert.deepEqual(ready.artwork.scenes,scenes);
   assert.deepEqual((await read(restarted,id)).scene_progress,{done:6,total:6});
   assert.equal(ready.planner_checkpoint,null);

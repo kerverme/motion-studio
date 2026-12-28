@@ -395,7 +395,8 @@ for (const drawing of [{provider: 'anthropic', model: 'claude-opus-5-5', reasoni
   assert.equal(run.sent.filter(s => s.role === 'writer').length, 3, 'no writer request to resubmit metadata after the repair');
   assert.equal(run.sent.filter(s => s.role === 'drawer').length, 10, 'eight assets, one repair, one approval');
   assert.match(run.draft.scenes[1].code, /460,700,240/);
-  assert.deepEqual(run.draft.scenes.filter((_: any, i: number) => i !== 1), draft.scenes.filter((_, i) => i !== 1), 'completed scenes are preserved');
+  // Every finished scene also carries its movements; the drawing itself is untouched.
+  assert.deepEqual(run.draft.scenes.map(({motion, ...drawn}: any) => drawn).filter((_: any, i: number) => i !== 1), draft.scenes.filter((_, i) => i !== 1), 'completed scenes are preserved');
   const repair = run.usage.stages.find((s: any) => s.stage === 'repair');
   assert.deepEqual([repair.provider, repair.model, repair.reasoning, repair.turns], [drawing.provider, drawing.model, drawing.reasoning, 1]);
 });

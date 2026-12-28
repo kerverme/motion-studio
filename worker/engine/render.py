@@ -1,6 +1,6 @@
 """Frame composition and scene rendering. Episode code supplies SCENES = {segment_id: (fn, (top_rgb, bottom_rgb))}."""
 import importlib.util, os, subprocess, sys, types
-from . import core, styles
+from . import core, cuts, moves, styles
 from .core import W, H, FPS, gradient, eio, series_tag, subtitles
 from PIL import Image, ImageDraw
 
@@ -40,17 +40,28 @@ def scene_frame(mod, sid, t):
     return out
 
 
-def _layers(mod, sid, t):
+def _held(mod, sid, t):
+    """The picture of a scene, drawn again only when its style shows a new drawing (stop motion holds each one for several frames)."""
+    if STYLE == 'classic':
+        return scene_frame(mod, sid, t)
+    th = styles.hold_time(STYLE, t)
+    if _LAST.get('key') != (sid, th):
+        _LAST.update(key=(sid, th), img=scene_frame(mod, sid, th))
+    return _LAST['img'].copy()
+
+
+def _layers(mod, sid, t, engine_motion=True):
+    """(world, characters, words and cards). engine_motion=False leaves out what the engine itself moves: camera, words and cards."""
     from . import templates
     fn, (top, bot) = mod.SCENES[sid]
     img = gradient(top, bot)
     chars = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     ui = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    templates.UI.update(base=img, layer=ui, chars=chars)
+    templates.UI.update(base=img, layer=ui, chars=chars, still=not engine_motion)
     try:
         fn(img, ImageDraw.Draw(img, 'RGBA'), t)
     finally:
-        templates.UI.update(base=None, layer=None, chars=None)
+        templates.UI.update(base=None, layer=None, chars=None, still=False)
     return img, chars, ui
 
 
@@ -80,10 +91,22 @@ def _styled(mod, k, t, transition):
     return img.copy()
 
 
+def _entered(mod, k, t, cut, seconds):
+    """Scene k with the cut that the story gave it. Both pictures are finished, so every style and every cut fit together."""
+    u = (t - core.STARTS[k]) / seconds
+    if k == 0 or u >= 1:
+        return _held(mod, core.ORDER[k], t)
+    return cuts.between(cut, lambda: scene_frame(mod, core.ORDER[k - 1], styles.hold_time(STYLE, t)),
+                        lambda: scene_frame(mod, core.ORDER[k], styles.hold_time(STYLE, t)), u, k)
+
+
 def frame(mod, t, transition=0.3):
     k = max(i for i, s in enumerate(core.STARTS) if t >= s)
     sid = core.ORDER[k]
-    if STYLE != 'classic':
+    cut, seconds = moves.enter(mod.SCENES, sid)
+    if cut != 'iris':
+        img = _entered(mod, k, t, cut, seconds)
+    elif STYLE != 'classic':
         img = _styled(mod, k, t, transition)
     else:
         img = scene_frame(mod, sid, t)
@@ -97,7 +120,7 @@ def frame(mod, t, transition=0.3):
             img = Image.composite(img, prev, mask)
     d = ImageDraw.Draw(img, 'RGBA')
     series_tag(img, d)
-    subtitles(img, t)
+    subtitles(img, t, getattr(mod.SCENES, 'motion', {}).get(sid, {}).get('text'))
     d.rectangle((0, H - 10, W * t / core.END, H), fill=(255, 225, 60, 255))
     return img.convert('RGB')
 

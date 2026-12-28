@@ -5,7 +5,8 @@ import {z} from 'zod';
 import {needsFreshPlannerConsent} from './legacy-planner-resume.js';
 import {IS_STUDIO_DRAFT} from './studio-draft-queries.js';
 
-type Build = (row:any, metadata:Record<string,any>, motionReview?:string) => Promise<{
+/** `shown`: the scenes of the preview that the owner approves. They keep the movements seen there. */
+type Build = (row:any, metadata:Record<string,any>, motionReview?:string, shown?:Record<string,any>[]) => Promise<{
   draft:Record<string,any>; payload:any; estimated:number|null;
 }>;
 const metadataObject = z.record(z.unknown());
@@ -136,7 +137,7 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
     const note=typeof body.motion_review==='string'?body.motion_review.trim():'';
     if(check.payload.motion_review && (note.length<20 || note.length>1500)) return c.json({error:'กรุณาอธิบายการเคลื่อนไหวที่ตรวจเห็น (20–1500 ตัวอักษร)'},422);
     try {
-      const {draft,estimated,payload}=await options.build(row,check.payload.owner_review.metadata,note);
+      const {draft,estimated,payload}=await options.build(row,check.payload.owner_review.metadata,note,check.payload.scenes);
       const {owner_review,...inspected}=check.payload;
       if(!isDeepStrictEqual(inspected,JSON.parse(JSON.stringify(payload)))) return c.json({error:'ภาพหรือบทเปลี่ยนระหว่างตรวจ กรุณาเตรียมพรีวิวใหม่'},409);
       const msg={at:new Date().toISOString(),msg:'ตรวจภาพจริงของทุกฉากแล้ว ร่างพร้อมตรวจบทและราคาผลิต'};

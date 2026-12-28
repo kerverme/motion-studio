@@ -14,6 +14,8 @@ from functools import lru_cache
 
 from PIL import Image, ImageDraw
 
+from . import acts, gauges
+
 W, H = 1080, 1920
 SS = 3                      # supersampling of each shape's own tile (cheap anti-aliasing)
 MAX_SHAPES = 3500           # per frame
@@ -69,6 +71,50 @@ def _noise(x, k=0):
     return _rnd(i, k) * (1 - f) + _rnd(i + 1, k) * f
 
 
+# Movements with weight, all from 0 to 1. spring() takes the seconds since its start, the others a share of the time (0..1).
+def _spring(x, speed=2.2, damp=5.0):
+    return 0.0 if x <= 0 else 1 - math.exp(-damp * x) * math.cos(6.2831853 * speed * x)
+
+
+def _bounce(x):
+    """Falls to its place and bounces there."""
+    x = _clamp(x) * 2.75
+    for end, middle, floor in ((1, 0, 0), (2, 1.5, .75), (2.5, 2.25, .9375), (3, 2.625, .984375)):
+        if x < end:
+            return 7.5625 * ((x - middle) / 2.75) ** 2 + floor
+
+
+def _back(x):
+    x = _clamp(x) - 1
+    return 1 + 2.7 * x ** 3 + 1.7 * x ** 2
+
+
+def _anticipate(x):
+    """First a little back, then past the goal, then to it."""
+    x = _clamp(x)
+    return -.12 * math.sin(math.pi * x / .25) if x < .25 else _back((x - .25) / .75)
+
+
+_EASES = {'linear': lambda x: x, 'ease': _ease, 'in': lambda x: x * x * x, 'out': _ease_out, 'back': _back, 'anticipate': _anticipate,
+          'spring': lambda x: 1 - math.exp(-5 * x) * math.cos(11 * x) * (1 - x), 'bounce': _bounce, 'hold': lambda x: 0.0}
+
+
+def _key(t, keys):
+    """The value at t of [(time, value), (time, value, how), …]; `how` is the way to that value. A value is a number or a tuple of numbers."""
+    keys = list(keys)[:60]
+    if not keys:
+        raise ArtError('key(t, [(time, value, "ease"), ...]) needs at least one point')
+    if t <= keys[0][0]:
+        return keys[0][1]
+    for a, b in zip(keys, keys[1:]):
+        if t < b[0]:
+            u = _EASES.get(b[2] if len(b) > 2 else 'ease', _ease)((t - a[0]) / max(1e-6, b[0] - a[0]))
+            if isinstance(a[1], (tuple, list)):
+                return tuple(_lerp(x, y, u) for x, y in zip(a[1], b[1]))
+            return _lerp(a[1], b[1], u)
+    return keys[-1][1]
+
+
 def col(c, alpha=None):
     if isinstance(c, str):
         if c in NAMES:
@@ -118,6 +164,7 @@ class Canvas:
         self._hooks = hooks or {}
         self.w, self.h = img.size
         self.mood, self.talk, self.wave, self.pose = 'normal', 0.0, 0.0, 'stand'
+        self._t, self._body = 0.0, None      # time of the frame; what the figure of a portrait does with its body (acts.py)
 
     # --- transforms
     def push(self):
@@ -267,18 +314,43 @@ class Canvas:
             band.putpixel((0, yy), tuple(int(_lerp(a[i], b[i], f)) for i in range(3)) + (255,))
         self._im.alpha_composite(band.resize((self.w, y1 - y0)), (0, y0))
 
-    def text(self, x, y, s, size=64, color='white', stroke=6):
-        put, text_img = self._hooks.get('put'), self._hooks.get('text_img')
+    def text(self, x, y, s, size=64, color='white', stroke=6, at=None, move='pop'):
+        """`at`: the second at which the text comes, with a move of engine/moves.py"""
+        put, text_img, show = self._hooks.get('put'), self._hooks.get('text_img'), self._hooks.get('show')
         if put and text_img:
-            a = self._m[-1]
-            put(self._im, text_img(str(s)[:60], int(_clamp(size * self._k(), 12, 220)), 800, col(color), int(stroke), (30, 20, 60)), a[0] * x + a[2] * y + a[4], a[1] * x + a[3] * y + a[5])
+            (px, py), = self._tp([(x, y)])
+            im = text_img(str(s)[:60], int(_clamp(size * self._k(), 12, 220)), 800, col(color), int(stroke), (30, 20, 60))
+            if at is None or not show:
+                put(self._im, im, px, py)
+            else:
+                show(self._im, im, px, py, self._t - float(at), str(move))
+
+    def meter(self, kind, x, y, w, h, value, color=None, low=0.25, label=None):
+        """a gauge with its centre at (x, y): engine/gauges.py. `value` is 0..1 or [(second, level), …]"""
+        gauges.draw(self, str(kind), x, y, w, h, value, self._t, None if color is None else col(color), float(low), label)
+
+    def limb(self, part, x, y, color, w=40, outline=None, upper=None, lower=None):
+        """an arm or a leg from its joint (x, y), bent by what the figure does -> (x, y, angle) of its hand or foot"""
+        if part not in acts.LIMBS:
+            raise ArtError('c.limb(part, x, y, color, w): part is one of ' + ', '.join(acts.LIMBS))
+        a, b = (self._body or acts.pose('', 0, wave=self.wave, t=self._t))[part]
+        long = acts.ARM if part.startswith('arm') else acts.LEG
+        upper, lower = long[0] if upper is None else upper, long[1] if lower is None else lower
+        ex, ey = x + math.sin(math.radians(a)) * upper, y + math.cos(math.radians(a)) * upper
+        hx, hy = ex + math.sin(math.radians(b)) * lower, ey + math.cos(math.radians(b)) * lower
+        if outline is not None:
+            self.path([(x, y), (ex, ey), (hx, hy)], outline, w + 14)
+        self.path([(x, y), (ex, ey), (hx, hy)], color, w)
+        return hx, hy, b
 
     # --- characters of the episode's cast and the channel mascot (drawn by the engine, with their uploaded look)
-    def person(self, who, x, y, size=240, mood='normal', talk=0.0, pose='stand', wave=0.0):
+    def person(self, who, x, y, size=240, mood='normal', talk=0.0, pose='stand', wave=0.0, act=None, at=0.0, face=1):
+        """`act`: what the body does (engine/acts.py) from second `at` on, or [(second, act), …]; face=-1 looks to the left"""
         fn = self._hooks.get('person')
         if fn:
             (px, py), = self._tp([(x, y)])
-            fn(self._im, who, px, py, size * self._k(), mood, talk, pose, wave)
+            more = {} if act is None else {'body': acts.body(act, self._t, float(at), face, float(wave))}
+            fn(self._im, who, px, py, size * self._k(), mood, talk, pose, wave, **more)
 
     def cue(self, word):
         """seconds from the start of this scene to when `word` is spoken in the narration (use it to time reveals)"""
@@ -300,6 +372,7 @@ GLOBALS = {
     'atan2': lambda y, x: math.degrees(math.atan2(y, x)), 'sqrt': lambda v: math.sqrt(max(0.0, v)), 'hypot': math.hypot, 'pi': math.pi,
     'floor': math.floor, 'ceil': math.ceil, 'lerp': _lerp, 'clamp': _clamp, 'ease': _ease, 'ease_out': _ease_out, 'osc': _osc,
     'pingpong': _pingpong, 'rnd': _rnd, 'noise': _noise, 'mix': _mix, 'shade': _shade, 'rgb': _rgb,
+    'key': _key, 'spring': _spring, 'bounce': _bounce, 'back': _back, 'anticipate': _anticipate,
     'range': _safe_range, 'len': len, 'min': min, 'max': max, 'abs': abs, 'round': round, 'int': int, 'float': float, 'sum': sum,
     'enumerate': enumerate, 'zip': zip, 'list': list, 'tuple': tuple, 'sorted': sorted, 'reversed': reversed, 'bool': bool, 'str': str,
     'True': True, 'False': False, 'None': None,
@@ -405,6 +478,7 @@ def compile_art(art, code, label='scene'):
 def run(fn, img, t, p, hooks=None, canvas=None):
     """Draw with a shared nested shape/time budget; portrait calls cannot reset it."""
     c = canvas or Canvas(img, hooks)
+    c._t = float(t)
     budget = _ACTIVE_BUDGET.get()
     token = None
     if budget is None:
@@ -453,13 +527,19 @@ def compile_portrait(code):
     return compile_art('', code, 'portrait')
 
 
-def draw_portrait(img, code, cx, cy, size, t, mood='normal', talk=0.0, wave=0.0, pose='stand', alpha=1.0):
-    """Canonical head center (0,0), width 200, feet y=370; transparent, reused in scene/cover."""
+def draw_portrait(img, code, cx, cy, size, t, mood='normal', talk=0.0, wave=0.0, pose='stand', alpha=1.0, body=None):
+    """Canonical head center (0,0), width 200, feet y=370; transparent, reused in scene/cover. `body` comes from acts.body()."""
     fn = compile_portrait(code)
     target = Image.new('RGBA', img.size, (0, 0, 0, 0)) if alpha < 1 else img
     c = Canvas(target)
     c.move(float(cx), float(cy))
     c.scale(max(10, float(size)) / 200.0)
+    if body:
+        c.move(body['dx'], body['dy'] + body['pivot'] + (body['sink'] if '.limb(' in code else 0))
+        c.rotate(body['rot'])
+        c.scale(body['sx'], body['sy'])
+        c.move(0, -body['pivot'])
+        c._body, wave = body, max(float(wave), body['wave'])
     c.mood, c.talk, c.wave, c.pose = str(mood), _clamp(float(talk)), _clamp(float(wave)), str(pose)
     run(fn, target, t, c.talk, canvas=c)
     if alpha < 1:

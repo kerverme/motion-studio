@@ -35,6 +35,7 @@ import { NARRATION_STYLES, SOURCE_TEXT_LIMIT, SOURCE_READ_LIMIT, parseNarration,
 import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, referencePresenterProblem, characterPolicyPrompt, type PresenterKind } from './character-policy.js';
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
 import {LAYOUTS,presentationVersion,withPresentationPolicy,presentationPrompt} from './presentation.js';
+import {ACTS,GAUGES,motionLabels,withMotion} from './motion-language.js';
 
 import {ParallaxSettings, makeBoard, planInstruction} from './parallax-board.js';
 import {parallaxEnabled,registerParallax} from './parallax-routes.js';
@@ -571,7 +572,9 @@ Preserve the same identity throughout the episode; reuse each cast member's port
 Likeness is a stylised interpretation, not a guaranteed exact copy. Describe uncertainty where the reference is small or obscured.
 portrait_code (≤9000 chars) is standalone Python def draw(c,t,p): using the same canvas shapes below. Canonical head centre (0,0), head width about 200,
 full silhouette within x=-160..160, y=-140..370, feet near y=370. Draw on transparency (no background); c.person/c.cat/c.grad are forbidden inside portraits.
-Use c.mood, c.talk (0..1), c.wave, c.pose to animate face/arms; t is seconds, p is normalised talk. Portrait code cannot call top-level art helpers.
+Use c.mood (sleep = closed eyes) and c.talk (0..1) to animate the face; t is seconds, p is normalised talk. Portrait code cannot call top-level art helpers.
+Draw every arm and leg with c.limb, never as a fixed shape: only then can the figure walk, climb, fall, hug or shiver. x2, y2, a = c.limb(part, x, y, color, w=40, outline=None) bends that limb for the act of the moment and returns its hand or foot with the angle there.
+In this order: c.limb("leg_l", -34, 214, trousers, 46) and c.limb("leg_r", 34, 214, trousers, 46) with a shoe at each (x2, y2); c.limb("arm_l", -62, 128, sleeve, 38) with a hand; the body, about x=-72..72, y=92..238; c.limb("arm_r", 62, 128, sleeve, 38) with a hand; the head last. An animal on four legs draws its own legs.
 Use enough facial geometry to reflect the reference. Every invented character also needs bespoke portrait_code. Optional legacy clothing fields may be included.
 ## Cover + opening (the owner's standing rule for EVERY clip)
 Every clip has a main character: cast[0]. Its "name" is the name the clip is about. The cover image reads "คนนี้ชื่อ “<name>”" with that character, so cast[0].name must be a real, speakable Thai name or nickname (≤ 14 characters).
@@ -589,7 +592,7 @@ so viewers see clearly who "this person" is in the first seconds (like the cover
 
 ## Characters in EVERY frame, acting out the context (the owner's standing rule)
 Every custom scene must actually draw at least one named cast member with c.person("name", ...). The mint cat mascot is optional.
-Animate the cast with movement, expression, scale, rotation and poses suited to the narration. Show uploaded characters clearly in at least a third of the shots.
+The cast acts the narration out with its whole body (act in c.person) and its face, not only by standing and talking. Show uploaded characters clearly in at least a third of the shots.
 Do not paste a static portrait on the same background throughout. Use c.cue("word") to align reveals and movement to the narration.
 
 ## Pace (the owner wants it faster)
@@ -626,19 +629,22 @@ Canvas methods (colours: (r,g,b) tuples, "#ff8800", or white black red orange ye
 - c.line(x0, y0, x1, y1, color, w=8); c.path([(x,y),...], color, w=8, alpha=1, smooth=False, closed=False) (smooth=True rounds the corners: tails, limbs, vines);
   c.arc(x, y, r, a0, a1, color, w=8) angles in degrees (0 = right, 90 = down)
 - c.push() / c.pop() save/restore the transform; c.move(x, y), c.rotate(deg), c.scale(s) or c.scale(sx, sy) apply to everything drawn after (build a figure around (0,0), then move/scale/rotate it)
-- c.text(x, y, "short text", size=64, color="white", stroke=6) (≤ 60 chars, Thai ok, for signs and labels)
-- c.person("name", x, y, size=240, mood="normal", talk=0, pose="stand", wave=0.0) draws a cast member with their uploaded look: (x, y) is the head centre and the body extends about 1.85 x size below it;
-  moods normal|happy|shock|think. c.cat(x, y, size=160, mood="normal") draws the channel's mint cat mascot (moods normal|happy|shock|worried)
+- c.text(x, y, "short text", size=64, color="white", stroke=6, at=None) (≤ 60 chars, Thai ok, for signs and labels; at=c.cue("word") lets it arrive at that word)
+- c.person("name", x, y, size=240, mood="normal", talk=0, act="stand", at=0, face=1) draws a cast member with their uploaded look: (x, y) is the head centre and the body extends about 1.85 x size below it;
+  moods normal|happy|shock|think|sleep. act = what the body does from second at on, or a list: act=[(0, "walk"), (c.cue("ล้ม"), "fall")]; face=-1 looks left. Acts: ${ACTS.join('|')}
+- c.meter(kind, x, y, w, h, value, color=None, label=None) draws a finished gauge centred on (x, y); value 0..1 or timed levels [(0, .9), (c.cue("ลดลง"), .3)] that ease, show what was lost and warn when low. Kinds: ${GAUGES.join('|')}
+- c.cat(x, y, size=160, mood="normal") draws the channel's mint cat mascot (moods normal|happy|shock|worried)
 - c.cue("word") = seconds from the scene start until that word is spoken in the narration: time reveals to it, e.g. k = ease_out((t - c.cue("ลิง")) * 2.5)
 Helpers: sin(deg) cos(deg) tan(deg) atan2(y,x) sqrt hypot pi floor ceil lerp(a,b,x) clamp(x,a,b) ease(x) ease_out(x) osc(t, period, amp) pingpong(t, period)
+key(t, [(0, a), (c.cue("word"), b, "anticipate"), ...]) = the value at t between timed points (numbers or tuples; the way to each: linear ease in out back anticipate spring bounce hold)
 rnd(i) (0..1, repeatable) noise(x) mix(c1,c2,x) shade(color, k) (k>0 lighter, k<0 darker) rgb(r,g,b) range len min max abs round int float sum enumerate zip list sorted.
 At top level, use ONLY function definitions and literal constant assignments: no calls, calculations, loops or computed default arguments. Put executable work inside draw or helper functions. The code is checked and a sandbox runs it. Allowed: def, if/else, for (at most 2 loops nested; range up to 300), assignments, arithmetic, f-strings, lists/tuples/dicts, lambda.
 NOT allowed (the check rejects them): import, while, class, try, with, global, print, open, anything starting with "_", "**" except small integer powers, string .format.
 Make it good: build each figure from many shapes (≥ 20 for the main subject), outline main shapes (outline=shade(color,-0.4)), shade with a lighter belly/highlight and a darker
-side, give creatures eyes, ears and a mouth, keep the main subject big (≥ 350 px) and give everything a little life with osc()/pingpong() (bobbing, blinking, tail, arms).
+side, give creatures eyes, ears and a mouth, keep the main subject big (≥ 350 px). Things move because something happens to them, each in its own way: wind up, act, overshoot, settle (key); heavy ones slowly, light ones quickly. Do not let everything pop in or bob with osc().
 Stay under ~600 shapes per frame. Example of the pattern (shorten, do not copy):
-art: def monkey(c, x, y, s, t, mood):\n  fur = rgb(150,98,60)\n  c.push(); c.move(x, y + osc(t, 0.8, 6*s)); c.scale(s)\n  c.path([(60,120),(140,90),(170,20),(130,-30)], fur, 22, 1, True)\n  c.ellipse(0, 90, 70, 90, fur); c.circle(0, -30, 70, fur); c.ellipse(0, -14, 50, 44, rgb(236,196,156))\n  c.ellipse(-22,-38,7,8,"black"); c.ellipse(22,-38,7,8,"black")\n  c.pop()
-scene code: def draw(c, t, p):\n  c.grad(rgb(255,196,120), rgb(255,236,190))\n  k = ease_out((t - c.cue("ลิง")) * 2.2)\n  monkey(c, lerp(1250, 640, k), 1120, 2.1, t, "happy")\n  c.person("ตั้ม", 250, 780, 250)
+art: def monkey(c, x, y, s, t, mood):\n  fur = rgb(150,98,60)\n  c.push(); c.move(x, y - 30*s*abs(sin(200*t))); c.scale(s)\n  c.path([(60,120),(140,90),(170,20),(130,-30)], fur, 22, 1, True)\n  c.ellipse(0, 90, 70, 90, fur); c.circle(0, -30, 70, fur); c.ellipse(0, -14, 50, 44, rgb(236,196,156))\n  c.ellipse(-22,-38,7,8,"black"); c.ellipse(22,-38,7,8,"black")\n  c.pop()
+scene code: def draw(c, t, p):\n  c.grad(rgb(255,196,120), rgb(255,236,190))\n  s = c.cue("ลิง")\n  monkey(c, key(t, [(s, 1250), (s + .7, 640, "back")]), 1120, 2.1, t, "happy")\n  c.person("ตั้ม", 250, 780, 250, act=[(0, "walk"), (s + .5, "hide")])
 
 ## Visual style
 Every episode is drawn in one visual style (all code-drawn): ${STYLE_NAMES.map((k) => `${k} (${STYLES[k].en})`).join('; ')}.
@@ -1063,7 +1069,7 @@ export function buildPackage(topic: string, d: DraftT, research: Seen[]) {
     sfx: [...cues.entries()].map(([id, cs]) => ({ id, prompt: customSfx.get(id)?.prompt ?? SFX[id].prompt, duration: customSfx.get(id)?.duration ?? SFX[id].duration, cues: cs })),
     style: d.style && STYLES[d.style] ? d.style : 'classic',
     scene_code: sceneCode(d),
-    storyboard: d.scenes.map((s: any) => ({ ...d.storyboard?.shots.find(x => x.seg === s.seg), seg: s.seg, visual: d.storyboard?.shots.find(x => x.seg === s.seg)?.visual || `template:${s.type}`, onscreen: firstLine(s), bg: s.bg ?? null, transition: 'iris' })),
+    storyboard: d.scenes.map((s: any) => ({ ...d.storyboard?.shots.find(x => x.seg === s.seg), seg: s.seg, visual: d.storyboard?.shots.find(x => x.seg === s.seg)?.visual || `template:${s.type}`, onscreen: firstLine(s), bg: s.bg ?? null, transition: s.motion?.enter ?? 'iris' })),
     sources: d.sources.map((s) => {
       const r = byUrl.get(normUrl(s.url));
       return { url: s.url, publisher: s.publisher, title: s.title || r?.title, published: s.published, collected: r?.collected || todayIso(), methodology: s.methodology,
@@ -1990,7 +1996,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             const checkpoint = Artwork.safeParse({art:parsed.data.art,art_saved:artwork.art_saved,cast:parsed.data.cast,scenes:parsed.data.scenes});
             if (checkpoint.success) { artwork = checkpoint.data; await persistArtwork(); }
             const d0 = applyCast(parsed.data, reqChars);
-            const d = { ...d0, ...narration, cover_mode: 'opening_frame' as const, ...(fixedStyle ? { style: fixedStyle } : {}), music_mode: row.music_mode === 'ai' ? 'ai' as const : 'default' as const };
+            const d = withMotion({ ...d0, ...narration, cover_mode: 'opening_frame' as const, ...(fixedStyle ? { style: fixedStyle } : {}), music_mode: row.music_mode === 'ai' ? 'ai' as const : 'default' as const });
             let sourceReview = '';
             const missing = d.sources.filter(src => !seen.has(normUrl(src.url)) && !attemptedVerification.has(normUrl(src.url))).slice(0,4);
             if (!localSubmit && !approving && missing.length && planner === 'openai' && verificationCalls < 4) {
@@ -2435,7 +2441,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       const parsed=Draft.safeParse(r.draft);
       if(parsed.success)costs=legacyQuote(r,buildPackage(r.topic,parsed.data,r.draft.research_seen||[]));
     }
-    return c.json({ ...summary(r),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
+    return c.json({ ...summary(r),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       brain_labels: draftBrainLabels(r),
       research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r), research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
   });
@@ -2468,7 +2474,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if(!env.OPENAI_API_KEY) throw Error('เปิดคำตอบ OpenAI เดิมไม่ได้');
       return openaiResponse({}, {responseId,pollOnce:true,apiKey:env.OPENAI_API_KEY,baseUrl:OPENAI_URL});
     },
-    build:async(row, metadata, motionReview)=>{
+    build:async(row, metadata, motionReview, shown)=>{
       const board=Storyboard.parse(row.storyboard), artwork=Artwork.parse(row.artwork);
       if(!artworkComplete(artwork,board)) throw Error('ภาพหรือคนในร่างยังไม่ครบตาม storyboard');
       const recurring=row.recurring_character===true, characters=row.characters || [];
@@ -2478,8 +2484,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         story_mode:row.story_mode || 'name_story',motion_review:motionReview || undefined
       },recurring,kind,directorVersion(row.director_version),row.note || '',presentationVersion(row.presentation_version));
       const cast=applyCast(Draft.parse(canonical),characters);
-      const d={...cast,...parseNarration(row),cover_mode:'opening_frame' as const,
-        style:row.style && STYLES[row.style]?row.style:recurring?'classic':cast.style,music_mode:row.music_mode==='ai'?'ai' as const:'default' as const};
+      const d=withMotion({...cast,...parseNarration(row),cover_mode:'opening_frame' as const,
+        style:row.style && STYLES[row.style]?row.style:recurring?'classic':cast.style,music_mode:row.music_mode==='ai'?'ai' as const:'default' as const},shown);
       const evidence=savedResearchEvidence(row.research || []);
       const seen=new Map(evidence.map(s=>[normUrl(s.url),s]));
       const recent=await recentEpisodes(pool,row.id);

@@ -13,12 +13,13 @@ from .core import (W, H, SEG, clamp, lerp, eo, eio, eob, pop, fade, text_img, F,
 from .core import put as _core_put, draw_cat as _core_draw_cat
 from .characters import draw_person as _draw_person, look_style
 from .props import check, stamp as _props_stamp
-from . import artkit
+from . import artkit, moves
+from .cuts import CUTS
 
 # When a visual style is active, cards, text, icons and stamps that templates place on the frame go to a separate UI layer, which
 # the renderer composites crisply over the styled world (backgrounds, sets, characters). With the classic style nothing changes.
 # Characters go to their own layer too, so styles that would make a face unrecognisable (bricks, facets) can treat them separately.
-UI = {'base': None, 'layer': None, 'chars': None}
+UI = {'base': None, 'layer': None, 'chars': None, 'still': False}   # still: leave out what the engine moves (motion_metrics.py)
 
 
 def _ui(dst):
@@ -174,18 +175,24 @@ def clean(txt):
 def text_img(txt, *a, **k):  # every template string goes through clean()
     return core.text_img(clean(txt) or ' ', *a, **k)
 
+def _fit(txt, size, maxw, weight, max_lines):
+    """(font size, lines): the text wrapped, in a smaller font until it needs no more than max_lines."""
+    s = size
+    lines = wrap(txt, s, maxw, weight)
+    while len(lines) > max_lines and s > size * 0.55:
+        s = int(s * 0.9)
+        lines = wrap(txt, s, maxw, weight)
+    return s, lines[:max_lines + 1]
+
+
 def tblock(txt, size, maxw, weight=800, fill=WHITE, stroke=0, sfill=INK, max_lines=3, lh=1.12, align='center'):
     """Wrapped, centred text as one RGBA image; shrinks the font until it fits in max_lines."""
     txt = clean(txt or '')
     key = (txt, size, maxw, weight, fill, stroke, sfill, max_lines, align)
     if key in _blk:
         return _blk[key]
-    s = size
-    lines = wrap(txt, s, maxw, weight)
-    while len(lines) > max_lines and s > size * 0.55:
-        s = int(s * 0.9)
-        lines = wrap(txt, s, maxw, weight)
-    ims = [text_img(l, s, weight, fill, stroke, sfill) for l in lines[:max_lines + 1]]
+    s, lines = _fit(txt, size, maxw, weight, max_lines)
+    ims = [text_img(l, s, weight, fill, stroke, sfill) for l in lines]
     step = int(s * lh)
     w = max(i.width for i in ims) if ims else 1
     h = step * (len(ims) - 1) + (ims[-1].height if ims else 1)
@@ -193,8 +200,73 @@ def tblock(txt, size, maxw, weight=800, fill=WHITE, stroke=0, sfill=INK, max_lin
     for k, im in enumerate(ims):
         x = (w - im.width) // 2 if align == 'center' else 0
         out.alpha_composite(im, (x, k * step))
+    out.info['words'] = lambda: _words(key, s, lines, step, out.size)
     _blk[key] = out
     return out
+
+
+_parts = {}
+
+
+def _words(key, s, lines, step, size):
+    """The lines and the single words of a text block with their places from its centre, for moves that need them (engine/moves.py)."""
+    if key in _parts:
+        return _parts[key]
+    _, _, _, weight, fill, stroke, sfill, _, align = key
+    f, out = F(s, weight), {'lines': [], 'words': [], 'fill': fill}
+    for k, line in enumerate(lines):
+        line = clean(line) or ' '
+        im = text_img(line, s, weight, fill, stroke, sfill)
+        x0, y0 = ((size[0] - im.width) // 2 if align == 'center' else 0) - size[0] / 2, k * step - size[1] / 2
+        l, tp, _, _ = f.getbbox(line, stroke_width=stroke)
+        ox, oy = x0 + 6 + stroke - l, y0 + 6 + stroke - tp        # where the line was written from
+        # Vowels and tone marks above and below stay with their letter.
+        letters = [m.end() for m in re.finditer(r'.[\u0e31\u0e33-\u0e3a\u0e47-\u0e4e]*', line)]
+        out['lines'].append({'im': im, 'x': x0 + im.width / 2, 'y': y0 + im.height / 2, 'stops': [f.getlength(line[:e]) + 6 + stroke - l for e in letters]})
+        at_ = 0
+        for word in _tokens(line):
+            start, at_ = at_, at_ + len(word)
+            if not word.strip():
+                continue
+            dx = ox + f.getlength(line[:start])
+            item = {'y0': y0, 'y1': y0 + im.height}
+            for layer, ring in (('front', 0), ('back', stroke)):
+                item[layer] = core.text_img(word, s, weight, fill if layer == 'front' else sfill, ring, sfill) if ring or layer == 'front' else None
+                if item[layer] is not None:
+                    wl, wt, _, _ = f.getbbox(word, stroke_width=ring)
+                    item[layer + '_at'] = (dx + wl - 6 - ring + item[layer].width / 2, oy + wt - 6 - ring + item[layer].height / 2)
+            out['words'].append(item)
+    _parts[key] = out
+    return out
+
+
+def _tokens(line):
+    """Thai words of a line, punctuation with the word before it; joined together they are the line."""
+    try:
+        from pythainlp.tokenize import word_tokenize
+        toks = word_tokenize(line, engine='newmm', keep_whitespace=True)
+    except Exception:
+        toks = re.findall(r'\s+|\S+', line)
+    if ''.join(toks) != line:
+        toks = re.findall(r'\s+|\S+', line)
+    out = []
+    for tk in toks:
+        if out and tk.strip() and out[-1].strip() and all(c in '?!.,…)"”%:' for c in tk):
+            out[-1] += tk
+        else:
+            out.append(tk)
+    return out
+
+
+def arrive(img, sp, part, im, cx, cy, t, t0, i=0, rot=0.0, d=.32):
+    """A picture comes at its cue: with the movement of this scene (part = 'text' or 'items'), or with the pop it always had."""
+    name = (sp.get('_moves') or {}).get(part)
+    if name is None:
+        put(img, im, cx, cy, pop(t, t0, d), 1, rot)
+    elif UI['still']:
+        put(img, im, cx, cy, t >= t0, 1, rot)
+    else:
+        moves.show(_ui(img), im, cx, cy, t - t0, name, i, rot, im.info.get('words'))
 
 
 def col(name, default=YEL):
@@ -239,16 +311,26 @@ def decor(d, t, seed):
 
 
 # ---------------------------------------------------------------- common overlays
+def opening(sp):
+    """When the title of the opening scene came: before the clip began, so its first frame (the cover) shows it complete."""
+    return -1.2 if (sp.get('_moves') or {}).get('text') else -0.4
+
+
+def behind_cut(seg, sp, t0):
+    """Not before half of the cut into the scene is over: a word that arrives behind the old picture is not seen arriving."""
+    enter = (sp.get('_moves') or {}).get('enter')
+    return t0 if enter is None or seg == core.ORDER[0] else max(t0, core.SEG[seg]['s'] + .5 * CUTS[enter][0])
+
+
 def headline(img, t, seg, sp):
     h = sp.get('headline')
     y = 300
     if h:
         h = h if isinstance(h, dict) else {'text': h}
-        th = -0.4 if sp.get('_classic_motion') and sp.get('_opening_frame') else at(seg, h.get('at'), 0.0)
-        s = pop(t, th)
-        if s > 0:
+        th = opening(sp) if sp.get('_classic_motion') and sp.get('_opening_frame') else behind_cut(seg, sp, at(seg, h.get('at'), 0.0))
+        if t > th:
             im = tblock(h.get('text'), 88, 960, 800, col(h.get('color'), WHITE), 9, INK, 2)
-            put(img, im, 540, y + im.height / 2 - 50, s)
+            arrive(img, sp, 'text', im, 540, y + im.height / 2 - 50, t, th)
             y += im.height + 10
         else:
             y += 100
@@ -256,10 +338,9 @@ def headline(img, t, seg, sp):
     if sb:
         sb = sb if isinstance(sb, dict) else {'text': sb}
         ts = at(seg, sb.get('at'), 0.15)
-        s = pop(t, ts)
-        if s > 0:
+        if t > ts:
             im = tblock(sb.get('text'), 70, 940, 800, col(sb.get('color'), YEL), 8, INK, 2)
-            put(img, im, 540, y + im.height / 2 - 30, s)
+            arrive(img, sp, 'text', im, 540, y + im.height / 2 - 30, t, ts, 1)
 
 
 CAST = {}  # name -> look, from the episode spec ("cast")
@@ -463,16 +544,22 @@ def extras(img, d, t, seg, sp):
 
 # ---------------------------------------------------------------- templates
 def T_hook(img, d, t, seg, sp):
-    rays(d, 540, 900, t, (255, 255, 255, 22))
+    move = (sp.get('_moves') or {}).get('text')
+    if move is None:
+        rays(d, 540, 900, t, (255, 255, 255, 22))
+    else:
+        moves.air(d, t, move)
     lines = sp.get('lines') or ([{'text': sp['headline']['text'] if isinstance(sp.get('headline'), dict) else sp.get('headline', '')}] if sp.get('headline') else [])
     y = 480
     for i, ln in enumerate(lines[:3]):
         ln = ln if isinstance(ln, dict) else {'text': ln}
-        tl = -0.4 if sp.get('_classic_motion') and sp.get('_opening_frame') and i == 0 else at(seg, ln.get('at'), 0.0 if i == 0 else 0.3 * i)
+        tl = opening(sp) if sp.get('_classic_motion') and sp.get('_opening_frame') and i == 0 else behind_cut(seg, sp, at(seg, ln.get('at'), 0.0 if i == 0 else 0.3 * i))
         size = 118 if i == 0 else 100
         fill = col(ln.get('color'), WHITE if i == 0 else YEL)
         im = tblock(ln.get('text'), size, 980, 900, fill, 12, INK, 2)
-        if t >= tl:
+        if t >= tl and move is not None:
+            arrive(img, sp, 'text', im, 540, y + im.height / 2, t, tl, i, (-3 if i % 2 == 0 else 2) if move in moves.LOUD else 0)
+        elif t >= tl:
             sh = math.sin(t * 34) * 7 * clamp(1 - (t - tl) / 0.5)
             put(img, im, 540 + sh, y + im.height / 2, pop(t, tl), 1, -3 if i % 2 == 0 else 2)
         y += im.height + 30
@@ -495,6 +582,8 @@ def T_number(img, d, t, seg, sp):
     if ic:
         put(img, icon(ic, 220), 540, 600 + bob(t, 1, 10), pop(t, ta - 0.2))
         cy = 880
+    if (sp.get('_moves') or {}).get('items'):
+        return _moved_number(img, d, t, seg, sp, ta, size, val, cy)
     bg = card(960, 300)
     s = pop(t, ta - 0.1)
     put(img, bg, 540, cy, s)
@@ -511,6 +600,95 @@ def T_number(img, d, t, seg, sp):
         confetti(d, t, ta + dur, 540, cy - 40, 40)
 
 
+def _moved_number(img, d, t, seg, sp, ta, size, val, cy):
+    """The number card with the movement of its scene: the card carries the number, and the number has its own way to its value."""
+    def text(v):
+        return f"{sp.get('prefix', '')}{fmt_num(v, sp.get('decimals', 0))}{sp.get('suffix', '')}"
+    if t < ta - 0.1:
+        return
+    blue, move, x = (40, 60, 160), sp['_moves'].get('text') or 'pop', t - ta
+    way_, dur = moves.counting(move)
+    bg = card(960, 300)
+    lab = sp.get('label')
+    if way_ == 'roll':
+        im = _rolling(text(val), size, blue, x / dur)
+    elif way_ == 'letters':        # wrong digits until the right one is found, from the left to the right
+        txt, n = text(val), 0
+        out = ''
+        for k, ch in enumerate(txt):
+            n += ch.isdigit()
+            out += ch if not ch.isdigit() or x / dur > n / (sum(c.isdigit() for c in txt) + 1) else str(int(9.99 * artkit._rnd(k, int(x * 18))))
+        im = text_img(out, size, 900, blue, 0)
+    else:
+        im = text_img(text(val * way_(x / dur)), size, 900, blue, 0)
+    jolt = 1 + .13 * math.exp(-9 * (x - dur)) * math.cos(26 * (x - dur)) if x >= dur else 1
+    put(bg, im, 480, 130, jolt)
+    if lab:
+        lab = lab if isinstance(lab, dict) else {'text': lab}
+        tl = at(seg, lab.get('at'), 0.4)
+        if t >= tl:
+            put(bg, tblock(lab.get('text'), 50, 880, 800, (90, 80, 120), 0, INK, 1), 480, 245, pop(t, tl))
+    arrive(img, sp, 'items', bg, 540, cy, t, ta - 0.1)
+    # Paper rain only where the scene asks for it or celebrates: many numbers are sad.
+    if x >= dur and (sp.get('burst') is True or move == 'burst'):
+        confetti(d, t, ta + dur, 540, cy - 40, 40)
+
+
+def _rolling(txt, size, fill, u):
+    """The wheels of a counter: each digit turns to its place, one after the other."""
+    f = F(size, 900)
+    row = int(size * 1.36)
+    out = Image.new('RGBA', (int(f.getlength(txt)) + 20, row), (0, 0, 0, 0))
+    x, n = 10.0, 0
+    for ch in txt:
+        w = f.getlength(ch)
+        if ch.isdigit():
+            pos = (10 + int(ch)) * eio(clamp((u - n * .07) / .62))
+            n += 1
+            for k in (math.floor(pos), math.floor(pos) + 1):
+                c = str(k % 10)
+                ImageDraw.Draw(out).text((x + (w - f.getlength(c)) / 2, (k - pos) * row - size * .1), c, font=f, fill=fill)
+        else:
+            ImageDraw.Draw(out).text((x, -size * .1), ch, font=f, fill=fill)
+        x += w
+    return out
+
+
+def _moved_column(d, t, move, x, base, bw, full, since, c, win):
+    """One bar of a comparison in the way of its scene: built from blocks, dropped in one piece, filled like a glass or grown. -> its height now"""
+    edge, wide = ((255, 225, 60, 255), 12) if win else (INK + (255,), 8)
+    look, x0, x1 = moves.column(move), x - bw / 2, x + bw / 2
+    if since < 0:
+        return 8
+    if look == 'blocks':
+        n = max(1, round(full / 58))
+        high, up = full / n, 0
+        for k in range(n):
+            u = clamp((since - k * min(.12, .9 / n)) / .16)
+            if u <= 0:
+                break
+            y = base - k * high - 240 * (1 - u) ** 2
+            d.rounded_rectangle((x0, y - high + 2, x1, y - 2), min(14, high / 3), fill=(c if k % 2 == 0 else tuple(int(v * .88) for v in c)) + (255,), outline=edge, width=wide - 2)
+            up = (k + u) * high
+        return max(8, up)
+    if look == 'whole':
+        u, q = clamp(since / .24), moves.squash(since - .24, .1)
+        high, fly = full * (1 - q), 1200 * (1 - u * u)
+        d.rounded_rectangle((x0 - bw * q / 3, base - high - fly, x1 + bw * q / 3, base - fly), 26, fill=c + (255,), outline=edge, width=wide)
+        return high
+    high = max(8, full * moves.filling(move, since))
+    if look == 'glass':
+        d.rounded_rectangle((x0, base - full - 36, x1, base), 26, fill=(235, 245, 255, 70), outline=(255, 255, 255, 150), width=6)
+        wild = 5 + 16 * math.exp(-2.4 * since)
+        top = [(x0 + bw * k / 16, base - high + math.sin(k * .75 + t * 5) * wild * .6) for k in range(17)]
+        d.polygon(top + [(x1, base), (x0, base)], fill=c + (255,))
+        d.line(top, fill=(255, 255, 255, 190), width=7)
+        d.rounded_rectangle((x0, base - full - 36, x1, base), 26, outline=edge, width=wide)
+        return max(high, 8)
+    d.rounded_rectangle((x0, base - high, x1, base), min(26, high / 2), fill=c + (255,), outline=edge, width=wide)
+    return high
+
+
 def T_compare(img, d, t, seg, sp):
     items = (sp.get('items') or [])[:3]
     if not items:
@@ -523,6 +701,7 @@ def T_compare(img, d, t, seg, sp):
     base, hmax = 1150, 400
     hl = sp.get('highlight')
     thl = at(seg, sp.get('highlight_at'), 0.85) if hl is not None else None
+    move = (sp.get('_moves') or {}).get('items')
     for i, it in enumerate(items):
         ti = at(seg, it.get('at'), 0.15 + 0.3 * i)
         g = eo((t - ti) / 0.9) if t >= ti else 0
@@ -531,12 +710,15 @@ def T_compare(img, d, t, seg, sp):
         c = col(it.get('color'), ACCENTS[i % len(ACCENTS)])
         win = hl is not None and int(hl) == i and t >= thl
         if t >= ti - 0.05:
-            d.rounded_rectangle((x - bw / 2, base - hgt, x + bw / 2, base), 26, fill=c + (255,), outline=(255, 225, 60, 255) if win else INK + (255,), width=12 if win else 8)
+            if move:
+                hgt = _moved_column(d, t, move, x, base, bw, max(8, hmax * vals[i] / mx), t - ti, c, win)
+            else:
+                d.rounded_rectangle((x - bw / 2, base - hgt, x + bw / 2, base), 26, fill=c + (255,), outline=(255, 225, 60, 255) if win else INK + (255,), width=12 if win else 8)
             disp = it.get('display') or fmt_num(it.get('value', 0))
             put(img, tblock(disp, 80 if n <= 2 else 62, bw + 60, 900, WHITE, 9, INK, 2), x, base - hgt - 62, pop(t, ti + 0.5))
             if it.get('icon'):
                 put(img, icon(it['icon'], 170), x, base - hgt - 205 + bob(t, i, 6), pop(t, ti + 0.3))
-            put(img, tblock(it.get('label', ''), 58, bw + 80, 800, WHITE, 7, INK, 2), x, base + 62, pop(t, ti))
+            arrive(img, sp, 'items', tblock(it.get('label', ''), 58, bw + 80, 800, WHITE, 7, INK, 2), x, base + 62, t, ti, i)
         if win:
             sc = pop(t, thl)
             put(img, icon('star', 110), x + bw / 2 - 10, base - hgt - 10, sc, 1, math.sin(t * 3) * 10)
@@ -613,7 +795,10 @@ def T_list(img, d, t, seg, sp):
         if it.get('icon') and mark != 'icon':
             ic = icon(it['icon'], int(ch - 34))
             lay.alpha_composite(ic, (cw - ic.width - 18, (ch - ic.height) // 2))
-        put(img, lay, x, y, 1)
+        if (sp.get('_moves') or {}).get('items'):
+            arrive(img, sp, 'items', lay, 540, y, t, ti, i)
+        else:
+            put(img, lay, x, y, 1)
 
 
 def _option(img, y, letter, label, color, s, dim=1.0, hl=None):
@@ -752,7 +937,7 @@ def T_truth(img, d, t, seg, sp):
         im = tblock('“' + str(st.get('text', '')) + '”', 74, 860, 800, INK, 0, INK, 3)
         bg = card(960, im.height + 90)
         bg.alpha_composite(im, ((960 - im.width) // 2, 45))
-        put(img, bg, 540, 620 + bg.height / 2 - 40, pop(t, ts))
+        arrive(img, sp, 'items', bg, 540, 620 + bg.height / 2 - 40, t, ts)
         ybot = 620 + bg.height - 40
     else:
         ybot = 860
@@ -766,7 +951,7 @@ def T_truth(img, d, t, seg, sp):
         te = at(seg, ex.get('at'), 0.55)
         if t >= te:
             im = tblock(ex.get('text'), 64, 900, 800, WHITE, 8, INK, 3)
-            put(img, im, 540, ybot + 270 + im.height / 2, pop(t, te))
+            arrive(img, sp, 'text', im, 540, ybot + 270 + im.height / 2, t, te)
 
 
 def T_scenario(img, d, t, seg, sp):
@@ -842,8 +1027,7 @@ def T_icons(img, d, t, seg, sp):
         x = 540 + (cc - (cnt - 1) / 2) * gx
         y = y0 + rr * gy
         ti = at(seg, it.get('at'), 0.08 + 0.7 * i / n)
-        s = pop(t, ti)
-        if s <= 0:
+        if t <= ti:
             continue
         lay = card(tw, th, (255, 255, 255, 235), INK + (255,), 36, 6)
         isz = 190 if cols == 3 else 200
@@ -851,13 +1035,19 @@ def T_icons(img, d, t, seg, sp):
         lay.alpha_composite(ic, ((tw - isz) // 2, 20))
         lb = tblock(it.get('label', ''), 52, tw - 30, 800, INK, 0, INK, 2)
         lay.alpha_composite(lb, ((tw - lb.width) // 2, isz + 22 + (th - isz - 30 - lb.height) // 2))
-        put(img, lay, x, y + bob(t, i, 5), s)
+        if (sp.get('_moves') or {}).get('items'):
+            arrive(img, sp, 'items', lay, x, y, t, ti, i)
+        else:
+            put(img, lay, x, y + bob(t, i, 5), pop(t, ti))
 
 
 def T_outro(img, d, t, seg, sp):
     t0 = SEG[seg]['s']
     rnd = random.Random(4)
-    for i in range(16):
+    move = (sp.get('_moves') or {}).get('text')
+    if move is not None and move not in moves.CHEER:
+        moves.air(d, t, move)
+    for i in range(16 if move is None or move in moves.CHEER else 0):
         ph = rnd.uniform(0, 3)
         x = rnd.uniform(80, 1000)
         u = ((t - t0) * 0.35 + ph / 3) % 1.0
@@ -870,7 +1060,7 @@ def T_outro(img, d, t, seg, sp):
         tl = at(seg, ln.get('at'), 0.1 + 0.25 * i)
         im = tblock(ln.get('text'), 92 if i == 0 else 74, 980, 900, WHITE if i == 0 else YEL, 10, INK, 2)
         if t >= tl:
-            put(img, im, 540, y + im.height / 2, pop(t, tl))
+            arrive(img, sp, 'text', im, 540, y + im.height / 2, t, tl, i)
         y += im.height + 24
     tc = at(seg, sp.get('icon_at'), 0.3)
     if sp.get('_classic_motion'):
@@ -915,7 +1105,10 @@ def T_chat(img, d, t, seg, sp):
             nm = text_img(clean(m['name'])[:16], 32, 600, (110, 116, 130), 0)
             put(img, nm, bx + 10 + nm.width / 2, y + 4)
             y += 38
-        put(img, lay, bx + bw_ / 2, y + bh_ / 2, pop(t, tm, 0.25))
+        if (sp.get('_moves') or {}).get('items') and not UI['still']:
+            moves.show(_ui(img), lay, bx + bw_ / 2, y + bh_ / 2, t - tm, moves.inside(sp['_moves']['items']), i)
+        else:
+            put(img, lay, bx + bw_ / 2, y + bh_ / 2, pop(t, tm, 0.25))
         y += bh_ + 18
         if y > y0 + ph - 80:
             break
@@ -1002,6 +1195,12 @@ def custom_person_style(who):
     return person_style({'who': who})
 
 
+def person_mood(mood, body=None):
+    if body and body['asleep'] and mood in ('normal', 'sleep'):
+        return 'sleep'
+    return mood if mood in ('normal', 'happy', 'shock', 'think', 'sad', 'sleep') else 'normal'
+
+
 def T_custom(img, d, t, seg, sp):
     """Draw story-specific art. Strict storyboards fail visibly; only legacy specs retain their fallback."""
     fn = ART['fns'].get(seg)
@@ -1010,7 +1209,8 @@ def T_custom(img, d, t, seg, sp):
     if fn is not None:
         hooks = {
             'put': put, 'text_img': text_img,
-            'person': lambda im, who, x, y, size, mood, talk, pose, wave: draw_person(im, x, y, size, t, style=custom_person_style(who), pose=pose, mood=mood if mood in ('normal', 'happy', 'shock', 'think', 'sad') else 'normal', talk=talk, wave=wave),
+            'person': lambda im, who, x, y, size, mood, talk, pose, wave, body=None: draw_person(im, x, y, size, t, style=custom_person_style(who), pose=pose, mood=person_mood(mood, body), talk=talk, wave=wave, body=body),
+            'show': lambda im, pic, x, y, since, move: moves.show(_ui(im), pic, x, y, since, move),
             'cat': lambda im, x, y, size, mood, talk: draw_cat(im, x, y, size, t, mood=mood if mood in ('normal', 'happy', 'shock', 'worried') else 'normal', talk=talk),
             'cue': lambda w: at(seg, str(w)[:40], 0.0) - origin,
         }
@@ -1059,12 +1259,16 @@ def _scene(seg, sp, seed):
             decor(d, t, seed)
         try:
             fn(img, d, t, seg, sp)
+            camera = (sp.get('_moves') or {}).get('camera')
+            if camera and not UI['still']:      # only the picture: words and cards come afterwards
+                t0 = 0.0 if sp.get('_opening_frame') else SEG[seg]['s']
+                moves.film(camera, (img, UI['layer'], UI['chars']), t - t0, SEG[seg]['e'] - t0)
             graphic = sp.get('graphic') if sp.get('_classic_motion') else None
             graphic_kind = graphic.get('type') if isinstance(graphic, dict) else None
             if graphic_kind and graphic_kind != 'illustration':
                 # Reuse EP004's exact type, card and cue animations, without its automatic mascot/cast.
                 # Bespoke art is drawn separately, so topic examples and character-free shots remain possible.
-                TEMPLATES[graphic_kind](img, d, t, seg, {**graphic, '_classic_motion': True, '_opening_frame': sp.get('_opening_frame')})
+                TEMPLATES[graphic_kind](img, d, t, seg, {**graphic, '_classic_motion': True, '_opening_frame': sp.get('_opening_frame'), '_moves': sp.get('_moves')})
             if kind not in OWN_CAST:
                 mascots(img, t, seg, sp, default_cat=kind not in ('outro',) or True)
             if kind not in OWN_TITLE and graphic_kind not in OWN_TITLE:
@@ -1084,6 +1288,7 @@ def _scene(seg, sp, seed):
 
 def build_scenes(spec):
     """spec: {"scenes": [{"seg", "type", "bg", ...}], "text": {seg: narration}} -> SCENES for engine.render."""
+    _CACHE.clear()      # the times of the clip before
     _TEXT.update(spec.get('text') or {})
     cast = spec.get('cast') or {}
     if isinstance(cast, list):
@@ -1130,13 +1335,14 @@ def build_scenes(spec):
                 if strict_art:
                     raise artkit.ArtError(f'scene {sp["seg"]}: {e}') from e
                 ERRORS.append((sp['seg'], 'custom art: ' + str(e)[:300]))
-    out = {}
+    out = moves.Scenes()
     for i, sp in enumerate(spec.get('scenes') or []):
         seg = sp.get('seg')
         if not seg:
             continue
         pal = PALETTES.get(sp.get('bg')) or PALETTES[PAL_ORDER[i % len(PAL_ORDER)]]
-        out[seg] = (_scene(seg, dict(sp, _flip=bool(i % 2), _i=i, _strict_art=strict_art, _classic_motion=classic_motion, _opening_frame=bool(spec.get('opening_frame_cover')) and seg == core.ORDER[0]), i + 3), pal)
+        out.motion[seg] = moves.of(sp)
+        out[seg] = (_scene(seg, dict(sp, _moves=out.motion[seg], _flip=bool(i % 2), _i=i, _strict_art=strict_art, _classic_motion=classic_motion, _opening_frame=bool(spec.get('opening_frame_cover')) and seg == core.ORDER[0]), i + 3), pal)
     for i, sid in enumerate(core.ORDER):
         if sid not in out:  # legacy specs keep their fallback; new story art fails closed
             if strict_art:

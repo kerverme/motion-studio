@@ -83,15 +83,28 @@ def look_style(look):
         st['glasses'] = 'none' if (look or g is False) else 'round'
     return st
 
+def _acting(base, cx, cy, S, body, how):
+    """The whole figure leans, hops, trembles or falls around its feet (engine/acts.py); its limbs stay as they are drawn."""
+    from .moves import place
+    k, side = S / 200, int(S * 4.4)
+    lay = Image.new('RGBA', (side, side), (0, 0, 0, 0))
+    draw_person(lay, side / 2, side * .3, S, **how)
+    r, up = math.radians(body['rot']), (side * .2 - body['pivot'] * k) * body['sy']       # from the pivot to the middle of the layer
+    place(base, lay, cx + body['dx'] * k - math.sin(r) * up, cy + (body['dy'] + body['pivot']) * k + math.cos(r) * up, body['sx'], body['sy'], -body['rot'])
+
+
 def draw_person(base, cx, cy, S, t, style=None, pose='stand', mood='normal', talk=0.0, wave=0.0, glint=0.0,
-             glasses=True, look=(0.0, 0.0), alpha=1.0, phone=False, hand_chin=False):
+             glasses=True, look=(0.0, 0.0), alpha=1.0, phone=False, hand_chin=False, body=None):
     """Parametric chibi person. With no style it is Tum (EP002): black helmet hair with straight bangs, round glasses,
     white turtleneck, navy blazer, beige chinos, grey loafers. style keys (see look_style): hairstyle, hair, skin, skin_shadow,
     top, jacket, jacket_dark, inner, bottom, pants, shoes, frame, glasses (round|square|none), accessories, acc, strap.
     (cx, cy) = centre of the head, S = head width."""
     if style and style.get('portrait_code'):
         from .artkit import draw_portrait
-        return draw_portrait(base, style['portrait_code'], cx, cy, S, t, mood=mood, talk=talk, wave=wave, pose=pose, alpha=alpha)
+        return draw_portrait(base, style['portrait_code'], cx, cy, S, t, mood=mood, talk=talk, wave=wave, pose=pose, alpha=alpha, body=body)
+    if body:
+        return _acting(base, cx, cy, S, body, dict(t=t, style=style, pose='sit' if body['act'] in ('sit', 'type') else pose, mood=mood, talk=talk,
+                                                   wave=max(wave, body['wave']), glint=glint, glasses=glasses, look=look, alpha=alpha, phone=phone, hand_chin=hand_chin))
     st = dict(DEFAULT_STYLE); st.update(style or {})
     SKIN, SKIN_D, HAIR = st['skin'], st['skin_shadow'], st['hair']
     NAVY, NAVY_D, WHITE = st['jacket'], st['jacket_dark'], st['inner']
@@ -340,7 +353,7 @@ def draw_person(base, cx, cy, S, t, style=None, pose='stand', mood='normal', tal
     # ---- face
     fx = ox + look[0] * 0.04 * s
     fy = oy + look[1] * 0.03 * s
-    blink = (t % 4.1) < 0.12
+    blink = (t % 4.1) < 0.12 or mood == 'sleep'
     for sg in (-1, 1):
         ex, ey = fx + sg * 0.2 * s, fy + 0.04 * s
         if mood == 'happy':

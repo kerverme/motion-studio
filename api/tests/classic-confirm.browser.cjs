@@ -40,6 +40,20 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   await p.evaluate(()=>{delete fixture.creative.drawing_reasoning;return creativeDraftView(document.getElementById('test-target'),fixture,async()=>{});});
   assert.match(await summary.innerText(),/สมองวาดฉาก.*?reasoning high/s);
  });
+ await test('Classic review names the movement of every scene that has one',async p=>{
+  const details=p.locator('#test-target details').filter({hasText:'อ่านบทและรายละเอียด'});
+  const open=()=>p.evaluate(()=>creativeDraftView(document.getElementById('test-target'),fixture,async()=>{}));
+  await open();await details.locator('summary').click();
+  assert.ok(!(await details.innerText()).includes('การเคลื่อนไหว'),'a draft from before the movements shows no empty line');
+  await p.evaluate(()=>{fixture.movements={one:'ปีน ไต่ขึ้น'};});
+  for(const width of [1200,390]){
+    await p.setViewportSize({width,height:844});
+    await open();await details.locator('summary').click();
+    assert.ok(await details.getByText('การเคลื่อนไหว: ปีน ไต่ขึ้น',{exact:true}).isVisible());
+    assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    await shot(p,'classic-movements-'+width+'.png',{fullPage:true});
+  }
+ });
  await test('Lemo recomputes new model defaults, preserves explicit choices and restores review and repair',async p=>{
   await p.setViewportSize({width:390,height:844});
   await p.evaluate(async()=>{

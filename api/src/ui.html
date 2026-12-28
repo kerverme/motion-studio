@@ -1614,7 +1614,8 @@ async function classicDraftView(body,d,refresh){
   const error=h('div',{class:'err',role:'alert'}),production=h('section',{class:'chars','aria-label':'ยืนยันการผลิต Classic'});
   const details=h('details',{},h('summary',{},'อ่านบทและรายละเอียด '+script.length+' ฉาก'),script.map((line,i)=>{
     const scene=plan.scenes.find(x=>x.seg===line.id);
-    return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),h('p',{},line.text),scene?h('p',{class:'sub'},scene.objective):'',scene?h('p',{class:'sub'},'เสียง: '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])):'');
+    return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),h('p',{},line.text),scene?h('p',{class:'sub'},scene.objective):'',scene?h('p',{class:'sub'},'เสียง: '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])):'',
+      d.movements&&d.movements[line.id]?h('p',{class:'sub'},'การเคลื่อนไหว: '+d.movements[line.id]):'');
   }));
   const edit=h('details',{},h('summary',{},'ปรับบทเพิ่มเติม (ไม่บังคับ)'));
   if(d.status==='ready'){
@@ -2685,7 +2686,8 @@ function openDraft(id){
         const subjects=(plannedShots[s.id]&&plannedShots[s.id].subjects||[]).map(subject=>subject.description).filter(Boolean);
         const hot = s.beat==='hook'||s.beat==='rehook'||s.beat==='cta';
         return h('div',{class:'segc'}, h('div',{class:'top'}, h('span',{}, '~'+mmss(T0[s.id])+' · ', h('b',{style:hot?'color:var(--accent)':''}, BEAT[s.beat]||s.beat||''), ' · '+s.id),
-          h('span',{}, sc?(TPL[sc.graphic?.type]||TPL[sc.type]||sc.type)+(sc.set?' · ฉาก '+sc.set:''):'')), ta, sc?h('div',{class:'scr'},'บนจอ: '+onscreen(sc)):'',subjects.length?h('div',{class:'scr'},'ภาพในฉาก: '+subjects.join(' · ')):'');
+          h('span',{}, sc?(TPL[sc.graphic?.type]||TPL[sc.type]||sc.type)+(sc.set?' · ฉาก '+sc.set:''):'')), ta, sc?h('div',{class:'scr'},'บนจอ: '+onscreen(sc)):'',subjects.length?h('div',{class:'scr'},'ภาพในฉาก: '+subjects.join(' · ')):'',
+          d.movements&&d.movements[s.id]?h('div',{class:'scr'},'การเคลื่อนไหว: '+d.movements[s.id]):'');
       }));
       updChars();
       title.addEventListener('input',()=>{ dirty=true; save.disabled=false; });
