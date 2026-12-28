@@ -432,7 +432,7 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 @keyframes pl{50%{opacity:.25}}
 @media (prefers-reduced-motion:reduce){.pulse{animation:none}}
 .logl{list-style:none;margin:0;padding:0;font-size:13.5px;color:var(--ink-2);display:flex;flex-direction:column;gap:4px}
-.logl li{display:grid;grid-template-columns:52px 1fr;gap:8px}
+.logl li{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;overflow-wrap:anywhere}
 .logl time{color:var(--ink-3);font-variant-numeric:tabular-nums}
 .segc{border:1px solid var(--line);border-radius:var(--r-md);background:var(--raised);padding:10px 12px}
 .segc+.segc{margin-top:8px}

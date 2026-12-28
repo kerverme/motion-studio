@@ -607,7 +607,8 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
  });
  await test('A draft with every picture saved asks the owner to look, and only a real stop is shown as a failure',async p=>{
   const waits='ภาพครบแล้ว · รอคุณตรวจ';
-  const saved={error:null,waits_for_review:true,problems:['MOTION REVIEW: instructions for the drawing brain']};
+  const saved={error:null,waits_for_review:true,problems:['MOTION REVIEW: instructions for the drawing brain'],
+   log:[{at:'2026-12-28T05:09:00Z',msg:'รอคิว OpenAI · OpenAI รับคำขอแล้ว [resp_'+'0a'.repeat(28)+']'}]};
   const {requests}=await savedClassicDraft(p,{stopped:saved});
   const drawer=p.getByRole('dialog'),review=drawer.getByRole('region',{name:'ตรวจภาพที่บันทึกไว้'});
   const send=review.getByRole('button',{name:'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท'});
@@ -619,7 +620,7 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   for(const [width,height] of [[1200,900],[390,844]]){
    await p.setViewportSize({width,height});
    const tick=review.locator('.px-consent');await tick.scrollIntoViewIfNeeded();
-   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'no sideways scrolling at '+width);
+   assert.equal(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll('.drawer,.d-body')].every(e=>e.scrollWidth<=e.clientWidth)),true,'no sideways scrolling at '+width);
    for(const box of [tick,send]){const b=await box.boundingBox();assert.ok(b.x>=0&&b.x+b.width<=width,'inside the page at '+width);}
    await shot(p,'classic-waits-'+width+'.png');
   }
