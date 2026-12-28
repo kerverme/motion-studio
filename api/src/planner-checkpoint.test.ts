@@ -166,6 +166,13 @@ test('an answer that cannot be saved leaves a request that nobody can vouch for'
   await assert.rejects(calls.foreground('main',async()=>assert.fail('sent twice')),PlannerRecoveryError);
 });
 
+for(const status of ['queued','completed'])test('a request of OpenAI whose ID cannot be saved is one that nobody can vouch for: '+status,async()=>{
+  const checkpoint=cp(),calls=plannerCalls(checkpoint,async()=>{if(checkpoint.calls.main?.response_id)throw Error('canceling statement due to lock timeout');}).openai('main');
+  await assert.rejects(calls({}, {...opts,fetch:async()=>receipt('resp_lost',status)}),PlannerRecoveryError);
+  assert.equal(needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint}),true,'as the saved record says');
+  await assert.rejects(calls({}, {...opts,fetch:async()=>assert.fail('sent twice')}),PlannerRecoveryError);
+});
+
 test('an answer of OpenAI that cannot be saved leaves the accepted request, which can be read again',async()=>{
   const checkpoint:PlannerCheckpoint={...cp({main:{requested_at:1,response_id:'resp_saved'}}),wait:{key:'main',state:'queued',started_at:1,next_poll_at:2}},before=structuredClone(checkpoint);
   const calls=plannerCalls(checkpoint,async()=>{if(checkpoint.calls.main?.result)throw Error('unsupported Unicode escape sequence');}).openai('main');

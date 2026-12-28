@@ -494,6 +494,18 @@ for(const [name,answer,reason,change=[]] of [
   assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
 });
 
+for(const [name,change] of [['',[]],[' that follows a change',[draw('leaf',500)]]] as [string,Step[]][])test('a request for the look'+name+' whose ID cannot be saved is one that only the owner can decide on',databaseOptions,async t=>{
+  const steps:Step[]=[...written(),...change,approved({queued:true})];
+  await primary.query(`CREATE FUNCTION refuse_id() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+    IF NEW.planner_checkpoint->'calls'->'main'->>'response_id'='resp_pond_${steps.length}' THEN RAISE EXCEPTION 'canceling statement due to lock timeout' USING ERRCODE='55P03'; END IF; RETURN NEW; END $$`);
+  t.after(()=>primary.query('DROP FUNCTION refuse_id CASCADE'));
+  await primary.query('CREATE TRIGGER refuse_id BEFORE UPDATE ON drafts FOR EACH ROW EXECUTE FUNCTION refuse_id()');
+  const run=await pond(t,steps),draft=await run.stopped(),opened=await run.opened();
+  assert.deepEqual([draft.status,draft.error],['failed','บันทึกสถานะคำขอของสมองไม่ได้ จึงหยุดก่อนส่งงานต่อ']);
+  assert.deepEqual([opened.waits_for_review,opened.uncertain_planner_charge],[false,true]);
+  assert.deepEqual(run.posts,steps.map(([step])=>step));
+});
+
 for(const [round,before] of [['',0],[' and in the last round',38]] as const)test('a request that is turned down right after a change during the look'+round+' is not sent again, also when the process ends meanwhile',databaseOptions,async t=>{
   const steps:Step[]=[...written(),...Array(before).fill(['thinks',()=>[]] satisfies Step),draw('leaf',500),['submit',refused]];
   const run=await pond(t,steps),drawing=await run.until(draft=>draft.planner_checkpoint?.state.stopped);
