@@ -79,6 +79,8 @@ const VOICE_ID = env.MOTION_DEFAULT_VOICE_ID || 'bcdIY58WBBzAMmef52NW';
 const DRAFT_MAX_CREDITS = Number(env.MOTION_DRAFT_MAX_CREDITS || 4500);
 const MAX_YEARS = Number(env.MOTION_SOURCE_MAX_YEARS || 2);
 const SERIES_TAG = env.MOTION_SERIES_TAG || 'จะเกิดอะไรขึ้นถ้า...?';
+// An earlier version started the drafts of Community winners by itself and without a maximum. They send nothing more.
+const NO_MAXIMUM = 'ร่างนี้ไม่มีเพดานค่าใช้จ่าย';
 
 const llmKey = () => (PROVIDER === 'openai' ? !!env.OPENAI_API_KEY : !!env.ANTHROPIC_API_KEY);
 export const configured = () => ({ llm: llmKey(), provider: PROVIDER, key_name: PROVIDER === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY',
@@ -1373,6 +1375,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (cap != null) await store.ensure(spendLineage, parseSpendCap(cap)!);
     const status = await store.status(spendLineage);
     if (status?.blocked_reason) throw new SpendCapError(`หยุดส่งคำขอของงานนี้ไว้แล้ว: ${status.blocked_reason} · ไม่ส่งคำขอเพิ่มจนกว่าเจ้าของจะตรวจ`);
+    if (!status && row.source_type === 'community') throw new SpendCapError(`${NO_MAXIMUM} จึงไม่ส่งคำขอเพิ่ม · สั่งเขียนร่างใหม่ได้ในแท็บ Community`);
     if (status) {
       spend = new SpendGuard(store, spendLineage, id);
       if (!previous) await log(id, `เพดานค่าใช้จ่ายของงานนี้ ${spendMoney(status.cap_usd)} รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมและเขียนใหม่ · ใช้และจองไว้แล้ว ${spendMoney(status.committed_usd)} · จองยอดสูงสุดก่อนส่งทุกคำขอ`);
@@ -2180,17 +2183,22 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     finally { busy = false; }
   }
 
+  /** Why this draft of a Community winner is no longer the one to use, or null. */
+  async function communityOutdated(row: any): Promise<string | null> {
+    if (row.source_type !== 'community') return null;
+    const cw = (await pool.query('SELECT rejected_at, draft_id FROM community_winners WHERE id=$1', [row.community_id])).rows[0];
+    if (!cw || cw.rejected_at) return 'เรื่อง Community นี้ถูกปฏิเสธแล้ว';
+    return cw.draft_id === row.id ? null : 'นี่ไม่ใช่ร่างล่าสุดของเรื่อง Community นี้';
+  }
+
   async function produce(id: string) {
     const row = (await pool.query(STUDIO_DRAFT_BY_ID, [id])).rows[0];
     if (!row) return { status: 404, body: { error: 'not found' } };
     if (row.status === 'submitted' && row.job_id) return { status: 200, body: { job_id: row.job_id, duplicate: true } };
     if(row.creative)return {status:409,body:{error:'Review and approve the itemized Creative Motion estimate before production'}};
     if (row.status !== 'ready') return { status: 409, body: { error: `draft is ${row.status}` } };
-    if (row.source_type === 'community') {
-      const cw = (await pool.query('SELECT rejected_at, draft_id FROM community_winners WHERE id=$1', [row.community_id])).rows[0];
-      if (!cw || cw.rejected_at) return { status: 409, body: { error: 'เรื่อง Community นี้ถูกปฏิเสธแล้ว จึงส่งผลิตไม่ได้' } };
-      if (cw.draft_id !== id) return { status: 409, body: { error: 'นี่ไม่ใช่ร่างล่าสุดของเรื่อง Community นี้' } };
-    }
+    const outdated = await communityOutdated(row);
+    if (outdated) return { status: 409, body: { error: outdated + ' จึงส่งผลิตไม่ได้' } };
     let canonicalDraft:Record<string,any>;
     try {canonicalDraft=draftWithCharacterPolicy(row.draft, row.recurring_character === true, parsePresenterKind(row.presenter_kind, 'legacy'),directorVersion(row.director_version),row.note || '',presentationVersion(row.presentation_version));}
     catch(error){return {status:422,body:{error:'draft does not pass the checks',problems:[error instanceof Error?error.message:'invalid directed draft']}};}
@@ -2730,6 +2738,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       const old = (await pool.query('SELECT id, request_hash FROM drafts WHERE request_key=$1',[request.key])).rows[0];
       if (old) return old.request_hash === request.hash ? c.json({id:old.id},201) : c.json({error:'idempotency-key already used for different input'},409);
     }
+    const outdated = await communityOutdated(row); // checked again where the rewrite is stored
+    if (outdated) return c.json({ error: outdated + ' จึงเขียนใหม่ไม่ได้' }, 409);
+    if (row.source_type === 'community' && !(await spendStore(pool).status(row.research_job_id || row.id)))
+      return c.json({ error: NO_MAXIMUM + ' จึงเขียนใหม่ไม่ได้ · ทิ้งร่างนี้ แล้วสั่งเขียนร่างใหม่ในแท็บ Community' }, 409);
     const cf = configured();
     if (!researchReady(cf)) return c.json({ error: 'ยังไม่ได้ตั้งค่า API key ใน Railway' }, 503);
     if (needsFreshPlannerConsent(row) && b.confirm_new_planning !== true) {
@@ -2812,9 +2824,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     const directionVersion = reuseCheckpoints ? directorVersion(row.director_version) : 1;
     const visualVersion = reuseCheckpoints ? presentationVersion(row.presentation_version) : 1;
-    // Publish the child and all reusable assets together, while the parent is still in the state reviewed.
+    // Publish the child and all reusable assets together, while the parent is still in the state reviewed. A Community
+    // winner is locked before its draft, like for every other press, and must still want a rewrite of this draft.
     const r = await pool.query(`WITH rewrite_source AS (
-      SELECT id FROM drafts WHERE id=$3 AND status=$28 AND status<>'discarded' AND removed_at IS NULL FOR UPDATE
+      SELECT id FROM drafts WHERE id=$3 AND status=$28 AND status<>'discarded' AND removed_at IS NULL AND ($9::uuid IS NULL
+        OR EXISTS(SELECT 1 FROM community_winners WHERE id=$9 AND draft_id=$3 AND rejected_at IS NULL FOR UPDATE)) FOR UPDATE
     ), child AS (
       INSERT INTO drafts (topic,note,parent_id,auto_produce,model,reasoning,characters,source_type,community_id,style,music_mode,
         story_mode,source_text,research_job_id,request_key,request_hash,narration_style,narration_custom,recurring_character,

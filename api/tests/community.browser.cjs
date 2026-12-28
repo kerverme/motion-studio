@@ -36,14 +36,23 @@ const { serve } = require('@hono/node-server');
       if (process.env.COMMUNITY_SCREENSHOT_DIR) await page.screenshot({ path: path.join(process.env.COMMUNITY_SCREENSHOT_DIR, `community-${name}-${device}.png`), fullPage: true });
     };
     /** Half a minute passes. The page has read its list again when it shows the new text in this row. */
-    const later = async (id, text) => { await page.evaluate(() => document.activeElement.blur()); await page.clock.runFor(30_000); await row(id).getByText(text).waitFor(); };
+    const later = async (id, text) => { await page.clock.runFor(30_000); await row(id).getByText(text).waitFor(); };
+    const unsure = page.getByText('ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่');
+    const login = async () => {
+      await page.getByLabel('รหัสผ่าน').fill('test-only');
+      await page.getByRole('button', { name: 'เข้าสู่ระบบ' }).click();
+    };
+    /** The service stores the next press at this address, but its answer never arrives, or it is an error. */
+    const loseAnswer = (url, broken) => context.route(url, async (route) => {
+      await route.fetch();
+      await (broken ? route.fulfill({ status: 500, json: { error: 'internal error' } }) : route.abort());
+    }, { times: 1 });
 
     // Two stories have arrived. Nothing starts by itself.
     const first = await arrives('1');
     await arrives('2');
     await page.goto(origin + '/app');
-    await page.getByLabel('รหัสผ่าน').fill('test-only');
-    await page.getByRole('button', { name: 'เข้าสู่ระบบ' }).click();
+    await login();
     const a = part(1), b = part(2);
     await a.go.waitFor();
     assert.equal((await badge()).trim(), '2');
@@ -68,8 +77,11 @@ const { serve } = require('@hono/node-server');
     }
     await a.amount.fill('3.5');
     await a.tick.check();
+    // The press is stored, but the list cannot be read right after it. The page tries again by itself.
+    await context.route('**/app/api/community', (route) => route.abort(), { times: 1 });
     await a.go.click();
-    await row(1).getByText('กำลังเขียนร่าง').waitFor();
+    await page.getByText('สั่งเขียนร่างแล้ว').waitFor();
+    await later(1, 'กำลังเขียนร่าง');
     assert.ok(await row(1).evaluate((el) => el.open), 'the row stays open');
     assert.equal(await a.tick.count(), 0);
     await work();
@@ -81,29 +93,35 @@ const { serve } = require('@hono/node-server');
     await shot('draft');
     await page.getByRole('dialog').getByRole('button', { name: 'ปิด' }).click();
 
-    // While it is written the list reloads. What the owner did in another row stays, and so does a row that was closed.
-    await b.amount.fill('4');
-    await b.tick.check();
+    // While it is written the list reloads, but not under the hands of an owner who is typing.
+    const reason = (id) => row(id).getByLabel('เหตุผลที่ปฏิเสธ');
+    await reason(1).fill('รอดูร่างก่อน');
     await query("UPDATE drafts SET status='writing'");
     await query('UPDATE community_winners SET verified_vote_count=43 WHERE id=$1', [first]);
+    await page.clock.runFor(30_000);
+    assert.equal(await row(1).getByText('42 โหวต').count(), 1);
+    // What the owner typed and ticked stays, and so does a row that was closed.
+    await b.amount.fill('4');
+    await b.tick.check();
     await later(1, '43 โหวต');
     assert.equal(await b.amount.inputValue(), '4');
     assert.ok(await b.tick.isChecked() && await b.go.isEnabled());
+    assert.ok(await b.tick.evaluate((el) => el === document.activeElement), 'the keyboard stays where it was');
     await shot('writes');
     await query("UPDATE drafts SET status='ready', draft='{}'");
     await row(1).locator('summary').click();
     await later(1, 'รออนุมัติ');
     assert.ok(!(await row(1).evaluate((el) => el.open)), 'a closed row stays closed');
+    assert.equal(await reason(1).inputValue(), 'รอดูร่างก่อน');
     assert.equal((await badge()).trim(), '2');
 
     // The answer to a press is lost, although the service stored it: the page shows what is true and starts nothing twice.
-    await context.route('**/redraft', async (route) => { await route.fetch(); await route.abort(); });
+    await loseAnswer('**/redraft');
     await b.go.click();
     await row(2).getByText('กำลังเขียนร่าง').waitFor();
-    await page.getByText('ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่').waitFor();
+    await unsure.waitFor();
     assert.equal(await b.tick.count(), 0);
     assert.equal(await drafts(), 2);
-    await context.unroute('**/redraft');
 
     // A draft that failed says why, and can be ordered again with a maximum of its own.
     await query("UPDATE drafts SET status='failed', error='ผู้ให้บริการตอบไม่สำเร็จ' WHERE id<>$1", [draft.id]);
@@ -120,16 +138,37 @@ const { serve } = require('@hono/node-server');
     await row(2).getByText('ครบโควตา 20 ร่างต่อวันแล้ว').waitFor();
     assert.ok(!(await b.tick.isChecked()) && await b.go.isDisabled() && await b.amount.isEnabled());
     await query("DELETE FROM drafts WHERE topic='earlier today'");
+
+    // The login ended before the press: nothing was stored, and the card works again after the next login.
+    await context.clearCookies();
     await b.tick.check();
     await b.go.click();
+    await login();
+    await b.amount.waitFor();
+    assert.deepEqual([await drafts(), await unsure.count(), await b.amount.isEnabled()], [2, 0, true]);
+
+    // An error of the service is no refusal: it may have stored the press.
+    await b.tick.check();
+    await loseAnswer('**/redraft', true);
+    await b.go.click();
     await row(2).getByText('กำลังเขียนร่าง').waitFor();
+    await unsure.waitFor();
     assert.equal(await drafts(), 3);
 
-    // Rejecting a story also stops its draft.
-    await row(2).getByLabel('เหตุผลที่ปฏิเสธ').fill('ซ้ำกับเรื่องก่อน');
+    // Rejecting a story also stops its draft, and says the same when its answer is an error.
+    await page.clock.runFor(4000);
+    await reason(2).fill('ซ้ำกับเรื่องก่อน');
+    await loseAnswer('**/reject', true);
     await row(2).getByRole('button', { name: 'ปฏิเสธและหยุดเขียน' }).click();
+    await unsure.waitFor();
     await row(2).getByText('ปฏิเสธแล้ว').waitFor();
+    assert.equal(await page.getByText('internal error').count(), 0);
     assert.match(await row(2).innerText(), /เหตุผลที่ปฏิเสธ: ซ้ำกับเรื่องก่อน/);
+    // Nothing is written any more, so the list reloads only after a press.
+    await row(1).locator('summary').click();
+    await row(1).getByRole('button', { name: 'ปฏิเสธ' }).click();
+    await row(1).getByText('ปฏิเสธแล้ว').waitFor();
+    assert.equal((await badge()).trim(), '');
     const sent = provider.posts.length;
     await work(3600);
     assert.equal(provider.posts.length, sent);

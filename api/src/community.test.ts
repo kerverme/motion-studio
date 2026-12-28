@@ -25,8 +25,9 @@ const ordered = async (id: string, body = order()): Promise<string> => {
   assert.equal(answer.status, 201, await answer.clone().text());
   return ((await answer.json()) as any).draft_id;
 };
-const winner = async (id: string) =>
-  ((await (await send('/app/api/community', 'owner')).json()) as any).winners.find((w: any) => w.id === id);
+const rewrite = (id: string) => send(`/app/api/studio/drafts/${id}/rewrite`, 'owner', {});
+const list = async (): Promise<any[]> => ((await (await send('/app/api/community', 'owner')).json()) as any).winners;
+const winner = async (id: string) => (await list()).find((w) => w.id === id);
 const draft = (id: string) => one('SELECT * FROM drafts WHERE id=$1', [id]);
 const drafts = async () => (await one('SELECT count(*)::int AS n FROM drafts')).n;
 const spend = async (id: string) => ((await (await send('/app/api/studio/drafts/' + id, 'owner')).json()) as any).spend;
@@ -232,20 +233,67 @@ test('rejecting a story while the provider is answering stops its writer, and a 
   assert.equal((await send('/app/api/studio/drafts/' + finished, 'owner')).status, 200);
 });
 
-test('drafts without a maximum are written as before, also a Community draft that was queued earlier', async () => {
-  const id = await arrives();
-  const old = (await one("INSERT INTO drafts(topic,source_type,community_id) VALUES('x','community',$1) RETURNING id", [id])).id;
-  await query('UPDATE community_winners SET draft_id=$2 WHERE id=$1', [id, old]);
-  const own = (await one("INSERT INTO drafts(topic) VALUES('own topic') RETURNING id")).id;
+test('an ordinary draft without a maximum is written as before', async () => {
+  const { id } = await one("INSERT INTO drafts(topic) VALUES('own topic') RETURNING id");
   let n = 0;
   provider.answer = () => (++n % 2 ? talk(1000) : accepted);
   await work();
-  assert.equal(provider.posts.length, 4, 'two rounds each');
-  for (const draftId of [old, own]) {
-    assert.equal((await draft(draftId)).status, 'researching');
-    assert.equal(await spend(draftId), null);
-  }
+  assert.equal(provider.posts.length, 2, 'two rounds');
+  assert.equal((await draft(id)).status, 'researching');
+  assert.equal(await spend(id), null);
   assert.equal((await query('SELECT 1 FROM planner_spend_requests')).rowCount, 0);
+});
+
+test('a Community draft without an accepted maximum, from before this change, sends nothing and can be ordered', async () => {
+  const id = await arrives();
+  const old = await ordered(id);
+  await work();
+  await query('DELETE FROM planner_spend_requests');
+  await query('DELETE FROM planner_spend_caps');
+  provider.answer = () => talk(1000);
+  // It is being written, or waits in the queue.
+  for (const state of ['researching', 'queued']) {
+    if (state === 'queued') await query("UPDATE drafts SET status='queued', planner_checkpoint=NULL WHERE id=$1", [old]);
+    await work(3600);
+    assert.equal(provider.posts.length, 1, state);
+    const shown = await winner(id);
+    assert.equal(shown.status, 'claude_failed', state);
+    assert.match(shown.draft_error, /ไม่มีเพดานค่าใช้จ่าย.*Community/, state);
+  }
+  // It failed, or it is finished: a rewrite is refused and takes nothing away.
+  for (const state of ['failed', 'ready']) {
+    await query('UPDATE drafts SET status=$2 WHERE id=$1', [old, state]);
+    const answer = await rewrite(old);
+    assert.equal(answer.status, 409, state);
+    assert.match(((await answer.json()) as any).error, /ไม่มีเพดานค่าใช้จ่าย.*ทิ้งร่างนี้.*Community/, state);
+    assert.deepEqual([await drafts(), (await draft(old)).status], [1, state]);
+  }
+  assert.equal((await send(`/app/api/studio/drafts/${old}/discard`, 'owner', {})).status, 200);
+  provider.answer = () => accepted;
+  await ordered(id, order(old));
+  await work();
+  assert.equal(provider.posts.length, 2);
+});
+
+test('only the latest draft of a story can be written again, and none of a rejected story', async () => {
+  const id = await arrives();
+  const first = await ordered(id);
+  await query("UPDATE drafts SET status='failed' WHERE id=$1", [first]);
+  const second = await ordered(id, order(first));
+  const refused = async (draftId: string, why: RegExp) => {
+    const before = await drafts();
+    const answer = await rewrite(draftId);
+    assert.equal(answer.status, 409);
+    assert.match(((await answer.json()) as any).error, why);
+    assert.equal(await drafts(), before);
+  };
+  await refused(first, /ไม่ใช่ร่างล่าสุด/);
+  await query("UPDATE drafts SET status='failed' WHERE id=$1", [second]);
+  const third = await rewrite(second);
+  assert.equal(third.status, 201);
+  assert.equal((await winner(id)).draft_id, ((await third.json()) as any).id);
+  assert.equal(await reject(id), 200);
+  await refused(first, /ถูกปฏิเสธ/);
 });
 
 test('the number on the tab counts the stories that wait for the owner', async () => {
@@ -257,7 +305,14 @@ test('the number on the tab counts the stories that wait for the owner', async (
     const { id: draftId } = await one('INSERT INTO drafts(topic,status) VALUES($1,$2) RETURNING id', ['x', status]);
     await query('UPDATE community_winners SET draft_id=$2 WHERE id=$1', [id, draftId]);
   }
-  assert.equal(await waiting(), states.filter(([, waits]) => waits).length);
+  const count = states.filter(([, waits]) => waits).length;
+  assert.equal(await waiting(), count);
+  // However many stories arrive later, one that waits stays on the list.
+  await query(`INSERT INTO community_winners(submission_id,round_id,content_revision,notion_page_id,verified_vote_count,payload,payload_sha,rejected_at)
+    SELECT 'later-'||n,'later-'||n,1,'notion-page',1,payload,payload_sha,now() FROM community_winners, generate_series(1,70) AS n WHERE round_id='round-0'`);
+  const shown = (await list()).map((w) => w.status);
+  assert.equal(shown.filter((s) => ['awaiting_claude', 'claude_draft_ready'].includes(s)).length, count);
+  assert.equal(shown.length, 60 + count, 'the latest 60 and the older ones that wait');
   await query("UPDATE community_winners SET rejected_at=now()");
   assert.equal(await waiting(), null);
 });

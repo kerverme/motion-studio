@@ -115,8 +115,8 @@ const publicView = (r: any) => ({
 });
 
 /** The stories that wait for the owner: no draft ordered yet, or a finished draft to approve. */
-export const COMMUNITY_WAITING_SQL = `SELECT count(*)::int AS n FROM community_winners w LEFT JOIN drafts d ON d.id = w.draft_id
-  WHERE w.rejected_at IS NULL AND (w.draft_id IS NULL OR d.status = 'ready')`;
+const WAITS = `w.rejected_at IS NULL AND (w.draft_id IS NULL OR d.status = 'ready')`;
+export const COMMUNITY_WAITING_SQL = `SELECT count(*)::int AS n FROM community_winners w LEFT JOIN drafts d ON d.id = w.draft_id WHERE ${WAITS}`;
 
 /** Says in Thai why a press started nothing. */
 export class CommunityRefusal extends Error {
@@ -193,7 +193,9 @@ export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
   const isId = (s: string) => /^[0-9a-f-]{36}$/.test(s);
 
   app.get('/app/api/community', g, async (c) => {
-    const r = await pool.query(`${LIST_SQL} ORDER BY w.created_at DESC LIMIT 60`);
+    // The latest 60, and every older story that still waits for the owner.
+    const r = await pool.query(`${LIST_SQL} WHERE ${WAITS} OR w.id IN (SELECT id FROM community_winners ORDER BY created_at DESC LIMIT 60)
+      ORDER BY w.created_at DESC`);
     return c.json({ configured: !!TOKEN(), winners: r.rows.map((x) => ({ ...publicView(x), winner: x.payload.winner, verified_vote_count: x.verified_vote_count,
       draft_id: x.draft_id, draft_title: x.draft_title, draft_error: x.draft_error, rejected_at: x.rejected_at, reject_note: x.reject_note })) });
   });

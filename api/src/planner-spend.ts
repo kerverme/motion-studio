@@ -1,7 +1,8 @@
 // Hard USD cap for the planning of a draft (research, writing, drawing, repairs and every retry or
-// rewrite). Optional for a Classic draft; the draft of a Community winner always has one. A request is sent only after its maximum possible cost
-// is reserved in PostgreSQL and fits under the cap together with everything already spent or
-// reserved in the draft's research lineage. Nothing here raises a cap.
+// rewrite). Optional for a Classic draft; the draft of a Community winner always has one. A request
+// is sent only after its maximum possible cost is reserved in PostgreSQL and fits under the cap
+// together with everything already spent or reserved in the draft's research lineage. Nothing here
+// raises a cap.
 import {Buffer} from 'node:buffer';
 import {reserveRates, turnCost, THB_PER_USD} from './clip-costs.js';
 import {geminiUsage} from './planner-providers.js';
