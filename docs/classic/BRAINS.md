@@ -160,12 +160,14 @@ unchanged from that table.
 
 A Classic draft with separate brains can carry a hard USD cap set when the draft is created
 ("เพดานค่าใช้จ่ายของร่างนี้ (USD)"; API field `spend_cap_usd`, 0.01–100, at most 2 decimals).
+The draft of a Community winner always has one: the owner accepts it with the press that orders the draft
+(`POST /app/api/community/:id/redraft`), and its lineage is the draft's `research_job_id`.
 The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration 053), not by the UI.
 
 - **Scope (lineage).** The draft, its retries and every rewrite of it share one lineage
   (`creative.spend_lineage`, a new UUID per created draft). Drafts made from the same trend topic
   do not share a lineage. A rewrite keeps the cap and lineage; it cannot raise, lower or add a cap
-  (422). Drafts without `spend_cap_usd` are not affected and write no ledger rows.
+  (422). Drafts without a cap are not affected and write no ledger rows.
 - **What counts.** Every planner request the draft sends: OpenAI research and source checks
   (including Web Search calls at $0.01 each), writing, drawing, scene repair, approval turns, retries
   and rewrites, and the Firecrawl scrapes it starts (credits × `FIRECRAWL_USD_PER_CREDIT`, default

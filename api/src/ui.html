@@ -367,6 +367,9 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .spend-cap small{display:block;color:var(--ink-2);font-size:12px;line-height:1.55}
 .spend-cap label{display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-weight:700}
 .spend-cap input{width:9em;max-width:100%}
+.community-order{display:grid;gap:10px;margin-top:14px}
+.community-order .btn{justify-self:start}
+.community-order .err:empty{display:none}
 .brain-spend{display:grid;gap:4px;margin-top:8px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .brain-spend small{color:var(--ink-2);font-size:12px;line-height:1.55}
 .brain-change>*+*{margin-top:10px}
@@ -722,7 +725,8 @@ async function load(){
       if (S.view==='product_trends') { frame(); renderProductTrends(config); }
     } else if (S.view==='community'){
       const [cm, e] = await Promise.all([api('/app/api/community'), api('/app/api/episodes?tab=ready')]);
-      S.counts={...S.counts, ...e.counts, community: cm.winners.filter(w=>w.status==='claude_draft_ready').length||null}; frame(); community(cm);
+      if(seq!==loadSeq)return;
+      S.counts={...S.counts, ...e.counts}; frame(); community(cm);
     } else if (S.view==='ready' || S.view==='used'){
       const r = await api('/app/api/episodes?tab='+S.view); S.counts=r.counts; S.eps=r.episodes; frame(); clips();
     } else if (S.view==='working'){
@@ -1194,31 +1198,75 @@ function musicPanel(){
 /* ---------- community: winning viewer stories from the website ---------- */
 const CSTATE = {awaiting_claude:['wait','กำลังเขียนร่าง'], claude_draft_ready:['go','รออนุมัติ'], claude_failed:['bad','เขียนร่างไม่สำเร็จ'], draft_discarded:['','ทิ้งร่างแล้ว'],
   queued_for_production:['wait','อนุมัติแล้ว · กำลังผลิต'], production_failed:['bad','ผลิตไม่สำเร็จ'], produced:['ok','ผลิตเสร็จ'], published:['ok','โพสต์แล้ว'], rejected:['bad','ปฏิเสธแล้ว']};
+// Writing costs money, so it starts only with a maximum that the owner accepts here with the red tick.
+function communityOrder(w){
+  const draft=w.draft_id?'ร่างใหม่':'ร่าง', title='เพดานค่าใช้จ่ายของ'+draft+'นี้ (USD)';
+  const amount=h('input',{type:'text',class:'field',inputmode:'decimal',autocomplete:'off',value:'5.00','aria-label':title});
+  const tick=h('input',{type:'checkbox','aria-label':'ยอมรับค่าใช้จ่ายเขียนร่าง'}), word=h('b',{}), most=h('span',{}), err=h('div',{class:'err',role:'alert'});
+  const usd=()=>{ const v=amount.value.trim(); return /^\d+(\.\d{1,2})?$/.test(v)&&Number(v)>0&&Number(v)<=100 ? Number(v) : null; };
+  const draw=()=>{
+    const v=usd(); tick.disabled=v===null; go.disabled=!tick.checked;
+    word.textContent=tick.checked?'ยืนยันค่าใช้จ่ายแล้ว · ':'ยังไม่ได้ยืนยันค่าใช้จ่าย · ';
+    most.textContent=v===null?'ใส่เพดาน 0.01–100 ดอลลาร์ก่อน':'ยอมรับให้เขียน'+draft+'นี้ จ่ายไม่เกิน '+clipMoney(v);
+  };
+  const go=h('button',{type:'button',class:'btn primary',on:{click:async()=>{
+    const body=JSON.stringify({maximum_usd:usd(),accept_cost:true,after:w.draft_id||null});
+    for(const el of [amount,tick,go])el.disabled=true;
+    err.textContent='';
+    try{ await api('/app/api/community/'+w.id+'/redraft',{method:'POST',body}); toast('สั่งเขียนร่างแล้ว'); await load(); }
+    catch(x){
+      // Without the service's own answer the press may have been stored all the same.
+      const why=x.body&&x.body.error?x.message:'ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่ ดูสถานะล่าสุดในรายการก่อนกดใหม่';
+      amount.disabled=false; tick.checked=false; draw(); err.textContent=why;
+      await load();
+      if(!err.isConnected)toast(why);
+    }
+  }}},'เขียน'+draft);
+  // The tick belongs to the amount beside it, so another amount asks for it again.
+  amount.oninput=()=>{ tick.checked=false; draw(); };
+  tick.onchange=draw; draw();
+  return h('div',{class:'community-order'},
+    h('section',{class:'spend-cap','aria-label':title}, h('label',{},title,amount),
+      h('small',{},(w.draft_id?'เริ่มเขียนใหม่ทั้งหมด แยกจากเงินที่ร่างเดิมใช้ไปแล้ว · ':'')+'จ่ายตามที่ใช้จริง รวมค้นข้อมูล เขียนบท วาดฉาก ลองใหม่และเขียนใหม่ · ระบบหยุดเองก่อนเกินเพดาน ถ้าตั้งต่ำไปร่างอาจไม่เสร็จ และเพิ่มเพดานทีหลังไม่ได้ · ยังไม่ผลิตคลิป')),
+    h('label',{class:'check px-consent'},tick,h('span',{},word,most)), err, go);
+}
+// A row keeps its node until its story changes. The list is read again while a draft is written, and a new node
+// would close the row and lose the amount and the tick.
+const communityRows=new Map();
 function community(cm){
-  S.commBusy = cm.winners.some(w=>w.status==='awaiting_claude'||w.status==='queued_for_production');
-  const head = h('div',{class:'head'}, h('div',{}, h('h1',{},'Community'), h('p',{},'เรื่องผู้ชนะโหวตจากเว็บ “นี่ถ้าเกิด” เข้ามาเองหลังปิดรอบ ระบบเขียนร่างให้ แต่จะผลิตก็ต่อเมื่อคุณกดอนุมัติเท่านั้น')));
+  const writing = w => w.status==='awaiting_claude' && !!w.draft_id, busy = w => writing(w) || w.status==='queued_for_production';
+  S.commBusy = cm.winners.some(busy);
+  const head = h('div',{class:'head'}, h('div',{}, h('h1',{},'Community'), h('p',{},'เรื่องผู้ชนะโหวตจากเว็บ “นี่ถ้าเกิด” เข้ามาเองหลังปิดรอบ ระบบเขียนร่างเมื่อคุณยอมรับค่าใช้จ่ายของเรื่องนั้น และผลิตเมื่อคุณอนุมัติร่างแล้วเท่านั้น')));
   const warn = !cm.configured ? h('div',{class:'note'},'ยังไม่เปิดรับจากเว็บ: ตั้งค่า MOTION_COMMUNITY_TOKEN ใน Railway → motion-api → Variables แล้วใส่ค่าเดียวกันในเว็บ Manus') : '';
   const fld = (k,v) => v && (!Array.isArray(v)||v.length) ? [h('dt',{},k), h('dd',{style:'white-space:pre-wrap'}, Array.isArray(v)?v.join(', '):v)] : '';
-  const list = cm.winners.length ? h('div',{class:'drafts'}, cm.winners.map(w=>{
-    const [cls, txt] = CSTATE[w.status]||['',w.status];
+  const row = w => {
+    const waiting = w.status==='awaiting_claude' && !w.draft_id;
+    const [cls, txt] = waiting ? ['go','รอคุณกดเขียนร่าง'] : CSTATE[w.status]||['',w.status];
     const x = w.winner||{};
-    const act = async (path, body, ok) => { try{ const r=await api(path,{method:'POST',body:JSON.stringify(body||{})}); toast(ok); await load(); return r; }catch(e){ toast(e.message); } };
+    const reject = async () => { try{ await api('/app/api/community/'+w.id+'/reject',{method:'POST',body:JSON.stringify({note:rejNote.value})}); toast('ปฏิเสธแล้ว'); await load(); }catch(e){ toast(e.message); } };
     let rejNote;
-    return h('details',{class:'panel',style:'margin-bottom:10px;padding:14px 16px'},
+    return h('details',{class:'panel',style:'margin-bottom:10px;padding:14px 16px',open:waiting||w.status==='claude_draft_ready'},
       h('summary',{style:'display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin:0'},
         h('b',{style:'font-family:var(--serif);font-size:16.5px;color:var(--ink)'}, x.title),
-        h('span',{class:'chip '+cls}, (w.status==='awaiting_claude'||w.status==='queued_for_production')?h('i',{class:'pulse','aria-hidden':'true'}):'', txt),
+        h('span',{class:'chip '+cls}, busy(w)?h('i',{class:'pulse','aria-hidden':'true'}):'', txt),
         h('span',{class:'sub',style:'grid-column:1/3'}, [x.nickname?'โดย '+x.nickname:'', 'รอบ '+w.round_id, fmtN(w.verified_vote_count)+' โหวต', 'รับเมื่อ '+fmtD(w.received_at), w.episode_number?'EP'+String(w.episode_number).padStart(3,'0'):''].filter(Boolean).join(' · '))),
       h('dl',{class:'facts',style:'margin-top:12px'}, fld('ชื่อเล่น',x.nickname), fld('รายละเอียด',x.details), fld('บุคลิก',x.traits), fld('สถานที่',x.place), fld('วีรกรรม',x.anecdote),
         fld('Submission',w.submission_id+' · rev '+w.content_revision), fld('Notion',w.notion_page_id)),
-      w.error||w.draft_error ? h('div',{class:'err'}, w.error||w.draft_error) : '',
+      w.draft_error ? h('div',{class:'err'}, w.draft_error) : '',
       w.reject_note ? h('div',{class:'sub'},'เหตุผลที่ปฏิเสธ: '+w.reject_note) : '',
+      waiting || ['claude_failed','draft_discarded'].includes(w.status) ? communityOrder(w) : '',
       h('div',{class:'row',style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px'},
-        w.draft_id && !['rejected'].includes(w.status) ? h('button',{class:'btn primary',on:{click:()=>openDraft(w.draft_id)}}, w.status==='claude_draft_ready'?'ตรวจร่างและอนุมัติ':'เปิดร่าง') : '',
-        ['claude_failed','draft_discarded'].includes(w.status) ? h('button',{class:'btn',on:{click:()=>act('/app/api/community/'+w.id+'/redraft',{},'เริ่มเขียนร่างใหม่')}},'เขียนร่างใหม่') : '',
+        w.draft_id && !['rejected'].includes(w.status) ? h('button',{class:'btn'+(w.status==='claude_draft_ready'?' primary':''),on:{click:()=>openDraft(w.draft_id)}}, w.status==='claude_draft_ready'?'ตรวจร่างและอนุมัติ':'เปิดร่าง') : '',
         !['queued_for_production','produced','published','rejected'].includes(w.status) ? [
           rejNote = h('input',{type:'text',class:'field',style:'width:auto;flex:1;min-width:160px;padding:8px 10px',placeholder:'เหตุผลที่ปฏิเสธ (ไม่บังคับ)','aria-label':'เหตุผลที่ปฏิเสธ'}),
-          h('button',{class:'btn quiet',on:{click:()=>act('/app/api/community/'+w.id+'/reject',{note:rejNote.value},'ปฏิเสธแล้ว')}},'ปฏิเสธ')] : ''));
+          h('button',{class:'btn quiet',on:{click:reject}},writing(w)?'ปฏิเสธและหยุดเขียน':'ปฏิเสธ')] : ''));
+  };
+  const list = cm.winners.length ? h('div',{class:'drafts'}, cm.winners.map(w=>{
+    const shown=JSON.stringify(w), old=communityRows.get(w.id);
+    if(old && old.shown===shown)return old.node;
+    const node=row(w); if(old)node.open=old.node.open;
+    communityRows.set(w.id,{shown,node});
+    return node;
   })) : h('div',{class:'empty'}, h('h2',{},'ยังไม่มีเรื่องจาก Community'), h('p',{},'เมื่อเว็บปิดรอบโหวตและส่งผู้ชนะมา รายการจะขึ้นที่นี่'));
   put(mainEl, head, warn, list);
 }

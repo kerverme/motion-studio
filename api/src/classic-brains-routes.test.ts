@@ -243,8 +243,10 @@ test('draft view shows the cap, spend, reservations and a block reason of the li
   await spend.block(lineage, 'ตรวจยอด');
   const shown = (await view()).spend;
   assert.deepEqual([shown.cap_usd, shown.settled_usd, shown.reserved_usd, shown.committed_usd, shown.remaining_usd, shown.blocked_reason, shown.requests], [5, 0.25, 0.5, 0.75, 4.25, 'ตรวจยอด', 2]);
-  const legacy = {...draft, creative: {...draft.creative, classic_brains: undefined}};
-  assert.equal((await view(spend, legacy)).spend, null, 'drafts without saved brains have no cap');
+  // A draft of a Community winner has no creative settings. Its maximum belongs to its research job.
+  const community = {...draft, creative: null, research_job_id: lineage};
+  assert.deepEqual((await view(spend, community)).spend, shown);
+  assert.equal((await view(spend, {...community, research_job_id: draft.id})).spend, null, 'a draft whose lineage has no maximum');
 });
 
 test('draft view names the saved brains and every stage model without a catalog load', async () => {
