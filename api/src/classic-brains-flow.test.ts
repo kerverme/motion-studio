@@ -16,6 +16,7 @@ delete process.env.GEMINI_BASE_URL;
 const {registerStudio, Draft} = await import('../tests/studio-fixture.js');
 const {DEFAULT_OPENAI_MODEL} = await import('./openai-models.js');
 const {MemorySpendStore} = await import('./planner-spend.js');
+const {waitsForReview} = await import('./studio-draft-queries.js');
 
 type Provider = 'openai' | 'anthropic' | 'gemini';
 type Brain = {provider: Provider; model: string; reasoning: string};
@@ -365,8 +366,35 @@ test('a provider refusal stops the draft with a Thai message after saving usage'
       Response.json({id: 'msg_refused', type: 'message', role: 'assistant', stop_reason: 'refusal', content: [], usage: {input_tokens: 5, output_tokens: 0}}) : undefined});
   assert.equal(run.status, 'failed');
   assert.match(run.failure, /ปฏิเสธคำขอของสมองวาดฉาก/);
+  assert.equal(waitsForReview({status: run.status, error: run.failure}), false, 'nothing is drawn yet');
   assert.equal(run.sent.filter(s => s.role === 'drawer').length, 1);
   assert.deepEqual(run.usage.stages.find((s: any) => s.stage === 'drawing').receipts, ['msg_refused']);
+});
+
+for (const [name, mode, change, slow] of [
+  ['Claude draws', undefined, false, false],
+  ['Claude writes and draws', 'linked', false, false],
+  ['Claude writes and draws, right after a change', 'linked', true, false],
+  ['Claude writes and draws, right after a change that is too slow', 'linked', true, true],
+] as const) test(`a refusal at the look leaves finished pictures to the owner: ${name}`, async () => {
+  const claude: Brain = {provider: 'anthropic', model: 'claude-opus-5-5', reasoning: 'max'}, {draft} = material(STORIES.glasses);
+  let changed = false, refusals = 0;
+  const run = await runDraft({story: STORIES.glasses, writing: mode ? claude : {provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'high'}, drawing: claude, mode,
+    artErrors: (preview, seg) => slow && preview > 1 && seg === 'market' ? ['drawing is slow (2400 ms per frame); use fewer shapes or smaller loops'] : [],
+    respond: sent => {
+      if (!changed && !sent.text.includes('ZnJhbWU=')) return undefined;
+      if (change && !changed) {
+        changed = true;
+        return Response.json(reply('anthropic', 'draw_scene', {scene: {...draft.scenes[1], code: draft.scenes[1].code!.replace('450,700,250', '460,700,240')}}, 'CHANGE'));
+      }
+      refusals++;
+      return Response.json({id: 'msg_refused', type: 'message', role: 'assistant', stop_reason: 'refusal', content: [], usage: {input_tokens: 5, output_tokens: 0}});
+    }});
+  assert.equal(run.status, 'failed');
+  assert.match(run.failure, /ปฏิเสธคำขอของสมอง/);
+  assert.equal(refusals, 1, 'nothing is sent after a refusal');
+  assert.equal(run.previews, change ? 2 : 1);
+  assert.equal(waitsForReview({status: run.status, error: run.failure}), !slow);
 });
 
 for (const drawing of [{provider: 'anthropic', model: 'claude-opus-5-5', reasoning: 'max'}, {provider: 'gemini', model: 'gemini-3.1-pro-preview', reasoning: 'high'},

@@ -15,6 +15,10 @@ process.env.MOTION_OPENAI_WEB_SEARCH='true';
 process.env.MOTION_MAX_DRAFTS_PER_DAY='1000';
 delete process.env.FIRECRAWL_API_KEY;
 const {registerStudio}=await import('./studio.js');
+// The same planner on a server whose limit of rounds is not a number.
+process.env.MOTION_LLM_MAX_TURNS='many';
+const withoutLimit:typeof import('./studio.js')=await import(String('./studio.js?rounds=many'));
+delete process.env.MOTION_LLM_MAX_TURNS;
 
 const primary=new pg.Pool({connectionString:process.env.STUDIO_PLANNER_TEST_DATABASE_URL});
 const replica=new pg.Pool({connectionString:process.env.STUDIO_PLANNER_TEST_DATABASE_URL});
@@ -39,10 +43,10 @@ const creative={engine:'lemo',settings,selection:chooseStyle(story.creative,sett
 const seed=async(topic:string,status='queued',checkpoint:unknown=null)=>(await primary.query(`INSERT INTO drafts(topic,status,model,reasoning,story_mode,storyboard,creative,planner_checkpoint)
   VALUES($1,$2,'gpt-6.2-sol','high','general',$3,$4,$5) RETURNING id`,[topic,status,JSON.stringify(storyboard),JSON.stringify(creative),checkpoint?JSON.stringify(checkpoint):null])).rows[0].id as string;
 
-const setup=(pool:pg.Pool,fetch:typeof globalThis.fetch,now:()=>number)=>{
+const setup=(pool:pg.Pool,fetch:typeof globalThis.fetch,now:()=>number,register=registerStudio)=>{
   const app=new Hono();
   let startup!:Promise<void>;
-  const service=registerStudio(app,pool,{guard:async(_c,next)=>next(),plannerFetch:fetch,plannerNow:now,
+  const service=register(app,pool,{guard:async(_c,next)=>next(),plannerFetch:fetch,plannerNow:now,
     plannerSession:work=>{
       const sweep=withStudioPlannerSession(pool,work);
       startup??=sweep;
@@ -52,7 +56,7 @@ const setup=(pool:pg.Pool,fetch:typeof globalThis.fetch,now:()=>number)=>{
     validate:()=>[],researchFreshness:()=>[],estimateCredits:()=>0});
   return {app,pump:service.pump,startup};
 };
-const row=async(id:string)=>(await primary.query('SELECT status,error,planner_checkpoint,log,job_id,draft,storyboard,artwork,problems FROM drafts WHERE id=$1',[id])).rows[0];
+const row=async(id:string)=>(await primary.query('SELECT status,error,planner_checkpoint,log,job_id,draft,storyboard,artwork,problems,usage FROM drafts WHERE id=$1',[id])).rows[0];
 const read=async(service:ReturnType<typeof setup>,id:string)=>{
   const r=await service.app.request('/app/api/studio/drafts/'+id);assert.equal(r.status,200);return r.json();
 };
@@ -288,14 +292,17 @@ const pondTexts={title_th:'เงาที่หายไปในน้ำ',for
   captions:Object.fromEntries(['facebook','instagram','tiktok','youtube','twitter'].map(k=>[k,'เงาที่หายไปในน้ำ']))};
 const use=(name:string,input:unknown)=>({type:'function_call',name,arguments:JSON.stringify(input)});
 const submit=(more?:Step[2]):Step=>['submit',()=>[use('submit_episode',pondTexts)],more];
+// The checks of the texts find this mistake: the word is not in the narration of that scene.
+const wrongTexts=():Step=>['submit with a mistake',()=>[use('submit_episode',{...pondTexts,sfx:[{seg:'open',at:'คำที่ไม่มีในบท',sfx:'pop'}]})]];
 const draw=(seg:string,x:number,more?:Step[2]):Step=>['draw '+seg,()=>[use('draw_scene',{scene:pondPicture(seg,x)})],more];
 const written=(directed=true):Step[]=>[['plan',()=>[{type:'web_search_call',status:'completed',action:{type:'open_page',url:pondSource}},use('plan_story',pondPlan(directed))]],
   ...pondScript.map(({id},i)=>draw(id,200+i*40)),submit()];
 const slowDrawing='drawing is slow (3332 ms per frame); use fewer shapes or smaller loops';
 const lookNotice='เก็บบทและภาพครบแล้ว · เปิดตรวจภาพที่บันทึกไว้เพื่อดูผลรายฉากและยืนยันด้วยตนเอง';
 
-// `faults` names what the worker finds wrong with a scene in the nth preview.
-const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],columns={}}:{directed?:boolean;faults?:(preview:number,seg:string)=>string[];columns?:Record<string,unknown>}={})=>{
+// `faults` names what the worker finds wrong with a scene in the nth preview, `broken` a preview that shows no scene at all.
+type Pond={directed?:boolean;faults?:(preview:number,seg:string)=>string[];broken?:(preview:number)=>boolean;columns?:Record<string,unknown>;register?:typeof registerStudio};
+const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],broken=()=>false,columns={},register}:Pond={})=>{
   const original=setTimeout;
   t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>ms===8000?undefined:original(fn,ms===1500?10:ms,...args));
   const posts:string[]=[];let waiting:Response|undefined,clock=Date.now()+60_000,previews=0;
@@ -312,7 +319,7 @@ const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],columns
   };
   const all:Record<string,unknown>={topic:'fixture-pond',note:'งด SFX',status:'queued',model:'gpt-6.2-sol',reasoning:'high',story_mode:'general',director_version:directed?1:0,presenter_kind:'context',...columns};
   const id=(await primary.query(`INSERT INTO drafts(${Object.keys(all).join(',')}) VALUES(${Object.keys(all).map((_,i)=>'$'+(i+1)).join(',')}) RETURNING id`,Object.values(all))).rows[0].id as string;
-  let service=setup(primary,provider,()=>clock);
+  let service=setup(primary,provider,()=>clock,register);
   const path='/app/api/studio/drafts/'+id,frame='ZnJhbWU=';
   const post=(to:string,body:unknown)=>service.app.request(to,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   const until=async(done:(draft:any)=>boolean)=>{
@@ -321,7 +328,8 @@ const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],columns
         previews++;
         const scenes=pondScript.map(({id:seg},i)=>{const errors=faults(previews,seg);
           return {seg,errors,frames:Array(i?2:3).fill(frame),...(directed&&!errors.length?{motion:{complete:true,samples:2+previews},motion_strip:frame}:{})};});
-        await primary.query("UPDATE art_checks SET status='done',result=$2 WHERE id=$1",[check.id,JSON.stringify({presentation_version:check.payload.presentation_version,scenes})]);
+        await primary.query('UPDATE art_checks SET status=$2,result=$3 WHERE id=$1',[check.id,...broken(previews)?['error',JSON.stringify({error:'render process ended'})]:
+          ['done',JSON.stringify({presentation_version:check.payload.presentation_version,scenes})]]);
       }
       const draft=await row(id);if(done(draft))return draft;
       await new Promise(resolve=>original(resolve,10));
@@ -335,9 +343,9 @@ const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],columns
     startup:()=>service.startup,
     // The next poll of an answer that OpenAI had only queued.
     poll:()=>{clock+=11_000;return service.pump();},
-    // The process ended after it had saved its last round and before it saved the stop. Another one takes the draft up.
-    restart:async()=>{
-      await primary.query("UPDATE drafts SET status='writing',error=NULL WHERE id=$1",[id]);
+    // The process ended after it had saved its last round, or the given one, and before it saved the stop. Another one takes the draft up.
+    restart:async(checkpoint?:unknown)=>{
+      await primary.query("UPDATE drafts SET status='writing',error=NULL,planner_checkpoint=COALESCE($2,planner_checkpoint) WHERE id=$1",[id,checkpoint?JSON.stringify(checkpoint):null]);
       clock+=60_000;service=setup(primary,provider,()=>clock);
       return stopped();
     },
@@ -383,10 +391,15 @@ const looks=(times:number,directed=true)=>[...written(directed),...Array.from({l
 const firstLeafSlow=(preview:number,seg:string)=>preview===1&&seg==='leaf'?[slowDrawing]:[];
 // 48 rounds: the last one but one shows the pictures, and the last one changes a scene.
 const everyRound:Step[]=[...written(),...Array(37).fill(['thinks',()=>[]] satisfies Step),draw('leaf',500),submit(),draw('leaf',600)];
+const all={tokens:1_200_000};
+// Another style changes every picture without a new drawing.
+const otherStyle:Step[]=[...written(),['submit in another style',()=>[use('submit_episode',{...pondTexts,style:'pixel_art'})],all]];
 
 for(const [name,steps,options,previews] of [
   ['the third look at pictures without motion strips',looks(3,false),{directed:false},3],
   ['the seventh look',looks(7),{},7],
+  ['the seventh submission, after one with a mistake in its texts',[...looks(5),draw('shore',604),wrongTexts(),submit()],{},6],
+  ['another style, whose first preview failed',otherStyle,{broken:preview=>preview===2},3],
   ['a repair whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],{faults:firstLeafSlow},2],
   ['a change during the look whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],{},2],
   ['a change in the last allowed round',everyRound,{},3],
@@ -395,6 +408,7 @@ for(const [name,steps,options,previews] of [
   let draft=await run.stopped();
   for(const moment of ['when it stops','after a restart at that moment']){
     assert.deepEqual([draft.status,draft.error,draft.problems],['failed',lookNotice,[]],moment);
+    assert.ok(draft.usage.turns<=48,'a free preview is not counted as a round');
     assert.deepEqual(run.posts,asked,moment);
     assert.equal(run.previews(),previews,'the last pictures were drawn, once, '+moment);
     if(moment==='when it stops')draft=await run.restart();
@@ -413,18 +427,39 @@ for(const [name,steps,faults,error] of [
   ['a repair whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],leafSlow,/^ครบงบโทเค็นของร่างนี้แล้ว/],
   ['a change during the look whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],(preview,seg)=>preview>1?leafSlow(preview,seg):[],/^ครบงบโทเค็นของร่างนี้แล้ว/],
   ['a change in the last allowed round',everyRound,(preview,seg)=>preview>2?leafSlow(preview,seg):[],/^เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด/],
+  ['a change after the sixth look whose answer used up the tokens',[...looks(6),draw('leaf',900,all)],(preview,seg)=>preview>6?leafSlow(preview,seg):[],/^ครบงบโทเค็นของร่างนี้แล้ว/],
+  ['a change after a seventh submission without a title',[...looks(6),['submit without a title',()=>[use('submit_episode',{...pondTexts,title_th:''})]],draw('leaf',900,all)],
+    (preview,seg)=>preview>6?leafSlow(preview,seg):[],/^ครบงบโทเค็นของร่างนี้แล้ว/],
   ['the seventh submission',[...written(),...Array.from({length:6},(_,i)=>draw('leaf',700+i))],(preview,seg)=>seg==='leaf'?['fault '+preview+' of this drawing']:[],/^ยังผ่านกฎไม่ครบหลังแก้หลายรอบ/],
 ] as [string,Step[],(preview:number,seg:string)=>string[],RegExp][])test('a picture that still has a fault is never called complete: '+name,databaseOptions,async t=>{
   const run=await pond(t,steps,{faults}),draft=await run.stopped();
   assert.equal(draft.status,'failed');assert.match(draft.error,error);
   assert.deepEqual(draft.problems.map((problem:string)=>problem.split(':')[0]),['custom scene leaf']);
   assert.deepEqual(run.posts,steps.map(([step])=>step),'the check of the last picture costs no request');
+  assert.equal(!!draft.planner_checkpoint?.state.classicSubmit,name!=='the seventh submission','the accepted texts stay in the checkpoint');
   assert.equal((await run.opened()).waits_for_review,false);
   assert.equal((await run.listed()).find(one=>one.id===run.id).waits_for_review,false);
   // Earlier versions saved the text of a complete draft in this case too.
   await primary.query('UPDATE drafts SET error=$2 WHERE id=$1',[run.id,lookNotice]);
   assert.equal((await run.opened()).waits_for_review,false);
   assert.equal((await run.listed()).find(one=>one.id===run.id).waits_for_review,false);
+});
+
+for(const [name,steps,options,error,previews] of [
+  ['another style that cannot be drawn at all',otherStyle,{broken:preview=>preview>1},/^ครบงบโทเค็นของร่างนี้แล้ว/,3],
+  ['the same mistake in the texts, three times',[...written(),...Array.from({length:3},wrongTexts)],{},/^พบข้อผิดพลาดเดิม 3 รอบ/,1],
+] as [string,Step[],Pond,RegExp,number][])test('a stop for another reason stays a failure: '+name,databaseOptions,async t=>{
+  const run=await pond(t,steps,options),draft=await run.stopped();
+  assert.equal(draft.status,'failed');assert.match(draft.error,error);
+  assert.deepEqual(run.posts,steps.map(([step])=>step));
+  assert.equal(run.previews(),previews);
+  assert.equal((await run.opened()).waits_for_review,false);
+});
+
+test('a limit of rounds that is not a number allows no paid round',databaseOptions,async t=>{
+  const run=await pond(t,written(),{register:withoutLimit.registerStudio}),draft=await run.stopped();
+  assert.equal(draft.status,'failed');assert.match(draft.error,/^เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด/);
+  assert.deepEqual(run.posts,[]);
 });
 
 const inspected={motion_review:'open shows the wind pushing the leaf, then the ripples break the reflection. The scenes from ripple to end continue it.'};
@@ -444,24 +479,55 @@ for(const [name,answer,reason] of [
   assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
 });
 
-test('a spending maximum that is reached at the look leaves the look to the owner and says why the AI stopped',databaseOptions,async t=>{
-  const brain={provider:'openai',model:'gpt-6.2-sol',reasoning:'high'},steps=[...written(),approved()];
+test('a request that is turned down right after a change during the look is not sent again, also when the process ends meanwhile',databaseOptions,async t=>{
+  const steps:Step[]=[...written(),draw('leaf',500),['submit',()=>Response.json({error:{message:'image too large'}},{status:400})]];
+  const run=await pond(t,steps),drawing=await run.until(draft=>draft.planner_checkpoint?.state.stopped);
+  let draft=await run.stopped();
+  for(const [moment,previews,next] of [['when it stops',2,null],['after a restart at that moment',2,drawing.planner_checkpoint],['after a restart while the change was drawn',3,null]] as const){
+    assert.equal(draft.status,'failed',moment);
+    assert.match(draft.error,/^OpenAI /,moment);assert.ok(draft.error.endsWith(' · '+lookNotice),moment);
+    assert.equal(run.previews(),previews,moment);
+    assert.deepEqual(run.posts,steps.map(([step])=>step),moment);
+    if(moment!=='after a restart while the change was drawn')draft=await run.restart(next??undefined);
+  }
+  assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
+});
+
+// The last step is never sent: its request may cost one cent more than what is left of the maximum.
+const capped=async(t:TestContext,steps:Step[],options:Pond={})=>{
+  const brain={provider:'openai',model:'gpt-6.2-sol',reasoning:'high'};
   const [plan,...rest]=steps,scene=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/nik.json',import.meta.url),'utf8')).creative;
   const creative={...scene,scenes:pondScript.map(s=>({...scene.scenes[0],seg:s.id,sound:{decision:'silence',reason:'No effects required',cues:[]}}))};
   const withCreative:Step=['plan',()=>{const [web]=plan[1]() as unknown[];return [web,use('plan_story',{...pondPlan(true),creative})];}];
-  const attempt=async(cap:number)=>pond(t,[withCreative,...rest],{columns:{creative:JSON.stringify({engine:'classic',settings:CreativeSettings.parse({engine:'classic'}),
+  const attempt=async(cap:number,list:Step[],more:Pond)=>pond(t,[withCreative,...list],{...more,columns:{creative:JSON.stringify({engine:'classic',settings:CreativeSettings.parse({engine:'classic'}),
     drawing_reasoning:'high',classic_brains:{version:1,mode:'linked',writing:brain,drawing:brain},spend_cap_usd:cap,spend_lineage:randomUUID()})}});
-  const free=await attempt(100);
-  assert.equal((await free.stopped()).status,'ready');
-  const spent=(await primary.query('SELECT reserved_usd::float8 AS reserved,actual_usd::float8 AS actual FROM planner_spend_requests WHERE draft_id=$1 ORDER BY turn',[free.id])).rows;
-  // One cent less than the look may cost in the worst case.
-  const cap=Math.floor((spent.slice(0,-1).reduce((sum,request)=>sum+request.actual,0)+spent.at(-1).reserved)*100-1)/100;
-  const run=await attempt(cap),draft=await run.stopped(),opened=await run.opened();
-  assert.deepEqual(run.posts,steps.slice(0,-1).map(([step])=>step),'the look was not sent');
-  assert.equal(opened.waits_for_review,true);
+  const free=await attempt(100,rest,{});await free.stopped();
+  const spent=(await primary.query('SELECT reserved_usd::float8 AS reserved,actual_usd::float8 AS actual FROM planner_spend_requests WHERE draft_id=$1 ORDER BY turn LIMIT $2',[free.id,steps.length])).rows;
+  const run=await attempt(Math.floor((spent.slice(0,-1).reduce((sum,request)=>sum+request.actual,0)+spent.at(-1).reserved)*100-1)/100,rest.slice(0,-1),options);
+  const draft=await run.stopped(),opened=await run.opened();
+  assert.deepEqual(run.posts,steps.slice(0,-1).map(([step])=>step),'the last request was not sent');
   assert.match(opened.error,/^ถึงเพดานค่าใช้จ่ายของงานนี้แล้ว/);
+  return {run,draft,opened};
+};
+// The change is the expensive answer, so the maximum is reached by the request that follows it.
+const changed=()=>[...written(),draw('leaf',500,{tokens:190_000}),submit()];
+for(const [name,steps,previews] of [
+  ['at the look',()=>[...written(),approved()],1],
+  ['right after a change during the look',changed,2],
+] as [string,()=>Step[],number][])test('a spending maximum that is reached '+name+' leaves the look to the owner and says why the AI stopped',databaseOptions,async t=>{
+  const {run,draft,opened}=await capped(t,steps());
+  assert.equal(opened.waits_for_review,true);
+  assert.equal(run.previews(),previews,'the last pictures were drawn');
   assert.ok(draft.error.endsWith(' · '+lookNotice)&&draft.error.length<=500);
   assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
+});
+
+test('a spending maximum that is reached right after a change with a fault names the fault',databaseOptions,async t=>{
+  const {run,draft,opened}=await capped(t,changed(),{faults:(preview,seg)=>preview>1?leafSlow(preview,seg):[]});
+  assert.equal(opened.waits_for_review,false);
+  assert.equal(draft.error,opened.error);assert.ok(!draft.error.includes(lookNotice));
+  assert.equal(run.previews(),2);
+  assert.deepEqual(draft.problems.map((problem:string)=>problem.split(':')[0]),['custom scene leaf']);
 });
 
 test('an approval that comes after the run went back to the database belongs to the pictures that were shown',databaseOptions,async t=>{

@@ -68,7 +68,7 @@ function validateDrawingRequest(engine:unknown,model:string,value:unknown){
   checkEffort({provider:PROVIDER,model,reasoning:value},'drawing');
 }
 const MODEL_RE = /^[a-z0-9][a-z0-9.\-]{2,60}$/;
-const MAX_TURNS = Number(env.MOTION_LLM_MAX_TURNS || 48);
+const MAX_TURNS = Number(env.MOTION_LLM_MAX_TURNS || 48) || 0; // a limit that is not a number allows no round
 const MAX_INPUT_TOKENS = Number(env.MOTION_LLM_MAX_INPUT_TOKENS || 1_200_000); // incl. cache reads, per draft
 // OpenAI research is required first, including when Anthropic writes the story.
 const WEB_SEARCH = (env.MOTION_OPENAI_WEB_SEARCH || 'true') !== 'false';
@@ -1559,6 +1559,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let pendingReview = '';
     let submits = 0;
     let rejectedLemoSubmits = 0;
+    // Why no request may follow, while the pictures that the last answer changed are drawn once more.
+    let stopped: string | null = saved?.stopped ?? null;
     // Story check for a Lemo script written in this run. A saved storyboard, Parallax and a checkpoint
     // from before the check have no count, so they are never sent back.
     let story: {returns: number; pending: boolean} | null = saved ? saved.story ?? null :
@@ -1638,6 +1640,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         attemptedVerification:[...attemptedVerification],sourceReviewTurn,sourceReviewEvidence,reviewedArt,
         submits,rejectedLemoSubmits,sceneRepairs,classicSubmit,recheckMetadata,needsFirstSubmit,toolFailures:[...toolFailures].map(([key,values])=>[key,[...values]]),
         ...(story?{story}:{}),
+        ...(stopped?{stopped}:{}),
         ...(separate?{drawing:drawState,visualReview,drawingReview,lastRole}:{})};
       checkpoint={version:1,provider:planner,turn,state,calls,...(checkpoint.turn===turn && checkpoint.wait?{wait:checkpoint.wait}:{})};
       if (row.status==='queued') {
@@ -1704,16 +1707,16 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
 
     let lastPreviewUsed = false;
     for (let turn = Math.max(0,previous?.turn ?? 0); ; turn++) {
-      // Pictures changed by the last allowed answer are drawn once more, which is free: the stop then says whether they have a fault.
+      // Pictures changed by the last answer before a stop are drawn once more, which is free: the stop then says whether they have a fault.
       const undrawn = !lastPreviewUsed && picturesSaved() && !reviewedArt;
-      if (turn >= MAX_TURNS && !undrawn) break;
+      if (turn >= MAX_TURNS && !undrawn && !stopped) break;
       // The drawing brain's handoff is part of the transcript checkpointed for its first round.
       if (separate && roleNow() === 'drawing') await drawing();
       await beginRound(turn);
       usage.turns = Math.min(turn + 1, MAX_TURNS);
       const totalIn = inputTokens();
-      if (turn >= MAX_TURNS || totalIn >= MAX_INPUT_TOKENS) {
-        if (!undrawn) throw new Error(budgetNotice());
+      if (stopped || turn >= MAX_TURNS || totalIn >= MAX_INPUT_TOKENS) {
+        if (!undrawn) throw new Error(!stopped ? budgetNotice() : readyForOwner() ? withReviewNotice(stopped) : stopped);
         lastPreviewUsed = recheckMetadata = true;
       }
       const mustRepair = sceneRepairs.length > 0;
@@ -1763,13 +1766,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           storyboard,artwork})},brainHistory.at(-1)];
       }
       spendStage = role === 'drawing' || (role === 'single' && active.drawing && !active.lemo) ? (mustRepair ? 'repair' : 'drawing') : 'writing';
-      const { uses, usage: u, web, receipt, stop } = localSubmit
+      const answer = localSubmit
         ? {uses:[{id:'local-preview-'+turn,name:'submit_episode',input:classicSubmit}],usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},web:undefined,receipt:undefined,stop:undefined}
         : await brainConv.turn(forcedTool, focused, offeredTools).catch(e => {
-          // The look was not sent, or was turned down for certain. An uncertain request stays a stop that the owner has to decide on.
-          if (e instanceof PlannerRecoveryError && readyForOwner() && !needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint})) throw new PlannerRecoveryError(withReviewNotice(e.message),{cause:e});
-          throw e;
+          // The request was not sent, or was turned down for certain. An uncertain one stays a stop that the owner has to decide on.
+          const certain = e instanceof PlannerRecoveryError && !needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint});
+          if (certain && readyForOwner()) throw new PlannerRecoveryError(withReviewNotice(e.message),{cause:e});
+          if (!certain || !undrawn) throw e;
+          stopped = e.message;
+          return null;
         });
+      if (!answer) continue;
+      const { uses, usage: u, web, receipt, stop } = answer;
       if (web) {
         usage.web_searches += web.searches;
         active.searches = usage.web_searches;
@@ -1791,7 +1799,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if (!localSubmit && brains) addStage(usage, stage, turnBrain, u, receipt, turnCost(turnBrain.model, u));
       await saveUsage();
       if (stop === 'refusal') {
-        throw new Error(`${brainSummary(turnBrain)} ปฏิเสธคำขอของ${role === 'drawing' ? 'สมองวาดฉาก' : 'สมองเขียนบท'} จึงหยุดโดยไม่ส่งซ้ำ เก็บบทและภาพที่ทำเสร็จไว้แล้ว · เลือกสมองอื่นแล้วเขียนใหม่ได้`);
+        const refused = `${brainSummary(turnBrain)} ปฏิเสธคำขอของ${role === 'drawing' ? 'สมองวาดฉาก' : 'สมองเขียนบท'} จึงหยุดโดยไม่ส่งซ้ำ เก็บบทและภาพที่ทำเสร็จไว้แล้ว · เลือกสมองอื่นแล้วเขียนใหม่ได้`;
+        if (undrawn) { stopped = refused; continue; }
+        throw new Error(readyForOwner() ? withReviewNotice(refused) : refused);
       }
       if (!uses.length) {
         if (mustRepair) {
@@ -1995,7 +2005,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               await db.query("UPDATE drafts SET draft=$2,creative=$3,status='ready',research=$4,usage=$5,problems='[]',error=NULL,planner_checkpoint=NULL,updated_at=now() WHERE id=$1 AND removed_at IS NULL",[id,JSON.stringify(d),JSON.stringify(row.creative),JSON.stringify(research),JSON.stringify(usage)]);
               await log(id,row.creative.parallax?'สตอรีบอร์ด Parallax พร้อมตรวจและประเมินค่าใช้จ่าย':'บทและสไตล์ Lemo พร้อมตรวจ · ต้องอนุมัติค่าใช้จ่ายก่อนผลิต');return;
             }
-            submits++;
+            // The free preview before a stop is no submission of a brain, and the stop itself keeps the checkpoint.
+            if (!lastPreviewUsed) submits++;
+            const roundsLeft = lastPreviewUsed || submits < 7;
             await db.query("UPDATE drafts SET status='writing', updated_at=now() WHERE id=$1 AND removed_at IS NULL", [id]);
             await log(id, submits === 1 ? 'เขียนสคริปต์และวางฉากเสร็จ กำลังตรวจกฎ' : `แก้ตามที่ตรวจพบ (รอบ ${submits})`);
             const parsed = Draft.safeParse(draftWithCharacterPolicy({ ...mergeArtwork({script:storyboard.script,...u.input}, artwork), storyboard, ...(storyMode === 'general' ? {story_mode:storyMode} : {}) }, recurringCharacter, presenterKind, directionVersion, row.note || '', visualVersion));
@@ -2034,8 +2046,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               const payload = artCheckPayload(d);
               // Sorted keys: a scene read back from the database has them in another order and is still the same picture.
               const previewKey = creativeHash(payload);
-              let ac = reviewedArt !== previewKey && lastPreview?.key === previewKey ? lastPreview.result : undefined;
-              if (reviewedArt !== previewKey && !ac) {
+              // The look belongs to other pictures, for example to those in the style before.
+              if (reviewedArt !== previewKey) reviewedArt = '';
+              let ac = !reviewedArt && lastPreview?.key === previewKey ? lastPreview.result : undefined;
+              if (!reviewedArt && !ac) {
                 await log(id, 'ส่งภาพที่โมเดลเขียนโค้ดให้ worker ลองวาด');
                 ac = await artCheck(db, id, payload) ?? undefined;
                 if (!ac) throw new Error('worker ยังไม่ตอบการลองวาด ร่างยังไม่พร้อมผลิต กรุณาลองใหม่เมื่อ worker พร้อม');
@@ -2067,8 +2081,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             }
             // Pictures that were drawn without an error still need a look. That is the next step, not a fault of the draft, and
             // after seven submissions the owner takes it. The checkpoint keeps the accepted texts, which that needs.
-            if (showImages && submits >= 7) await leaveToOwner();
-            if (problems.length && submits < 7) {
+            if (showImages && !roundsLeft) await leaveToOwner();
+            if (problems.length && roundsLeft) {
               await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(showImages ? [] : problems)]);
               await log(id, showImages ? 'วาดตัวอย่างครบทุกฉากแล้ว กำลังตรวจภาพเทียบกับบท' : `ตรวจพบ ${problems.length} จุดต้องแก้`);
               if (separate) {

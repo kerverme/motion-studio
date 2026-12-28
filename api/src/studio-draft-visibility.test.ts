@@ -4,6 +4,15 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
 import {Hono} from 'hono';
 import {FALLBACK_MODELS} from './openai-models.js';
+import {REVIEW_NOTICE,reasonBeforeNotice,waitsForReview,withReviewNotice} from './studio-draft-queries.js';
+
+test('a long reason is cut so that the notice behind it fits into the error of a draft',()=>{
+  const error=withReviewNotice('ก'.repeat(600));
+  assert.equal(error.length,500);
+  assert.ok(error.endsWith(' · '+REVIEW_NOTICE));
+  assert.equal(waitsForReview({status:'failed',error}),true);
+  assert.match(reasonBeforeNotice(error)!,/^ก+$/);
+});
 
 test('legacy Reverse approvals stay in history without occupying Studio draft slots, detail routes or quota',async t=>{
   process.env.MOTION_LLM_PROVIDER='openai';
