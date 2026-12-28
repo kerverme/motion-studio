@@ -1615,7 +1615,7 @@ async function classicDraftView(body,d,refresh){
   const details=h('details',{},h('summary',{},'อ่านบทและรายละเอียด '+script.length+' ฉาก'),script.map((line,i)=>{
     const scene=plan.scenes.find(x=>x.seg===line.id);
     return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),h('p',{},line.text),scene?h('p',{class:'sub'},scene.objective):'',scene?h('p',{class:'sub'},'เสียง: '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])):'',
-      d.movements&&d.movements[line.id]?h('p',{class:'sub'},'การเคลื่อนไหว: '+d.movements[line.id]):'');
+      Object.hasOwn(d.movements||{},line.id)?h('p',{class:'sub'},'การเคลื่อนไหว: '+d.movements[line.id]):'');
   }));
   const edit=h('details',{},h('summary',{},'ปรับบทเพิ่มเติม (ไม่บังคับ)'));
   if(d.status==='ready'){
@@ -2534,7 +2534,8 @@ function classicReviewPanel(draft, onReady) {
     for(const [i,s] of state.scenes.entries()) {
       controls.append(h('div',{class:'segc'}, h('b',{},'ฉาก '+(i+1)+' · '+s.seg),h('p',{},s.narration),
         s.images.map((frame,k)=>image(frame,'ฉาก '+s.seg+' ภาพที่ '+(k+1))),
-        s.motion_strip?image(s.motion_strip,'ลำดับการเคลื่อนไหว '+s.seg,true):null));
+        s.motion_strip?image(s.motion_strip,'ลำดับการเคลื่อนไหว '+s.seg,true):null,
+        s.movement?h('p',{class:'sub'},'การเคลื่อนไหว: '+s.movement):null));
     }
     const note=h('textarea',{rows:2,maxlength:1500,class:'field','aria-label':'ผลตรวจการเคลื่อนไหว',placeholder:'ฉากใดเคลื่อนไหวอย่างไร และตรงกับบทพูดหรือไม่'});
     const err=h('p',{class:'err',role:'alert'});
@@ -2687,7 +2688,7 @@ function openDraft(id){
         const hot = s.beat==='hook'||s.beat==='rehook'||s.beat==='cta';
         return h('div',{class:'segc'}, h('div',{class:'top'}, h('span',{}, '~'+mmss(T0[s.id])+' · ', h('b',{style:hot?'color:var(--accent)':''}, BEAT[s.beat]||s.beat||''), ' · '+s.id),
           h('span',{}, sc?(TPL[sc.graphic?.type]||TPL[sc.type]||sc.type)+(sc.set?' · ฉาก '+sc.set:''):'')), ta, sc?h('div',{class:'scr'},'บนจอ: '+onscreen(sc)):'',subjects.length?h('div',{class:'scr'},'ภาพในฉาก: '+subjects.join(' · ')):'',
-          d.movements&&d.movements[s.id]?h('div',{class:'scr'},'การเคลื่อนไหว: '+d.movements[s.id]):'');
+          Object.hasOwn(d.movements||{},s.id)?h('div',{class:'scr'},'การเคลื่อนไหว: '+d.movements[s.id]):'');
       }));
       updChars();
       title.addEventListener('input',()=>{ dirty=true; save.disabled=false; });

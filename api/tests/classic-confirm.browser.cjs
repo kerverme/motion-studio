@@ -45,7 +45,10 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   const open=()=>p.evaluate(()=>creativeDraftView(document.getElementById('test-target'),fixture,async()=>{}));
   await open();await details.locator('summary').click();
   assert.ok(!(await details.innerText()).includes('การเคลื่อนไหว'),'a draft from before the movements shows no empty line');
-  await p.evaluate(()=>{fixture.movements={one:'ปีน ไต่ขึ้น'};});
+  // JSON gives every object a "constructor": a scene of that name has no movement either.
+  await p.evaluate(()=>{fixture.movements={};fixture.storyboard.script[0].id='constructor';});await open();await details.locator('summary').click();
+  assert.ok(!(await details.innerText()).includes('การเคลื่อนไหว'));
+  await p.evaluate(()=>{fixture.storyboard.script[0].id='one';fixture.movements={one:'ปีน ไต่ขึ้น'};});
   for(const width of [1200,390]){
     await p.setViewportSize({width,height:844});
     await open();await details.locator('summary').click();
@@ -53,6 +56,15 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
     assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     await shot(p,'classic-movements-'+width+'.png',{fullPage:true});
   }
+ });
+ await test('A draft without a style plan names its movements beside the lines',async p=>{
+  const line=await p.evaluate(async()=>{
+    const {creative,...old}=fixture,draft={title_th:'ปีนเขา',captions:{},script:[{id:'one',beat:'hook',text:'ปีนต่อไป'},{id:'two',beat:'info',text:'พักก่อน'},{id:'constructor',beat:'cta',text:'แล้วคุณล่ะ'}],scenes:[]};
+    api=async()=>({...old,topic:'ปีนเขา',log:[],draft,movements:{one:'ปีน ไต่ขึ้น'}});
+    (window.openStudioDraft||openDraft)('classic-test');
+  }).then(()=>p.locator('.segc'));
+  await line.first().waitFor();
+  assert.deepEqual(await line.evaluateAll(all=>all.map(x=>/การเคลื่อนไหว: .*/.exec(x.innerText)?.[0]??'')),['การเคลื่อนไหว: ปีน ไต่ขึ้น','','']);
  });
  await test('Lemo recomputes new model defaults, preserves explicit choices and restores review and repair',async p=>{
   await p.setViewportSize({width:390,height:844});
@@ -580,7 +592,7 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
    if(path===reviewBase+'/classic-review'){
     if(method==='POST'){prepared=true;return {status:'pending'};}
     if(!prepared)return null;
-    return {status:'done',review_id:'saved-review-1',needs_motion_review:needsNote,problems:[],scenes:[{seg:'one',narration:fixture.storyboard.script[0].text,images:[still],motion_strip:still}]};
+    return {status:'done',review_id:'saved-review-1',needs_motion_review:needsNote,problems:[],scenes:[{seg:'one',narration:fixture.storyboard.script[0].text,images:[still],motion_strip:still,movement:'ปีน ไต่ขึ้น'}]};
    }
    if(method==='POST'&&path===reviewBase+'/classic-review/approve'){ready=true;return {id:fixture.id,status:'ready'};}
    if(method==='GET'&&path.endsWith('/estimate'))return quote;
@@ -625,6 +637,12 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   assert.equal(await review.getByRole('textbox').count(),0);
   assert.deepEqual(requests.map(r=>[r.method,r.path]),[['GET',reviewBase],['GET',reviewBase+'/classic-review'],['POST',reviewBase+'/classic-review'],['GET',reviewBase+'/classic-review']]);
   assert.deepEqual(requests[2].body,{retry:false});
+  for(const width of [1200,390]){
+   await p.setViewportSize({width,height:844});
+   await review.getByText('การเคลื่อนไหว: ปีน ไต่ขึ้น',{exact:true}).scrollIntoViewIfNeeded();
+   assert.ok(await review.evaluate(x=>x.scrollWidth<=x.clientWidth));
+   await shot(p,'classic-review-'+width+'.png');
+  }
  });
  await test('A scrolled Lemo research log returns to the production confirmation when the draft is ready',async p=>{
   await p.setViewportSize({width:390,height:600});

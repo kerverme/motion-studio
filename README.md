@@ -48,11 +48,18 @@ Tests: `cd api && node --import tsx --test src/text-video.test.ts`; worker tests
 These fixtures do not demonstrate real fal generation quality; paid production must be approved separately.
 
 New Studio drafts use the classic motion presentation from EP004: the original Kanit headings, animated cards,
-counters, stamps and iris cuts, combined with story-specific drawings. `storyboard.presentation_version: 1`
+counters and stamps, combined with story-specific drawings. `storyboard.presentation_version: 1`
 requires a `layout` per shot and matching `scene.graphic` data (see `api/src/presentation.ts`). The scene stays
 `type: custom`; the engine draws its code and then the selected graphic, without adding a stock mascot.
 Migration 024 keeps existing drafts at version 0. New drafts and intentional rewrites use version 1; an unchanged
 failed-job retry preserves its version and saved artwork. Deploy the worker before enabling new API generation.
+
+Every Classic scene names the verb of what happens in it (`scene.motion.verb`, for example `climb` or `sleep`). From that
+verb the engine takes the cut into the scene and the way its words, cards and camera move, so that neighbouring scenes
+differ (`api/src/motion-language.ts`). A scene without `motion` looks as it did before. The names in that file and in
+`worker/engine` belong together; `worker/tests/test_motion_vocabulary.py` compares them. Deploy `motion-worker` before
+`motion-api`. Go back in the opposite order, and take the worker back only when no draft or job of the new version is left:
+an older engine does not know `c.meter` and `c.limb` and stops at them.
 
 ## How the work is split
 
@@ -72,7 +79,8 @@ delivery moved from Google Drive to R2.
 * `core.py` – timeline access (`SEG`, `wt(seg, word, n)`), easing, text (Kanit, Thai shaping via raqm), word-highlight subtitles, jelly cat, icons, `svg_img()`.
 * `characters.py` – parametric chibi person (`draw_person`, style dict: hair, skin, outfit, glasses…).
 * `props.py` – sets and widgets (brick wall set, crowd, stamps, checks…).
-* `render.py` – frame compositor (iris transitions, series tag, subtitles, progress bar) and per-scene encoder.
+* `cuts.py`, `moves.py`, `acts.py`, `gauges.py` – cuts between scenes, movements of words, cards and camera, what figures do with their body, and gauges.
+* `render.py` – frame compositor (cuts, series tag, subtitles, progress bar) and per-scene encoder.
 
 Episode scene code defines `SCENES = {segment_id: (draw_fn, (top_rgb, bottom_rgb))}` and keys every animation to
 words in the real narration with `wt()`, so timing adapts to whatever audio ElevenLabs returns.

@@ -1,5 +1,4 @@
 import {z} from 'zod';
-import {motionPrompt} from './motion-language.js';
 
 // EP004's proven motion-graphics vocabulary, with separately drawn story illustrations.
 export const LAYOUTS = ['illustration','hook','number','compare','list','truth','chat','icons','outro'] as const;
@@ -54,7 +53,5 @@ Graphic fields (all at/verdict_at/icon_at are exact narration phrases; no fabric
 - chat: {type:"chat",title,messages:[{text,at,from:"left"|"right"}]} (2–3 messages); label invented dialogue as an example, not a quotation from a source.
 - icons: {type:"icons",items:[{icon,label,at}]} (2–3 supported icon ids; actual examples still need bespoke illustrations).
 - outro: {type:"outro",lines:[{text,at}],icon_at} (1–2 lines of about 20 characters). A small comment bubble appears directly below the last line, within x=430..650 and above y=1080. Draw the closing picture below y=1080, larger than in the other graphic layouts and across the middle, with every face clear of the text and the bubble.
-Keep graphic text concise (at most 44 characters per item). These graphic objects have only the listed fields; headline/sub/set/bg live on the scene. Preview review must check large readable text, clear information hierarchy, no overlaps, varied layouts, and drawings of the storyboard examples. Repair only the offending scene.
-
-${motionPrompt()}`;
+Keep graphic text concise (at most 44 characters per item). These graphic objects have only the listed fields; headline/sub/set/bg live on the scene. Preview review must check large readable text, clear information hierarchy, no overlaps, varied layouts, and drawings of the storyboard examples. Repair only the offending scene.`;
 }

@@ -79,17 +79,21 @@ test('a saved checkpoint avoids provider reads and stale or incomplete previews 
 test('the owner approves the movements of the preview, also when they would be chosen differently today',async()=>{
   const drawn=[{seg:'open',type:'custom',code:'one'},{seg:'tin',type:'custom',code:'two'}];
   const approve=async(change:(scenes:any[])=>void)=>{
-    const {row,post,checks,finish}=fixture(drawn);
+    const {app,path,row,post,checks,finish}=fixture(drawn);
     row.planner_checkpoint={state:{classicSubmit:metadata}};
     const first=await (await post({})).json() as any;
     assert.ok(checks[0].payload.scenes.every((s:any)=>s.motion?.enter&&s.motion.camera),'the preview is drawn with its movements');
     change(checks[0].payload.scenes);finish();
+    const preview=await (await app.request(path)).json() as any;
     const answer=await post({review_id:first.review_id,reviewed:true,motion_review:'a specific scene review of the artwork and movement'},'/approve');
-    return {status:answer.status,scenes:row.draft?.scenes,shown:checks[0].payload.scenes};
+    return {status:answer.status,scenes:row.draft?.scenes,shown:checks[0].payload.scenes,
+      named:preview.scenes.filter((s:any)=>s.seg==='tin'&&s.movement).map((s:any)=>s.movement)};
   };
   const later=await approve(scenes=>{scenes[1].motion={verb:'eat',enter:'splash',text:'wave',items:'swim',camera:'right'};});
   assert.equal(later.status,200);assert.deepEqual(later.scenes,later.shown);
+  assert.deepEqual(later.named,['กิน ดื่ม เท'],'the owner reads what the preview does');
   const before=await approve(scenes=>{for(const s of scenes)delete s.motion;});
+  assert.deepEqual(before.named,[]);
   assert.equal(before.status,200);assert.deepEqual(before.scenes,drawn,'a preview from before the movements is produced as it was seen');
   assert.equal((await approve(scenes=>{scenes[1].code='another drawing';})).status,409,'any other difference still needs a new preview');
 });

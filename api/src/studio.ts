@@ -35,7 +35,7 @@ import { NARRATION_STYLES, SOURCE_TEXT_LIMIT, SOURCE_READ_LIMIT, parseNarration,
 import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, referencePresenterProblem, characterPolicyPrompt, type PresenterKind } from './character-policy.js';
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
 import {LAYOUTS,presentationVersion,withPresentationPolicy,presentationPrompt} from './presentation.js';
-import {ACTS,GAUGES,motionLabels,withMotion} from './motion-language.js';
+import {ACTS,GAUGES,motionLabels,motionPrompt,withMotion} from './motion-language.js';
 
 import {ParallaxSettings, makeBoard, planInstruction} from './parallax-board.js';
 import {parallaxEnabled,registerParallax} from './parallax-routes.js';
@@ -573,7 +573,7 @@ Likeness is a stylised interpretation, not a guaranteed exact copy. Describe unc
 portrait_code (≤9000 chars) is standalone Python def draw(c,t,p): using the same canvas shapes below. Canonical head centre (0,0), head width about 200,
 full silhouette within x=-160..160, y=-140..370, feet near y=370. Draw on transparency (no background); c.person/c.cat/c.grad are forbidden inside portraits.
 Use c.mood (sleep = closed eyes) and c.talk (0..1) to animate the face; t is seconds, p is normalised talk. Portrait code cannot call top-level art helpers.
-Draw every arm and leg with c.limb, never as a fixed shape: only then can the figure walk, climb, fall, hug or shiver. x2, y2, a = c.limb(part, x, y, color, w=40, outline=None) bends that limb for the act of the moment and returns its hand or foot with the angle there.
+Draw every arm and leg with c.limb, never as a fixed shape: only then can the figure walk, climb, fall or shiver. x2, y2, a = c.limb(part, x, y, color, w=40, outline=None) bends that limb for the act of the moment and returns its hand or foot with the angle there.
 In this order: c.limb("leg_l", -34, 214, trousers, 46) and c.limb("leg_r", 34, 214, trousers, 46) with a shoe at each (x2, y2); c.limb("arm_l", -62, 128, sleeve, 38) with a hand; the body, about x=-72..72, y=92..238; c.limb("arm_r", 62, 128, sleeve, 38) with a hand; the head last. An animal on four legs draws its own legs.
 Use enough facial geometry to reflect the reference. Every invented character also needs bespoke portrait_code. Optional legacy clothing fields may be included.
 ## Cover + opening (the owner's standing rule for EVERY clip)
@@ -630,9 +630,9 @@ Canvas methods (colours: (r,g,b) tuples, "#ff8800", or white black red orange ye
   c.arc(x, y, r, a0, a1, color, w=8) angles in degrees (0 = right, 90 = down)
 - c.push() / c.pop() save/restore the transform; c.move(x, y), c.rotate(deg), c.scale(s) or c.scale(sx, sy) apply to everything drawn after (build a figure around (0,0), then move/scale/rotate it)
 - c.text(x, y, "short text", size=64, color="white", stroke=6, at=None) (≤ 60 chars, Thai ok, for signs and labels; at=c.cue("word") lets it arrive at that word)
-- c.person("name", x, y, size=240, mood="normal", talk=0, act="stand", at=0, face=1) draws a cast member with their uploaded look: (x, y) is the head centre and the body extends about 1.85 x size below it;
-  moods normal|happy|shock|think|sleep. act = what the body does from second at on, or a list: act=[(0, "walk"), (c.cue("ล้ม"), "fall")]; face=-1 looks left. Acts: ${ACTS.join('|')}
-- c.meter(kind, x, y, w, h, value, color=None, label=None) draws a finished gauge centred on (x, y); value 0..1 or timed levels [(0, .9), (c.cue("ลดลง"), .3)] that ease, show what was lost and warn when low. Kinds: ${GAUGES.join('|')}
+- c.person("name", x, y, size=240, mood="normal", talk=0, *, act="stand", at=0, face=1) draws a cast member with their uploaded look: (x, y) is the head centre and the body extends about 1.85 x size below it;
+  moods normal|happy|shock|think|sleep. Always write act=, at= and face= by name. act = what the body does from second at on, or a list: act=[(0, "walk"), (c.cue("ล้ม"), "fall")]; face=-1 looks left. Acts: ${ACTS.join('|')}
+- c.meter(kind, x, y, w, h, value, color=None, label=None, bad="low") draws a finished gauge centred on (x, y); value 0..1 or timed levels [(0, .9), (c.cue("ลดลง"), .3)] that ease, show what was lost or gained and warn near the bad end: bad="high" for risk, heat, debt or stress. Kinds: ${GAUGES.join('|')}
 - c.cat(x, y, size=160, mood="normal") draws the channel's mint cat mascot (moods normal|happy|shock|worried)
 - c.cue("word") = seconds from the scene start until that word is spoken in the narration: time reveals to it, e.g. k = ease_out((t - c.cue("ลิง")) * 2.5)
 Helpers: sin(deg) cos(deg) tan(deg) atan2(y,x) sqrt hypot pi floor ceil lerp(a,b,x) clamp(x,a,b) ease(x) ease_out(x) osc(t, period, amp) pingpong(t, period)
@@ -701,7 +701,7 @@ Use the same headline in thumbnail.title. The first preview of the opening shot 
     prompt=prompt.replace('Draw a distinct face AND full body, not a generic chibi with different clothes.', 'Draw a clean expressive cartoon face AND full body with readable silhouettes and a consistent identity; use simple rounded proportions like the earlier channel cartoons.');
     prompt+='\n\n'+presentationPrompt();
   }
-  return prompt;
+  return prompt+'\n\n'+motionPrompt();
 }
 
 const CONTINUITY_TOOL = {type:'object',additionalProperties:false,required:['from','to'],properties:{from:{type:'string',minLength:5,maxLength:300},to:{type:'string',minLength:5,maxLength:300}}};
@@ -709,7 +709,7 @@ const MOTION_BEATS_TOOL = {type:'array',minItems:2,maxItems:5,items:{type:'objec
 const SUBJECTS_TOOL = {type:'array',minItems:1,maxItems:8,items:{type:'object',additionalProperties:false,required:['id','description'],properties:{id:{type:'string',pattern:'^[a-z0-9_]{1,24}$'},description:{type:'string',minLength:8,maxLength:300}}}};
 // A separate Classic drawing brain approves the reviewed previews with this tool. Studio
 // then checks the artwork with the writing brain's saved metadata.
-const APPROVE_ARTWORK_TOOL = { name: 'approve_artwork', description: 'Approve the artwork only after inspecting the latest preview frames (and motion strips when shown): every planned subject, character, expression, movement, Thai text and transition is visible and correct. If anything is wrong, repair that scene with draw_scene or the portrait with draw_character instead of approving.',
+const APPROVE_ARTWORK_TOOL = { name: 'approve_artwork', description: 'Approve the artwork only after inspecting the latest preview frames (and motion strips when shown): every planned subject, character, expression, movement and Thai text is visible and correct. If anything is wrong, repair that scene with draw_scene or the portrait with draw_character instead of approving.',
   input_schema: { type: 'object', additionalProperties: false, properties: {
     motion_review: { type: 'string', minLength: 20, maxLength: 1500, description: 'Required when motion strips are shown: concrete segment movements and any intentional reading holds you verified.' },
   } } };
@@ -2040,7 +2040,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
                 problems.push('VISUAL REVIEW: the scene art compiled and rendered; its preview frames follow in the next message. The opening shot starts with an extra preview at exactly video time 0: verify the subject and headline are fully visible, readable and inside the crop-safe area; reject a blank or delayed entrance. Compare every face and body with the labelled original reference images, and every scene with the storyboard and narration. When recurring_character is enabled, verify the SAME main presenter is clearly visible in EVERY sampled frame including opening time zero, stays inside safe crop with a readable face, and makes meaningful gestures matching the narration; reject hidden/tiny decorative presenters, fade-outs, exits or identity changes. Inspect the final styled image for crushed facial details, merged eyes or mouth, doubled outlines, and Thai text strokes that merge or become unreadable; a successful render alone does not mean the image is acceptable. If something is wrong (the subject is unrecognisable, tiny, overlapping the text, off-topic, cut off, or loses detail after styling) fix the art and submit again; if all are good, submit the same episode again unchanged.');
                 if(visualVersion===1)problems.push('PRESENTATION REVIEW: compare the actual previews with the EP004 classic motion design: large bold outlined Kanit headings, readable cards/counts, distinct layouts and locations, word-timed reveals, no duplicated small headings, no text/illustration overlap. Inspect the concrete examples too; metadata alone is insufficient. Repair only the failing scene.');
                 if(presenterKind==='context')problems.push('DEPICTION REVIEW: inspect every scene against its planned visual subjects: '+JSON.stringify(d.storyboard?.shots.map(({seg,subjects})=>({seg,subjects})))+'. Verify that the concrete actors, objects, example setting and described action are visibly drawn. A matching depicted_subjects list, text label, badge, pointing presenter, successful render or pixel activity is not proof. Repair only the specific scene or portrait that omits or substitutes the narrated example, then resubmit.');
-                if(directionVersion===1)problems.push('MOTION REVIEW: inspect the filmstrips and per-scene sampling diagnostics below. Check each planned movement and the handoff to the next shot; mouth/bobbing/camera-only motion is not enough. Static windows are diagnostics, not semantic proof. Repair specific missing beats or explain intentional reading holds, then submit motion_review naming concrete segments and movements. Reports: '+JSON.stringify(ac.frames.map(({seg,motion})=>({seg,motion}))));
+                if(directionVersion===1)problems.push('MOTION REVIEW: inspect the filmstrips and per-scene sampling diagnostics below. Check each planned movement and that the picture leads on to the next shot; mouth/bobbing/camera-only motion is not enough. The engine adds the cut into the scene, the camera and the movement of headline and cards afterwards: they are not in the strips and no reason for a repair. Static windows are diagnostics, not semantic proof. Repair specific missing beats or explain intentional reading holds, then submit motion_review naming concrete segments and movements. Reports: '+JSON.stringify(ac.frames.map(({seg,motion})=>({seg,motion}))));
                 showImages = { text: 'Preview frames of your custom scenes (opening shot: video time 0, early, late; other shots: early, late). Scene ids in order: ' + ac.frames.map((f) => `${f.seg} (${f.images.length} frames${directionVersion===1?' + motion strip':''})`).join(', '), images: ac.frames.flatMap((f) => directionVersion===1?[...f.images,f.motion_strip!]:f.images) };
               }
               if (showImages) pendingImages = showImages;

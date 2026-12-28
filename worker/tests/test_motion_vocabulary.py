@@ -1,5 +1,5 @@
 """The movements a scene can ask for: each one is drawn, comes to rest and keeps the words readable; scenes without any stay as they were."""
-import contextlib, itertools, json, math, re, sys, tempfile, unittest
+import ast, contextlib, inspect, itertools, json, math, re, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np
@@ -67,6 +67,31 @@ class NamesTests(unittest.TestCase):
         for const, known in (('CUTS', cuts.CUTS), ('MOVES', moves.MOVES), ('CAMERAS', moves.CAMERAS), ('ACTS', acts.ACTS), ('GAUGES', gauges.KINDS)):
             offered = re.findall(r"'([a-z]+)'", re.search(rf'export const {const} = \[(.*?)\] as const', source, re.S).group(1))
             self.assertEqual(sorted(offered), sorted(known), const)
+
+    def test_the_instructions_name_the_arguments_in_the_order_of_the_engine(self):
+        source = (API / 'studio.ts').read_text(encoding='utf-8')
+        for name in ('grad', 'rect', 'circle', 'ellipse', 'poly', 'blob', 'line', 'path', 'arc', 'text', 'person', 'meter', 'cat', 'limb'):
+            # The line that explains the method, not a call in an example or in a hint.
+            written = max(re.findall(rf'\bc\.{name}\(((?:[^()]|\([^()]*\))*)\)', source), key=lambda arguments: arguments.count('='))
+            known = list(inspect.signature(getattr(artkit.Canvas, name)).parameters.values())[1:]
+            by_name = False
+            for i, argument in enumerate(re.split(r',\s*(?![^\[(]*[\])])', written)):
+                with self.subTest(method=name, argument=argument):
+                    word, _, default = argument.partition('=')
+                    if argument == '*':
+                        by_name = True
+                    elif word.isidentifier():
+                        self.assertIn(word, [k.name for k in known])
+                        if not by_name:
+                            self.assertEqual(word, known[i].name, 'given without its name it would be read as something else')
+                        used = next(k for k in known if k.name == word).default
+                        if default and used is not None:
+                            self.assertEqual(ast.literal_eval(default), used)
+
+    def test_the_instructions_promise_only_acts_that_exist(self):
+        source = (API / 'studio.ts').read_text(encoding='utf-8')
+        promised = re.search(r'only then can the figure ([a-z, ]+)\.', source).group(1)
+        self.assertLessEqual(set(re.findall(r'[a-z]+', promised)) - {'or'}, set(acts.ACTS))
 
     def test_the_example_of_the_instructions_is_drawn_without_an_error(self):
         source = (API / 'studio.ts').read_text(encoding='utf-8')
@@ -280,11 +305,11 @@ class ActTests(unittest.TestCase):
 class GaugeTests(unittest.TestCase):
     SIZE = {'bar': (600, 90), 'stamina': (600, 80), 'tube': (150, 460), 'battery': (460, 200), 'hearts': (600, 120), 'ring': (320, 320), 'dial': (460, 260), 'thermo': (130, 480), 'stack': (300, 420), 'signal': (360, 300)}
 
-    def drawn(self, kind, value, t=1.0, **more):
+    def drawn(self, kind, value, t=1.0, *more, **named):
         im = Image.new('RGBA', (1080, 1000), (0, 0, 0, 0))
         c = artkit.Canvas(im, {'put': core.put, 'text_img': core.text_img})
         c._t = t
-        c.meter(kind, 540, 500, *self.SIZE[kind], value, **more)
+        c.meter(kind, 540, 500, *self.SIZE[kind], value, *more, **named)
         return im
 
     def test_more_is_more_and_the_picture_stays_in_its_place(self):
@@ -294,7 +319,7 @@ class GaugeTests(unittest.TestCase):
                 w, h = self.SIZE[kind]
                 full = []
                 for value in (0, .5, 1):
-                    im = self.drawn(kind, value, color=blue, low=0)
+                    im = self.drawn(kind, value, color=blue, bad='high' if value < .5 else 'low')       # away from the red end
                     a = np.asarray(im, np.int16)
                     full.append(int((np.abs(a[..., :3] - blue).sum(axis=2) < 40).sum()))
                     x0, y0, x1, y1 = im.getchannel('A').getbbox() or (540, 500, 540, 500)
@@ -312,6 +337,35 @@ class GaugeTests(unittest.TestCase):
                 self.assertLess(far(self.drawn(kind, keys, .95), self.drawn(kind, .9, .95)), .01)
                 self.assertGreater(far(self.drawn(kind, keys, 1.12), self.drawn(kind, .3, 1.12)), .15)
                 self.assertLess(far(self.drawn(kind, keys, 9.0), rest), .35)
+
+    def test_a_gauge_warns_at_the_end_that_is_bad_news(self):
+        """Little energy is bad news, little risk is not."""
+        calm = 1.92          # between two beats of the warning
+        def red(im):
+            a = np.asarray(im, np.int16)
+            return int(((np.abs(a[..., :3] - gauges.RED).sum(axis=2) < 60) & (a[..., 3] > 200)).sum())
+        for kind in set(gauges.KINDS) - {'hearts', 'thermo'}:       # hearts are red, and a thermometer is red when it is hot
+            with self.subTest(kind=kind):
+                if kind == 'dial':          # its zones lie the other way round, and the needle stands in the red one in both cases
+                    empty, risky = self.drawn(kind, .1, calm), self.drawn(kind, .9, calm, bad='high')
+                    self.assertLess(red(empty.crop((540, 0, 1080, 1000))), 50)
+                    self.assertLess(red(risky.crop((0, 0, 540, 1000))), 50)
+                    self.assertGreater(min(red(empty), red(risky)), 2000)
+                    continue
+                self.assertGreater(red(self.drawn(kind, .2, calm)), 4 * red(self.drawn(kind, .9, calm)) + 300)
+                self.assertGreater(red(self.drawn(kind, .9, calm, bad='high')), 4 * red(self.drawn(kind, .2, calm, bad='high')) + 300)
+        # It shakes when the news gets worse, and only then.
+        for bad, steps in (('low', [(0, .9), (1, .4)]), ('high', [(0, .4), (1, .9)])):
+            other = 'high' if bad == 'low' else 'low'
+            worse, better = (self.drawn('tube', steps, 1.05, color=(40, 90, 255), bad=b).getchannel('A').getbbox() for b in (bad, other))
+            still = self.drawn('tube', steps, .5, color=(40, 90, 255), bad=bad).getchannel('A').getbbox()
+            self.assertNotEqual(worse, still)
+            self.assertEqual(better, still)
+
+    def test_a_gauge_takes_its_values_in_the_order_of_the_instructions(self):
+        """The drawing brain reads c.meter(kind, x, y, w, h, value, color=None, label=None, bad="low")."""
+        named = self.drawn('tube', .8, color='teal', label='พลังงาน', bad='high')
+        self.assertIsNone(ImageChops.difference(self.drawn('tube', .8, 1.0, 'teal', 'พลังงาน', 'high'), named).getbbox())
 
     def test_levels_are_kept_in_range_and_unknown_kinds_are_a_bar(self):
         self.assertIsNone(ImageChops.difference(self.drawn('bar', 7), self.drawn('bar', 1)).getbbox())

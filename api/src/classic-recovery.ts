@@ -3,6 +3,7 @@ import type pg from 'pg';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {needsFreshPlannerConsent} from './legacy-planner-resume.js';
+import {motionLabels} from './motion-language.js';
 import {IS_STUDIO_DRAFT} from './studio-draft-queries.js';
 
 /** `shown`: the scenes of the preview that the owner approves. They keep the movements seen there. */
@@ -35,7 +36,7 @@ export function checkpointSubmission(row:any) {
 }
 
 function localReview(check:any) {
-  const p=check.payload, res=check.result || {}, problems:string[]=[];
+  const p=check.payload, res=check.result || {}, problems:string[]=[], movements=new Map(Object.entries(motionLabels(p.scenes)));
   const response={review_id:check.id,status:check.status,needs_motion_review:!!p.motion_review,problems,scenes:[] as any[]};
   if(['pending','running'].includes(check.status)) {
     if(Date.now()-new Date(check.created_at).getTime()>10*60_000) {
@@ -57,7 +58,7 @@ function localReview(check:any) {
     if(p.motion_review && (!scene.motion?.complete || !(scene.motion.samples>=2) || !scene.motion_strip)) {
       problems.push(segment.id+' · ตรวจภาพเคลื่อนไหวไม่ครบ');
     }
-    response.scenes.push({seg:segment.id,narration:segment.text,images,motion_strip:scene.motion_strip,motion:scene.motion});
+    response.scenes.push({seg:segment.id,narration:segment.text,images,motion_strip:scene.motion_strip,motion:scene.motion,movement:movements.get(segment.id)});
   }
   if(problems.length) response.status='error';
   return response;

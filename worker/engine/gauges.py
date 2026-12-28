@@ -1,12 +1,14 @@
 """Gauges that behave like things: liquid sloshes, cells go out one after the other, hearts break, a needle swings past its mark.
 
 c.meter(kind, x, y, w, h, value, …) draws one with its centre at (x, y). `value` is a level from 0 to 1, or a list of (second, level): from
-that second of the scene on, the gauge goes to that level. Only the list shows a reaction, because only then the gauge knows what it was."""
+that second of the scene on, the gauge goes to that level. Only the list shows a reaction, because only then the gauge knows what it was.
+`bad` is the end of the scale that is bad news: 'low' for strength or money, 'high' for risk, heat or debt. There the gauge is red and beats."""
 import math
 
 INK = (30, 22, 50)
 WHITE = (255, 255, 255)
 GREEN, AMBER, RED = (72, 200, 118), (255, 188, 56), (240, 70, 84)
+WARN = .25
 
 
 def _clamp(x, a=0.0, b=1.0):
@@ -25,8 +27,8 @@ class Level:
     """now = the level on its way to goal, before = where it came from, was = the light trace of what has just been lost,
     jolt = how hard the last change was (it dies away), since = the seconds since then."""
 
-    def __init__(self, value, t):
-        self.t, self.jolt, self.since = t, 0.0, 99.0
+    def __init__(self, value, t, bad='low'):
+        self.t, self.jolt, self.since, self.bad = t, 0.0, 99.0, 'high' if bad == 'high' else 'low'
         keys = [(0.0, value)] if isinstance(value, (int, float)) else sorted((float(k[0]), k[1]) for k in list(value)[:12])
         keys = [(s, _clamp(float(v))) for s, v in keys] or [(0.0, 0.0)]
         done = [k for k in keys if k[0] <= t] or keys[:1]
@@ -39,6 +41,11 @@ class Level:
             self.was = max(self.now, goal - change * (1 - _out((x - .35) / .5))) if lost else self.now
             self.jolt, self.since = abs(change) * math.exp(-3.2 * x), x
         self.lost, self.gained = self.goal < self.before - .001, self.goal > self.before + .001
+        self.worse = self.gained if self.bad == 'high' else self.lost
+
+    def good(self, level):
+        """0 = the bad end of the scale, 1 = the other one"""
+        return 1 - level if self.bad == 'high' else level
 
 
 def _count(level, n):
@@ -46,20 +53,20 @@ def _count(level, n):
     return 0 if level <= .01 else max(1, int(level * n + .5))
 
 
-def _colour(color, v, low):
-    if v <= low:
+def _colour(color, good):
+    if good <= WARN:
         return RED
     if color is not None:
         return color
-    return _blend(AMBER, GREEN, (v - .4) / .25) if v > .4 else _blend(RED, AMBER, (v - low) / max(.01, .4 - low))
+    return _blend(AMBER, GREEN, (good - .4) / .25) if good > .4 else _blend(RED, AMBER, (good - WARN) / (.4 - WARN))
 
 
-def _alarm(L, low):
-    """0..1, beating while the level is low."""
-    return .5 + .5 * math.sin(L.t * 9) if L.goal <= low and L.since > .3 else 0.0
+def _alarm(L):
+    """0..1, beating while the level is at the bad end."""
+    return .5 + .5 * math.sin(L.t * 9) if L.good(L.goal) <= WARN and L.since > .3 else 0.0
 
 
-def _bar(c, w, h, L, col, low):
+def _bar(c, w, h, L, col):
     c.rect(-w / 2, -h / 2, w, h, INK, h / 2)
     p = h * .13
     iw, ih = w - 2 * p, h - 2 * p
@@ -74,7 +81,7 @@ def _bar(c, w, h, L, col, low):
         c.line(-w / 2 + p + iw * k / 4, -h / 2 + p, -w / 2 + p + iw * k / 4, -h / 2 + p + ih * .34, INK, 4, .45)
 
 
-def _stamina(c, w, h, L, col, low):
+def _stamina(c, w, h, L, col):
     """Slanted cells, as in a fighting game: a lost one flashes white before it goes out."""
     n, gap, lean = 10, w * .012, h * .45
     cw = (w - lean - gap * (n - 1)) / n
@@ -91,7 +98,7 @@ def _stamina(c, w, h, L, col, low):
             c.poly([(x + lean, -h / 2), (x + lean + cw * full, -h / 2), (x + lean * .6 + cw * full, -h / 2 + h * .4), (x + lean * .6, -h / 2 + h * .4)], WHITE, .3)
 
 
-def _tube(c, w, h, L, col, low):
+def _tube(c, w, h, L, col):
     """A glass tube with liquid: it sloshes after every change and bubbles."""
     p, r = max(7, w * .08), w / 2
     c.rect(-w / 2, -h / 2, w, h, (225, 240, 250), r, alpha=.5, outline=INK, ow=9)
@@ -122,7 +129,7 @@ def _tube(c, w, h, L, col, low):
     c.rect(-w / 2 - 10, -h / 2 - 20, w + 20, 34, INK, 12)
 
 
-def _battery(c, w, h, L, col, low):
+def _battery(c, w, h, L, col):
     """Cells that go out one by one; the last one blinks. A flash of lightning while it charges."""
     lying = w >= h
     a, b = (w, h) if lying else (h, w)
@@ -139,7 +146,7 @@ def _battery(c, w, h, L, col, low):
         if was > full + .02:
             c.rect(x, -b / 2 + p, cw * was, b - 2 * p, (255, 214, 120), 8, alpha=.85 if int(L.t * 14) % 2 else .3)
         if full > .03:
-            blink = L.now <= low and int(L.t * 4) % 2 == 0
+            blink = L.good(L.now) <= WARN and int(L.t * 4) % 2 == 0
             c.rect(x, -b / 2 + p, cw * full, b - 2 * p, col, 8, alpha=.35 if blink else 1)
             c.rect(x, -b / 2 + p, cw * full, (b - 2 * p) * .32, WHITE, 8, alpha=.32)
     if not lying:
@@ -162,7 +169,7 @@ def _heart_at(c, x, y, r, col, half=0, turn=0.0, alpha=1.0):
     c.pop()
 
 
-def _hearts(c, w, h, L, col, low):
+def _hearts(c, w, h, L, col):
     n = max(2, min(8, round(w / h)))
     left, before = _count(L.goal, n), _count(L.before, n)
     for k in range(n):
@@ -180,7 +187,7 @@ def _hearts(c, w, h, L, col, low):
                 _heart_at(c, x + side * 70 * q, -120 * q + 520 * q * q, r, col if L.own else RED, side, side * 90 * q, _clamp(1.7 - 1.9 * q))
 
 
-def _ring(c, w, h, L, col, low):
+def _ring(c, w, h, L, col):
     r = min(w, h) / 2
     b = r * .24
     c.arc(0, 0, r - b / 2, 0, 360, INK, b + 14)
@@ -194,12 +201,12 @@ def _ring(c, w, h, L, col, low):
     c.text(0, 0, f'{round(L.now * 100)}%', r * .5, WHITE, 7)
 
 
-def _dial(c, w, h, L, col, low):
+def _dial(c, w, h, L, col):
     """A dial whose needle swings past its mark and trembles."""
     r = min(w / 2, h * .92)
     y0 = h / 2 - r * .06
     c.path([(math.cos(math.radians(180 + 6 * k)) * r * .84, y0 + math.sin(math.radians(180 + 6 * k)) * r * .84) for k in range(31)], INK, r * .32 + 16)
-    for k, zone in enumerate((RED, AMBER, GREEN) if low > 0 else (GREEN, AMBER, RED)):
+    for k, zone in enumerate((RED, AMBER, GREEN) if L.bad == 'low' else (GREEN, AMBER, RED)):
         c.arc(0, y0, r * .84, 180 + 60 * k + 1, 240 + 60 * k - 1, zone, r * .28)
     for k in range(11):
         a = math.radians(180 + 18 * k)
@@ -211,7 +218,7 @@ def _dial(c, w, h, L, col, low):
     c.circle(0, y0, r * .05, WHITE)
 
 
-def _thermo(c, w, h, L, col, low):
+def _thermo(c, w, h, L, col):
     """Blue when it is cold, red when it is hot; the column climbs and shrinks."""
     r = w / 2
     stem, y1 = r * .52, h / 2 - r
@@ -229,7 +236,7 @@ def _thermo(c, w, h, L, col, low):
         c.line(stem + 16, y, stem + (46 if k % 4 == 0 else 32), y, WHITE, 6)
 
 
-def _stack(c, w, h, L, col, low):
+def _stack(c, w, h, L, col):
     """A pile of slabs: new ones drop onto it, lost ones fly off."""
     n = max(4, min(12, round(h / w / .22)))
     bh, left, before = h / n, _count(L.goal, n), _count(L.before, n)
@@ -252,7 +259,7 @@ def _stack(c, w, h, L, col, low):
         c.pop()
 
 
-def _signal(c, w, h, L, col, low):
+def _signal(c, w, h, L, col):
     """Five bars that stand up and lie down, as on a telephone."""
     n = 5
     bw = w / (n + (n - 1) * .35)
@@ -270,21 +277,21 @@ def _signal(c, w, h, L, col, low):
 KINDS = {'bar': _bar, 'stamina': _stamina, 'tube': _tube, 'battery': _battery, 'hearts': _hearts, 'ring': _ring, 'dial': _dial, 'thermo': _thermo, 'stack': _stack, 'signal': _signal}
 
 
-def draw(c, kind, x, y, w, h, value, t, color=None, low=.25, label=None):
-    L = Level(value, t)
+def draw(c, kind, x, y, w, h, value, t, color=None, label=None, bad='low'):
+    L = Level(value, t, bad)
     w, h = max(30.0, float(w)), max(20.0, float(h))
-    col = _colour(color, L.now, low)
+    col = _colour(color, L.good(L.now))
     L.own = color is not None
     c.push()
-    c.move(x + math.sin(t * 57) * 26 * L.jolt * L.lost, y + math.sin(t * 43) * 14 * L.jolt * L.lost)
-    beat = _alarm(L, low)
+    c.move(x + math.sin(t * 57) * 26 * L.jolt * L.worse, y + math.sin(t * 43) * 14 * L.jolt * L.worse)
+    beat = _alarm(L)
     if beat and kind in ('bar', 'stamina', 'battery'):       # a red glow around a gauge that is nearly empty
         c.rect(-w / 2 - 20, -h / 2 - 20, w + 40, h + 40, RED, min(w, h) * .4, alpha=.34 * beat)
     elif beat and kind == 'ring':
         c.circle(0, 0, min(w, h) / 2 + 24, RED, alpha=.34 * beat)
     elif beat:
         col = _blend(col, WHITE, .4 * beat)
-    KINDS.get(kind, _bar)(c, w, h, L, col, low)
+    KINDS.get(kind, _bar)(c, w, h, L, col)
     if label:
         size = max(44, min(64, min(w, h) * .5))
         c.text(0, -h / 2 - size * (.95 if w >= h else 1.15), str(label), size)

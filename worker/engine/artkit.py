@@ -325,9 +325,9 @@ class Canvas:
             else:
                 show(self._im, im, px, py, self._t - float(at), str(move))
 
-    def meter(self, kind, x, y, w, h, value, color=None, low=0.25, label=None):
+    def meter(self, kind, x, y, w, h, value, color=None, label=None, bad='low'):
         """a gauge with its centre at (x, y): engine/gauges.py. `value` is 0..1 or [(second, level), …]"""
-        gauges.draw(self, str(kind), x, y, w, h, value, self._t, None if color is None else col(color), float(low), label)
+        gauges.draw(self, str(kind), x, y, w, h, value, self._t, None if color is None else col(color), label, str(bad))
 
     def limb(self, part, x, y, color, w=40, outline=None, upper=None, lower=None):
         """an arm or a leg from its joint (x, y), bent by what the figure does -> (x, y, angle) of its hand or foot"""
