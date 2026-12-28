@@ -16,6 +16,7 @@ import type pg from 'pg';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { parseSpendCap } from './planner-spend.js';
+import { reasonBeforeNotice, WAITS_FOR_REVIEW } from './studio-draft-queries.js';
 import type { PlannerDb } from './studio-queue.js';
 
 const env = process.env;
@@ -93,7 +94,7 @@ export const STATUS_SQL = `CASE
   ELSE 'awaiting_claude' END`;
 
 const LIST_SQL = `SELECT w.*, d.status AS draft_status, d.draft->>'title_th' AS draft_title, d.error AS draft_error, j.status AS job_status,
-    e.number AS episode_number, ${STATUS_SQL} AS status
+    e.number AS episode_number, ${STATUS_SQL} AS status, COALESCE(${WAITS_FOR_REVIEW}, false) AS waits_for_review
   FROM community_winners w LEFT JOIN drafts d ON d.id = w.draft_id LEFT JOIN jobs j ON j.id = d.job_id LEFT JOIN episodes e ON e.id = d.episode_id`;
 
 function safeEq(a: string, b: string) {
@@ -114,9 +115,9 @@ const publicView = (r: any) => ({
   notion_page_id: r.notion_page_id, status: r.status, episode_number: r.episode_number ?? null, received_at: r.created_at, updated_at: r.updated_at,
 });
 
-/** Counts the stories that wait for the owner: no draft ordered yet, or a finished draft to approve. */
+/** Counts the stories that wait for the owner: no draft ordered yet, a finished draft to approve, or its pictures to look at. */
 export const COMMUNITY_WAITING_SQL = `SELECT count(*)::int AS n FROM community_winners w LEFT JOIN drafts d ON d.id = w.draft_id
-  WHERE w.rejected_at IS NULL AND (w.draft_id IS NULL OR d.status = 'ready')`;
+  WHERE w.rejected_at IS NULL AND (w.draft_id IS NULL OR d.status = 'ready' OR ${WAITS_FOR_REVIEW})`;
 
 /** Says in Thai why a press started nothing. */
 export class CommunityRefusal extends Error {
@@ -198,7 +199,7 @@ export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
         OR w.id IN (SELECT id FROM community_winners ORDER BY created_at DESC LIMIT 60)
       ORDER BY w.created_at DESC`);
     return c.json({ configured: !!TOKEN(), winners: r.rows.map((x) => ({ ...publicView(x), winner: x.payload.winner, verified_vote_count: x.verified_vote_count,
-      draft_id: x.draft_id, draft_title: x.draft_title, draft_error: x.draft_error, rejected_at: x.rejected_at, reject_note: x.reject_note })) });
+      draft_id: x.draft_id, draft_title: x.draft_title, waits_for_review: x.waits_for_review, draft_error: x.waits_for_review ? reasonBeforeNotice(x.draft_error) : x.draft_error, rejected_at: x.rejected_at, reject_note: x.reject_note })) });
   });
 
   // One press at a time for each winner. It is read after the lock: a locking read that also joins the drafts would show

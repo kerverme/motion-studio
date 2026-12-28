@@ -56,7 +56,7 @@ const { serve } = require('@hono/node-server');
 
     // Two stories have arrived. Nothing starts by itself.
     const first = await arrives('1');
-    await arrives('2');
+    const second = await arrives('2');
     await page.goto(origin + '/app');
     await login();
     const a = part(1), b = part(2);
@@ -160,6 +160,45 @@ const { serve } = require('@hono/node-server');
     assert.equal(await b.go.innerText(), 'เขียนร่างใหม่');
     assert.match(await b.consent.innerText(), /ยอมรับให้เขียนร่างใหม่นี้ จ่ายไม่เกิน \$5\.00/);
     await shot('failed');
+
+    // The same stop with every picture saved is no failure: the owner looks at the pictures, which costs nothing.
+    // Another draft can still be ordered, but nobody is led to pay for it.
+    const { withReviewNotice } = await import('../src/studio-draft-queries.ts');
+    const failed = async (error) => {
+      await query(`UPDATE drafts SET status='failed', error=$1, draft=NULL, storyboard='{"shots":[{}]}', artwork='{"scenes":[{}]}' WHERE id<>$2`, [error, draft.id]);
+      await page.evaluate((id) => { communityRows.delete(id); return load(true); }, second);
+    };
+    await failed(withReviewNotice('ค่าใช้จ่ายครบเพดานของร่างนี้'));
+    await row(2).getByText('ค่าใช้จ่ายครบเพดานของร่างนี้').waitFor();
+    assert.equal(await b.chip.innerText(), 'ภาพครบแล้ว · รอคุณตรวจ');
+    assert.ok(await row(2).evaluate((el) => el.open), 'a story that waits for the owner is open');
+    assert.equal(await row(2).locator('.err:visible').count(), 0, 'nothing is red');
+    assert.match(await row(2).innerText(), /บทและภาพครบทุกฉากแล้ว.*ไม่เสียเครดิต AI เพิ่ม/);
+    assert.equal((await badge()).trim(), '2');
+    assert.ok(!(await b.amount.isVisible()) && !(await b.tick.isVisible()) && !(await b.go.isVisible()));
+    await shot('pictures-ready');
+    await row(2).getByText('สั่งเขียนร่างใหม่แทนร่างนี้').click();
+    assert.ok(await b.amount.isVisible() && await b.go.isDisabled());
+    // The pictures come from the worker, which has no part in this test. Its answers and the confirmation are stand-ins.
+    const still = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a78cAAAAASUVORK5CYII=';
+    await context.route('**/classic-review', (route) => route.fulfill({ json: { status: 'done', review_id: 'seen', needs_motion_review: true,
+      scenes: [{ seg: 'one', narration: 'แมวนั่งเก้าอี้เจ้านาย', images: ['data:image/png;base64,' + still] }] } }));
+    await context.route('**/classic-review/approve', async (route) => {
+      await query("UPDATE drafts SET status='ready', error=NULL, draft='{}' WHERE id<>$1", [draft.id]);
+      await route.fulfill({ json: { status: 'ready' } });
+    });
+    await row(2).getByRole('button', { name: 'ตรวจภาพและยืนยัน' }).click();
+    await dialog.getByRole('heading', { name: 'ภาพครบแล้ว · รอคุณตรวจ' }).waitFor();
+    await dialog.getByRole('checkbox', { name: /ดูครบทุกฉากแล้ว/ }).check();
+    await dialog.getByRole('button', { name: 'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท' }).click();
+    await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').waitFor();
+    assert.equal(await b.chip.innerText(), 'ภาพครบแล้ว · รอคุณตรวจ');
+    await closed();
+    await row(2).getByText('รออนุมัติ').waitFor();
+    assert.ok(await row(2).getByRole('button', { name: 'ตรวจร่างและอนุมัติ' }).isVisible());
+    await failed('ผู้ให้บริการตอบไม่สำเร็จ');
+    await row(2).locator('summary').first().click();
+    assert.equal(await b.chip.innerText(), 'เขียนร่างไม่สำเร็จ');
 
     // A refusal is shown beside the button.
     await query("INSERT INTO drafts(topic,status) SELECT 'earlier today','ready' FROM generate_series(1,20)");

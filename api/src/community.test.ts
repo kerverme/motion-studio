@@ -2,6 +2,7 @@
 // spend more than the maximum the owner accepted. The provider here is a stand-in: no request leaves this file.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, test } from 'node:test';
+import { REVIEW_NOTICE, withReviewNotice } from '../src/studio-draft-queries.js';
 import { accepted, communityService, talk } from '../tests/community-fixture.js';
 
 const realFetch = globalThis.fetch;
@@ -356,6 +357,30 @@ test('only the latest draft of a story can be written again, and none of a rejec
   assert.equal((await winner(id)).draft_id, ((await third.json()) as any).id);
   assert.equal(await reject(id), 200);
   await refused(first, /ถูกปฏิเสธ/);
+});
+
+test('a draft that stopped with every picture saved waits for the owner, who sees why it stopped', async () => {
+  const id = await arrives(), draftId = await ordered(id);
+  await query("UPDATE drafts SET status='failed' WHERE id=$1", [draftId]);
+  const stopped = async (error: string | null, problems: unknown = null) => {
+    await query('UPDATE drafts SET error=$2, problems=$3 WHERE id=$1', [draftId, error, JSON.stringify(problems)]);
+    const { status, waits_for_review, draft_error } = await winner(id);
+    assert.equal(status, 'claude_failed', 'what the website reads stays as documented');
+    assert.equal(await waiting(), waits_for_review ? 1 : null);
+    return [waits_for_review, draft_error];
+  };
+  assert.deepEqual(await stopped(REVIEW_NOTICE), [true, null]);
+  assert.deepEqual(await stopped(withReviewNotice('ค่าใช้จ่ายครบเพดาน $5.00')), [true, 'ค่าใช้จ่ายครบเพดาน $5.00']);
+  assert.deepEqual(await stopped(REVIEW_NOTICE, ['MOTION REVIEW: inspect the filmstrips']), [true, null]);
+  // A picture with a fault, or a stop before the pictures were complete, is a draft that failed.
+  assert.deepEqual(await stopped(REVIEW_NOTICE, ['words', 'custom scene s2: empty picture']), [false, REVIEW_NOTICE]);
+  for (const error of ['ผู้ให้บริการตอบไม่สำเร็จ', REVIEW_NOTICE + ' ', null]) assert.deepEqual(await stopped(error), [false, error]);
+
+  await query("UPDATE drafts SET error=$2, status='writing' WHERE id=$1", [draftId, REVIEW_NOTICE]);
+  assert.equal((await winner(id)).waits_for_review, false);
+  assert.equal(await waiting(), null);
+  const read: any = await (await send('/api/community/winners/story-7', 'website')).json();
+  assert.equal('waits_for_review' in read.winners[0], false, 'the website is told nothing new');
 });
 
 test('the number on the tab counts the stories that wait for the owner', async () => {

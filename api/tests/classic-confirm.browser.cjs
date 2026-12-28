@@ -628,6 +628,11 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   await send.click();
   await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).waitFor();
   assert.deepEqual(requests.filter(r=>r.method!=='GET').map(r=>r.body),[{review_id:'saved-review-1',reviewed:true,motion_review:'เจ้าของดูภาพและการเคลื่อนไหวครบทุกฉากแล้ว ตรงกับบทพูด'}],'the tick alone is enough');
+  const lists=()=>requests.filter(r=>r.path==='/app/api/studio/drafts').length;
+  assert.equal(lists(),0);
+  await drawer.getByRole('button',{name:'ปิด'}).click();
+  for(let i=0;i<100&&!lists();i++)await p.waitForTimeout(20);
+  assert.equal(lists(),1,'the list behind the window is read again, because the draft changed');
   const list=await p.evaluate(saved=>{
    const drafts=[{...saved,id:'a',title:'รอเจ้าของ'},{id:'b',title:'หยุดจริง',error:'ครบงบโทเค็น'},{id:'c',title:'พร้อม',status:'ready'}].map(d=>({status:'failed',topic:'',created_at:'2026-12-28T04:50:16Z',creative:{engine:'classic'},...d}));
    const rows=draftList(drafts);

@@ -1249,7 +1249,8 @@ function community(cm){
   const fld = (k,v) => v && (!Array.isArray(v)||v.length) ? [h('dt',{},k), h('dd',{style:'white-space:pre-wrap'}, Array.isArray(v)?v.join(', '):v)] : '';
   const row = w => {
     const waiting = w.status==='awaiting_claude' && !w.draft_id;
-    const [cls, txt] = waiting ? ['go','รอคุณกดเขียนร่าง'] : CSTATE[w.status]||['',w.status];
+    const look = w.waits_for_review && w.status==='claude_failed';   // the script and every picture are saved, only the look is missing
+    const [cls, txt] = waiting ? ['go','รอคุณกดเขียนร่าง'] : look ? ['go','ภาพครบแล้ว · รอคุณตรวจ'] : CSTATE[w.status]||['',w.status];
     const x = w.winner||{};
     const reject = async () => {
       try{ await api('/app/api/community/'+w.id+'/reject',{method:'POST',body:JSON.stringify({note:rejNote.value})}); toast('ปฏิเสธแล้ว'); }
@@ -1257,18 +1258,19 @@ function community(cm){
       await communityReload();
     };
     let rejNote;
-    return h('details',{class:'panel',style:'margin-bottom:10px;padding:14px 16px',open:waiting||w.status==='claude_draft_ready'},
+    return h('details',{class:'panel',style:'margin-bottom:10px;padding:14px 16px',open:waiting||look||w.status==='claude_draft_ready'},
       h('summary',{style:'display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin:0'},
         h('b',{style:'font-family:var(--serif);font-size:16.5px;color:var(--ink)'}, x.title),
         h('span',{class:'chip '+cls}, busy(w)?h('i',{class:'pulse','aria-hidden':'true'}):'', txt),
         h('span',{class:'sub',style:'grid-column:1/3'}, [x.nickname?'โดย '+x.nickname:'', 'รอบ '+w.round_id, fmtN(w.verified_vote_count)+' โหวต', 'รับเมื่อ '+fmtD(w.received_at), w.episode_number?'EP'+String(w.episode_number).padStart(3,'0'):''].filter(Boolean).join(' · '))),
       h('dl',{class:'facts',style:'margin-top:12px'}, fld('ชื่อเล่น',x.nickname), fld('รายละเอียด',x.details), fld('บุคลิก',x.traits), fld('สถานที่',x.place), fld('วีรกรรม',x.anecdote),
         fld('Submission',w.submission_id+' · rev '+w.content_revision), fld('Notion',w.notion_page_id)),
-      w.draft_error ? h('div',{class:'err'}, w.draft_error) : '',
+      look ? h('p',{}, (w.draft_error?w.draft_error+' · ':'')+'บทและภาพครบทุกฉากแล้ว ตรวจเองได้โดยไม่เสียเครดิต AI เพิ่ม') : w.draft_error ? h('div',{class:'err'}, w.draft_error) : '',
       w.reject_note ? h('div',{class:'sub'},'เหตุผลที่ปฏิเสธ: '+w.reject_note) : '',
-      waiting || ['claude_failed','draft_discarded'].includes(w.status) ? communityOrder(w) : '',
+      look ? h('details',{}, h('summary',{},'สั่งเขียนร่างใหม่แทนร่างนี้ (มีค่าใช้จ่าย)'), communityOrder(w)) :
+        waiting || ['claude_failed','draft_discarded'].includes(w.status) ? communityOrder(w) : '',
       h('div',{class:'row',style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px'},
-        w.draft_id && !['rejected'].includes(w.status) ? h('button',{class:'btn'+(w.status==='claude_draft_ready'?' primary':''),on:{click:()=>openDraft(w.draft_id)}}, w.status==='claude_draft_ready'?'ตรวจร่างและอนุมัติ':'เปิดร่าง') : '',
+        w.draft_id && !['rejected'].includes(w.status) ? h('button',{class:'btn'+(look||w.status==='claude_draft_ready'?' primary':''),on:{click:()=>openDraft(w.draft_id)}}, look?'ตรวจภาพและยืนยัน':w.status==='claude_draft_ready'?'ตรวจร่างและอนุมัติ':'เปิดร่าง') : '',
         !['queued_for_production','produced','published','rejected'].includes(w.status) ? [
           rejNote = h('input',{type:'text',class:'field reject-note',style:'width:auto;flex:1;min-width:160px;padding:8px 10px',placeholder:'เหตุผลที่ปฏิเสธ (ไม่บังคับ)','aria-label':'เหตุผลที่ปฏิเสธ'}),
           h('button',{class:'btn quiet',on:{click:reject}},writing(w)?'ปฏิเสธและหยุดเขียน':'ปฏิเสธ')] : ''));
@@ -2643,9 +2645,9 @@ function classicReviewPanel(draft, onReady) {
 
 
 function openDraft(id){
-  let trackingHash='#lemo-job='+id;
+  let trackingHash='#lemo-job='+id, previousStatus, changed=false;
   drawer(({body, titleEl, close})=>{
-    let timer=null, dirty=false, previousStatus;
+    let timer=null, dirty=false;
     const panel=body.closest('.drawer');
     const stop=()=>{ if(timer){ clearTimeout(timer); timer=null; } };
     const obs = new MutationObserver(()=>{ if(!body.isConnected){ stop(); obs.disconnect(); } }); obs.observe(document.body,{childList:true});
@@ -2678,6 +2680,7 @@ function openDraft(id){
       if (dirty) return;
       const scroll=panel.scrollTop;
       const justReady=d.creative?.engine==='lemo'&&d.status==='ready'&&['queued','researching','writing'].includes(previousStatus);
+      changed||=!!previousStatus&&previousStatus!==d.status;
       previousStatus=d.status;
       if(trackingLemo||(d.creative&&d.draft&&!['failed','queued','researching','writing'].includes(d.status))){
         await creativeDraftView(body,d,refresh,close);
@@ -2829,7 +2832,12 @@ function openDraft(id){
     async function discard(d){ try{ await api('/app/api/studio/drafts/'+d.id+'/discard',{method:'POST',body:'{}'}); toast('ทิ้งร่างแล้ว'); close(true); }catch(x){ toast(x.message); } }
     put(body, h('div',{class:'sub'},'กำลังโหลด…'));
     refresh();
-  },true,()=>{if(location.hash===trackingHash)history.replaceState(null,'',location.pathname+location.search);});
+  },true,()=>{
+    if(location.hash===trackingHash)history.replaceState(null,'',location.pathname+location.search);
+    // The list behind the window still shows the draft as it was before.
+    if(changed&&S.view==='create')refreshDraftRows().catch(()=>{});
+    if(changed&&S.view==='community')communityReload();
+  });
 }
 
 /* ---------- working (live) ---------- */
