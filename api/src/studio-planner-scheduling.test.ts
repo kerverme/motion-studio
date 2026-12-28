@@ -464,23 +464,25 @@ test('a limit of rounds that is not a number allows no paid round',databaseOptio
 
 const inspected={motion_review:'open shows the wind pushing the leaf, then the ripples break the reflection. The scenes from ripple to end continue it.'};
 const approved=(more?:Step[2]):Step=>['look: approved',()=>[use('submit_episode',{...pondTexts,...inspected})],more];
-for(const [name,answer,reason] of [
+for(const [name,answer,reason,change=[]] of [
   ['the provider reports a failure',()=>Response.json({id:'resp_failed_look',status:'failed',error:{code:'server_error'}}),/^OpenAI .*server_error$/],
   ['the provider refuses the request',()=>Response.json({error:{message:'image too large'}},{status:400}),/^OpenAI /],
   ['nobody knows whether the request arrived',()=>{throw TypeError('socket hang up');},null],
-] as [string,()=>Response,RegExp|null][])test('a request for the look that stops the draft: '+name,databaseOptions,async t=>{
-  const run=await pond(t,[...written(),['look',answer]]),draft=await run.stopped(),opened=await run.opened();
+  ['nobody knows whether the request arrived that follows a change',()=>{throw TypeError('socket hang up');},null,[draw('leaf',500)]],
+] as [string,()=>Response,RegExp|null,Step[]?][])test('a request for the look that stops the draft: '+name,databaseOptions,async t=>{
+  const run=await pond(t,[...written(),...change,['look',answer]]),draft=await run.stopped(),opened=await run.opened();
   assert.equal(draft.status,'failed');
   assert.equal(draft.log.at(-1).msg.startsWith('ล้มเหลว: '),!reason);
   assert.deepEqual([opened.waits_for_review,opened.uncertain_planner_charge],[!!reason,!reason]);
+  assert.equal(run.previews(),1);
   if(!reason){assert.equal(opened.error,draft.error);return;}
   assert.equal(draft.error,opened.error+' · '+lookNotice);
   assert.match(opened.error,reason);
   assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
 });
 
-test('a request that is turned down right after a change during the look is not sent again, also when the process ends meanwhile',databaseOptions,async t=>{
-  const steps:Step[]=[...written(),draw('leaf',500),['submit',()=>Response.json({error:{message:'image too large'}},{status:400})]];
+for(const [round,before] of [['',0],[' and in the last round',38]] as const)test('a request that is turned down right after a change during the look'+round+' is not sent again, also when the process ends meanwhile',databaseOptions,async t=>{
+  const steps:Step[]=[...written(),...Array(before).fill(['thinks',()=>[]] satisfies Step),draw('leaf',500),['submit',()=>Response.json({error:{message:'image too large'}},{status:400})]];
   const run=await pond(t,steps),drawing=await run.until(draft=>draft.planner_checkpoint?.state.stopped);
   let draft=await run.stopped();
   for(const [moment,previews,next] of [['when it stops',2,null],['after a restart at that moment',2,drawing.planner_checkpoint],['after a restart while the change was drawn',3,null]] as const){
