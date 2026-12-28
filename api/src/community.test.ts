@@ -195,10 +195,12 @@ test('a rewrite that its maximum cannot pay for is refused, so the finished draf
   assert.equal((await view(draftId)).rewrite_refusal, null, 'nothing was sent yet, so nothing tells what a request needs');
   await query("UPDATE drafts SET status='queued' WHERE id=$1", [draftId]);
   await work();
-  const least = (await spend(draftId)).reserved_usd, most = least + 0.2;
+  // Amounts are stored with eight decimals. What a request needs depends on the length of its instructions.
+  const stored = (usd: number) => Math.ceil(usd * 1e8 - 1e-3) / 1e8;
+  const least = (await spend(draftId)).reserved_usd, most = stored(least + 0.2);
   await query(`INSERT INTO planner_spend_requests (lineage_id,draft_id,turn,call_key,stage,provider,model,reserved_usd)
     SELECT lineage_id,draft_id,turn+1,call_key,stage,provider,model,$1 FROM planner_spend_requests`, [most]);
-  const left = (usd: number) => query("UPDATE planner_spend_requests SET state='settled', actual_usd=(2-$1::numeric)/(SELECT count(*) FROM planner_spend_requests)", [usd]);
+  const left = (usd: number) => query("UPDATE planner_spend_requests SET state='settled', actual_usd=CASE WHEN turn=(SELECT min(turn) FROM planner_spend_requests) THEN 2-$1::numeric ELSE 0 END", [usd]);
   const refused = async (why: RegExp, status: string) => {
     const answer = await rewrite(draftId);
     assert.equal(answer.status, 409, status);
@@ -210,7 +212,7 @@ test('a rewrite that its maximum cannot pay for is refused, so the finished draf
   // A failed draft goes on from what it saved, or starts again with nothing to lose, as long as one request can be sent. A
   // finished draft is given up for a rewrite that takes every step again, with the old script in its requests.
   for (const [status, storyboard, needs, instead] of [['failed', null, least, /· สั่งเขียนร่างใหม่ได้ในแท็บ Community/], ['failed', '{}', least, /· สั่งเขียนร่างใหม่ได้ในแท็บ Community/],
-    ['ready', '{}', most * 1.1, /ทิ้งร่างนี้ก่อน.*Community/]] as const) {
+    ['ready', '{}', stored(most * 1.1), /ทิ้งร่างนี้ก่อน.*Community/]] as const) {
     await query("UPDATE drafts SET status=$2, storyboard=$3, draft='{}' WHERE id=$1", [draftId, status, storyboard]);
     await left(needs);
     assert.equal((await view(draftId)).rewrite_refusal, null, 'exactly enough is enough');
