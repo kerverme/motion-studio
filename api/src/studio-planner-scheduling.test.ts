@@ -41,8 +41,10 @@ const storyboard={story_mode:'general',script:story.script,creative:story.creati
   shots:story.script.map((s:any)=>({seg:s.id,visual:'Light over water',camera:'Wide shot',action:'The reflection moves',characters:[]}))};
 const settings=CreativeSettings.parse({engine:'lemo'});
 const creative={engine:'lemo',settings,selection:chooseStyle(story.creative,settings,story.script)};
-const seed=async(topic:string,status='queued',checkpoint:unknown=null)=>(await primary.query(`INSERT INTO drafts(topic,status,model,reasoning,story_mode,storyboard,creative,planner_checkpoint)
-  VALUES($1,$2,'gpt-6.2-sol','high','general',$3,$4,$5) RETURNING id`,[topic,status,JSON.stringify(storyboard),JSON.stringify(creative),checkpoint?JSON.stringify(checkpoint):null])).rows[0].id as string;
+// Each draft is a second old. The tests read their clock in whole milliseconds, and the queue leaves a draft alone that is younger than that clock:
+// one added within the same millisecond would wait for the next sweep.
+const seed=async(topic:string,status='queued',checkpoint:unknown=null)=>(await primary.query(`INSERT INTO drafts(topic,status,model,reasoning,story_mode,storyboard,creative,planner_checkpoint,created_at)
+  VALUES($1,$2,'gpt-6.2-sol','high','general',$3,$4,$5,now()-interval '1 second') RETURNING id`,[topic,status,JSON.stringify(storyboard),JSON.stringify(creative),checkpoint?JSON.stringify(checkpoint):null])).rows[0].id as string;
 
 const setup=(pool:pg.Pool,fetch:typeof globalThis.fetch,now:()=>number,register=registerStudio)=>{
   const app=new Hono();
