@@ -12,6 +12,7 @@ from motion_worker.preview import scene_code
 
 API = Path(__file__).resolve().parents[2] / 'api' / 'src'
 PLAIN = 'def draw(c,t,p):\n  c.rect(240,900,600,300,"teal")'
+EMPTY = 'def draw(c,t,p):\n  c.grad("blue","blue")'
 # As the instructions ask for it: arms and legs with c.limb, the head last.
 PORTRAIT = '''def draw(c,t,p):
   for part, x in (("leg_l", -34), ("leg_r", 34)):
@@ -146,6 +147,20 @@ class CutTests(unittest.TestCase):
                             self.assertLess(far(first, old), far(first, new), 'it begins with the scene before')
                         self.assertLess(far(last, new), far(last, old))
 
+    def test_every_cut_takes_its_own_time_and_a_scene_without_one_keeps_the_round_one(self):
+        quick, *_, slow = sorted(set(cuts.CUTS) - {'cut', 'iris'}, key=lambda name: cuts.CUTS[name][0])
+        look = [{'code': f'def draw(c,t,p):\n  c.grad("{colour}","{colour}")', 'headline': None} for colour in ('blue', 'orange', 'blue', 'orange')]
+        with clip([look[0], {**look[1], 'motion': {'enter': slow}}, {**look[2], 'motion': {'enter': quick}}, look[3]]) as mod:
+            def new(k, x):
+                """The share of the new scene in the picture x seconds after its beginning, between the tag of the series and the spoken line."""
+                return ink(render.frame(mod, core.STARTS[k] + x).crop((0, 160, 1080, 1300)), artkit.NAMES[('blue', 'orange')[k % 2]], 30)
+            for k, name in ((1, slow), (2, quick)):
+                seconds = cuts.CUTS[name][0]
+                self.assertLess(new(k, .5 * seconds).mean(), 1, name)
+                self.assertEqual(new(k, seconds + .01).mean(), 1, name)
+            opening = new(3, .1)
+            self.assertTrue(opening[740, 540] and not opening[[0, 0, -1, -1], [0, -1, 0, -1]].any() and .02 < opening.mean() < .9)
+
     def test_a_cut_in_stop_motion_draws_every_picture_once_and_none_from_before_its_scene(self):
         """The clip asks for 30 frames a second, the style draws 12, and a scene begins between two drawings."""
         asked = []
@@ -208,6 +223,23 @@ class MoveTests(unittest.TestCase):
         for a, b in itertools.combinations(started, 2):
             self.assertGreater(np.abs(started[a] - started[b]).mean(), .4, f'{a} looks like {b}')
 
+    def test_cards_move_as_they_are_told_and_come_from_both_sides(self):
+        def card(name, x, i=0):
+            out = Image.new('RGBA', (core.W, 900), (0, 0, 0, 0))
+            moves.show(out, templates.card(700, 160), 540, 450, x, name, i)
+            return out.getchannel('A')
+        for name, (_, same) in moves.WORDS.items():
+            with self.subTest(move=name):
+                for x in (.05, .12, .2):
+                    self.assertIsNone(ImageChops.difference(card(name, x), card(same, x)).getbbox())
+                if same != 'pop':
+                    self.assertIsNotNone(ImageChops.difference(card(name, .12), card('pop', .12)).getbbox())
+        for name in ('dash', 'push', 'deal'):
+            left, right = (np.asarray(card(name, .06, i), np.float32) for i in (0, 1))
+            with self.subTest(move=name):
+                self.assertGreater(np.abs(left - right).mean(), 1)
+                self.assertLess(np.abs(left - right[:, ::-1]).mean(), 1, 'the other way round')
+
     def test_a_text_that_was_moved_word_by_word_is_the_same_text(self):
         """The words are drawn one by one while they move, and as one block when they rest: that must not show."""
         for text, size, weight, colour, lines in (('ขึ้นยอดเขา สูงมาก', 88, 800, templates.WHITE, 2), ('ชื่อนี้มีกี่คน? ลองนับดูกัน!', 118, 900, templates.YEL, 2), ('8,849 เมตร', 74, 900, templates.WHITE, 1)):
@@ -243,8 +275,10 @@ class MoveTests(unittest.TestCase):
         title = {'text': 'ขึ้นยอดเขาที่สูงที่สุดในโลกเป็นครั้งแรกของชีวิต', 'at': 'สอง'}
         with clip([{'code': PLAIN}, {'bg': 'sky', 'headline': title, 'sub': {'text': 'ช้าลงแล้ว', 'at': 'หนึ่ง'}, 'motion': {'enter': 'cut', 'text': 'rise'}}]) as mod:
             places = [around(ink(render.scene_frame(mod, 's1', core.STARTS[1] + x), templates.YEL)) for x in (.95, 2, 3.5)]
+            above = around(ink(render.scene_frame(mod, 's1', core.STARTS[1] + 3.5).crop((0, 0, 1080, 800)), templates.WHITE))
         self.assertIsNotNone(places[0])
         self.assertEqual(places, [places[0]] * 3)
+        self.assertGreater(places[0][1], above[3])
 
     def test_a_number_and_its_label_end_as_they_do_without_a_movement(self):
         def card(motion, **more):
@@ -255,6 +289,56 @@ class MoveTests(unittest.TestCase):
         for name in moves.MOVES:
             with self.subTest(move=name):
                 self.assertLess(far(card({'text': name, 'items': 'rise'}), plain), .4)
+
+    def test_every_layout_ends_as_it_does_without_a_movement(self):
+        def end(graphic, motion):
+            title = {} if graphic['type'] == 'illustration' else {'headline': None}
+            with clip([{'code': EMPTY, 'sub': {'text': 'ช้าลงแล้ว', 'at': 'หนึ่ง'}, 'graphic': graphic, 'motion': motion, **title}]) as mod:
+                return render.scene_frame(mod, 's0', 3.9)
+        winner = {**GRAPHICS[3], 'highlight': 0, 'highlight_at': 'สาม'}
+        # Without a movement icon cards sway, and big words have rays behind them.
+        for graphic, room in ((GRAPHICS[0], .01), (winner, .01), (GRAPHICS[4], .01), (GRAPHICS[5], .01), (GRAPHICS[6], .01), (GRAPHICS[8], .01), (GRAPHICS[7], 1.5), (GRAPHICS[1], .4)):
+            plain = end(graphic, None)
+            for name in ('pop', 'burst'):
+                with self.subTest(layout=graphic['type'], move=name):
+                    self.assertLess(far(end(graphic, {'text': name, 'items': name}), plain), room)
+
+    def test_the_title_and_the_statement_stand_where_they_stood_before_there_were_movements(self):
+        for scene, left, top, right in (({}, 330, 265, 747), ({'headline': None, 'graphic': GRAPHICS[5]}, 64, 584, 1015)):
+            for motion in (None, {'text': 'rise', 'items': 'rise'}):
+                with self.subTest(top=top, motion=motion), clip([{'code': EMPTY, 'motion': motion, **scene}]) as mod:
+                    there = around(~ink(render.scene_frame(mod, 's0', 3.9), artkit.NAMES['blue'], 30)[160:1300])
+                    self.assertLess(max(abs(there[0] - left), abs(there[1] + 160 - top), abs(there[2] - right)), 5, there)
+
+    def test_every_card_begins_to_move_at_its_own_word(self):
+        for graphic in (GRAPHICS[3], GRAPHICS[4], GRAPHICS[6], GRAPHICS[7]):
+            cards = 'messages' if graphic['type'] == 'chat' else 'items'
+            def second(t):
+                """How much of the second card can be seen: the picture against the one in which its word comes later."""
+                def shown(word):
+                    with clip([{'code': EMPTY, 'headline': None, 'graphic': {**graphic, cards: [graphic[cards][0], {**graphic[cards][1], 'at': word}]}, 'motion': {'items': 'rise'}}]) as mod:
+                        return np.asarray(render.scene_frame(mod, 's0', t).convert('RGB'), np.int16)
+                return int((np.abs(shown('สาม') - shown('สี่')).sum(axis=2) > 60).sum())
+            with self.subTest(layout=graphic['type']):
+                whole = second(2.9)
+                self.assertGreater(whole, 12000)
+                self.assertLess(second(1.9), .4 * whole, 'before its word only the dots of somebody who is typing')
+                self.assertLess(second(2.13), .4 * whole, 'the word comes at 2.1')
+
+    def test_every_line_of_big_words_moves(self):
+        lines = [{'text': 'หนาวมาก'}, {'text': 'ไปต่อไหม', 'at': 'สอง'}]
+        for graphic in ({'type': 'hook', 'lines': lines}, {'type': 'outro', 'lines': lines}):
+            with self.subTest(layout=graphic['type']), clip([{'code': EMPTY, 'headline': None, 'graphic': graphic, 'motion': {'text': 'push'}}]) as mod:
+                early, late = (around(ink(render.scene_frame(mod, 's0', 1.2 + x).crop((0, 440, 1080, 900)), templates.YEL)) for x in (.1, 1.2))
+                self.assertGreater(abs(early[0] + early[2] - late[0] - late[2]), 200)
+
+    def test_paper_rains_only_on_a_moved_number_that_celebrates(self):
+        def after(name, t, **more):
+            with clip([{'code': EMPTY, 'headline': None, 'graphic': {**GRAPHICS[2], **more}, 'motion': {'text': name, 'items': 'rise'}}]) as mod:
+                return render.scene_frame(mod, 's0', t)
+        self.assertLess(far(after('rise', 2.2), after('rise', 2.2, burst=False)), .001, 'many numbers are sad')
+        self.assertGreater(far(after('rise', 2.2, burst=True), after('rise', 2.2)), .2)
+        self.assertGreater(far(after('burst', .7), after('slam', .7)), .2)
 
     def test_a_counter_ends_on_the_text_itself(self):
         """Thai signs above and below stay with their letter, and only 0 to 9 are digits that can turn."""
@@ -349,14 +433,42 @@ class MoveTests(unittest.TestCase):
                 left = ImageChops.difference(early.convert('RGB'), plain.convert('RGB')).getbbox()
                 self.assertTrue(left is None or left[0] > 300, (name, left))
                 self.assertLess(far(line(1.95, name), line(1.95, None)), 2.3, name)
+                first, stands = (around(ink(line(1.05, move), (255, 222, 40), 40)) for move in (name, None))
+                self.assertLess(min(abs(first[1] - stands[1] - low) for low in (0, 8)), 2, f'{name}: a quiet word stays in the line, the others stand 8 pixels above it')
         with clip([{}], words='ปั๊มน้ำ'):       # signs above signs: nothing of them is cut off while the word moves
             for name in moves.MOVES:
                 whole = ink(line(1, name), (255, 222, 40)).sum()
                 for x in (.01, .04, .08):
                     self.assertGreater(ink(line(.3 + x, name), (255, 222, 40)).sum(), .985 * whole, (name, x))
 
+    def test_the_spoken_word_moves_as_its_own_scene(self):
+        def lines(*motions):
+            with clip([{'code': EMPTY, 'headline': None, 'motion': m} for m in motions]) as mod:
+                return [render.frame(mod, 4 * k + 1.24).crop((0, core.SUB_Y - 200, core.W, core.SUB_Y + 200)) for k in range(len(motions))]
+        still, moved = lines(None, None, None), lines({'text': 'drop'}, None, {'text': 'dash'})
+        self.assertEqual([far(a, b) > .5 for a, b in zip(still, moved)], [True, False, True])
+        self.assertGreater(far(moved[0], moved[2]), .5)
+
 
 class CameraTests(unittest.TestCase):
+    def test_the_camera_begins_with_its_scene_and_goes_where_its_name_says(self):
+        code = 'def draw(c,t,p):\n  c.grad("blue","blue")\n  c.rect(440,800,200,200,"red")'
+        def mark(name, k, x):
+            with clip([{'code': code, 'headline': None, 'motion': {'enter': 'cut', 'camera': name}}] * 2) as mod:
+                return around(ink(render.scene_frame(mod, f's{k}', 4 * k + x), artkit.NAMES['red']))
+        # When the camera goes to the left, the picture goes to the right.
+        for name, way in (('left', lambda a, b: b[0] - a[0]), ('right', lambda a, b: a[0] - b[0]), ('up', lambda a, b: b[1] - a[1]), ('down', lambda a, b: a[1] - b[1]),
+                          ('push', lambda a, b: 4 * (b[2] - b[0] - a[2] + a[0])), ('pull', lambda a, b: 4 * (a[2] - a[0] - b[2] + b[0]))):
+            for k in (0, 1):
+                with self.subTest(camera=name, scene=k):
+                    self.assertGreater(way(mark(name, k, .2), mark(name, k, 3.8)), 45)
+
+    def test_the_camera_takes_the_figures_along(self):
+        for style in ('classic', 'claymation', 'lego'):
+            with self.subTest(style=style), clip([{'code': 'def draw(c,t,p):\n  c.person("กัน",540,800,240)', 'headline': None, 'motion': {'camera': 'push'}}], style=style, cast=[{'name': 'กัน'}]) as mod:
+                before, after = (render._layers(mod, 's0', t)[1].getbbox() for t in (.01, 3.99))
+                self.assertGreater(after[3] - after[1], 1.05 * (before[3] - before[1]))
+
     def test_no_camera_shows_the_edge_of_the_picture(self):
         for name, t in itertools.product(moves.CAMERAS, (0, .2, .75, 1.3, 2.6, 3.9, 4.4)):
             with self.subTest(camera=name, t=t):
@@ -373,12 +485,24 @@ class CameraTests(unittest.TestCase):
         self.assertGreater(far(moved.crop((200, 860, 880, 1240)), stands.crop((200, 860, 880, 1240))), .2, 'the picture is nearer')
         self.assertIsNone(ImageChops.difference(moved.crop((100, 250, 980, 400)).convert('RGB').point(lambda v: 255 * (v > 235)), stands.crop((100, 250, 980, 400)).convert('RGB').point(lambda v: 255 * (v > 235))).getbbox())
 
+    def test_moved_words_and_cards_lie_above_the_styled_picture(self):
+        for motion in (None, {'text': 'rise', 'items': 'rise', 'camera': 'push'}):
+            with self.subTest(motion=motion), clip([{'graphic': GRAPHICS[4], 'motion': motion}], style='claymation') as mod:
+                world, _, ui = render._layers(mod, 's0', 3.9)
+                self.assertGreater(ink(ui.crop((0, 100, 1080, 480)), templates.WHITE).sum(), 3000, 'the title')
+                self.assertEqual(ink(world.crop((0, 100, 1080, 480)), templates.WHITE).sum(), 0)
+
     def test_what_the_engine_moves_is_not_counted_as_movement_of_the_drawing(self):
         """The drawing brain is told how long its own picture stands still; a camera or arriving words must not hide that."""
         for motion in (None, {'enter': 'climb', 'text': 'shiver', 'items': 'drift', 'camera': 'sway'}):
             with clip([{'motion': motion, 'headline': {'text': 'ขึ้นยอดเขา'}}]) as mod:
+                before = render.scene_frame(mod, 's0', .4)
                 result, _ = capture_motion(render, mod, 's0', 0, 4, float('inf'))
+                self.assertIsNone(ImageChops.difference(before, render.scene_frame(mod, 's0', .4)).getbbox(), 'after the check everything moves again')
             self.assertEqual(result['max_changed_fraction'], 0)
+            if motion:
+                with clip([{'headline': {'text': 'ขึ้นยอดเขา'}}]) as mod:
+                    self.assertGreater(far(before, render.scene_frame(mod, 's0', .4)), .5)
         def seen(mod, t):
             world, cast, ui = render._layers(mod, 's0', t, engine_motion=False)
             world.alpha_composite(cast)
@@ -440,6 +564,32 @@ class ActTests(unittest.TestCase):
         right, left = self.figure(PORTRAIT, 'point', 1), self.figure(PORTRAIT, 'point', 1, -1)
         self.assertGreater(far(right, left), 2)
         self.assertLess(far(right.transpose(Image.FLIP_LEFT_RIGHT), left), far(right, left))
+
+    def test_the_figure_of_the_engine_falls_and_leans_like_a_portrait(self):
+        def lean(im):
+            """How far the upper half of a figure stands beside its lower half, and its width and height."""
+            a = np.asarray(im.getchannel('A'), np.float32)
+            top, bottom = im.getchannel('A').getbbox()[1::2]
+            columns, middle = np.arange(a.shape[1]), (top + bottom) // 2
+            (left, up, right, low), centre = im.getchannel('A').getbbox(), lambda part: (part.sum(axis=0) * columns).sum() / part.sum()
+            return centre(a[top:middle]) - centre(a[middle:bottom]), right - left, low - up
+        for name, t in (('faint', 2.0), ('fall', .6), ('push', 1.1)):
+            for face in (1, -1):
+                with self.subTest(act=name, face=face):
+                    im = Image.new('RGBA', (900, 900), (0, 0, 0, 0))
+                    characters.draw_person(im, 450, 300, 200, t, body=acts.body(name, t, 0, face))
+                    portrait = Image.new('RGBA', (900, 900), (0, 0, 0, 0))
+                    artkit.draw_portrait(portrait, PORTRAIT, 450, 300, 200, t, body=acts.body(name, t, 0, face))
+                    (a, wide, high), (b, wide_b, high_b) = lean(im), lean(portrait)
+                    self.assertGreater(a * b, 0, (a, b))
+                    self.assertEqual(wide > high, wide_b > high_b)
+
+    def test_a_drawing_can_say_where_a_figure_looks_and_when_it_acts(self):
+        def drawn(call):
+            with clip([{'code': f'def draw(c,t,p):\n  c.person("กัน",540,800,240,act="point"{call})', 'headline': None}], cast=[{'name': 'กัน', 'portrait_code': PORTRAIT}]) as mod:
+                return render.scene_frame(mod, 's0', 1.6)
+        self.assertGreater(far(drawn(''), drawn(',face=-1')), .5)
+        self.assertGreater(far(drawn(''), drawn(',at=1.5')), .1)
 
     def test_figures_without_an_act_are_drawn_as_before(self):
         a, b = (Image.new('RGBA', (600, 700), (0, 0, 0, 0)) for _ in range(2))
@@ -578,6 +728,31 @@ class GaugeTests(unittest.TestCase):
         named = self.drawn('tube', .8, color='teal', label='พลังงาน', bad='high')
         self.assertIsNone(ImageChops.difference(self.drawn('tube', .8, 1.0, 'teal', 'พลังงาน', 'high'), named).getbbox())
 
+    def test_the_label_of_a_gauge_stands_above_it(self):
+        for kind, (_, h) in self.SIZE.items():
+            with self.subTest(kind=kind):
+                plain = self.drawn(kind, .5)
+                left, top, right, bottom = around(np.abs(np.asarray(self.drawn(kind, .5, label='แรง'), np.int16) - np.asarray(plain, np.int16)).sum(axis=2) > 60)
+                self.assertTrue(bottom <= plain.getchannel('A').getbbox()[1] + 12 and abs((left + right) / 2 - 540) < 12, (left, top, right, bottom))
+
+    def test_an_empty_bar_glows_red_around_its_frame(self):
+        for kind in ('bar', 'stamina', 'battery'):
+            with self.subTest(kind=kind):
+                w, h = self.SIZE[kind]
+                outside = [np.array(self.drawn(kind, value, 1.92 - math.pi / 9)) for value in (.1, .9)]          # at the beat
+                for a in outside:
+                    a[500 - h // 2 - 2:500 + h // 2 + 2, 540 - w // 2 - 2:540 + w // 2 + 2] = 0
+                empty, full = ((np.abs(a[..., :3].astype(np.int16) - gauges.RED).sum(axis=2) < 90) & (a[..., 3] > 20) for a in outside)
+                self.assertGreater(empty.sum(), full.sum() + 500)
+
+    def test_hearts_break_and_slabs_come_from_above(self):
+        lost = [(0, 1), (1, .4)]
+        box = [self.drawn('hearts', value, t).getchannel('A').getbbox() for value, t in ((lost, 1.35), (.4, 1.35), (lost, 9.0))]
+        self.assertGreater(box[0][3], max(box[1][3], box[2][3]) + 5, 'the pieces fall')
+        ground = self.drawn('stack', 1, 9.0).getchannel('A').getbbox()[3]
+        for t in np.arange(1, 2, .06):
+            self.assertLessEqual(self.drawn('stack', [(0, .3), (1, .9)], float(t)).getchannel('A').getbbox()[3], ground + 4, t)
+
     def test_levels_are_kept_in_range_and_unknown_kinds_are_a_bar(self):
         self.assertIsNone(ImageChops.difference(self.drawn('bar', 7), self.drawn('bar', 1)).getbbox())
         self.assertIsNone(ImageChops.difference(self.drawn('bar', []), self.drawn('bar', 0)).getbbox())
@@ -596,6 +771,9 @@ class TimingTests(unittest.TestCase):
             points = [(1, 10), (2, 30, how), (3, 0)]
             self.assertEqual([round(key(t, points), 6) for t in (0, 1, 2, 3, 9)], [10, 10, 30, 0, 0], how)
             self.assertLess(abs(key(1.999, points) - (10 if how == 'hold' else 30)), 1, how)
+        way = {how: [key(1 + k / 50, [(1, 0), (2, 1, how)]) for k in range(50)] for how in ('linear', 'ease', 'in', 'out', 'spring', 'bounce')}
+        self.assertTrue(way['in'][25] < .3 < way['linear'][25] < .7 < way['out'][25] and abs(way['ease'][25] - .5) < .01 and way['ease'][5] < way['linear'][5], 'slow at first, slow at last, or both')
+        self.assertTrue(max(way['spring']) > 1.02 and max(way['bounce']) <= 1 and min(np.diff(way['bounce'])) < 0, 'one swings past the goal, the other jumps back from it')
         self.assertLess(key(1.12, [(1, 10), (2, 30, 'anticipate')]), 10, 'first a little back')
         self.assertGreater(max(key(1 + k / 50, [(1, 10), (2, 30, 'back')]) for k in range(50)), 30.5, 'past the goal')
         self.assertEqual(key(1.5, [(1, (0, 10)), (2, (10, 30), 'linear')]), (5, 20))
@@ -622,6 +800,12 @@ class TimingTests(unittest.TestCase):
             seen = [int((np.asarray(render.scene_frame(mod, 's0', t).convert('RGB').crop((100, 900, 980, 1300)), np.int16).min(axis=2) > 235).sum()) for t in (1.9, 2.8)]
         self.assertEqual(seen[0], 0)
         self.assertGreater(seen[1], 3000)
+        coming = {}
+        for name in ('pop', 'drop', 'dash', 'rise'):
+            with clip([{'code': code.replace('slam', name), 'headline': None}]) as mod:
+                coming[name] = render.scene_frame(mod, 's0', 2.2)
+        for a, b in itertools.combinations(coming, 2):
+            self.assertGreater(far(coming[a], coming[b]), .3, (a, b))
 
     def test_the_times_of_the_clip_before_are_forgotten(self):
         """The worker draws one clip after the other in one process; two clips often have a scene of the same name with the same word in it."""
