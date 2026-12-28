@@ -1424,7 +1424,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if (!Object.hasOwn(checkpoint.calls,key)) throw new PlannerRecoveryError('จุดบันทึกคำขอ OpenAI ไม่ตรงกัน');
       // Retrieval applies include[] to this GET, separately from the original POST.
       // The result saved here is subsequently replayed by the pending tool.
-      await openai({include:['web_search_call.action.sources']},undefined,plannerRequest(key));
+      await openai({include:['web_search_call.action.sources']},undefined,plannerRequest(key)).catch(e => {
+        // A failure is saved. The round that sent the request meets it again, and knows whether the pictures are ready for the owner.
+        if (!(e instanceof PlannerRecoveryError)) throw e;
+      });
     }
     const seen = new Map<string, Seen>();
     const research: any[] = Array.isArray(row.research) ? [...row.research] : [];
@@ -1659,7 +1662,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       await persistArtwork([]);
       // No round is left after this one: a process that ends before the stop is saved must not send another request.
       await beginRound(MAX_TURNS);
-      throw new PlannerRecoveryError(REVIEW_NOTICE);
+      throw new PlannerRecoveryError(stopped ? withReviewNotice(stopped) : REVIEW_NOTICE);
     };
     const inputTokens = () => usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
     const budgetNotice = () => readyForOwner() ? REVIEW_NOTICE : 'ครบงบโทเค็นของร่างนี้แล้ว เก็บบทและภาพที่วาดสำเร็จไว้ สามารถลองใหม่เพื่อทำต่อได้';
@@ -2048,6 +2051,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               const previewKey = creativeHash(payload);
               // The look belongs to other pictures, for example to those in the style before.
               if (reviewedArt !== previewKey) reviewedArt = '';
+              // Of two submissions in one answer, the last one says which pictures the draft has.
+              pendingImages = null;
               let ac = !reviewedArt && lastPreview?.key === previewKey ? lastPreview.result : undefined;
               if (!reviewedArt && !ac) {
                 await log(id, 'ส่งภาพที่โมเดลเขียนโค้ดให้ worker ลองวาด');

@@ -197,7 +197,8 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
       await persist();
       const result=await run();
       calls[key]={result};
-      await persist(undefined, true);
+      // An answer that could not be saved is gone with this process. What stays is a request nobody can vouch for, as saved.
+      try { await persist(undefined, true); } catch (e) { calls[key]={}; throw e; }
       return result;
     },
   };

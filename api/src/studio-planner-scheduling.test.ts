@@ -273,7 +273,7 @@ test('a scene queued for 31 minutes survives restart with its script, drawings a
 
 // A short Classic story about a pond: its plan, one drawing for each shot, its texts, then the looks at its pictures.
 // Every step is one paid answer of the mocked model. A request without a step fails the test.
-type Step=[name:string,answer:()=>unknown[]|Response,more?:{tokens?:number;queued?:boolean}];
+type Step=[name:string,answer:(id:string)=>unknown[]|Response,more?:{tokens?:number;queued?:boolean|number}];
 const pondText='ลองมองตามใบไม้ที่ลอยผ่านผิวน้ำ เมื่อลมพัดมา เงาของต้นไม้ก็ขยับไปพร้อมกับระลอกคลื่น ลองตามหาเงาที่กลับมาอีกครั้ง';
 const pondScript=[{id:'open',beat:'hook',text:'เงาในน้ำหายไปไหน'},...['ripple','leaf','bridge','shore'].map(id=>({id,beat:'rehook',text:pondText})),
   {id:'end',beat:'cta',text:'เคยเห็นเงาแบบนี้ที่ไหนบ้าง ลองเล่าให้ฟังหน่อย'}];
@@ -297,6 +297,8 @@ const wrongTexts=():Step=>['submit with a mistake',()=>[use('submit_episode',{..
 const draw=(seg:string,x:number,more?:Step[2]):Step=>['draw '+seg,()=>[use('draw_scene',{scene:pondPicture(seg,x)})],more];
 const written=(directed=true):Step[]=>[['plan',()=>[{type:'web_search_call',status:'completed',action:{type:'open_page',url:pondSource}},use('plan_story',pondPlan(directed))]],
   ...pondScript.map(({id},i)=>draw(id,200+i*40)),submit()];
+const failure=(id:string)=>Response.json({id,status:'failed',error:{code:'server_error'}});
+const refused=()=>Response.json({error:{message:'image too large'}},{status:400});
 const slowDrawing='drawing is slow (3332 ms per frame); use fewer shapes or smaller loops';
 const lookNotice='เก็บบทและภาพครบแล้ว · เปิดตรวจภาพที่บันทึกไว้เพื่อดูผลรายฉากและยืนยันด้วยตนเอง';
 
@@ -305,18 +307,23 @@ type Pond={directed?:boolean;faults?:(preview:number,seg:string)=>string[];broke
 const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],broken=()=>false,columns={},register}:Pond={})=>{
   const original=setTimeout;
   t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>ms===8000?undefined:original(fn,ms===1500?10:ms,...args));
-  const posts:string[]=[];let waiting:Response|undefined,clock=Date.now()+60_000,previews=0;
+  const posts:string[]=[];let waiting:[answer:Response,polls:number]|undefined,clock=Date.now()+60_000,previews=0;
   const provider:typeof fetch=async(url,init)=>{
     assert.equal(new URL(String(url)).hostname,'planner-fixture.invalid');
-    if(init?.method==='GET'){assert.ok(waiting);const answer=waiting;waiting=undefined;return answer;}
+    if(init?.method==='GET'){
+      assert.ok(waiting);
+      if(--waiting[1])return Response.json({id:new URL(String(url)).pathname.split('/').at(-1),status:'in_progress'});
+      const [answer]=waiting;waiting=undefined;return answer;
+    }
     const step=steps[posts.length];posts.push(step?.[0]??'a request too many');assert.ok(step,'no request is left to send');
-    const id='resp_pond_'+posts.length,[,answer,more={}]=step,given=answer();
-    if(given instanceof Response)return given;
-    const output=given.map((item:any,i)=>item.type==='function_call'?{...item,call_id:`call_${posts.length}_${i}`}:item);
-    const response=Response.json({id,status:'completed',output,usage:{input_tokens:more.tokens??100,output_tokens:10}});
+    const id='resp_pond_'+posts.length,[,answer,more={}]=step,given=answer(id);
+    const output=given instanceof Response?[]:given.map((item:any,i)=>item.type==='function_call'?{...item,call_id:`call_${posts.length}_${i}`}:item);
+    const response=given instanceof Response?given:Response.json({id,status:'completed',output,usage:{input_tokens:more.tokens??100,output_tokens:10}});
     if(!more.queued)return response;
-    waiting=response;return Response.json({id,status:'queued'});
+    waiting=[response,Number(more.queued)];return Response.json({id,status:'queued'});
   };
+  // The clips of earlier tests are no recent episodes of this story.
+  await primary.query('UPDATE drafts SET draft=NULL WHERE draft IS NOT NULL');
   const all:Record<string,unknown>={topic:'fixture-pond',note:'งด SFX',status:'queued',model:'gpt-6.2-sol',reasoning:'high',story_mode:'general',director_version:directed?1:0,presenter_kind:'context',...columns};
   const id=(await primary.query(`INSERT INTO drafts(${Object.keys(all).join(',')}) VALUES(${Object.keys(all).map((_,i)=>'$'+(i+1)).join(',')}) RETURNING id`,Object.values(all))).rows[0].id as string;
   let service=setup(primary,provider,()=>clock,register);
@@ -338,12 +345,13 @@ const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],broken=
   };
   // After this draft the planner still looks for another one. A draft added meanwhile, for another planner, would be taken by this one.
   const stopped=async()=>{const draft=await until(one=>['ready','failed'].includes(one.status));await service.startup;return draft;};
-  return {id,posts,previews:()=>previews,until,stopped,
+  // OpenAI takes a request and answers it later: the run goes back to the database, and the next poll goes on from there.
+  const parked=async()=>{const draft=await until(one=>['ready','failed'].includes(one.status)||one.planner_checkpoint?.wait?.state==='queued');await service.startup;return draft;};
+  const poll=()=>{clock+=31_000;return service.pump();};
+  const polled=async()=>{const resumed=poll(),draft=await stopped();await resumed;return draft;};
+  return {id,posts,previews:()=>previews,until,stopped,parked,poll,polled,
     opened:()=>read(service,id),
     listed:async()=>(await (await service.app.request('/app/api/studio/drafts')).json()).drafts as any[],
-    startup:()=>service.startup,
-    // The next poll of an answer that OpenAI had only queued.
-    poll:()=>{clock+=11_000;return service.pump();},
     // The process ended after it had saved its last round, or the given one, and before it saved the stop. Another one takes the draft up.
     restart:async(checkpoint?:unknown)=>{
       await primary.query("UPDATE drafts SET status='writing',error=NULL,planner_checkpoint=COALESCE($2,planner_checkpoint) WHERE id=$1",[id,checkpoint?JSON.stringify(checkpoint):null]);
@@ -366,16 +374,13 @@ test('a change to one scene, answered after the run went back to the database, c
   const steps:Step[]=[...written(),['revise',()=>[use('revise_story',{segments:[{seg:'leaf',camera:'Closer to the leaf'}]})],{queued:true}],draw('leaf',500),
     // This answer uses up what one draft may read, so the look at the new picture never starts.
     submit({tokens:1_200_000})];
-  const run=await pond(t,steps),other=await seed('fixture-other-stop','failed');
-  const first=await run.until(draft=>draft.status==='failed'||draft.planner_checkpoint?.wait?.state==='queued');
-  await run.startup();
+  const run=await pond(t,steps),other=await seed('fixture-other-stop','failed'),first=await run.parked();
   assert.equal(run.posts.at(-1),'revise');
   assert.deepEqual(first.problems,[],'the look at finished pictures is not a list of faults');
   assert.ok(first.log.some((entry:any)=>entry.msg==='วาดตัวอย่างครบทุกฉากแล้ว กำลังตรวจภาพเทียบกับบท'));
   assert.deepEqual(Object.keys(first.planner_checkpoint.state.storyboard.shots[0].continuity),['to','from'],'the database returns the keys in another order');
 
-  const resumed=run.poll(),stopped=await run.stopped();
-  await resumed;
+  const stopped=await run.polled();
   assert.deepEqual(run.posts,steps.map(([name])=>name),'one scene is drawn again, and nothing else');
   assert.ok(stopped.log.some((entry:any)=>entry.msg==='แก้บทเฉพาะฉากแล้ว · เก็บภาพเดิม 5 ฉาก · ต้องวาด 1 ฉาก'));
   assert.deepEqual(Object.fromEntries(stopped.artwork.scenes.map((scene:any)=>[scene.seg,scene.code])),
@@ -395,20 +400,22 @@ const everyRound:Step[]=[...written(),...Array(37).fill(['thinks',()=>[]] satisf
 const all={tokens:1_200_000};
 // Another style changes every picture without a new drawing.
 const otherStyle:Step[]=[...written(),['submit in another style',()=>[use('submit_episode',{...pondTexts,style:'pixel_art'})],all]];
+const bothStyles:Step[]=[...written().slice(0,-1),['submit twice',()=>[use('submit_episode',pondTexts),use('submit_episode',{...pondTexts,style:'pixel_art'})],all]];
 
-for(const [name,steps,options,previews] of [
+for(const [name,steps,options,previews,reason=''] of [
   ['the third look at pictures without motion strips',looks(3,false),{directed:false},3],
+  ['the third look at such pictures, whose request was turned down',[...looks(2,false),draw('leaf',800),['submit',refused]],{directed:false},3,'OpenAI HTTP 400: request_failed · '],
   ['the seventh look',looks(7),{},7],
   ['the seventh submission, after one with a mistake in its texts',[...looks(5),draw('shore',604),wrongTexts(),submit()],{},6],
   ['another style, whose first preview failed',otherStyle,{broken:preview=>preview===2},3],
   ['a repair whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],{faults:firstLeafSlow},2],
   ['a change during the look whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],{},2],
   ['a change in the last allowed round',everyRound,{},3],
-] as [string,Step[],Parameters<typeof pond>[2],number][])test('the owner takes the look that is left: '+name,databaseOptions,async t=>{
+] as [string,Step[],Pond,number,string?][])test('the owner takes the look that is left: '+name,databaseOptions,async t=>{
   const run=await pond(t,steps,options),asked=steps.map(([step])=>step);
   let draft=await run.stopped();
   for(const moment of ['when it stops','after a restart at that moment']){
-    assert.deepEqual([draft.status,draft.error,draft.problems],['failed',lookNotice,[]],moment);
+    assert.deepEqual([draft.status,draft.error,draft.problems],['failed',reason+lookNotice,[]],moment);
     assert.ok(draft.usage.turns<=48,'a free preview is not counted as a round');
     assert.deepEqual(run.posts,asked,moment);
     assert.equal(run.previews(),previews,'the last pictures were drawn, once, '+moment);
@@ -448,6 +455,7 @@ for(const [name,steps,faults,error] of [
 
 for(const [name,steps,options,error,previews] of [
   ['another style that cannot be drawn at all',otherStyle,{broken:preview=>preview>1},/^ครบงบโทเค็นของร่างนี้แล้ว/,3],
+  ['another style that cannot be drawn at all, in the same answer',bothStyles,{broken:preview=>preview>1},/^ครบงบโทเค็นของร่างนี้แล้ว/,3],
   ['the same mistake in the texts, three times',[...written(),...Array.from({length:3},wrongTexts)],{},/^พบข้อผิดพลาดเดิม 3 รอบ/,1],
 ] as [string,Step[],Pond,RegExp,number][])test('a stop for another reason stays a failure: '+name,databaseOptions,async t=>{
   const run=await pond(t,steps,options),draft=await run.stopped();
@@ -466,11 +474,11 @@ test('a limit of rounds that is not a number allows no paid round',databaseOptio
 const inspected={motion_review:'open shows the wind pushing the leaf, then the ripples break the reflection. The scenes from ripple to end continue it.'};
 const approved=(more?:Step[2]):Step=>['look: approved',()=>[use('submit_episode',{...pondTexts,...inspected})],more];
 for(const [name,answer,reason,change=[]] of [
-  ['the provider reports a failure',()=>Response.json({id:'resp_failed_look',status:'failed',error:{code:'server_error'}}),/^OpenAI .*server_error$/],
-  ['the provider refuses the request',()=>Response.json({error:{message:'image too large'}},{status:400}),/^OpenAI /],
+  ['the provider reports a failure',failure,/^OpenAI .*server_error$/],
+  ['the provider refuses the request',refused,/^OpenAI /],
   ['nobody knows whether the request arrived',()=>{throw TypeError('socket hang up');},null],
   ['nobody knows whether the request arrived that follows a change',()=>{throw TypeError('socket hang up');},null,[draw('leaf',500)]],
-] as [string,()=>Response,RegExp|null,Step[]?][])test('a request for the look that stops the draft: '+name,databaseOptions,async t=>{
+] as [string,(id:string)=>Response,RegExp|null,Step[]?][])test('a request for the look that stops the draft: '+name,databaseOptions,async t=>{
   const run=await pond(t,[...written(),...change,['look',answer]]),draft=await run.stopped(),opened=await run.opened();
   assert.equal(draft.status,'failed');
   assert.equal(draft.log.at(-1).msg.startsWith('ล้มเหลว: '),!reason);
@@ -483,7 +491,7 @@ for(const [name,answer,reason,change=[]] of [
 });
 
 for(const [round,before] of [['',0],[' and in the last round',38]] as const)test('a request that is turned down right after a change during the look'+round+' is not sent again, also when the process ends meanwhile',databaseOptions,async t=>{
-  const steps:Step[]=[...written(),...Array(before).fill(['thinks',()=>[]] satisfies Step),draw('leaf',500),['submit',()=>Response.json({error:{message:'image too large'}},{status:400})]];
+  const steps:Step[]=[...written(),...Array(before).fill(['thinks',()=>[]] satisfies Step),draw('leaf',500),['submit',refused]];
   const run=await pond(t,steps),drawing=await run.until(draft=>draft.planner_checkpoint?.state.stopped);
   let draft=await run.stopped();
   for(const [moment,previews,next] of [['when it stops',2,null],['after a restart at that moment',2,drawing.planner_checkpoint],['after a restart while the change was drawn',3,null]] as const){
@@ -496,12 +504,39 @@ for(const [round,before] of [['',0],[' and in the last round',38]] as const)test
   assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
 });
 
+for(const [name,change,previews] of [['at the look',[],1],['right after a change during the look',[draw('leaf',500)],2]] as [string,Step[],number][])
+test('a failure that the provider reports only at a later poll leaves the look to the owner: '+name,databaseOptions,async t=>{
+  const steps:Step[]=[...written(),...change,['request',failure,{queued:true}]],run=await pond(t,steps);
+  const {planner_checkpoint:accepted}=await run.parked();
+  let draft=await run.polled();
+  for(const moment of ['when it stops','after the process ended with the failure saved and the stop not']){
+    assert.equal(draft.status,'failed',moment);
+    assert.match(draft.error,/^OpenAI .*server_error · /,moment);assert.ok(draft.error.endsWith(' · '+lookNotice),moment);
+    assert.deepEqual(run.posts,steps.map(([step])=>step),moment);
+    if(moment!=='when it stops')break;
+    assert.equal(run.previews(),previews,'the last pictures were drawn');
+    draft=await run.restart({...accepted,wait:{...accepted.wait,state:'failed',error:'server_error'}});
+  }
+  assert.equal((await run.opened()).waits_for_review,true);
+  assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
+});
+
+test('a source that OpenAI is still opening does not repeat the round at every poll, and one that it cannot open stops the draft',databaseOptions,async t=>{
+  const steps:Step[]=[...written().slice(0,-1),['submit with a new source',()=>[use('submit_episode',{...pondTexts,sources:[{...pondTexts.sources[0],url:pondSource+'/stream'}]})]],['open the source',failure,{queued:3}]];
+  const run=await pond(t,steps),opening=(draft:any)=>draft.log.filter((entry:any)=>entry.msg.startsWith('กำลังเปิดแหล่งอ้างอิง')).length;
+  assert.match((await run.parked()).planner_checkpoint.wait.key,/^submit-verify-/);
+  for(const _ of [1,2]){await run.poll();const {status,log}=await row(run.id);assert.deepEqual([status,opening({log})],['writing',1]);}
+  const draft=await run.polled();
+  assert.match(draft.error,/^OpenAI .*server_error$/);assert.equal((await run.opened()).waits_for_review,false);
+  assert.deepEqual(run.posts,steps.map(([step])=>step));
+});
+
 // The last step is never sent: its request may cost one cent more than what is left of the maximum.
 const capped=async(t:TestContext,steps:Step[],options:Pond={})=>{
   const brain={provider:'openai',model:'gpt-6.2-sol',reasoning:'high'};
   const [plan,...rest]=steps,scene=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/nik.json',import.meta.url),'utf8')).creative;
   const creative={...scene,scenes:pondScript.map(s=>({...scene.scenes[0],seg:s.id,sound:{decision:'silence',reason:'No effects required',cues:[]}}))};
-  const withCreative:Step=['plan',()=>{const [web]=plan[1]() as unknown[];return [web,use('plan_story',{...pondPlan(true),creative})];}];
+  const withCreative:Step=['plan',id=>{const [web]=plan[1](id) as unknown[];return [web,use('plan_story',{...pondPlan(true),creative})];}];
   const attempt=async(cap:number,list:Step[],more:Pond)=>pond(t,[withCreative,...list],{...more,columns:{creative:JSON.stringify({engine:'classic',settings:CreativeSettings.parse({engine:'classic'}),
     drawing_reasoning:'high',classic_brains:{version:1,mode:'linked',writing:brain,drawing:brain},spend_cap_usd:cap,spend_lineage:randomUUID()})}});
   const free=await attempt(100,rest,{});await free.stopped();
@@ -538,10 +573,8 @@ test('an approval that comes after the run went back to the database belongs to 
   const card=(seg:string,x:number):Step=>['draw '+seg,()=>[use('draw_scene',{scene:{...pondPicture(seg,x),headline:{text:'เงาในน้ำ'},set:'park',bg:'green'}})]];
   const steps=[...written().map((step):Step=>step[0]==='draw leaf'?card('leaf',200):step),card('leaf',500),approved({queued:true})];
   const run=await pond(t,steps,{faults:firstLeafSlow});
-  await run.until(draft=>['ready','failed'].includes(draft.status)||draft.planner_checkpoint?.wait?.state==='queued');
-  await run.startup();
-  const resumed=run.poll(),draft=await run.stopped();
-  await resumed;
+  await run.parked();
+  const draft=await run.polled();
   assert.equal(draft.status,'ready',draft.error+' '+run.posts);
   assert.equal(run.previews(),2,'the pictures were not drawn a third time');
   assert.deepEqual(run.posts,steps.map(([step])=>step),'and no second look was paid for');

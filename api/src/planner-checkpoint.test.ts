@@ -159,6 +159,13 @@ test('foreground planner saves the response before applying tools and holds an a
   assert.equal(posts,1);
 });
 
+test('an answer that cannot be saved leaves a request that nobody can vouch for',async()=>{
+  const checkpoint=cp(),calls=plannerCalls(checkpoint,async()=>{if(checkpoint.calls.main?.result)throw Error('unsupported Unicode escape sequence');});
+  await assert.rejects(calls.foreground('main',async()=>({content:['answer']})),PlannerRecoveryError);
+  assert.equal(needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint}),true,'as the saved record says');
+  await assert.rejects(calls.foreground('main',async()=>assert.fail('sent twice')),PlannerRecoveryError);
+});
+
 test('what a provider accepted or answered may be saved outside the locked session, the record made before a request may not',async()=>{
   const checkpoint=cp(),saves:[string,boolean][]=[];
   const calls=plannerCalls(checkpoint,async(_event,paid=false)=>{
