@@ -53,6 +53,8 @@ type PlannerStatus = Pick<Wait,'provider_status'|'checked_at'|'next_poll_at'> & 
 export function plannerStatus(status: string, wait?: Wait, now=Date.now()): PlannerStatus | null {
   if (status==='queued' && !wait) return {phase:'studio',label:waitLabels.studio};
   if (!wait || !['queued','researching','writing','failed'].includes(status) || !Object.hasOwn(waitLabels,wait.state)) return null;
+  // A failed draft no longer waits for the request that was running when it stopped.
+  if (status==='failed' && ['submitting','queued','in_progress','retry_read'].includes(wait.state)) return null;
   const slow=slowWait(wait,now);
   const phase=slow && wait.state!=='retry_read'?'slow':wait.state;
   const label=wait.state==='retry_read' && wait.provider_status ? waitLabels[wait.provider_status] : waitLabels[wait.state];

@@ -1,7 +1,8 @@
-// Optional hard USD cap for Classic planning (research, writing, drawing, repairs and every
-// retry or rewrite of the same draft). A request is sent only after its maximum possible cost
-// is reserved in PostgreSQL and fits under the cap together with everything already spent or
-// reserved in the draft's research lineage. Nothing here raises a cap.
+// Hard USD cap for the planning of a draft (research, writing, drawing, repairs and every retry or
+// rewrite). Optional for a Classic draft; the draft of a Community winner always has one. A request
+// is sent only after its maximum possible cost is reserved in PostgreSQL and fits under the cap
+// together with everything already spent or reserved in the draft's research lineage. Nothing here
+// raises a cap.
 import {Buffer} from 'node:buffer';
 import {reserveRates, turnCost, THB_PER_USD} from './clip-costs.js';
 import {geminiUsage} from './planner-providers.js';
@@ -155,6 +156,8 @@ export interface SpendStore {
   status(lineage: string): Promise<SpendStatus | null>;
   /** Largest earlier settled request (prompt plus output) of one conversation of a draft. */
   prior(draft: string, key: string, turn: number): Promise<Prior | null>;
+  /** The least and the most that one request of each model reserved in this lineage. */
+  perRequest(lineage: string): Promise<Record<string, {least: number; most: number} | undefined>>;
   /** Throws SpendCapError when blocked or when the request does not fit. An existing reservation for the same call is kept. */
   reserve(r: Reservation): Promise<void>;
   pending(draft: string, turn: number, key: string): Promise<PendingRow | null>;
@@ -189,6 +192,11 @@ export class MemorySpendStore implements SpendStore {
     if (!rows.length) return null;
     const best = rows.reduce((a, b) => (b.prompt_tokens! + b.output_tokens!) > (a.prompt_tokens! + a.output_tokens!) ? b : a);
     return {prompt_tokens: best.prompt_tokens!, output_tokens: best.output_tokens!};
+  }
+  async perRequest(lineage: string) {
+    const usd: Record<string, number[]> = {};
+    for (const r of this.rows) if (r.lineage === lineage) (usd[r.model] ??= []).push(r.usd);
+    return Object.fromEntries(Object.entries(usd).map(([model, all]) => [model, {least: Math.min(...all), most: Math.max(...all)}]));
   }
   async reserve(r: Reservation) {
     const status = await this.status(r.lineage);
@@ -233,6 +241,11 @@ export class PgSpendStore implements SpendStore {
     const row = (await this.db.query(`SELECT prompt_tokens::float8 AS prompt_tokens, output_tokens::float8 AS output_tokens FROM planner_spend_requests
       WHERE draft_id=$1 AND call_key=$2 AND turn<$3 AND state='settled' ORDER BY prompt_tokens+output_tokens DESC LIMIT 1`, [draft, key, turn])).rows[0];
     return row ?? null;
+  }
+  async perRequest(lineage: string) {
+    const {rows} = await this.db.query(`SELECT model, min(reserved_usd)::float8 AS least, max(reserved_usd)::float8 AS most
+      FROM planner_spend_requests WHERE lineage_id=$1 GROUP BY model`, [lineage]);
+    return Object.fromEntries(rows.map(({model, least, most}) => [model, {least, most}]));
   }
   async reserve(r: Reservation) {
     await this.db.query('BEGIN');

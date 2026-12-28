@@ -160,12 +160,35 @@ unchanged from that table.
 
 A Classic draft with separate brains can carry a hard USD cap set when the draft is created
 ("เพดานค่าใช้จ่ายของร่างนี้ (USD)"; API field `spend_cap_usd`, 0.01–100, at most 2 decimals).
+The draft of a Community winner always has one: the owner accepts it with the press that orders the draft
+(`POST /app/api/community/:id/redraft`), and its lineage is the draft's `research_job_id`.
 The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration 053), not by the UI.
 
 - **Scope (lineage).** The draft, its retries and every rewrite of it share one lineage
   (`creative.spend_lineage`, a new UUID per created draft). Drafts made from the same trend topic
   do not share a lineage. A rewrite keeps the cap and lineage; it cannot raise, lower or add a cap
-  (422). Drafts without `spend_cap_usd` are not affected and write no ledger rows.
+  (422). Drafts without a cap are not affected and write no ledger rows.
+- **A rewrite is refused (409), and the draft stays, when the rest of its cap is too small for one request.**
+  The measure is what the draft's brains reserved for their requests in this lineage. It does not promise that
+  the money lasts to the end, and it leaves out the web research that a Claude or Gemini writer orders from
+  OpenAI:
+  - Every rewrite of a finished draft takes every step again, and so does the rewrite of a failed draft with a
+    storyboard whose note, narration or characters change. Finished work is given up for it, so the largest of
+    those requests has to fit, and a tenth more for the old script that goes along. With a brain that is new to
+    the draft it is refused, because nothing tells what that brain needs.
+  - Any other failed draft goes on from its storyboard and pictures, or starts again without any. It is only
+    refused when not even the smallest of those requests would fit, and never for that reason with a brain that
+    is new to it. The reservation before every request keeps the cap in any case.
+  - In a blocked lineage every rewrite is refused.
+
+  `GET /app/api/studio/drafts/:id` returns the reason as `rewrite_refusal`, and the draft view shows it in
+  place of the button.
+- **A stopped draft with all its pictures can be approved by hand, also after a rewrite that goes on with
+  them.** The review takes texts that passed the writer's checks: the rewrite's own, or those that an earlier
+  draft saved for the same storyboard (`classic-recovery.ts`). If there are none, it takes the last ones that
+  were sent: these have to pass the checks first, and can be older than the last change of the story. A
+  rewrite that changes the story has to draw the changed scenes again, so it can stop without all its
+  pictures. The draft view says so beside the button, and before a change of brains.
 - **What counts.** Every planner request the draft sends: OpenAI research and source checks
   (including Web Search calls at $0.01 each), writing, drawing, scene repair, approval turns, retries
   and rewrites, and the Firecrawl scrapes it starts (credits × `FIRECRAWL_USD_PER_CREDIT`, default
@@ -242,10 +265,10 @@ The cap is enforced by `motion-api` in PostgreSQL (`planner-spend.ts`, migration
   blocking the lineage. Firecrawl's USD per credit is a configured value, not read from Firecrawl.
   A provider-side spend limit (OpenAI project budget, Anthropic workspace limit) is the recommended
   backstop for any paid test.
-- A rewrite replaces its parent draft as soon as it is queued and shares the parent's cap. Rewriting a
-  ready capped draft whose lineage has little left can therefore end with a failed child at the cap
-  while the ready parent is already marked discarded (its storyboard and artwork stay in the
-  database).
+- A rewrite replaces its parent draft as soon as it is queued and shares the parent's cap. One that
+  starts and reaches the cap before it is finished therefore ends as a failed child while the ready
+  parent is already marked discarded (its storyboard and artwork stay in the database). The draft view
+  says so, with the amount that is left, next to the button.
 - Firefox was not available in the test container; browser checks ran on Chromium only.
 
 ## 7. Pre-existing issues seen during this work (not changed here)

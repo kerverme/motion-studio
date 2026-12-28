@@ -230,6 +230,61 @@ test('rewrite keeps the lineage cap and cannot change or add one', async () => {
   assert.equal(other.rewrites.length, 0);
 });
 
+test('a rewrite that its cap cannot pay for is refused before it replaces the draft', async () => {
+  const lineage = '60000000-0000-0000-0000-000000000003', spend = new MemorySpendStore();
+  const brains = (over: object = {}) => ({...separate, ...over});
+  const finished = {id: '50000000-0000-0000-0000-000000000012', status: 'ready', topic: 'x', model: writing.model, reasoning: writing.reasoning,
+    creative: {engine: 'classic', settings: CreativeSettings.parse({engine: 'classic'}), classic_brains: {version: 1, ...separate}, spend_cap_usd: 5, spend_lineage: lineage},
+    storyboard: {}, log: [], research: [], characters: [], problems: [], narration_style: null, narration_custom: null, presenter_kind: 'legacy'};
+  const stopped = {...finished, status: 'failed'};
+  const drawnBy = (brain: object) => ({...stopped, creative: {...finished.creative, classic_brains: {version: 1, ...brains({drawing: brain})}}});
+  await spend.ensure(lineage, 5);
+  // $0.50 is left. Two other brains: one worked on this lineage before, one did not.
+  const cheap = {...writing, model: 'gpt-6.2-sol'}, unused = {...drawing, model: 'claude-haiku-5-5', reasoning: 'high'};
+  for (const [stage, brain, usd, actual_usd] of [['writing', writing, 0.9, 3.5], ['approval', writing, 1.1, 0], ['drawing', drawing, 1.2, 1], ['repair', drawing, 1, 0], ['before', cheap, 0.3, 0]] as const)
+    spend.rows.push({lineage, draft: finished.id, turn: 0, key: stage, stage, provider: brain.provider, model: brain.model, usd, state: 'settled', actual_usd, prompt_tokens: 1, output_tokens: 1});
+  const env = {OPENAI_API_KEY: 'x', ANTHROPIC_API_KEY: 'y'};
+  const rewrite = async (row: any, body: any) => {
+    const {post, rewrites} = app(env, row, spend);
+    const response = await post(`/app/api/studio/drafts/${finished.id}/rewrite`, body);
+    return [response.status, rewrites.length, ((await response.json()) as any).error ?? ''];
+  };
+  const change = (over: object) => ({classic_brains: brains(over), confirm_brain_change: true}), note = {note: 'ขอตลกกว่านี้'};
+  const all = /เหลือ \$0\.50 .*ประมาณ \$1\.32 .*สร้างร่างใหม่/, one = /เหลือ \$0\.50 .*ประมาณ \$0\.90 .*สร้างร่างใหม่/, unknown = /ยังไม่รู้ว่าสมองที่เลือกต้องใช้เงินเท่าไร .*สร้างร่างใหม่/;
+  for (const [what, row, body, refusal] of [
+    // Finished work is given up: a rewrite takes every step again, so the largest request of its brains counts, with a tenth more.
+    ['a finished draft', finished, {}, all],
+    ['a finished draft without a storyboard', {...finished, storyboard: null}, {}, all],
+    ['a finished draft, another writer', finished, change({writing: cheap}), unknown],
+    ['a finished draft, another drawer', finished, change({drawing: cheap}), unknown],
+    ['a finished draft that was approved by hand before its new drawer sent anything', {...drawnBy(unused), status: 'ready'}, {}, unknown],
+    ['a stopped draft with another note loses its pictures', stopped, note, all],
+    ['another note and another brain', stopped, {...note, ...change({writing: cheap})}, unknown],
+    // A stopped draft goes on, or has nothing to lose: refused only when not even the smallest request of its brains fits.
+    ['a stopped draft', stopped, {}, one],
+    ['a stopped draft without pictures, another note', {...stopped, storyboard: null}, note, one],
+    ['a stopped draft with a cheaper drawer', drawnBy(cheap), {}, null],
+    ['its drawer has sent nothing yet', drawnBy(unused), {}, null],
+    // What the brains asked for before says nothing about the work that is left for another one.
+    ['another writer goes on', stopped, change({writing: cheap}), null],
+    ['another drawer goes on', stopped, change({drawing: unused}), null],
+    ['the writer draws the rest', stopped, change({drawing: writing}), null],
+  ] as [string, any, any, RegExp | null][]) {
+    const [status, stored, error] = await rewrite(row, body);
+    assert.deepEqual([status, stored], refusal ? [409, 0] : [201, 1], what + ': ' + error);
+    assert.match(error, refusal ?? /^$/, what);
+  }
+  const view = async (row: any) => ((await (await app(env, row, spend).hono.request(`/app/api/studio/drafts/${finished.id}`)).json()) as any).rewrite_refusal;
+  assert.match(await view(finished), all, 'the page says it before the press');
+  assert.match(await view(stopped), one);
+  assert.equal(await view(drawnBy(cheap)), null);
+  // Nothing at all is sent for a lineage that was stopped.
+  await spend.block(lineage, 'ตรวจยอด');
+  const blocked = await rewrite(stopped, change({writing: cheap}));
+  assert.deepEqual(blocked.slice(0, 2), [409, 0]);
+  assert.match(blocked[2], /ตรวจยอด/);
+});
+
 test('draft view shows the cap, spend, reservations and a block reason of the lineage', async () => {
   const lineage = '60000000-0000-0000-0000-000000000002', spend = new MemorySpendStore();
   const draft = {id: '50000000-0000-0000-0000-000000000010', status: 'failed', topic: 'x', model: writing.model, reasoning: writing.reasoning, log: [], problems: [], research: [],
@@ -243,8 +298,10 @@ test('draft view shows the cap, spend, reservations and a block reason of the li
   await spend.block(lineage, 'ตรวจยอด');
   const shown = (await view()).spend;
   assert.deepEqual([shown.cap_usd, shown.settled_usd, shown.reserved_usd, shown.committed_usd, shown.remaining_usd, shown.blocked_reason, shown.requests], [5, 0.25, 0.5, 0.75, 4.25, 'ตรวจยอด', 2]);
-  const legacy = {...draft, creative: {...draft.creative, classic_brains: undefined}};
-  assert.equal((await view(spend, legacy)).spend, null, 'drafts without saved brains have no cap');
+  // A draft of a Community winner has no creative settings. Its maximum belongs to its research job.
+  const community = {...draft, creative: null, research_job_id: lineage};
+  assert.deepEqual((await view(spend, community)).spend, shown);
+  assert.equal((await view(spend, {...community, research_job_id: draft.id})).spend, null, 'a draft whose lineage has no maximum');
 });
 
 test('draft view names the saved brains and every stage model without a catalog load', async () => {

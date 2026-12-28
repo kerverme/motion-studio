@@ -140,6 +140,7 @@ for (const [name, make] of [['PostgreSQL (migration 053)', async () => (await pg
     assert.equal((await store.status(L))!.requests, 2);
 
     assert.deepEqual(await store.pending(D1, 0, 'main'), {provider: 'openai', model: 'gpt-6.2-sol', reserved_usd: 2});
+    assert.deepEqual([await store.perRequest(L), await store.perRequest(D1)], [{'gpt-6.2-sol': {least: 2, most: 2.5}}, {}]);
     assert.equal(await store.settle(D1, 0, 'main', {actual_usd: 0.4, prompt_tokens: 30_000, output_tokens: 4_000}), true);
     assert.equal(await store.settle(D1, 0, 'main', {actual_usd: 9, prompt_tokens: 1, output_tokens: 1}), false, 'settled once');
     assert.equal(await store.pending(D1, 0, 'main'), null);
@@ -162,6 +163,9 @@ for (const [name, make] of [['PostgreSQL (migration 053)', async () => (await pg
     assert.equal(await store.prior(D2, 'draw-main', 9), null);
     status = (await store.status(L))!;
     assert.ok(Math.abs(status.committed_usd - 3.3) < 1e-9, 'retries and rewrites (D2) share the lineage total');
+
+    await store.settle(D1, 0, 'research-1', {actual_usd: 0.1, prompt_tokens: 1, output_tokens: 1});
+    assert.deepEqual(await store.perRequest(L), {'gpt-6.2-sol': {least: 0.5, most: 2.5}, 'firecrawl/v2/scrape': {least: 0.06, most: 0.06}}, 'what they reserved, not what they cost');
 
     await store.block(L, 'first reason');
     await store.block(L, 'second reason');

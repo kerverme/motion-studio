@@ -296,6 +296,9 @@ jobs:
       - name: Buffer connection states and publish lock (desktop and mobile)
         working-directory: api
         run: BUFFER_SCREENSHOT_DIR="$SHOTS" node tests/buffer-status.browser.cjs
+      - name: Community stories wait for the owner (desktop and mobile)
+        working-directory: api
+        run: COMMUNITY_SCREENSHOT_DIR="$SHOTS" node --import tsx tests/community.browser.cjs
       - name: Lemo production flow, desktop
         working-directory: lemo-worker
         run: LEMO_UI_OUTPUT="$SHOTS" node tests/ui_smoke.cjs
