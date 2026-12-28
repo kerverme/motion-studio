@@ -106,6 +106,11 @@ class NamesTests(unittest.TestCase):
         promised = re.search(r'only then can the figure ([a-z, ]+)\.', source).group(1)
         self.assertLessEqual(set(re.findall(r'[a-z]+', promised)) - {'or'}, set(acts.ACTS))
 
+    def test_the_instructions_say_with_which_movements_a_number_does_not_count(self):
+        source = (API / 'presentation.ts').read_text(encoding='utf-8')
+        named = re.search(r'\(with ([a-z, ]+) it is there at once\)', source).group(1)
+        self.assertEqual(set(re.findall(r'[a-z]+', named)) - {'or'}, {name for name in moves.MOVES if moves.counting(name)[1] <= .2})
+
     def test_the_example_of_the_instructions_is_drawn_without_an_error(self):
         source = (API / 'studio.ts').read_text(encoding='utf-8')
         art, code = (re.search(rf'^{name}: (def .*)$', source, re.M).group(1).replace('\\\\n', '\n').replace('\\n', '\n') for name in ('art', 'scene code'))
@@ -267,9 +272,12 @@ class MoveTests(unittest.TestCase):
         for name, words in (('title', {}), ('line below', {'headline': None, 'sub': {'text': 'ช้าลงแล้ว', 'at': 0}}), ('big words', {'headline': None, 'graphic': {'type': 'hook', 'lines': [{'text': 'หนาวมาก'}]}})):
             with self.subTest(words=name), clip([{}, {'bg': 'sky', **words, 'motion': {'enter': enter, 'text': 'rise'}}]) as mod:
                 start, half = core.STARTS[1], .5 * cuts.CUTS[enter][0]
-                shown = [int((ink(render.scene_frame(mod, 's1', start + x), templates.WHITE) | ink(render.scene_frame(mod, 's1', start + x), templates.YEL)).sum()) for x in (.02, half - .02, half + .5)]
+                shown = [int((ink(render.scene_frame(mod, 's1', start + x), templates.WHITE) | ink(render.scene_frame(mod, 's1', start + x), templates.YEL)).sum()) for x in (.02, half - .02, half + .2)]
                 self.assertEqual(shown[:2], [0, 0])
                 self.assertGreater(shown[2], 3000)
+        with clip([{}, {}]):
+            for a in (0, 'หนึ่ง', None):
+                self.assertEqual(templates.cue('s1', {}, a), templates.at('s1', a), 'a scene without movements waits for nothing, as before')
         with clip([{'headline': None, 'sub': {'text': 'ช้าลงแล้ว', 'at': 0}, 'motion': {'enter': enter, 'text': 'rise'}}]) as mod:
             shown = [int(ink(render.scene_frame(mod, 's0', x), templates.YEL).sum()) for x in (core.SEG['s0']['s'] + .4, 3)]
         self.assertGreater(shown[0], .8 * shown[1], 'nothing comes before the opening scene, so its words wait for nothing')
@@ -284,14 +292,36 @@ class MoveTests(unittest.TestCase):
                     return {**graphic, part: [{**graphic[part][0], 'at': a}] + graphic[part][1:]}
             return {**graphic, 'statement': {**graphic['statement'], 'at': a}} if 'statement' in graphic else {**graphic, 'at': a}
         for graphic in GRAPHICS[2:]:
-            def scene(a, x):
-                with clip([{}, {'code': EMPTY, 'headline': None, 'graphic': begins_at(graphic, a), 'motion': {'enter': enter, 'text': 'rise', 'items': 'rise'}}]) as mod:
+            def scene(graphic, x):
+                with clip([{}, {'code': EMPTY, 'headline': None, 'graphic': graphic, 'motion': {'enter': enter, 'text': 'rise', 'items': 'rise'}}]) as mod:
                     return np.asarray(render.scene_frame(mod, 's1', core.STARTS[1] + x).convert('RGB').crop((0, 440, 1080, 1300)), np.int16)
-            there = lambda x: int((np.abs(scene(0, x) - scene(.6, x)).sum(axis=2) > 60).sum())
+            now, other = begins_at(graphic, 0), begins_at(graphic, .6)
+            if graphic['type'] == 'chat':        # somebody is typing before a message comes, so here it is another message
+                other = {**now, 'messages': [{**now['messages'][0], 'text': 'ไม่ไหวแล้ว'}]}
+            there = lambda x: int((np.abs(scene(now, x) - scene(other, x)).sum(axis=2) > 60).sum())
             with self.subTest(layout=graphic['type']):
-                if graphic['type'] != 'chat':        # there somebody is typing before the message comes
-                    self.assertLess(there(half - .12), 60)
-                self.assertGreater(there(half + .45), 3000)
+                self.assertLess(there(half - .12), 60)
+                self.assertGreater(there(half + .2), 1500)
+
+    def test_a_number_that_opens_the_clip_is_in_its_first_frame(self):
+        """Nothing comes before that scene, so its card waits for nothing."""
+        for name in ('pop', 'slam'):
+            with self.subTest(move=name), clip([{'code': EMPTY, 'headline': None, 'graphic': GRAPHICS[2], 'motion': {'text': name, 'items': name}}], first=0) as mod:
+                card = [int(ink(render.scene_frame(mod, 's0', t).crop((60, 640, 1020, 1000)), templates.WHITE, 40).sum()) for t in (0, 3)]
+                self.assertGreater(card[0], .3 * card[1])
+
+    def test_a_verdict_that_is_spoken_first_stands_below_its_statement_from_the_beginning(self):
+        enter = max(cuts.CUTS, key=lambda name: cuts.CUTS[name][0])
+        for spoken in ('หนึ่ง', 'สอง'):
+            graphic = {**GRAPHICS[5], 'statement': {**LINE, 'at': spoken}, 'verdict_at': 'หนึ่ง', 'explain': {'text': 'กาแฟไม่เกี่ยว', 'at': 'หนึ่ง'}}
+            with self.subTest(statement=spoken), clip([{}, {'headline': None, 'graphic': graphic, 'motion': {'enter': enter, 'text': 'rise', 'items': 'rise'}}]) as mod, \
+                    mock.patch.object(templates, 'stamp', wraps=templates.stamp) as stamp, mock.patch.object(templates, 'arrive', wraps=templates.arrive) as arrive:
+                for k in range(60):
+                    render.scene_frame(mod, 's1', core.STARTS[1] + k / 30)
+                half = core.STARTS[1] + .5 * cuts.CUTS[enter][0]
+                for name, drawn in (('verdict', [call.args[3:5] for call in stamp.call_args_list]), ('reason', [call.args[5:7] for call in arrive.call_args_list if call.args[2] == 'text'])):
+                    self.assertEqual(len({y for y, _ in drawn}), 1, f'the {name} jumps when the statement comes')
+                    self.assertGreaterEqual(min(t for _, t in drawn), half, f'behind the old picture nobody would see the {name} coming')
 
     def test_the_line_below_the_title_has_its_place_before_the_title_comes(self):
         title = {'text': 'ขึ้นยอดเขาที่สูงที่สุดในโลกเป็นครั้งแรกของชีวิต', 'at': 'สอง'}
@@ -339,6 +369,10 @@ class MoveTests(unittest.TestCase):
                 self.assertEqual(self.unfinished(.3 + .52, name, duration=.5), [])
                 self.assertEqual(self.unfinished(.3 + 2.2, name, duration=3) == [], name in at_once, 'a number that hits the card is there at once')
                 self.assertEqual(self.unfinished(.3 + 2.25, name), [], 'a number takes 2.2 seconds at most')
+        def shaken(**more):
+            with clip([{'code': EMPTY, 'headline': None, 'graphic': {**GRAPHICS[2], **more}, 'motion': {'text': 'slam', 'items': 'slam'}}]) as mod:
+                return render.scene_frame(mod, 's0', .3 + .2)
+        self.assertEqual(far(shaken(), shaken(duration=3)), 0, 'and shakes the card at that moment')
 
     def test_every_wheel_of_a_counter_stands_when_its_time_is_over(self):
         for text in ('7', '8,849', '1,234,567', '123,456,789 คน', '1,000,000,000.25'):
@@ -365,7 +399,7 @@ class MoveTests(unittest.TestCase):
 
     def test_what_is_spoken_late_gets_the_time_that_is_left(self):
         """Complete before the second picture of the preview is taken, and a moment before the scene is over, whatever comes next."""
-        for spoken, silence in itertools.product((2.5, 4, 7), (.05, .35, 2)):
+        for spoken, silence in itertools.product((1.1, 1.4, 2.5, 4, 7), (.05, .35, 2)):
             words = [{'w': 'หนึ่ง', 's': .2, 'e': .5}]
             scene = lambda sid, s: {'id': sid, 's': s, 'e': s + spoken, 'phrases': [{'text': 'หนึ่ง', 's': s, 'e': s + spoken, 'words': words}]}
             core.load_timeline([scene('s0', .2), scene('s1', .2 + spoken + silence)])
@@ -373,9 +407,9 @@ class MoveTests(unittest.TestCase):
                 with self.subTest(spoken=spoken, silence=silence, scene=sid):
                     self.assertEqual(templates.in_time(sid, begin, .5), .5)
                     self.assertEqual(templates.in_time(sid, begin + spoken, .5), .12)
-                    ready = begin + 1 + templates.in_time(sid, begin + 1, 9)
+                    ready = begin + .6 * spoken + templates.in_time(sid, begin + .6 * spoken, 9)
                     self.assertLessEqual(ready, begin + (spoken + .3) * FRAMES[1])
-                    self.assertTrue(over - ready > .35 and ready > begin + .8 * spoken, (begin, ready, over))
+                    self.assertTrue(over - ready > .13 * (over - begin) and ready > begin + .8 * spoken, (begin, ready, over))
 
     def test_every_layout_ends_as_it_does_without_a_movement(self):
         def end(graphic, motion):

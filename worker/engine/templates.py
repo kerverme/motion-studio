@@ -327,7 +327,7 @@ def in_time(seg, t0, seconds):
     """The seconds for something that begins at t0 and has to be complete while it can still be read; a word near the end of its scene
     leaves less of them. Complete means before the second picture of the preview (artcheck.FRAMES)."""
     s, k = SEG[seg], core.ORDER.index(seg) + 1
-    over = min([s['e'] + .35] + core.STARTS[k:k + 1])
+    over = min([s['e'] + .3] + core.STARTS[k:k + 1])
     return min(seconds, max(.12, s['s'] + .86 * (over - s['s']) - t0))
 
 
@@ -593,7 +593,7 @@ def T_number(img, d, t, seg, sp):
         put(img, icon(ic, 220), 540, 600 + bob(t, 1, 10), pop(t, ta - 0.2))
         cy = 880
     if (sp.get('_moves') or {}).get('items'):
-        return _moved_number(img, d, t, seg, sp, max(ta, cue(seg, sp, 0) + 0.1), size, val, cy)
+        return _moved_number(img, d, t, seg, sp, ta if seg == core.ORDER[0] else max(ta, cue(seg, sp, 0) + 0.1), size, val, cy)
     bg = card(960, 300)
     s = pop(t, ta - 0.1)
     put(img, bg, 540, cy, s)
@@ -952,7 +952,7 @@ def T_truth(img, d, t, seg, sp):
     st = sp.get('statement') or {}
     st = st if isinstance(st, dict) else {'text': st}
     ts = cue(seg, sp, st.get('at'), 0.02)
-    if t >= ts:
+    if t >= ts or sp.get('_moves'):     # the verdict knows the height of the statement before it comes
         im = tblock('“' + str(st.get('text', '')) + '”', 74, 860, 800, INK, 0, INK, 3)
         bg = card(960, im.height + 90)
         bg.alpha_composite(im, ((960 - im.width) // 2, 45))
@@ -961,13 +961,13 @@ def T_truth(img, d, t, seg, sp):
     else:
         ybot = 860
     ok = bool(sp.get('verdict', False))
-    tv = at(seg, sp.get('verdict_at'), 0.35)
+    tv = cue(seg, sp, sp.get('verdict_at'), 0.35)
     if t >= tv:
         stamp(img, sp.get('verdict_text') or ('จริง!' if ok else 'ไม่จริง!'), 540, ybot + 130, t, tv, col=(40, 170, 100) if ok else (235, 60, 80), size=120, rot=-10)
     ex = sp.get('explain')
     if ex:
         ex = ex if isinstance(ex, dict) else {'text': ex}
-        te = at(seg, ex.get('at'), 0.55)
+        te = cue(seg, sp, ex.get('at'), 0.55)
         if t >= te:
             im = tblock(ex.get('text'), 64, 900, 800, WHITE, 8, INK, 3)
             arrive(img, sp, 'text', im, 540, ybot + 270 + im.height / 2, t, te)

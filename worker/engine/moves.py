@@ -430,10 +430,8 @@ def counting(name):
 
 
 def filling(name):
-    """(how a bar comes to its height, seconds): a function of the share of time; heavy things need several pulls, light ones swing."""
-    if name in ('climb', 'push', 'walk', 'deal'):
-        return _steps, 1.3
-    if name in ('slam', 'smash', 'drop', 'burst', 'zoom', 'halves', 'pop', 'beat', 'grow', 'swing', 'spin'):
+    """(how a plain bar or a glass comes to its height, seconds): a function of the share of time; light things swing. See column()."""
+    if name in ('pop', 'beat', 'grow', 'swing', 'spin'):
         return (lambda u: max(0.0, 1 - math.exp(-5.2 * u) * math.cos(9.6 * u))), .8
     if name in ('sink', 'melt', 'drift', 'swim', 'wave', 'rise', 'reveal'):
         return eio, 1.3
