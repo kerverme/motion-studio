@@ -17,7 +17,7 @@ import type { Hono, Context, Next } from 'hono';
 import type pg from 'pg';
 import { z } from 'zod';
 import { communityBlock } from './community.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +30,7 @@ import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchE
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
 import { HOOK_CHARS, HOOK_SECS, LEMO_CPS, MAX_STORY_RETURNS, REHOOK_SECS, STORY_LIMITS, storyFeedback, storyNotes, storyProblems, type StoryProblem } from './story-gate.js';
 import { draftRequest } from './draft-request.js';
-import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS, REVIEW_NOTICE, waitsForReview } from './studio-draft-queries.js';
+import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS, REVIEW_NOTICE, reasonBeforeNotice, waitsForReview, withReviewNotice } from './studio-draft-queries.js';
 import { NARRATION_STYLES, SOURCE_TEXT_LIMIT, SOURCE_READ_LIMIT, parseNarration, parseSourceText, narrationPrompt, sourceMaterialBlock, readSourceMaterial } from './narration.js';
 import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, referencePresenterProblem, characterPolicyPrompt, type PresenterKind } from './character-policy.js';
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
@@ -1648,9 +1648,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       }
     }
 
-    const manualReviewAvailable = () => !active.lemo && classicSubmit && !sceneRepairs.length && storyboard && artworkComplete(artwork, storyboard);
+    const picturesSaved = () => !active.lemo && !!classicSubmit && !sceneRepairs.length && !!storyboard && artworkComplete(artwork, storyboard);
+    // The worker has drawn every saved picture without a fault. Only the look at them is left, and the owner can take it without AI.
+    const readyForOwner = () => picturesSaved() && !!reviewedArt;
+    const leaveToOwner = async () => {
+      if (pendingReview) { reviewedArt = pendingReview; pendingReview = ''; }
+      await persistArtwork([]);
+      // No round is left after this one: a process that ends before the stop is saved must not send another request.
+      await beginRound(MAX_TURNS);
+      throw new PlannerRecoveryError(REVIEW_NOTICE);
+    };
     const inputTokens = () => usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
-    const budgetNotice = () => manualReviewAvailable() ? REVIEW_NOTICE : 'ครบงบโทเค็นของร่างนี้แล้ว เก็บบทและภาพที่วาดสำเร็จไว้ สามารถลองใหม่เพื่อทำต่อได้';
+    const budgetNotice = () => readyForOwner() ? REVIEW_NOTICE : 'ครบงบโทเค็นของร่างนี้แล้ว เก็บบทและภาพที่วาดสำเร็จไว้ สามารถลองใหม่เพื่อทำต่อได้';
     const researchOptions=(key:string)=>{
       if (inputTokens() >= MAX_INPUT_TOKENS && !Object.hasOwn(checkpoint.calls,key)) throw new PlannerRecoveryError(budgetNotice());
       return {apiKey:env.OPENAI_API_KEY!,baseUrl:OPENAI_URL,
@@ -1693,13 +1702,20 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if(row.trend_context.warning)await log(id,row.trend_context.warning);
     }
 
-    for (let turn = Math.max(0,previous?.turn ?? 0); turn < MAX_TURNS; turn++) {
+    let lastPreviewUsed = false;
+    for (let turn = Math.max(0,previous?.turn ?? 0); ; turn++) {
+      // Pictures changed by the last allowed answer are drawn once more, which is free: the stop then says whether they have a fault.
+      const undrawn = !lastPreviewUsed && picturesSaved() && !reviewedArt;
+      if (turn >= MAX_TURNS && !undrawn) break;
       // The drawing brain's handoff is part of the transcript checkpointed for its first round.
       if (separate && roleNow() === 'drawing') await drawing();
       await beginRound(turn);
-      usage.turns = turn + 1;
+      usage.turns = Math.min(turn + 1, MAX_TURNS);
       const totalIn = inputTokens();
-      if (totalIn >= MAX_INPUT_TOKENS) throw new Error(budgetNotice());
+      if (turn >= MAX_TURNS || totalIn >= MAX_INPUT_TOKENS) {
+        if (!undrawn) throw new Error(budgetNotice());
+        lastPreviewUsed = recheckMetadata = true;
+      }
       const mustRepair = sceneRepairs.length > 0;
       const localSubmit = recheckMetadata && classicSubmit && !mustRepair;
       recheckMetadata = false;
@@ -1749,7 +1765,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       spendStage = role === 'drawing' || (role === 'single' && active.drawing && !active.lemo) ? (mustRepair ? 'repair' : 'drawing') : 'writing';
       const { uses, usage: u, web, receipt, stop } = localSubmit
         ? {uses:[{id:'local-preview-'+turn,name:'submit_episode',input:classicSubmit}],usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},web:undefined,receipt:undefined,stop:undefined}
-        : await brainConv.turn(forcedTool, focused, offeredTools);
+        : await brainConv.turn(forcedTool, focused, offeredTools).catch(e => {
+          // The look was not sent, or was turned down for certain. An uncertain request stays a stop that the owner has to decide on.
+          if (e instanceof PlannerRecoveryError && readyForOwner() && !needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint})) throw new PlannerRecoveryError(withReviewNotice(e.message),{cause:e});
+          throw e;
+        });
       if (web) {
         usage.web_searches += web.searches;
         active.searches = usage.web_searches;
@@ -2012,7 +2032,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               const {art:_art,scenes:_scenes,cast:_cast,script:_script,storyboard:_board,...metadata} = u.input;
               classicSubmit = metadata;
               const payload = artCheckPayload(d);
-              const previewKey = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+              // Sorted keys: a scene read back from the database has them in another order and is still the same picture.
+              const previewKey = creativeHash(payload);
               let ac = reviewedArt !== previewKey && lastPreview?.key === previewKey ? lastPreview.result : undefined;
               if (reviewedArt !== previewKey && !ac) {
                 await log(id, 'ส่งภาพที่โมเดลเขียนโค้ดให้ worker ลองวาด');
@@ -2046,7 +2067,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             }
             // Pictures that were drawn without an error still need a look. That is the next step, not a fault of the draft, and
             // after seven submissions the owner takes it. The checkpoint keeps the accepted texts, which that needs.
-            if (showImages && submits >= 7) { await persistArtwork([]); await beginRound(turn + 1); throw new PlannerRecoveryError(REVIEW_NOTICE); }
+            if (showImages && submits >= 7) await leaveToOwner();
             if (problems.length && submits < 7) {
               await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(showImages ? [] : problems)]);
               await log(id, showImages ? 'วาดตัวอย่างครบทุกฉากแล้ว กำลังตรวจภาพเทียบกับบท' : `ตรวจพบ ${problems.length} จุดต้องแก้`);
@@ -2140,6 +2161,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             result.content += ' Studio keeps the last complete plan as written. Submit its episode metadata now.';
             continue;
           }
+          // The third look at pictures that were drawn without a fault is no failure of the draft.
+          if (pendingImages && picturesSaved()) await leaveToOwner();
           const detail = `${use.name} · ${result.content.slice(0, 900)}`;
           if (!sceneRepairs.length) await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify([detail])]);
           const stop = count >= 3 ? 'พบข้อผิดพลาดเดิม 3 รอบ' : 'ส่งข้อมูลร่างแล้ว 7 ครั้งยังไม่ผ่าน';
@@ -2169,7 +2192,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // Save the last completed assets and their metadata even when the final allowed turn was a repair.
     await beginRound(MAX_TURNS);
     await db.query("UPDATE drafts SET status='failed', error=$2, usage=$3, research=$4, updated_at=now() WHERE id=$1 AND removed_at IS NULL",
-      [id, manualReviewAvailable() ? REVIEW_NOTICE : 'เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด', JSON.stringify(usage), JSON.stringify(research)]);
+      [id, readyForOwner() ? REVIEW_NOTICE : 'เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด', JSON.stringify(usage), JSON.stringify(research)]);
   }
 
   // The in-process flag avoids competing checkout attempts; Postgres serializes all replicas.
@@ -2270,7 +2293,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     recurring_character: r.recurring_character === true, presenter_kind:parsePresenterKind(r.presenter_kind, 'legacy'), has_character_reference:r.has_character_reference ?? (Array.isArray(r.characters) && r.characters.length > 0),
     narration_style: r.narration_style || 'standard', narration_custom: r.narration_custom || '', source_text_characters: String(r.source_text || '').length,
     updated_at: r.updated_at, estimated_credits: r.estimated_credits, job_id: r.job_id, job_status: r.job_status ?? null, job_progress: r.job_progress ?? null,
-    episode_number: r.episode_number ?? null, last: r.last ?? (r.log || []).slice(-1)[0]?.msg ?? null, error: r.error, auto_produce: r.auto_produce, source_type: r.source_type ?? 'studio', community_id: r.community_id ?? null,
+    episode_number: r.episode_number ?? null, last: r.last ?? (r.log || []).slice(-1)[0]?.msg ?? null, error: waitsForReview(r) ? reasonBeforeNotice(r.error) : r.error, auto_produce: r.auto_produce, source_type: r.source_type ?? 'studio', community_id: r.community_id ?? null,
   });
 
   const openAIBrainOptions=registerOpenAIBrainCatalog(app,g,deps.models);
@@ -2389,7 +2412,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // This polled list must not load private planner transcripts or reference images.
     const r = await pool.query(`SELECT d.id, d.creative ? 'parallax' AS is_parallax, d.topic, d.note, d.status, d.trend_context, d.created_at, d.updated_at,
       d.director_version, d.presentation_version, d.recurring_character, d.presenter_kind, d.narration_style,
-      d.narration_custom, d.source_text, d.estimated_credits, d.job_id, d.error, d.auto_produce, d.source_type, d.community_id,
+      d.narration_custom, d.source_text, d.estimated_credits, d.job_id, d.error, d.problems, d.auto_produce, d.source_type, d.community_id,
       jsonb_build_object('title_th', d.draft->'title_th', 'angle', d.draft->'angle') AS draft,
       (d.log->-1)->>'msg' AS last,
       d.planner_checkpoint->'wait' AS planner_wait, ${DRAFT_SCENE_PROGRESS},
@@ -2484,8 +2507,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         style:row.style && STYLES[row.style]?row.style:recurring?'classic':cast.style,music_mode:row.music_mode==='ai'?'ai' as const:'default' as const};
       const evidence=savedResearchEvidence(row.research || []);
       const seen=new Map(evidence.map(s=>[normUrl(s.url),s]));
-      const recent=await recentEpisodes(pool,row.id);
-      const {problems,warnings}=checkDraft(d,seen,recent,{bespoke:true,requiredNames:characters.map((c:ReqChar)=>c.name),
+      // Like the way to production: which formats other clips use was a rule for the writer, and those clips change while a draft waits.
+      const {problems,warnings}=checkDraft(d,seen,[],{bespoke:true,requiredNames:characters.map((c:ReqChar)=>c.name),
         ownerNote:row.note || '',allowPendingMotionReview:motionReview===undefined});
       const final=finalCheck(row.topic,d,evidence);
       problems.push(...final.errs);

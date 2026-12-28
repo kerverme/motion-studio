@@ -6,7 +6,13 @@ export const DAILY_STUDIO_DRAFT_COUNT = `SELECT count(*)::int AS n FROM drafts W
 // Why a Classic draft stopped with its script and every picture saved: only the look at the pictures is missing, and
 // the owner can take it without AI. The page knows such a draft by this text, so stopped drafts already saved count too.
 export const REVIEW_NOTICE = 'เก็บบทและภาพครบแล้ว · เปิดตรวจภาพที่บันทึกไว้เพื่อดูผลรายฉากและยืนยันด้วยตนเอง';
-export const waitsForReview = (draft: {status: string; error?: string | null}) => draft.status === 'failed' && draft.error === REVIEW_NOTICE;
+const AFTER_REASON = ' · ' + REVIEW_NOTICE;
+/** A stop with a reason of its own, such as a spending maximum, keeps it in front of the notice. The error column holds 500 characters. */
+export const withReviewNotice = (reason: string) => reason.slice(0, 500 - AFTER_REASON.length) + AFTER_REASON;
+export const reasonBeforeNotice = (error: string) => error.endsWith(AFTER_REASON) ? error.slice(0, -AFTER_REASON.length) : null;
+// Earlier versions also wrote the notice when a picture still had a fault. The problems of the draft name that scene.
+export const waitsForReview = (draft: {status: string; error?: string | null; problems?: unknown}) => draft.status === 'failed' && !!draft.error?.endsWith(REVIEW_NOTICE) &&
+  !(Array.isArray(draft.problems) && draft.problems.some(problem => String(problem).startsWith('custom scene ')));
 
 // Only counts leave the list and live-status queries. The saved drawing code stays in the draft.
 export const DRAFT_SCENE_PROGRESS = `CASE WHEN d.creative->>'engine' IS DISTINCT FROM 'lemo' AND jsonb_typeof(d.storyboard->'shots')='array'

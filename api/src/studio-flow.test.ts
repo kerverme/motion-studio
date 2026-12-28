@@ -224,6 +224,7 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
       assert.equal(status,'failed');
       assert.match(failure,/เปิดตรวจภาพที่บันทึกไว้/);
       assert.equal(calls,14);
+      assert.equal(previews,2,'the repaired pictures are drawn once more, which costs no request, before they are called complete');
       assert.equal(roundState.artwork.scenes.length,script.length);
       assert.equal(roundState.classicSubmit.title_th,submitted.title_th);
       assert.deepEqual(roundState.sceneRepairs,[]);
@@ -233,7 +234,7 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
     if (scenario==='budget-repair') {
       assert.equal(status,'failed');
       assert.match(failure,/^ครบงบโทเค็นของร่างนี้แล้ว/);
-      assert.equal(calls,13);
+      assert.equal(calls,13);assert.equal(previews,1);
       assert.deepEqual(problems.map(problem => problem.split(':')[0]), ['custom scene market'],'the next attempt repairs this scene');
       return;
     }

@@ -56,7 +56,7 @@ export async function drainStudioQueue(db: PlannerDb, generate: (id: string, db:
       }
       const msg = e instanceof Error ? e.message : String(e);
       const written = await db.query("UPDATE drafts SET status='failed', error=$2, log=log || $3::jsonb, updated_at=now() WHERE id=$1 AND removed_at IS NULL AND status IN ('queued','researching','writing')",
-        [next.id, msg.slice(0,500), JSON.stringify([{at:new Date().toISOString(),msg:msg===REVIEW_NOTICE?msg:`ล้มเหลว: ${msg.slice(0,160)}`}])]);
+        [next.id, msg.slice(0,500), JSON.stringify([{at:new Date().toISOString(),msg:msg.endsWith(REVIEW_NOTICE)?msg:`ล้มเหลว: ${msg.slice(0,160)}`}])]);
       if (written.rowCount) console.error('studio', next.id, msg);
     }
   }

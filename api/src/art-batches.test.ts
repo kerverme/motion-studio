@@ -130,11 +130,13 @@ test('a plan read back from the database keeps every scene that a revision does 
   assert.deepEqual(Object.keys(saved.shots[0].continuity!), ['to', 'from'], 'the order in which the database returns them');
   const shot = saved.shots[1], beats = shot.motion_beats!;
   for (const change of [
-    { text: 'บทเล่าที่เปลี่ยนใหม่' }, { beat: 'payoff' }, { camera: 'close up' }, { action: 'run away' }, { visual: 'A quiet harbour at night' }, { layout: 'list' },
+    { text: 'บทเล่าที่เปลี่ยนใหม่' }, { beat: 'payoff' }, { camera: 'close up' }, { action: 'run away' }, { visual: 'A quiet harbour at night' }, { layout: 'list' }, { characters: ['เบล', 'นิก'] },
     { continuity: { ...shot.continuity, to: 'The stall is closed again' } }, { motion_beats: [beats[0], { ...beats[1], action: 'Rain empties the stall' }] },
     { motion_beats: [beats[1], beats[0]] }, { subjects: [{ id: 'stall', description: 'A stall made of bamboo' }] },
   ]) assert.deepEqual(reconcileArtwork(saved, reviseStoryboard(saved, { segments: [{ seg: 's2', ...change }] }), state).scenes.map(scene => scene.seg),
     ['s1', 's3', 's4'], JSON.stringify(change));
+  for (const rules of [{ depiction_version: 1 }, { presentation_version: 1 }])
+    assert.deepEqual(reconcileArtwork(saved, { ...saved, ...rules } as StoryboardT, state).scenes, [], 'scenes drawn under other rules: ' + JSON.stringify(rules));
   assert.deepEqual(reconcileArtwork(saved, reviseStoryboard(saved, { segments: [{ seg: 's2', camera: shot.camera }] }), state), state, 'the same shot again');
 });
 

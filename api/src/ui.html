@@ -2656,7 +2656,7 @@ function openDraft(id){
         put(body, head, h('h2',{class:'d-title'}, receipt?'ร่างหยุดระหว่างค้นข้อมูล':draftState(d)[1]),
           d.planning||d.scene_progress?h('p',{class:'sub'},plannerTiming(d)):'',
           receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):d.waits_for_review?
-            h('p',{},'บทและภาพครบทุกฉากแล้ว AI ทำงานครบเพดานของร่างนี้ก่อนตรวจภาพเสร็จ คุณตรวจเองได้ข้างล่างนี้ โดยไม่เสียเครดิต AI เพิ่ม'):
+            [d.error?h('p',{},d.error):'',h('p',{},'บทและภาพครบทุกฉากแล้ว '+(d.error?'':'AI ทำงานครบเพดานของร่างนี้ก่อนตรวจภาพเสร็จ ')+'คุณตรวจเองได้ข้างล่างนี้ โดยไม่เสียเครดิต AI เพิ่ม')]:
             (d.error?h('div',{class:'err'},d.error):''),
           resumeButton,resumeError, savedArt?classicReviewPanel(d,refresh):'', !d.waits_for_review&&d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
           logList(d), usage(d),

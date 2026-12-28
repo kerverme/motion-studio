@@ -1,5 +1,6 @@
 import {after,before,test,type TestContext} from 'node:test';
 import assert from 'node:assert/strict';
+import {randomUUID} from 'node:crypto';
 import {readFileSync,readdirSync} from 'node:fs';
 import {Hono} from 'hono';
 import pg from 'pg';
@@ -264,75 +265,215 @@ test('a scene queued for 31 minutes survives restart with its script, drawings a
   assert.deepEqual(reads,Array(3).fill('/v1/responses/resp_'+held));
 });
 
-test('a change to one scene, answered after the run went back to the database, costs one drawing, and a stop with every picture saved waits for the owner',databaseOptions,async t=>{
+// A short Classic story about a pond: its plan, one drawing for each shot, its texts, then the looks at its pictures.
+// Every step is one paid answer of the mocked model. A request without a step fails the test.
+type Step=[name:string,answer:()=>unknown[]|Response,more?:{tokens?:number;queued?:boolean}];
+const pondText='ลองมองตามใบไม้ที่ลอยผ่านผิวน้ำ เมื่อลมพัดมา เงาของต้นไม้ก็ขยับไปพร้อมกับระลอกคลื่น ลองตามหาเงาที่กลับมาอีกครั้ง';
+const pondScript=[{id:'open',beat:'hook',text:'เงาในน้ำหายไปไหน'},...['ripple','leaf','bridge','shore'].map(id=>({id,beat:'rehook',text:pondText})),
+  {id:'end',beat:'cta',text:'เคยเห็นเงาแบบนี้ที่ไหนบ้าง ลองเล่าให้ฟังหน่อย'}];
+const pondSource='https://example.org/pond';
+// A directed plan, as every new Classic draft has one: each of its shots holds objects, whose keys the database sorts.
+const pondPlan=(directed:boolean)=>({story_mode:'general',script:pondScript,character_notes:'Light over a pond without a presenter.',
+  ...(directed?{sound_policy:{mode:'quiet',owner_quote:'งด SFX'},
+    narrative:{premise:'A reflection leaves the pond when the wind comes',central_question:'Where does the reflection go?',throughline:'Follow one leaf across the pond',payoff:'The reflection comes back when the water is still'}}:{}),
+  shots:pondScript.map(s=>({seg:s.id,characters:[],visual:'Tree reflections on a pond',camera:'Wide shot',action:'Ripples cross the water',
+    ...(directed?{continuity:{from:'The leaf floats on the still pond',to:'The leaf has moved on across the pond'},
+      motion_beats:[{start:0,end:0.5,action:'The wind pushes the leaf forward',purpose:'Show what sets the water moving'},{start:0.5,end:1,action:'The ripples break the reflection',purpose:'Show where the reflection goes'}]}:{}),
+    subjects:[{id:'leaf',description:'A yellow leaf on the water'}]}))});
+const pondPicture=(seg:string,x:number)=>({seg,type:'custom',depicted_subjects:['leaf'],code:`def draw(c,t,p):\n  c.circle(${x},450+30*sin(t),80,"cream")`});
+const pondTexts={title_th:'เงาที่หายไปในน้ำ',format:'then_now',sfx:[],sources:[{url:pondSource,publisher:'Fixture',published:String(new Date().getUTCFullYear()),claim:'นิทานสมมติ'}],
+  claims:[{text:'เรื่องนี้เป็นเรื่องสมมติ',kind:'assumption',source_ids:[]}],
+  captions:Object.fromEntries(['facebook','instagram','tiktok','youtube','twitter'].map(k=>[k,'เงาที่หายไปในน้ำ']))};
+const use=(name:string,input:unknown)=>({type:'function_call',name,arguments:JSON.stringify(input)});
+const submit=(more?:Step[2]):Step=>['submit',()=>[use('submit_episode',pondTexts)],more];
+const draw=(seg:string,x:number,more?:Step[2]):Step=>['draw '+seg,()=>[use('draw_scene',{scene:pondPicture(seg,x)})],more];
+const written=(directed=true):Step[]=>[['plan',()=>[{type:'web_search_call',status:'completed',action:{type:'open_page',url:pondSource}},use('plan_story',pondPlan(directed))]],
+  ...pondScript.map(({id},i)=>draw(id,200+i*40)),submit()];
+const slowDrawing='drawing is slow (3332 ms per frame); use fewer shapes or smaller loops';
+const lookNotice='เก็บบทและภาพครบแล้ว · เปิดตรวจภาพที่บันทึกไว้เพื่อดูผลรายฉากและยืนยันด้วยตนเอง';
+
+// `faults` names what the worker finds wrong with a scene in the nth preview.
+const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],columns={}}:{directed?:boolean;faults?:(preview:number,seg:string)=>string[];columns?:Record<string,unknown>}={})=>{
   const original=setTimeout;
-  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>ms===8000?undefined:original(fn,ms===1500?20:ms,...args));
-  const text='ลองมองตามใบไม้ที่ลอยผ่านผิวน้ำ เมื่อลมพัดมา เงาของต้นไม้ก็ขยับไปพร้อมกับระลอกคลื่น ลองตามหาเงาที่กลับมาอีกครั้ง';
-  const script=[{id:'open',beat:'hook',text:'เงาในน้ำหายไปไหน'},...['ripple','leaf','bridge','shore'].map(id=>({id,beat:'rehook',text})),
-    {id:'end',beat:'cta',text:'เคยเห็นเงาแบบนี้ที่ไหนบ้าง ลองเล่าให้ฟังหน่อย'}];
-  // A directed plan, as every new Classic draft has one: each of its shots holds objects, whose keys the database sorts.
-  const board={story_mode:'general',script,character_notes:'Light over a pond without a presenter.',sound_policy:{mode:'quiet',owner_quote:'งด SFX'},
-    narrative:{premise:'A reflection leaves the pond when the wind comes',central_question:'Where does the reflection go?',throughline:'Follow one leaf across the pond',payoff:'The reflection comes back when the water is still'},
-    shots:script.map(s=>({seg:s.id,characters:[],visual:'Tree reflections on a pond',camera:'Wide shot',action:'Ripples cross the water',
-      continuity:{from:'The leaf floats on the still pond',to:'The leaf has moved on across the pond'},
-      motion_beats:[{start:0,end:0.5,action:'The wind pushes the leaf forward',purpose:'Show what sets the water moving'},{start:0.5,end:1,action:'The ripples break the reflection',purpose:'Show where the reflection goes'}],
-      subjects:[{id:'leaf',description:'A yellow leaf on the water'}]}))};
-  const picture=(seg:string,x:number)=>({seg,type:'custom',depicted_subjects:['leaf'],code:`def draw(c,t,p):\n  c.circle(${x},450+30*sin(t),80,"cream")`});
-  const source='https://example.org/pond';
-  const metadata={title_th:'เงาที่หายไปในน้ำ',format:'mystery',sfx:[],sources:[{url:source,publisher:'Fixture',published:String(new Date().getUTCFullYear()),claim:'นิทานสมมติ'}],
-    claims:[{text:'เรื่องนี้เป็นเรื่องสมมติ',kind:'assumption',source_ids:[]}],
-    captions:Object.fromEntries(['facebook','instagram','tiktok','youtube','twitter'].map(k=>[k,'เงาที่หายไปในน้ำ']))};
-  const tool=(name:string,input:unknown)=>({type:'function_call',name,arguments:JSON.stringify(input),call_id:'call_'+posts.length});
-  const steps:[string,()=>unknown[],number?][]=[
-    ['plan',()=>[{type:'web_search_call',status:'completed',action:{type:'open_page',url:source}},tool('plan_story',board)]],
-    ...script.map(({id},i):[string,()=>unknown[]]=>['draw '+id,()=>[tool('draw_scene',{scene:picture(id,200+i*40)})]]),
-    ['submit',()=>[tool('submit_episode',metadata)]],
-    ['revise',()=>[tool('revise_story',{segments:[{seg:'leaf',camera:'Closer to the leaf'}]})]],
-    ['draw leaf again',()=>[tool('draw_scene',{scene:picture('leaf',500)})]],
-    // This answer uses up what one draft may read, so the look at the new picture never starts.
-    ['submit again',()=>[tool('submit_episode',metadata)],1_200_000],
-  ];
-  const posts:string[]=[];let waiting:Response|undefined,clock=Date.now()+60_000;
+  t.mock.method(globalThis,'setTimeout',(fn:any,ms?:number,...args:any[])=>ms===8000?undefined:original(fn,ms===1500?10:ms,...args));
+  const posts:string[]=[];let waiting:Response|undefined,clock=Date.now()+60_000,previews=0;
   const provider:typeof fetch=async(url,init)=>{
     assert.equal(new URL(String(url)).hostname,'planner-fixture.invalid');
     if(init?.method==='GET'){assert.ok(waiting);const answer=waiting;waiting=undefined;return answer;}
-    const step=steps[posts.length];assert.ok(step,'no request is left to send');
-    posts.push(step[0]);
-    const id='resp_look_'+posts.length,answer=Response.json({id,status:'completed',output:step[1](),usage:{input_tokens:step[2]??100,output_tokens:10}});
-    if(step[0]!=='revise')return answer;
-    waiting=answer;return Response.json({id,status:'queued'});
+    const step=steps[posts.length];posts.push(step?.[0]??'a request too many');assert.ok(step,'no request is left to send');
+    const id='resp_pond_'+posts.length,[,answer,more={}]=step,given=answer();
+    if(given instanceof Response)return given;
+    const output=given.map((item:any,i)=>item.type==='function_call'?{...item,call_id:`call_${posts.length}_${i}`}:item);
+    const response=Response.json({id,status:'completed',output,usage:{input_tokens:more.tokens??100,output_tokens:10}});
+    if(!more.queued)return response;
+    waiting=response;return Response.json({id,status:'queued'});
   };
-  const id=(await primary.query("INSERT INTO drafts(topic,note,status,model,story_mode,director_version,presenter_kind) VALUES('fixture-look','งด SFX','queued','gpt-6.2-sol','general',1,'context') RETURNING id")).rows[0].id;
-  const service=setup(primary,provider,()=>clock);
-  const frame='ZnJhbWU=',looked={scenes:script.map(({id},i)=>({seg:id,errors:[],frames:Array(i?2:3).fill(frame),motion:{complete:true,samples:2},motion_strip:frame}))};
+  const all:Record<string,unknown>={topic:'fixture-pond',note:'งด SFX',status:'queued',model:'gpt-6.2-sol',reasoning:'high',story_mode:'general',director_version:directed?1:0,presenter_kind:'context',...columns};
+  const id=(await primary.query(`INSERT INTO drafts(${Object.keys(all).join(',')}) VALUES(${Object.keys(all).map((_,i)=>'$'+(i+1)).join(',')}) RETURNING id`,Object.values(all))).rows[0].id as string;
+  let service=setup(primary,provider,()=>clock);
+  const path='/app/api/studio/drafts/'+id,frame='ZnJhbWU=';
+  const post=(to:string,body:unknown)=>service.app.request(to,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
   const until=async(done:(draft:any)=>boolean)=>{
-    for(let i=0;i<400;i++){
-      await primary.query("UPDATE art_checks SET status='done',result=$2 WHERE draft_id=$1 AND status='pending'",[id,JSON.stringify(looked)]);
+    for(let i=0;i<1500;i++){
+      for(const check of (await primary.query("SELECT id,payload FROM art_checks WHERE draft_id=$1 AND status='pending'",[id])).rows){
+        previews++;
+        const scenes=pondScript.map(({id:seg},i)=>{const errors=faults(previews,seg);
+          return {seg,errors,frames:Array(i?2:3).fill(frame),...(directed&&!errors.length?{motion:{complete:true,samples:2+previews},motion_strip:frame}:{})};});
+        await primary.query("UPDATE art_checks SET status='done',result=$2 WHERE id=$1",[check.id,JSON.stringify({presentation_version:check.payload.presentation_version,scenes})]);
+      }
       const draft=await row(id);if(done(draft))return draft;
-      await new Promise(resolve=>original(resolve,15));
+      await new Promise(resolve=>original(resolve,10));
     }
-    const {status,error,problems,log}=await row(id);assert.fail(JSON.stringify({status,error,problems,log:log.slice(-4),posts}));
+    const {status,error,problems,log}=await row(id);return assert.fail(JSON.stringify({status,error,problems,log:log.slice(-4),posts}));
   };
-  const first=await until(draft=>draft.status==='failed'||draft.planner_checkpoint?.wait?.state==='queued');
-  await service.startup;
-  assert.equal(posts.at(-1),'revise');
+  const stopped=()=>until(draft=>['ready','failed'].includes(draft.status));
+  return {id,posts,previews:()=>previews,until,stopped,
+    opened:()=>read(service,id),
+    listed:async()=>(await (await service.app.request('/app/api/studio/drafts')).json()).drafts as any[],
+    startup:()=>service.startup,
+    // The next poll of an answer that OpenAI had only queued.
+    poll:()=>{clock+=11_000;return service.pump();},
+    // The process ended after it had saved its last round and before it saved the stop. Another one takes the draft up.
+    restart:async()=>{
+      await primary.query("UPDATE drafts SET status='writing',error=NULL WHERE id=$1",[id]);
+      clock+=60_000;service=setup(primary,provider,()=>clock);
+      return stopped();
+    },
+    // What the page does for the owner: prepare the saved pictures, show them, send the tick.
+    ownerLooks:async()=>{
+      const prepared=await post(path+'/classic-review',{retry:false});assert.equal(prepared.status,200,await prepared.clone().text());
+      const seen=previews;await until(()=>previews>seen);
+      const review=await (await service.app.request(path+'/classic-review')).json();
+      if(review.status!=='done')return review;
+      const sent=await post(path+'/classic-review/approve',{review_id:review.review_id,reviewed:true,
+        motion_review:review.needs_motion_review?'เจ้าของดูภาพและการเคลื่อนไหวครบทุกฉากแล้ว ตรงกับบทพูด':''});
+      return {status:sent.status,...await sent.json()};
+    }};
+};
+
+test('a change to one scene, answered after the run went back to the database, costs one drawing, and a stop with every picture saved waits for the owner',databaseOptions,async t=>{
+  const steps:Step[]=[...written(),['revise',()=>[use('revise_story',{segments:[{seg:'leaf',camera:'Closer to the leaf'}]})],{queued:true}],draw('leaf',500),
+    // This answer uses up what one draft may read, so the look at the new picture never starts.
+    submit({tokens:1_200_000})];
+  const run=await pond(t,steps),other=await seed('fixture-other-stop','failed');
+  const first=await run.until(draft=>draft.status==='failed'||draft.planner_checkpoint?.wait?.state==='queued');
+  await run.startup();
+  assert.equal(run.posts.at(-1),'revise');
   assert.deepEqual(first.problems,[],'the look at finished pictures is not a list of faults');
   assert.ok(first.log.some((entry:any)=>entry.msg==='วาดตัวอย่างครบทุกฉากแล้ว กำลังตรวจภาพเทียบกับบท'));
   assert.deepEqual(Object.keys(first.planner_checkpoint.state.storyboard.shots[0].continuity),['to','from'],'the database returns the keys in another order');
 
-  clock+=10_000;
-  const resumed=service.pump(),stopped=await until(draft=>draft.status==='failed');
+  const resumed=run.poll(),stopped=await run.stopped();
   await resumed;
-  assert.deepEqual(posts,steps.map(([name])=>name),'one scene is drawn again, and nothing else');
+  assert.deepEqual(run.posts,steps.map(([name])=>name),'one scene is drawn again, and nothing else');
   assert.ok(stopped.log.some((entry:any)=>entry.msg==='แก้บทเฉพาะฉากแล้ว · เก็บภาพเดิม 5 ฉาก · ต้องวาด 1 ฉาก'));
   assert.deepEqual(Object.fromEntries(stopped.artwork.scenes.map((scene:any)=>[scene.seg,scene.code])),
-    Object.fromEntries(script.map(({id},i)=>[id,picture(id,id==='leaf'?500:200+i*40).code])),'the other five are the pictures drawn first');
+    Object.fromEntries(pondScript.map(({id},i)=>[id,pondPicture(id,id==='leaf'?500:200+i*40).code])),'the other five are the pictures drawn first');
   assert.deepEqual(stopped.problems,[]);
   assert.equal(stopped.log.at(-1).msg,stopped.error,'the log does not call this a failure either');
-  const opened=await read(service,id),listed=(await (await service.app.request('/app/api/studio/drafts')).json()).drafts;
+  const opened=await run.opened(),listed=await run.listed();
   assert.equal(opened.waits_for_review,true);assert.deepEqual(opened.scene_progress,{done:6,total:6});
-  assert.equal(listed.find((draft:any)=>draft.id===id).waits_for_review,true);
-  assert.ok(listed.some((draft:any)=>draft.status==='failed'&&draft.id!==id&&draft.waits_for_review===false),'every other stop stays a failure');
+  assert.equal(listed.find(draft=>draft.id===run.id).waits_for_review,true);
+  assert.equal(listed.find(draft=>draft.id===other).waits_for_review,false,'every other stop stays a failure');
+});
+
+const looks=(times:number,directed=true)=>[...written(directed),...Array.from({length:times-1},(_,i)=>[draw(pondScript[i%6].id,600+i),submit()]).flat()];
+const firstLeafSlow=(preview:number,seg:string)=>preview===1&&seg==='leaf'?[slowDrawing]:[];
+// 48 rounds: the last one but one shows the pictures, and the last one changes a scene.
+const everyRound:Step[]=[...written(),...Array(37).fill(['thinks',()=>[]] satisfies Step),draw('leaf',500),submit(),draw('leaf',600)];
+
+for(const [name,steps,options,previews] of [
+  ['the third look at pictures without motion strips',looks(3,false),{directed:false},3],
+  ['the seventh look',looks(7),{},7],
+  ['a repair whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],{faults:firstLeafSlow},2],
+  ['a change during the look whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],{},2],
+  ['a change in the last allowed round',everyRound,{},3],
+] as [string,Step[],Parameters<typeof pond>[2],number][])test('the owner takes the look that is left: '+name,databaseOptions,async t=>{
+  const run=await pond(t,steps,options),asked=steps.map(([step])=>step);
+  let draft=await run.stopped();
+  for(const moment of ['when it stops','after a restart at that moment']){
+    assert.deepEqual([draft.status,draft.error,draft.problems],['failed',lookNotice,[]],moment);
+    assert.deepEqual(run.posts,asked,moment);
+    assert.equal(run.previews(),previews,'the last pictures were drawn, once, '+moment);
+    if(moment==='when it stops')draft=await run.restart();
+  }
+  assert.equal((await run.opened()).waits_for_review,true);
+  assert.equal((await run.listed()).find(one=>one.id===run.id).waits_for_review,true);
+  // Another clip of the same format may have become ready while this one waited.
+  await primary.query(`INSERT INTO drafts(topic,status,draft) VALUES('fixture-other','ready',$1)`,[JSON.stringify({title_th:'อีกคลิป',format:pondTexts.format,scenes:[],script:[]})]);
+  assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
+  assert.equal((await row(run.id)).status,'ready');
+  assert.deepEqual(run.posts,asked,'the look of the owner costs no request');
+});
+
+const leafSlow=(_preview:number,seg:string)=>seg==='leaf'?[slowDrawing]:[];
+for(const [name,steps,faults,error] of [
+  ['a repair whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],leafSlow,/^ครบงบโทเค็นของร่างนี้แล้ว/],
+  ['a change during the look whose answer used up the tokens',[...written(),draw('leaf',500,{tokens:1_200_000})],(preview,seg)=>preview>1?leafSlow(preview,seg):[],/^ครบงบโทเค็นของร่างนี้แล้ว/],
+  ['a change in the last allowed round',everyRound,(preview,seg)=>preview>2?leafSlow(preview,seg):[],/^เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด/],
+  ['the seventh submission',[...written(),...Array.from({length:6},(_,i)=>draw('leaf',700+i))],(preview,seg)=>seg==='leaf'?['fault '+preview+' of this drawing']:[],/^ยังผ่านกฎไม่ครบหลังแก้หลายรอบ/],
+] as [string,Step[],(preview:number,seg:string)=>string[],RegExp][])test('a picture that still has a fault is never called complete: '+name,databaseOptions,async t=>{
+  const run=await pond(t,steps,{faults}),draft=await run.stopped();
+  assert.equal(draft.status,'failed');assert.match(draft.error,error);
+  assert.deepEqual(draft.problems.map((problem:string)=>problem.split(':')[0]),['custom scene leaf']);
+  assert.deepEqual(run.posts,steps.map(([step])=>step),'the check of the last picture costs no request');
+  assert.equal((await run.opened()).waits_for_review,false);
+  assert.equal((await run.listed()).find(one=>one.id===run.id).waits_for_review,false);
+  // Earlier versions saved the text of a complete draft in this case too.
+  await primary.query('UPDATE drafts SET error=$2 WHERE id=$1',[run.id,lookNotice]);
+  assert.equal((await run.opened()).waits_for_review,false);
+  assert.equal((await run.listed()).find(one=>one.id===run.id).waits_for_review,false);
+});
+
+const inspected={motion_review:'open shows the wind pushing the leaf, then the ripples break the reflection. The scenes from ripple to end continue it.'};
+const approved=(more?:Step[2]):Step=>['look: approved',()=>[use('submit_episode',{...pondTexts,...inspected})],more];
+for(const [name,answer,reason] of [
+  ['the provider reports a failure',()=>Response.json({id:'resp_failed_look',status:'failed',error:{code:'server_error'}}),/^OpenAI .*server_error$/],
+  ['the provider refuses the request',()=>Response.json({error:{message:'image too large'}},{status:400}),/^OpenAI /],
+  ['nobody knows whether the request arrived',()=>{throw TypeError('socket hang up');},null],
+] as [string,()=>Response,RegExp|null][])test('a request for the look that stops the draft: '+name,databaseOptions,async t=>{
+  const run=await pond(t,[...written(),['look',answer]]),draft=await run.stopped(),opened=await run.opened();
+  assert.equal(draft.status,'failed');
+  assert.equal(draft.log.at(-1).msg.startsWith('ล้มเหลว: '),!reason);
+  assert.deepEqual([opened.waits_for_review,opened.uncertain_planner_charge],[!!reason,!reason]);
+  if(!reason){assert.equal(opened.error,draft.error);return;}
+  assert.equal(draft.error,opened.error+' · '+lookNotice);
+  assert.match(opened.error,reason);
+  assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
+});
+
+test('a spending maximum that is reached at the look leaves the look to the owner and says why the AI stopped',databaseOptions,async t=>{
+  const brain={provider:'openai',model:'gpt-6.2-sol',reasoning:'high'},steps=[...written(),approved()];
+  const [plan,...rest]=steps,scene=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/nik.json',import.meta.url),'utf8')).creative;
+  const creative={...scene,scenes:pondScript.map(s=>({...scene.scenes[0],seg:s.id,sound:{decision:'silence',reason:'No effects required',cues:[]}}))};
+  const withCreative:Step=['plan',()=>{const [web]=plan[1]() as unknown[];return [web,use('plan_story',{...pondPlan(true),creative})];}];
+  const attempt=async(cap:number)=>pond(t,[withCreative,...rest],{columns:{creative:JSON.stringify({engine:'classic',settings:CreativeSettings.parse({engine:'classic'}),
+    drawing_reasoning:'high',classic_brains:{version:1,mode:'linked',writing:brain,drawing:brain},spend_cap_usd:cap,spend_lineage:randomUUID()})}});
+  const free=await attempt(100);
+  assert.equal((await free.stopped()).status,'ready');
+  const spent=(await primary.query('SELECT reserved_usd::float8 AS reserved,actual_usd::float8 AS actual FROM planner_spend_requests WHERE draft_id=$1 ORDER BY turn',[free.id])).rows;
+  // One cent less than the look may cost in the worst case.
+  const cap=Math.floor((spent.slice(0,-1).reduce((sum,request)=>sum+request.actual,0)+spent.at(-1).reserved)*100-1)/100;
+  const run=await attempt(cap),draft=await run.stopped(),opened=await run.opened();
+  assert.deepEqual(run.posts,steps.slice(0,-1).map(([step])=>step),'the look was not sent');
+  assert.equal(opened.waits_for_review,true);
+  assert.match(opened.error,/^ถึงเพดานค่าใช้จ่ายของงานนี้แล้ว/);
+  assert.ok(draft.error.endsWith(' · '+lookNotice)&&draft.error.length<=500);
+  assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
+});
+
+test('an approval that comes after the run went back to the database belongs to the pictures that were shown',databaseOptions,async t=>{
+  // The words and cards of a scene are the part whose keys the database returns in another order.
+  const card=(seg:string,x:number):Step=>['draw '+seg,()=>[use('draw_scene',{scene:{...pondPicture(seg,x),headline:{text:'เงาในน้ำ'},set:'park',bg:'green'}})]];
+  const steps=[...written().map((step):Step=>step[0]==='draw leaf'?card('leaf',200):step),card('leaf',500),approved({queued:true})];
+  const run=await pond(t,steps,{faults:firstLeafSlow});
+  await run.until(draft=>['ready','failed'].includes(draft.status)||draft.planner_checkpoint?.wait?.state==='queued');
+  await run.startup();
+  const resumed=run.poll(),draft=await run.stopped();
+  await resumed;
+  assert.equal(draft.status,'ready',draft.error+' '+run.posts);
+  assert.equal(run.previews(),2,'the pictures were not drawn a third time');
+  assert.deepEqual(run.posts,steps.map(([step])=>step),'and no second look was paid for');
 });
 
 test('a suspended trend source check restores its consulted URLs by reading the same OpenAI receipt',databaseOptions,async t=>{
