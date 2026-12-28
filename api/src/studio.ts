@@ -30,7 +30,7 @@ import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchE
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
 import { HOOK_CHARS, HOOK_SECS, LEMO_CPS, MAX_STORY_RETURNS, REHOOK_SECS, STORY_LIMITS, storyFeedback, storyNotes, storyProblems, type StoryProblem } from './story-gate.js';
 import { draftRequest } from './draft-request.js';
-import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS } from './studio-draft-queries.js';
+import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS, REVIEW_NOTICE, waitsForReview } from './studio-draft-queries.js';
 import { NARRATION_STYLES, SOURCE_TEXT_LIMIT, SOURCE_READ_LIMIT, parseNarration, parseSourceText, narrationPrompt, sourceMaterialBlock, readSourceMaterial } from './narration.js';
 import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, referencePresenterProblem, characterPolicyPrompt, type PresenterKind } from './character-policy.js';
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
@@ -1648,10 +1648,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       }
     }
 
-    const manualReviewAvailable = () => !active.lemo && classicSubmit && storyboard && artworkComplete(artwork, storyboard);
-    const reviewNotice = 'เก็บบทและภาพครบแล้ว · เปิดตรวจภาพที่บันทึกไว้เพื่อดูผลรายฉากและยืนยันด้วยตนเอง';
+    const manualReviewAvailable = () => !active.lemo && classicSubmit && !sceneRepairs.length && storyboard && artworkComplete(artwork, storyboard);
     const inputTokens = () => usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
-    const budgetNotice = () => manualReviewAvailable() ? reviewNotice : 'ครบงบโทเค็นของร่างนี้แล้ว เก็บบทและภาพที่วาดสำเร็จไว้ สามารถลองใหม่เพื่อทำต่อได้';
+    const budgetNotice = () => manualReviewAvailable() ? REVIEW_NOTICE : 'ครบงบโทเค็นของร่างนี้แล้ว เก็บบทและภาพที่วาดสำเร็จไว้ สามารถลองใหม่เพื่อทำต่อได้';
     const researchOptions=(key:string)=>{
       if (inputTokens() >= MAX_INPUT_TOKENS && !Object.hasOwn(checkpoint.calls,key)) throw new PlannerRecoveryError(budgetNotice());
       return {apiKey:env.OPENAI_API_KEY!,baseUrl:OPENAI_URL,
@@ -2045,9 +2044,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               problems.push(...f.errs);
               est = f.est;
             }
+            // Pictures that were drawn without an error still need a look. That is the next step, not a fault of the draft, and
+            // after seven submissions the owner takes it. The checkpoint keeps the accepted texts, which that needs.
+            if (showImages && submits >= 7) { await persistArtwork([]); await beginRound(turn + 1); throw new PlannerRecoveryError(REVIEW_NOTICE); }
             if (problems.length && submits < 7) {
-              await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(problems)]);
-              await log(id, `ตรวจพบ ${problems.length} จุดต้องแก้`);
+              await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(showImages ? [] : problems)]);
+              await log(id, showImages ? 'วาดตัวอย่างครบทุกฉากแล้ว กำลังตรวจภาพเทียบกับบท' : `ตรวจพบ ${problems.length} จุดต้องแก้`);
               if (separate) {
                 // Preview review, motion review and scene repairs belong to the drawing brain;
                 // narration, sources, sound and the rest of the metadata to the writing brain.
@@ -2167,7 +2169,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // Save the last completed assets and their metadata even when the final allowed turn was a repair.
     await beginRound(MAX_TURNS);
     await db.query("UPDATE drafts SET status='failed', error=$2, usage=$3, research=$4, updated_at=now() WHERE id=$1 AND removed_at IS NULL",
-      [id, manualReviewAvailable() ? reviewNotice : 'เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด', JSON.stringify(usage), JSON.stringify(research)]);
+      [id, manualReviewAvailable() ? REVIEW_NOTICE : 'เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด', JSON.stringify(usage), JSON.stringify(research)]);
   }
 
   // The in-process flag avoids competing checkout attempts; Postgres serializes all replicas.
@@ -2263,7 +2265,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     parallax:!!(r.is_parallax||r.creative?.parallax),
     trend_context:r.trend_context||null,
     id: r.id, topic: r.topic, note: r.note, status: r.status, title: r.draft?.title_th ?? null, angle: r.draft?.angle ?? null, created_at: r.created_at,
-    planning:plannerStatus(r.status,r.planner_wait??r.planner_checkpoint?.wait,deps.plannerNow?.()), scene_progress:r.scene_progress??null,
+    planning:plannerStatus(r.status,r.planner_wait??r.planner_checkpoint?.wait,deps.plannerNow?.()), scene_progress:r.scene_progress??null, waits_for_review:waitsForReview(r),
     director_version:directorVersion(r.director_version), presentation_version:presentationVersion(r.presentation_version),
     recurring_character: r.recurring_character === true, presenter_kind:parsePresenterKind(r.presenter_kind, 'legacy'), has_character_reference:r.has_character_reference ?? (Array.isArray(r.characters) && r.characters.length > 0),
     narration_style: r.narration_style || 'standard', narration_custom: r.narration_custom || '', source_text_characters: String(r.source_text || '').length,

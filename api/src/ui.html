@@ -711,7 +711,7 @@ async function load(){
     if (S.view==='create'){
       const [st, dr, e, ch] = await Promise.all([api('/app/api/studio/status'), api('/app/api/studio/drafts'), api('/app/api/episodes?tab=ready'), api('/app/api/studio/characters')]);
       if(seq!==loadSeq)return;
-      CHARS = ch.characters||[]; S.formats=st.formats; S.counts={...e.counts, create: dr.drafts.filter(d=>d.status==='ready').length||null}; frame(); studio(st, dr.drafts);
+      CHARS = ch.characters||[]; S.formats=st.formats; S.counts={...e.counts, create: dr.drafts.filter(needsOwner).length||null}; frame(); studio(st, dr.drafts);
     } else if (S.view==='text_video'){
       const [cfg, plans] = await Promise.all([api('/app/api/text-video/config'),api('/app/api/text-video/plans')]);frame();renderTextVideo(cfg,plans.plans);
     } else if (S.view==='ugc'){
@@ -1028,6 +1028,7 @@ function draftState(d){
     }
     return ['wait','กำลังผลิต · '+(STAGE[d.job_status]||d.job_status),true];
   }
+  if (d.waits_for_review) return ['go','ภาพครบแล้ว · รอคุณตรวจ'];
   const [style,label,busy]=DSTATE[d.status]||['',d.status];
   return [style,d.planning?.label||label,busy];
 }
@@ -1293,6 +1294,7 @@ function removalControls(view) {
   }
   return {bar,row,show(items){visible=new Map(items);sync();}};
 }
+const needsOwner=d=>d.status==='ready'||!!d.waits_for_review;
 function draftList(drafts) {
   const controls=removalControls('create');
   const title=d=>d.title||d.topic;
@@ -1313,7 +1315,7 @@ async function refreshDraftRows(){
   if (seq!==draftRefresh || S.view!=='create') return;
   const rows=document.getElementById('recent-drafts');
   if (!rows) return;
-  const ready=drafts.filter(d=>d.status==='ready').length;
+  const ready=drafts.filter(needsOwner).length;
   S.counts.create=ready||null;
   const badge=document.querySelector('.nav [aria-current="page"] .n');
   if(badge) badge.textContent=ready||'';
@@ -2535,16 +2537,21 @@ function classicReviewPanel(draft, onReady) {
         s.images.map((frame,k)=>image(frame,'ฉาก '+s.seg+' ภาพที่ '+(k+1))),
         s.motion_strip?image(s.motion_strip,'ลำดับการเคลื่อนไหว '+s.seg,true):null));
     }
-    const note=h('textarea',{rows:2,maxlength:1500,class:'field','aria-label':'ผลตรวจการเคลื่อนไหว',placeholder:'ฉากใดเคลื่อนไหวอย่างไร และตรงกับบทพูดหรือไม่'});
+    // The tick says what the server wants in writing (motion_review, 20-1500 characters). A note of one's own is optional.
+    const CHECKED='เจ้าของดูภาพและการเคลื่อนไหวครบทุกฉากแล้ว ตรงกับบทพูด';
+    const checked=h('input',{type:'checkbox',on:{change:()=>enable()}});
+    const note=h('textarea',{rows:2,maxlength:1400,class:'field','aria-label':'บันทึกเพิ่ม (ไม่บังคับ)'});
     const err=h('p',{class:'err',role:'alert'});
     const approve=button('ตรวจครบแล้ว · ส่งไปหน้าตรวจบท', async()=>{
       if(busy)return;
       busy=true; approve.disabled=true;err.textContent='';
-      try{await api(path+'/approve',{method:'POST',body:JSON.stringify({review_id:state.review_id,reviewed:true,motion_review:note.value.trim()})});await onReady();}
+      try{await api(path+'/approve',{method:'POST',body:JSON.stringify({review_id:state.review_id,reviewed:true,
+        motion_review:state.needs_motion_review?[CHECKED,note.value.trim()].filter(Boolean).join(' · '):''})});await onReady();}
       catch(e){err.textContent=e.message;}finally{busy=false;enable();}
     },true);
-    function enable(){approve.disabled=busy||(state.needs_motion_review&&note.value.trim().length<20);}
-    if(state.needs_motion_review){controls.append(h('label',{},'ผลตรวจการเคลื่อนไหว',note));note.addEventListener('input',enable);}
+    function enable(){approve.disabled=busy||(state.needs_motion_review&&!checked.checked);}
+    if(state.needs_motion_review)controls.append(h('label',{class:'check px-consent',style:'margin:12px 0'},checked,h('span',{},'ดูครบทุกฉากแล้ว ภาพและการเคลื่อนไหวตรงกับบทพูด')),
+      h('label',{},'บันทึกเพิ่ม (ไม่บังคับ)',note));
     controls.append(approve,err);enable();
   }
   function failed(e) {
@@ -2648,8 +2655,10 @@ function openDraft(id){
         }}},'ทำร่างเดิมต่อ'):'';
         put(body, head, h('h2',{class:'d-title'}, receipt?'ร่างหยุดระหว่างค้นข้อมูล':draftState(d)[1]),
           d.planning||d.scene_progress?h('p',{class:'sub'},plannerTiming(d)):'',
-          receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):(d.error?h('div',{class:'err'},d.error):''),
-          resumeButton,resumeError, savedArt?classicReviewPanel(d,refresh):'', d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
+          receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):d.waits_for_review?
+            h('p',{},'บทและภาพครบทุกฉากแล้ว AI ทำงานครบเพดานของร่างนี้ก่อนตรวจภาพเสร็จ คุณตรวจเองได้ข้างล่างนี้ โดยไม่เสียเครดิต AI เพิ่ม'):
+            (d.error?h('div',{class:'err'},d.error):''),
+          resumeButton,resumeError, savedArt?classicReviewPanel(d,refresh):'', !d.waits_for_review&&d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
           logList(d), usage(d),
           d.status==='failed'&&!receipt&&!d.uncertain_planner_charge&&d.creative?.engine==='classic'?
             classicBrainChange(d,pair=>rewrite(d,d.note||'',{classic_brains:pair,confirm_brain_change:true})):'',

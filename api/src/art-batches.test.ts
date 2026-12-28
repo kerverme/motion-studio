@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { artworkComplete, emptyArtwork, mergeArtwork, reconcileArtwork, updateArtwork } from './art-batches.js';
-import type { StoryboardT } from './storyboard.js';
+import { reviseStoryboard, type StoryboardT } from './storyboard.js';
 
 const plan: StoryboardT = {
   script: ['s1', 's2', 's3', 's4'].map(id => ({ id, text: 'เรื่องเล่าของเบล', beat: 'info' })),
@@ -114,6 +114,28 @@ test('a revised shot or narration drops only the affected scene, retaining portr
   assert.deepEqual(reconcileArtwork(plan, narrationPlan, state).scenes.map(shot => shot.seg), ['s1', 's2', 's4']);
   const beatPlan = { ...plan, script: plan.script.map(line => line.id === 's4' ? { ...line, beat: 'cta' as const } : line) };
   assert.deepEqual(reconcileArtwork(plan, beatPlan, state).scenes.map(shot => shot.seg), ['s1', 's2', 's3']);
+});
+
+/** PostgreSQL returns a jsonb object with its keys ordered by length, then by byte, not in the order they were saved. */
+const fromDatabase = (value: any): any => Array.isArray(value) ? value.map(fromDatabase) : value && typeof value === 'object'
+  ? Object.fromEntries(Object.keys(value).sort((a, b) => a.length - b.length || (a < b ? -1 : 1)).map(key => [key, fromDatabase(value[key])])) : value;
+
+test('a plan read back from the database keeps every scene that a revision does not touch', () => {
+  const state = finishedArtwork();
+  const saved = fromDatabase({ ...plan, shots: plan.shots.map(shot => ({ ...shot,
+    continuity: { from: 'The stall is still empty', to: 'The stall is full of fruit' },
+    motion_beats: [{ start: 0, end: 0.5, action: 'Bel opens the stall', purpose: 'Show where the day begins' },
+      { start: 0.5, end: 1, action: 'Fruit fills the stall', purpose: 'Show what the work leads to' }],
+    subjects: [{ id: 'stall', description: 'A wooden market stall' }] })) }) as StoryboardT;
+  assert.deepEqual(Object.keys(saved.shots[0].continuity!), ['to', 'from'], 'the order in which the database returns them');
+  const shot = saved.shots[1], beats = shot.motion_beats!;
+  for (const change of [
+    { text: 'บทเล่าที่เปลี่ยนใหม่' }, { beat: 'payoff' }, { camera: 'close up' }, { action: 'run away' }, { visual: 'A quiet harbour at night' }, { layout: 'list' },
+    { continuity: { ...shot.continuity, to: 'The stall is closed again' } }, { motion_beats: [beats[0], { ...beats[1], action: 'Rain empties the stall' }] },
+    { motion_beats: [beats[1], beats[0]] }, { subjects: [{ id: 'stall', description: 'A stall made of bamboo' }] },
+  ]) assert.deepEqual(reconcileArtwork(saved, reviseStoryboard(saved, { segments: [{ seg: 's2', ...change }] }), state).scenes.map(scene => scene.seg),
+    ['s1', 's3', 's4'], JSON.stringify(change));
+  assert.deepEqual(reconcileArtwork(saved, reviseStoryboard(saved, { segments: [{ seg: 's2', camera: shot.camera }] }), state), state, 'the same shot again');
 });
 
 test('a changed cast removes obsolete portraits and dependent scenes, while a new plan retains reusable helpers', () => {

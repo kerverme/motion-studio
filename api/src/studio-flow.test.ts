@@ -11,11 +11,13 @@ process.env.MOTION_OPENAI_WEB_SEARCH = 'true';
 delete process.env.FIRECRAWL_API_KEY;
 const { registerStudio, Draft } = await import('../tests/studio-fixture.js');
 
-for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'hard-and-slow', 'budget', 'stays-slow']) test({
+for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'hard-and-slow', 'budget', 'budget-repair', 'seven-looks', 'stays-slow']) test({
   max: 'Classic sends selected max only after the storyboard and keeps the writer on high',
   preview: 'pump saves one actor and shot at a time, then requires a later preview review turn',
   'budget-source': 'a response crossing the budget cannot dispatch another paid source verification',
   budget: 'crossing the token cap on the last scene repair preserves reviewable metadata and never creates a new provider request',
+  'budget-repair': 'a draft whose budget ends while a scene still has to be repaired does not claim that its pictures are ready for the owner',
+  'seven-looks': 'pictures that only need a look after the seventh submission are left to the owner, with the texts that were accepted',
   'hard-and-slow': 'repairs runtime and frame-budget errors one shot at a time and reviews the updated previews',
   source: 'missing source repair delivers evidence before metadata can become ready',
   slow: 'slow scenes get repaired even when the token budget would force a submit',
@@ -25,7 +27,7 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
   const staysSlow = scenario === 'stays-slow';
   const classic = scenario === 'preview'||scenario === 'max';
   const drawingLevel = scenario === 'max'?'max':'xhigh';
-  const slow = !repair && !classic;
+  const slow = !repair && !classic && scenario !== 'seven-looks';
   const script = [
     { id: 'open', beat: 'hook', text: 'คนชื่อ เบล ในประเทศไทย มีกี่คน' },
     ...['market', 'glasses', 'monkey', 'reveal'].map(id => ({ id, beat: 'rehook', text: 'แต่เดี๋ยวก่อน เรื่องของเบลยังไม่จบ เราจะตามไปดูที่ตลาด เมื่อแว่นหายไปแล้วใครกันที่เก็บได้ ลองสังเกตคนรอบตัวให้ดี เพราะคำตอบอาจอยู่ใกล้กว่าที่คิด' })),
@@ -101,7 +103,7 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
       });
       return {rows:[{status:'done', result:{scenes}}]};
     }
-    if (query.startsWith('UPDATE drafts SET artwork=')) { checkpoints.push(JSON.parse(args[1])); return {rows:[],rowCount:1}; }
+    if (query.startsWith('UPDATE drafts SET artwork=')) { checkpoints.push(JSON.parse(args[1])); if (args[2]) problems = JSON.parse(args[2]); return {rows:[],rowCount:1}; }
     if (query.startsWith('UPDATE drafts SET creative=')) { assert.equal(JSON.parse(args[1]).drawing_reasoning,drawingLevel); return {rows:[],rowCount:1}; }
     if (query.startsWith('UPDATE drafts SET storyboard=')) { persistedPlan = JSON.parse(args[1]); status = 'writing'; }
     else if (query.startsWith("UPDATE drafts SET status='researching'")) status = 'researching';
@@ -152,7 +154,7 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
     else if (calls === 11) {
       const {art,cast,scenes,script:lockedScript,...metadata}=submitted;
       assert.equal(checkpoints.at(-1).scenes.length,6);
-      output = [tool('submit_episode',metadata,'draw-a'),tool('submit_episode',metadata,'draw-b')];
+      output = Array.from({length:scenario==='seven-looks'?7:2},(_,i)=>tool('submit_episode',metadata,'draw-'+i));
     } else if (calls === 12) {
       assert.equal(status, 'writing', 'two submits in the same turn must not bypass visual review');
       if (slow) {
@@ -199,7 +201,7 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
       const {art,cast,scenes,script:lockedScript,...metadata}=submitted;
       output=[tool('submit_episode',{...metadata,sources:[{...metadata.sources[0],url:'https://official.example/new-data'}],captions:{...metadata.captions,facebook:'ตรวจแล้วไม่มีสถิติทางการของชื่อเบล'}},'source-reviewed')];
     } else throw new Error('Unexpected model turn ' + calls);
-    return new Response(JSON.stringify({ id: `resp_${calls}`, status: 'completed', output, usage: { input_tokens: scenario==='budget-source' && calls===12 ? 1_200_000 : scenario==='budget' && calls===14 ? 250_000 : slow && calls === 11 ? 960_000 : 100, output_tokens: 100 } }), { status: 200 });
+    return new Response(JSON.stringify({ id: `resp_${calls}`, status: 'completed', output, usage: { input_tokens: scenario==='budget-source' && calls===12 ? 1_200_000 : scenario==='budget' && calls===14 || scenario==='budget-repair' && calls===13 ? 250_000 : slow && calls === 11 ? 960_000 : 100, output_tokens: 100 } }), { status: 200 });
     } catch (e) { fetchError = e; throw e; }
   };
   // Accelerate only app preview polling; suppress startup inbox import in this isolated test.
@@ -225,6 +227,22 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
       assert.equal(roundState.artwork.scenes.length,script.length);
       assert.equal(roundState.classicSubmit.title_th,submitted.title_th);
       assert.deepEqual(roundState.sceneRepairs,[]);
+      assert.deepEqual(problems,[],'the look at the pictures that is still missing is not a fault of the draft');
+      return;
+    }
+    if (scenario==='budget-repair') {
+      assert.equal(status,'failed');
+      assert.match(failure,/^ครบงบโทเค็นของร่างนี้แล้ว/);
+      assert.equal(calls,13);
+      assert.deepEqual(problems.map(problem => problem.split(':')[0]), ['custom scene market'],'the next attempt repairs this scene');
+      return;
+    }
+    if (scenario==='seven-looks') {
+      assert.equal(status,'failed');
+      assert.match(failure,/เปิดตรวจภาพที่บันทึกไว้/);
+      assert.equal(calls,11);assert.equal(previews,1);
+      assert.equal(roundState.classicSubmit.title_th,submitted.title_th);
+      assert.deepEqual(problems,[]);
       return;
     }
     if (staysSlow) {
