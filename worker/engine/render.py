@@ -11,6 +11,7 @@ def load_episode_module(path, timeline, end=None, series_tag_text=None, style='c
     global STYLE
     STYLE = style if style in styles.STYLES else 'classic'
     _LAST.clear()
+    _HELD.clear()
     core.load_timeline(timeline, end, series_tag_text)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if root not in sys.path:
@@ -40,14 +41,22 @@ def scene_frame(mod, sid, t):
     return out
 
 
-def _held(mod, sid, t):
-    """The picture of a scene, drawn again only when its style shows a new drawing (stop motion holds each one for several frames)."""
+_HELD = {}      # scene -> (time, picture) of its last drawing; two scenes, because a cut shows both
+
+
+def _held(mod, k, t):
+    """The picture of scene k, drawn again only when its style shows a new drawing (stop motion holds each one for several frames).
+    The first drawing of a scene is that of its beginning, also when the style would still hold one from before."""
+    sid = core.ORDER[k]
     if STYLE == 'classic':
         return scene_frame(mod, sid, t)
-    th = styles.hold_time(STYLE, t)
-    if _LAST.get('key') != (sid, th):
-        _LAST.update(key=(sid, th), img=scene_frame(mod, sid, th))
-    return _LAST['img'].copy()
+    th = max(styles.hold_time(STYLE, t), core.STARTS[k])
+    if sid not in _HELD or _HELD[sid][0] != th:
+        _HELD.pop(sid, None)
+        _HELD[sid] = th, scene_frame(mod, sid, th)
+        if len(_HELD) > 2:
+            del _HELD[next(iter(_HELD))]
+    return _HELD[sid][1].copy()
 
 
 def _layers(mod, sid, t, engine_motion=True):
@@ -95,9 +104,8 @@ def _entered(mod, k, t, cut, seconds):
     """Scene k with the cut that the story gave it. Both pictures are finished, so every style and every cut fit together."""
     u = (t - core.STARTS[k]) / seconds
     if k == 0 or u >= 1:
-        return _held(mod, core.ORDER[k], t)
-    return cuts.between(cut, lambda: scene_frame(mod, core.ORDER[k - 1], styles.hold_time(STYLE, t)),
-                        lambda: scene_frame(mod, core.ORDER[k], styles.hold_time(STYLE, t)), u, k)
+        return _held(mod, k, t)
+    return cuts.between(cut, lambda: _held(mod, k - 1, t), lambda: _held(mod, k, t), u, k)
 
 
 def frame(mod, t, transition=0.3):

@@ -51,11 +51,11 @@ test('words that only contain an action do not choose its verb', () => {
   const words:Record<string,string[]> = {
     fall:['ตกใจ','ตกลงกัน','ตกแต่งห้อง','ชาวตะวันตก','ฝนตก','แดดตก','พระอาทิตย์ตก','พอตกเย็น','นั่งตกปลา'], sleep:['แน่นอน','หนอน','ในห้องนอน','ในอนาคต','ประตูปิดตาย'],
     love:['รักษา','น่ารัก','รักบี้','ยืนกอดอก','ผ่าตัดหัวใจ','ประเด็นหัวใจสำคัญ'], run:['เป็นหนี้','ไม้หนีบผ้า','ถูกไล่ออก'], compare:['ทักษะ'], fear:['ปลอดภัย','ผีเสื้อ'],
-    push:['ประชาชน','ความดันเลือด','ยกตัวอย่าง','ยกเลิกนัด'], hit:['ประชาชน','แต่อย่าลืม','ต่อยอดธุรกิจ','ประทับใจ'], stagger:['พลังงาน','แต่งงาน','คนงานในโรงงาน'],
-    eat:['เท่าไหร่','ไหล่','ปรินต์','เลือดไหล','น้ำตาไหล','มากเกินไป','ลิงชิมแปนซี','ถนนคดเคี้ยว'], talk:['กระบอก','โทรทัศน์','โทรม','ใส่ทักซิโด'], sad:['น้ำตาล'],
-    count:['สนับสนุน','นับถือ','นับตั้งแต่นั้น'], swim:['พลอย','ปลอย','ทะเลาะ','กลางทะเลทราย','พบว่ายิ่งมาก','คลื่นไส้'], walk:['ก้าวร้าว'], think:['ทายาท','เลือกตั้ง'],
+    push:['ประชาชน','ความดันเลือด','ยกตัวอย่าง','ยกเลิกนัด','เขาดันลืมกระเป๋า','ฝนดันมาพอดี'], leave:['หลังจากไปหาหมอ'], hit:['ประชาชน','แต่อย่าลืม','ต่อยอดธุรกิจ','ประทับใจ'], stagger:['พลังงาน','แต่งงาน','คนงานในโรงงาน'],
+    eat:['เท่าไหร่','ไหล่','ปรินต์','เลือดไหล','น้ำตาไหล','มากเกินไป','ลิงชิมแปนซี','ถนนคดเคี้ยว'], talk:['กระบอก','โทรทัศน์','โทรม','ใส่ทักซิโด','โทรศัพท์เครื่องใหม่'], sad:['น้ำตาล'],
+    count:['สนับสนุน','นับถือ','นับตั้งแต่นั้น'], swim:['พลอย','ปลอย','ทะเลาะ','กลางทะเลทราย','พบว่ายิ่งมาก','คลื่นไส้','ร้านอาหารทะเล'], walk:['ก้าวร้าว'], think:['ทายาท','เลือกตั้ง','ง่ายกว่าที่คิด','แพงกว่าคิด'],
     enter:['หลวง','ภายในสามวัน','งานด้าน entertainment','เจาะจง'], part:['แตกต่าง','รถถึงสี่แยก'], break:['แตกต่าง','จังหวัดพังงา','เชื้อชาติแตกตื่น'], shock:['ช็อกโกแลต'],
-    play:['ชื่อเล่น','เขาโดนเล่นงาน','เสียงหัวเราะเยาะ'], give:['เขายิ้ม','ขายหน้า'], cheer:['บะหมี่กึ่งสำเร็จรูป'], show:['ฝูงแกะ','กางเกง'], burn:['ชาวบ้านเดือดร้อน'],
+    play:['ชื่อเล่น','เขาโดนเล่นงาน','เสียงหัวเราะเยาะ'], give:['เขายิ้ม','ขายหน้า','ยอดขายเดือนนี้'], cheer:['บะหมี่กึ่งสำเร็จรูป'], show:['ฝูงแกะ','กางเกง'], burn:['ชาวบ้านเดือดร้อน'],
   };
   for (const [verb,list] of Object.entries(words)) for (const word of list) assert.notEqual(verbOf(word), verb, word);
 });
@@ -63,6 +63,9 @@ test('words that only contain an action do not choose its verb', () => {
 test('what does not happen does not choose the verb', () => {
   const pairs = [['ทีมไทยชนะ','ทีมไทยไม่เคยชนะเลย','cheer'],['เพื่อนคุยกัน','เพื่อนไม่คุยกันอีกเลย','talk'],['เด็กกลัว','เด็กไม่ค่อยกลัว','fear'],['เขาร้องไห้','อย่าร้องไห้','sad'],['He wins','He never wins','cheer']];
   for (const [does,doesNot,verb] of pairs) assert.deepEqual([verbOf(does),verbOf(doesNot)], [verb,'tell'], doesNot);
+  // "รู้หรือไม่" (did you know) opens many clips, and a space ends a phrase: what follows does happen.
+  const asked:Record<string,string> = {'รู้หรือไม่ นอนน้อยทำให้อ้วน':'sleep','จะรอดหรือไม่ วิ่งสุดแรงเกิด':'run','รู้หรือไม่ว่าเขากลัวผี':'fear','เชื่อหรือไม่นอนน้อยทำให้อ้วน':'sleep','เธอส่ายหน้าว่าไม่ ร้องไห้อยู่คนเดียว':'sad','He does not run':'tell','They don\'t win':'tell'};
+  assert.deepEqual(Object.fromEntries(Object.keys(asked).map(line => [line,verbOf(line)])), asked);
   assert.equal(verbOf('เขาลองกี่ครั้งก็ไม่สำเร็จ'), 'sad');
   assert.equal(verbOf('ไม่จริงเลย'), 'glitch');
 });
@@ -87,6 +90,19 @@ test('a name that reads like an action does not decide how the clip moves', () =
   assert.deepEqual(verbs({...story(actions),cast:[{name:'ฝัน'}]}), ['tell','walk','count']);
   const planned = story(actions);
   assert.deepEqual(verbs({...planned,storyboard:{shots:planned.storyboard.shots.map(s => ({...s,characters:['ฝัน']}))}}), ['tell','walk','count']);
+});
+
+test('the verb directly behind a name is found, though no dictionary knows the name', () => {
+  const said:Record<string,[string,string]> = {'บอยกลัวผี':['บอย','fear'],'โอ๊ตกลัวผี':['โอ๊ต','fear'],'ตั้มตกใจมาก':['ตั้ม','shock'],'อั้มนอนบนโซฟา':['อั้ม','sleep'],'นิกว่ายข้ามคลอง':['นิก','swim'],'แล้วแนนกับบีมร้องไห้':['บีม','sad'],'บอยกับแม่ของบอยกลัวผี':['บอย','fear']};
+  const inCast = (d:Record<string,unknown>) => Object.fromEntries(Object.keys(said).map(line => {
+    const plan = story([line]), name = said[line][0];
+    return [line,sceneMotions(d.cast ? {...plan,cast:[{name}]} : {...plan,storyboard:{shots:plan.storyboard.shots.map(s => ({...s,characters:[name]}))}}).get('s1')!.verb];
+  }));
+  const expected = Object.fromEntries(Object.entries(said).map(([line,[,verb]]) => [line,verb]));
+  assert.deepEqual(inCast({cast:true}), expected);
+  assert.deepEqual(inCast({cast:false}), expected);
+  // A short name stands inside many words; they are read as before.
+  assert.deepEqual([...sceneMotions({...story(['ในตู้มีแก้วหล่น','เขาปีนกำแพง','ยายกอดหลาน (มา)']),cast:[{name:'แก'},{name:'ปี'},{name:'ย'},{name:'(มา'}]}).values()].map(m => m.verb), ['fall','climb','love']);
 });
 
 test('a scene without any action moves by its place in the story', () => {
@@ -202,8 +218,17 @@ test('the drawing brain is asked for one verb per scene and told how bodies and 
     for (const name of [...ACTS,...GAUGES,...VERB_NAMES]) assert.match(prompt, new RegExp(`\\b${name}\\b`));
     assert.match(prompt, /c\.meter\([^)]*bad="low"\)/);
     assert.match(motionPrompt(), /bad="high"/);
+    assert.match(prompt, /timed points \(numbers, tuples or colours;/);
     // These lines made every clip move alike.
     assert.doesNotMatch(prompt, /subtle ambient motion|iris scene transitions|bouncy word-timed|sliding lists|Reuse the original engine's fonts, card animation|Avoid requiring complex full-body acting|a little life with osc/);
+  }
+});
+
+test('Lemo and Parallax draw with other engines and hear nothing about these movements', () => {
+  for (const engine of [{lemo:true},{lemo:true,parallax:true}]) for (const mode of ['name_story','general'] as const) {
+    const prompt = systemPrompt({fc:false,ws:true,...engine},mode,1);
+    assert.match(prompt, /Continue subtle ambient motion between meaningful movements\./);
+    assert.doesNotMatch(prompt, /## Movement|motion:\{verb|Between them only what moves in life|c\.meter/);
   }
 });
 

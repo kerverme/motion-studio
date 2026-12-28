@@ -57,9 +57,13 @@ failed-job retry preserves its version and saved artwork. Deploy the worker befo
 Every Classic scene names the verb of what happens in it (`scene.motion.verb`, for example `climb` or `sleep`). From that
 verb the engine takes the cut into the scene and the way its words, cards and camera move, so that neighbouring scenes
 differ (`api/src/motion-language.ts`). A scene without `motion` looks as it did before. The names in that file and in
-`worker/engine` belong together; `worker/tests/test_motion_vocabulary.py` compares them. Deploy `motion-worker` before
-`motion-api`. Go back in the opposite order, and take the worker back only when no draft or job of the new version is left:
-an older engine does not know `c.meter` and `c.limb` and stops at them.
+`worker/engine` belong together; `worker/tests/test_motion_vocabulary.py` compares them.
+
+Deploy `motion-worker` before `motion-api`, while no Classic draft is being written: a draft in the middle of its picture
+review would pay for one more look. `lemo-worker` carries a copy of the engine but never draws with it, so it needs no
+deployment. Go back in the opposite order, and take the worker back only when no draft or job of the new version is left: an
+older engine stops at `c.meter`, `c.limb` and the `act=`, `at=` and `face=` of `c.person`. Saved pictures that were prepared
+for the owner's look but not yet approved cannot be approved after going back (409), so approve them first.
 
 ## How the work is split
 

@@ -442,11 +442,12 @@ def subtitles(img, t, move=None):
     lh = 100
     total_h = lh * len(lines)
     s_in = eob((t - cur['s'] + 0.06) / 0.16)
-    lay = Image.new('RGBA', (W, total_h + 80), (0, 0, 0, 0))
+    room = 44 if move else 0        # a word that drops into the line begins above it
+    lay = Image.new('RGBA', (W, total_h + 80 + 2 * room), (0, 0, 0, 0))
     d = ImageDraw.Draw(lay, 'RGBA')
     maxw = max(l for _, l in lines)
-    rrect(d, (540 - maxw / 2 - 34, 10, 540 + maxw / 2 + 34, total_h + 54), 34, (15, 10, 30, 150))
-    y, now = 22, []
+    rrect(d, (540 - maxw / 2 - 34, 10 + room, 540 + maxw / 2 + 34, total_h + 54 + room), 34, (15, 10, 30, 150))
+    y, now = 22 + room, []
     for ln, lwid in lines:
         x = 540 - lwid / 2
         for w, wd in ln:

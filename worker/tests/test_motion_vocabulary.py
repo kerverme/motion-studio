@@ -1,10 +1,11 @@
 """The movements a scene can ask for: each one is drawn, comes to rest and keeps the words readable; scenes without any stay as they were."""
 import ast, contextlib, inspect, itertools, json, math, re, sys, tempfile, unittest
 from pathlib import Path
+from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
-from engine import acts, artkit, core, cuts, gauges, moves, render, templates
+from engine import acts, artkit, characters, core, cuts, gauges, moves, render, templates
 from motion_worker.artcheck import check
 from motion_worker.motion_metrics import capture_motion
 from motion_worker.preview import scene_code
@@ -35,12 +36,12 @@ WORDS = 'หนึ่ง สอง สาม สี่'
 
 
 @contextlib.contextmanager
-def clip(scenes, style='classic', cast=(), presentation=1, art='', first=.3):
+def clip(scenes, style='classic', cast=(), presentation=1, art='', first=.3, words=WORDS):
     """A clip whose scenes last 4 seconds each; the first of the four words comes at second `first`, the next ones .9 s apart."""
-    script = [{'id': f's{i}', 'text': WORDS} for i in range(len(scenes))]
+    script = [{'id': f's{i}', 'text': words} for i in range(len(scenes))]
     spec = {'presentation_version': presentation, 'strict_art': True, 'opening_frame_cover': True, 'cast': list(cast), 'art': art, 'script': script, 'text': {s['id']: s['text'] for s in script},
             'scenes': [{'seg': f's{i}', 'type': 'custom', 'code': PLAIN, 'bg': ('sky', 'sun')[i % 2], 'headline': {'text': 'ขึ้นยอดเขา'}, 'graphic': GRAPHICS[0], **sc} for i, sc in enumerate(scenes)]}
-    lines = [{'id': s['id'], 's': 4 * i + .2, 'e': 4 * i + 4, 'phrases': [{'text': WORDS, 's': 4 * i + .2, 'e': 4 * i + 4, 'words': [{'w': w, 's': 4 * i + first + k * .9, 'e': 4 * i + first + .8 + k * .9} for k, w in enumerate(WORDS.split())]}]}
+    lines = [{'id': s['id'], 's': 4 * i + .2, 'e': 4 * i + 4, 'phrases': [{'text': words, 's': 4 * i + .2, 'e': 4 * i + 4, 'words': [{'w': w, 's': 4 * i + first + k * .9, 'e': 4 * i + first + .8 + k * .9} for k, w in enumerate(words.split())]}]}
              for i, s in enumerate(script)]
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / 'scenes.py'
@@ -51,6 +52,17 @@ def clip(scenes, style='classic', cast=(), presentation=1, art='', first=.3):
 def far(a, b):
     """Mean difference of two pictures, 0..255."""
     return float(np.abs(np.asarray(a.convert('RGB'), np.int16) - np.asarray(b.convert('RGB'), np.int16)).mean())
+
+
+def ink(im, colour, near=60):
+    """Where a picture has this colour, as rows and columns of True."""
+    return np.abs(np.asarray(im.convert('RGB'), np.int16) - colour[:3]).sum(axis=2) < near
+
+
+def around(there):
+    """(left, top, right, bottom) of the places that are True, or None."""
+    rows, columns = np.flatnonzero(there.any(axis=1)), np.flatnonzero(there.any(axis=0))
+    return (int(columns[0]), int(rows[0]), int(columns[-1]), int(rows[-1])) if len(rows) else None
 
 
 def picture(a, b):
@@ -129,6 +141,43 @@ class CutTests(unittest.TestCase):
                         start, picture_only = core.STARTS[i], lambda t: render.frame(mod, t).crop((0, 200, 1080, 1300))
                         old, new = picture_only(start - .02), picture_only(start + 1.5)
                         self.assertGreater(max(min(far(im, old), far(im, new)) for im in (picture_only(start + u * cuts.CUTS[name][0]) for u in (.08, .5))), 3)
+                        first, last = (picture_only(start + u * cuts.CUTS[name][0]) for u in (.02, .99))
+                        if name not in ('cut', 'quake'):      # the first shows the new scene at once, the second begins with a white flash
+                            self.assertLess(far(first, old), far(first, new), 'it begins with the scene before')
+                        self.assertLess(far(last, new), far(last, old))
+
+    def test_a_cut_in_stop_motion_draws_every_picture_once_and_none_from_before_its_scene(self):
+        """The clip asks for 30 frames a second, the style draws 12, and a scene begins between two drawings."""
+        asked = []
+        def drawn(mod, sid, t):
+            asked.append((sid, t))
+            return Image.new('RGBA', (core.W, core.H), (90, 120, 200, 255))
+        with clip([{}, {'motion': {'enter': 'climb'}}], 'claymation') as mod, mock.patch.object(render, 'scene_frame', drawn):
+            start, seconds = core.STARTS[1], cuts.CUTS['climb'][0]
+            for k in range(math.ceil(seconds * 30) + 3):
+                render.frame(mod, start + k / 30)
+        self.assertEqual({sid for sid, _ in asked}, {'s0', 's1'})
+        self.assertEqual(len(asked), len(set(asked)), 'the same picture is not drawn again for the next frame')
+        self.assertGreaterEqual(min(t for sid, t in asked if sid == 's1'), start)
+
+    def test_a_drawing_that_is_shown_again_has_no_words_of_the_frame_before(self):
+        """The spoken word changes while the style still holds the same drawing."""
+        times, scenes = (1.19, 1.21), [{'motion': {'enter': 'cut', 'text': 'slam'}}]
+        self.assertEqual(*(render.styles.hold_time('claymation', t) for t in times))
+        with clip(scenes, 'claymation') as mod:
+            before, after = (render.frame(mod, t) for t in times)
+        with clip(scenes, 'claymation') as mod:
+            alone = render.frame(mod, times[1])
+        self.assertGreater(far(before, alone), 0)
+        self.assertIsNone(ImageChops.difference(after.convert('RGB'), alone.convert('RGB')).getbbox())
+
+    def test_the_drawings_of_the_clip_before_are_forgotten(self):
+        """The scenes of the next clip in the same process have the same names and begin at the same times."""
+        seen = []
+        for colour in ('red', 'blue'):
+            with clip([{'code': f'def draw(c,t,p):\n  c.grad("{colour}","{colour}")', 'headline': None, 'motion': {'enter': 'cut'}}], 'claymation') as mod:
+                seen.append(render.frame(mod, 2))
+        self.assertGreater(far(*seen), 30)
 
 
 class MoveTests(unittest.TestCase):
@@ -181,6 +230,93 @@ class MoveTests(unittest.TestCase):
             with self.subTest(move=name):
                 self.assertAlmostEqual(title({'text': name, 'enter': 'climb', 'camera': 'push'}) / plain, 1, delta=.14)
 
+    def test_words_wait_until_the_old_picture_is_half_gone(self):
+        enter = max(cuts.CUTS, key=lambda name: cuts.CUTS[name][0])
+        for name, words in (('title', {}), ('line below', {'headline': None, 'sub': {'text': 'ช้าลงแล้ว', 'at': 0}}), ('big words', {'headline': None, 'graphic': {'type': 'hook', 'lines': [{'text': 'หนาวมาก'}]}})):
+            with self.subTest(words=name), clip([{}, {'bg': 'sky', **words, 'motion': {'enter': enter, 'text': 'rise'}}]) as mod:
+                start, half = core.STARTS[1], .5 * cuts.CUTS[enter][0]
+                shown = [int((ink(render.scene_frame(mod, 's1', start + x), templates.WHITE) | ink(render.scene_frame(mod, 's1', start + x), templates.YEL)).sum()) for x in (.02, half - .02, half + .5)]
+                self.assertEqual(shown[:2], [0, 0])
+                self.assertGreater(shown[2], 3000)
+
+    def test_the_line_below_the_title_has_its_place_before_the_title_comes(self):
+        title = {'text': 'ขึ้นยอดเขาที่สูงที่สุดในโลกเป็นครั้งแรกของชีวิต', 'at': 'สอง'}
+        with clip([{'code': PLAIN}, {'bg': 'sky', 'headline': title, 'sub': {'text': 'ช้าลงแล้ว', 'at': 'หนึ่ง'}, 'motion': {'enter': 'cut', 'text': 'rise'}}]) as mod:
+            places = [around(ink(render.scene_frame(mod, 's1', core.STARTS[1] + x), templates.YEL)) for x in (.95, 2, 3.5)]
+        self.assertIsNotNone(places[0])
+        self.assertEqual(places, [places[0]] * 3)
+
+    def test_a_number_and_its_label_end_as_they_do_without_a_movement(self):
+        def card(motion, **more):
+            with clip([{'graphic': {**GRAPHICS[2], 'burst': False, **more}, 'headline': None, 'motion': motion}]) as mod:
+                return render.scene_frame(mod, 's0', 3.9).crop((60, 670, 1020, 970))
+        plain = card(None)
+        self.assertGreater(min(far(card(None, value=8848), plain), far(card(None, label=None), plain)), 1)
+        for name in moves.MOVES:
+            with self.subTest(move=name):
+                self.assertLess(far(card({'text': name, 'items': 'rise'}), plain), .4)
+
+    def test_a_counter_ends_on_the_text_itself(self):
+        """Thai signs above and below stay with their letter, and only 0 to 9 are digits that can turn."""
+        for text in ('8,849 ม.', '12 ครั้ง', 'น้ำ 3 ลิตร', 'ที่ 1', '-40 °C', '5 m²', '≈3 ①', '1/2 kg³', '😀 7', 'ไม่มีเลย'):
+            with self.subTest(text=text):
+                for u in (0, .4):
+                    templates._rolling(text, 118, (40, 60, 160), u)
+                turned, written = templates._rolling(text, 118, (40, 60, 160), 2), templates.text_img(text, 118, 900, (40, 60, 160), 0)
+                a, b = (Image.new('RGBA', (900, 200), (0, 0, 0, 0)) for _ in range(2))
+                core.put(a, turned, 450, 100)
+                core.put(b, written, 450, 100)
+                low, high = (np.asarray(b.filter(near), np.int16) for near in (ImageFilter.MinFilter(5), ImageFilter.MaxFilter(5)))
+                now = np.asarray(a, np.int16)
+                self.assertLess(((now < low - 60) | (now > high + 60)).any(axis=2).sum(), .01 * (np.asarray(b)[..., 3] > 0).sum())
+
+    def test_while_a_number_is_guessed_only_its_digits_change(self):
+        with clip([{'graphic': {**GRAPHICS[2], 'suffix': ' ตร.ม.² ①'}, 'headline': None, 'motion': {'text': 'glitch', 'items': 'rise'}}]) as mod, mock.patch.object(templates, 'text_img', wraps=templates.text_img) as written:
+            for t in (.5, .7, .9, 3.9):
+                render.scene_frame(mod, 's0', t)
+        texts = [call.args[0] for call in written.call_args_list if 'ตร.ม.' in str(call.args[0])]
+        self.assertGreater(len(set(texts)), 3)
+        self.assertEqual({re.sub('[0-9]', '#', text) for text in texts}, {'#,### ตร.ม.² ①'})
+        self.assertEqual(texts[-1], '8,849 ตร.ม.² ①')
+
+    def test_a_long_number_stays_on_its_card(self):
+        for name in ('pop', 'flaps', 'type'):
+            with self.subTest(move=name), clip([{'graphic': {'type': 'number', 'value': 123456789012, 'suffix': ' กิโลเมตร', 'at': 'หนึ่ง'}, 'headline': None, 'motion': {'text': name, 'items': 'rise'}}]) as mod:
+                left, _, right, _ = around(ink(render.scene_frame(mod, 's0', 3.9).crop((60, 670, 1020, 970)), (40, 60, 160)))
+                self.assertTrue(left > 25 and right < 935, (left, right))
+
+    def test_a_bar_of_a_comparison_ends_at_the_height_of_its_value(self):
+        red = (200, 40, 40)
+        for name, full in itertools.product(moves.MOVES, (400, 130)):
+            with self.subTest(move=name, height=full):
+                im = Image.new('RGBA', (400, 700), (255, 255, 255, 255))
+                self.assertAlmostEqual(templates._moved_column(ImageDraw.Draw(im, 'RGBA'), 9, 6, name, 200, 600, 230, full, red, False), full, delta=2)
+                top, box = around(ink(im, red, 110))[1], around(~ink(im, templates.WHITE, 20))
+                self.assertAlmostEqual(600 - top, full, delta=12)
+                self.assertTrue(600 - box[1] < full + 22, 'the value stands right above it')
+        def values(motion, first=3):
+            graphic = {**GRAPHICS[3], 'items': [{**GRAPHICS[3]['items'][0], 'value': first}, GRAPHICS[3]['items'][1]]}
+            with clip([{'headline': None, 'graphic': graphic, 'motion': motion}]) as mod:
+                im = render.scene_frame(mod, 's0', 3.9)
+            return [im.crop((x - 150, y - 42, x + 150, y + 42)) for x, y in ((310, 1150 - 400 - 62), (770, 1150 - 400 / 3 - 62))]
+        plain = values(None)
+        self.assertGreater(far(values(None, 6)[1], plain[1]), 5)
+        for name in ('climb', 'slam', 'swim', 'pop'):
+            with self.subTest(layout=name):
+                for a, b in zip(values({'text': 'rise', 'items': name}), plain):
+                    self.assertLess(far(a, b), .5)
+
+    def test_the_air_behind_big_words_follows_their_movement(self):
+        for graphic in (GRAPHICS[1], GRAPHICS[8]):
+            seen = {}
+            for name in ('pop', 'dash', 'climb', 'drop', 'shiver', 'drift', 'beat', 'shimmer', 'sink', 'glitch', 'type'):
+                with clip([{'code': 'def draw(c,t,p):\n  c.grad("blue","blue")', 'headline': None, 'graphic': graphic, 'motion': {'text': name}}]) as mod:
+                    seen[name] = render.scene_frame(mod, 's0', 3.9).crop((0, 900, 1080, 1300))
+            for a, b in itertools.combinations(seen, 2):
+                if graphic['type'] == 'hook' or not {a, b} <= moves.CHEER:       # a cheerful goodbye has hearts, whatever its movement
+                    self.assertGreater(far(seen[a], seen[b]), .02, f'{graphic["type"]}: {a} looks like {b}')
+            self.assertEqual(ink(seen['type'], artkit.NAMES['blue'], 6).mean(), 1, 'nothing flies about while somebody types')
+
     def test_every_layout_is_drawn_with_every_movement(self):
         names, cameras = list(moves.MOVES), list(moves.CAMERAS)
         scenes = [{'seg': f's{i}', 'type': 'custom', 'code': PLAIN, 'bg': 'sky', 'headline': {'text': 'ขึ้นยอดเขา'}, 'sub': {'text': 'ช้าลงแล้ว', 'at': 'สาม'}, 'graphic': GRAPHICS[i % len(GRAPHICS)],
@@ -200,19 +336,24 @@ class MoveTests(unittest.TestCase):
                 self.assertIsNone(ImageChops.difference(a, b).getbbox(), (graphic['type'], odd[i % len(odd)]))
 
     def test_the_spoken_word_moves_and_the_line_around_it_stands(self):
+        background = Image.new('RGBA', (core.W, core.H), (90, 120, 200, 255))
+        def line(t, move):
+            im = background.copy()
+            core.subtitles(im, t, move)
+            return im.crop((0, core.SUB_Y - 250, core.W, core.SUB_Y + 250))
         with clip([{}]):
-            background = Image.new('RGBA', (core.W, core.H), (90, 120, 200, 255))
-            def line(t, move):
-                im = background.copy()
-                core.subtitles(im, t, move)
-                return im
             for name in moves.MOVES:
                 early, plain = line(1.25, name), line(1.25, None)          # the second word began at 1.2
-                self.assertIsNotNone(ImageChops.difference(early.convert('RGB'), background.convert('RGB')).getbbox())
+                self.assertIsNotNone(ImageChops.difference(early.convert('RGB'), background.crop((0, 0, *early.size)).convert('RGB')).getbbox())
                 # The words before it stay where they are.
                 left = ImageChops.difference(early.convert('RGB'), plain.convert('RGB')).getbbox()
                 self.assertTrue(left is None or left[0] > 300, (name, left))
-                self.assertLess(far(line(1.95, name), line(1.95, None)), .6, name)
+                self.assertLess(far(line(1.95, name), line(1.95, None)), 2.3, name)
+        with clip([{}], words='ปั๊มน้ำ'):       # signs above signs: nothing of them is cut off while the word moves
+            for name in moves.MOVES:
+                whole = ink(line(1, name), (255, 222, 40)).sum()
+                for x in (.01, .04, .08):
+                    self.assertGreater(ink(line(.3 + x, name), (255, 222, 40)).sum(), .985 * whole, (name, x))
 
 
 class CameraTests(unittest.TestCase):
@@ -238,6 +379,18 @@ class CameraTests(unittest.TestCase):
             with clip([{'motion': motion, 'headline': {'text': 'ขึ้นยอดเขา'}}]) as mod:
                 result, _ = capture_motion(render, mod, 's0', 0, 4, float('inf'))
             self.assertEqual(result['max_changed_fraction'], 0)
+        def seen(mod, t):
+            world, cast, ui = render._layers(mod, 's0', t, engine_motion=False)
+            world.alpha_composite(cast)
+            world.alpha_composite(ui)
+            return world
+        for graphic, name in itertools.product(GRAPHICS, ('pop', 'dash', 'climb', 'swim', 'shiver', 'glitch', 'beat')):
+            with self.subTest(layout=graphic['type'], move=name), clip([{'graphic': graphic, 'motion': {'enter': 'cut', 'text': name, 'items': name, 'camera': 'push'}}]) as mod:
+                self.assertIsNone(ImageChops.difference(seen(mod, 3.6).convert('RGB'), seen(mod, 3.95).convert('RGB')).getbbox())
+        with clip([{'graphic': {**GRAPHICS[2], 'burst': True}, 'motion': {'text': 'climb', 'items': 'climb'}}]) as mod:
+            for a, b in ((.42, 1.1), (1.25, 2), (2.12, 2.9)):
+                with self.subTest('a number counts, bursts and gets its label', first=a):
+                    self.assertIsNone(ImageChops.difference(seen(mod, a).convert('RGB'), seen(mod, b).convert('RGB')).getbbox())
         with clip([{'motion': {'camera': 'sway'}, 'code': 'def draw(c,t,p):\n  c.rect(100+120*t,800,300,300,"black")'}]) as mod:
             self.assertGreater(capture_motion(render, mod, 's0', 0, 4, float('inf'))[0]['max_changed_fraction'], .005)
 
@@ -297,6 +450,30 @@ class ActTests(unittest.TestCase):
             early, late = render.scene_frame(mod, 's0', .9), render.scene_frame(mod, 's0', 3.6)
         self.assertGreater(far(early.crop((200, 500, 900, 1300)), late.crop((200, 500, 900, 1300))), 4)
 
+    def test_a_figure_that_grows_out_of_nothing_can_act(self):
+        """key() with "anticipate" goes a little below its first value: a size below zero for some frames that no preview shows."""
+        code = 'def draw(c,t,p):\n  c.person("กัน",540,800,key(t,[(0,0),(.5,260,"anticipate")]),act="cheer")'
+        for look in ({}, {'portrait_code': PORTRAIT}):
+            with self.subTest(look=look), clip([{'code': code}], cast=[{'name': 'กัน', **look}]) as mod:
+                for t in (0, .04, .08, .12, .3, .5):
+                    render.scene_frame(mod, 's0', t)
+        for size in (-40, 0, float('nan')):
+            characters.draw_person(Image.new('RGBA', (300, 300), (0, 0, 0, 0)), 150, 100, size, 1, body=acts.body('cheer', 1))
+
+    def test_a_sleeper_closes_the_eyes_and_an_old_scene_keeps_them_open(self):
+        portrait = 'def draw(c,t,p):\n  c.circle(0,0,100,"red" if c.mood == "sleep" else "blue")'
+        for look in ({}, {'portrait_code': portrait}):
+            def face(call, motion=None):
+                with clip([{'code': f'def draw(c,t,p):\n  c.person("กัน",540,800,300{call})', 'headline': None, 'motion': motion}], cast=[{'name': 'กัน', **look}]) as mod:
+                    return render.scene_frame(mod, 's0', 2)
+            with self.subTest(look=look):
+                awake = face('')
+                self.assertIsNone(ImageChops.difference(face(',mood="sleep"').convert('RGB'), awake.convert('RGB')).getbbox(), 'the scenes from before the movements ask for it too')
+                self.assertGreater(far(face(',mood="sleep"', {'verb': 'sleep', 'text': 'sink'}), awake), .001)
+                self.assertGreater(far(face(',mood="sleep",act="stand"'), face(',act="stand"')), .001)
+                self.assertGreater(far(face(',act="sleep"'), face(',mood="think",act="sleep"')), .001)
+                self.assertIsNone(ImageChops.difference(face(',act="sleep"').convert('RGB'), face(',mood="sleep",act="sleep"').convert('RGB')).getbbox(), 'who sleeps has closed eyes without a word about it')
+
     def test_an_unknown_limb_is_named_in_the_error(self):
         with self.assertRaisesRegex(artkit.ArtError, 'arm_l, arm_r, leg_l, leg_r'):
             self.figure('def draw(c,t,p):\n  c.limb("tail",0,0,"red")', 'walk', 1)
@@ -329,6 +506,28 @@ class GaugeTests(unittest.TestCase):
                 else:
                     self.assertTrue(full[0] < full[1] < full[2], full)
 
+    def test_a_gauge_fills_along_the_longer_side_of_its_box(self):
+        """The drawing brain chooses the box; a bar may stand and a thermometer may lie."""
+        blue = (40, 90, 255)
+        for kind, (w, h) in itertools.product(('bar', 'stamina', 'battery', 'hearts', 'tube', 'thermo', 'petrol'), ((560, 130), (130, 560), (300, 300))):
+            with self.subTest(kind=kind, box=(w, h)):
+                filled = []
+                for value in (.3, .6, 1):
+                    im = Image.new('RGBA', (1080, 1000), (0, 0, 0, 0))
+                    c = artkit.Canvas(im, {})
+                    c._t = 1.0
+                    c.meter(kind, 540, 500, w, h, value, blue)
+                    x0, y0, x1, y1 = im.getchannel('A').getbbox()
+                    self.assertTrue(x0 > 540 - w / 2 - 60 and x1 < 540 + w / 2 + 60 and y0 > 500 - h / 2 - 60 and y1 < 500 + h / 2 + 60, (x0, y0, x1, y1))
+                    there = ink(im, blue, 40)
+                    filled.append((int(there.sum()), around(there)))
+                self.assertTrue(filled[0][0] < filled[1][0] < filled[2][0], filled)
+                (left, _, right, bottom), (_, top, _, _) = filled[0][1], filled[2][1]
+                if w > h:
+                    self.assertTrue(left < 540 - w / 4 and right < 540, 'from the left')
+                elif h > w:
+                    self.assertTrue(bottom > 500 + h / 4 and top < 500 - h / 4 and filled[0][1][1] > 500, 'from the ground')
+
     def test_a_loss_is_seen_before_the_gauge_rests_lower(self):
         for kind in gauges.KINDS:
             with self.subTest(kind=kind):
@@ -354,6 +553,18 @@ class GaugeTests(unittest.TestCase):
                     continue
                 self.assertGreater(red(self.drawn(kind, .2, calm)), 4 * red(self.drawn(kind, .9, calm)) + 300)
                 self.assertGreater(red(self.drawn(kind, .9, calm, bad='high')), 4 * red(self.drawn(kind, .2, calm, bad='high')) + 300)
+        # It beats there and only there, whatever its colour; at the other end it stands still. (The liquid of a tube and the needle of a dial always move.)
+        beat = calm - math.pi / 9
+        for kind, bad in itertools.product(gauges.KINDS, ('low', 'high')):
+            with self.subTest(kind=kind, bad=bad):
+                worst, best = (.1, .9) if bad == 'low' else (.9, .1)
+                moved = lambda value, **more: far(self.drawn(kind, value, calm, bad=bad, **more), self.drawn(kind, value, beat, bad=bad, **more))
+                alive = moved(.5)
+                self.assertLess(alive, .25)
+                self.assertGreater(moved(worst), 2 * alive + .1)
+                self.assertLess(moved(best), 2 * alive + .05)
+                if kind not in ('hearts', 'thermo', 'dial'):
+                    self.assertGreater(red(self.drawn(kind, worst, calm, bad=bad, color=(40, 90, 255))), 300, 'a colour of its own does not hide the warning')
         # It shakes when the news gets worse, and only then.
         for bad, steps in (('low', [(0, .9), (1, .4)]), ('high', [(0, .4), (1, .9)])):
             other = 'high' if bad == 'low' else 'low'
@@ -390,6 +601,20 @@ class TimingTests(unittest.TestCase):
         self.assertEqual(key(1.5, [(1, (0, 10)), (2, (10, 30), 'linear')]), (5, 20))
         with self.assertRaisesRegex(artkit.ArtError, 'at least one point'):
             key(1, [])
+
+    def test_key_blends_colours_and_names_at_once_what_it_cannot_blend(self):
+        """A mistake that only shows between two points would pass the preview and stop the finished clip."""
+        key = artkit.GLOBALS['key']
+        for red, white in (('red', 'white'), ('#e64646', (255, 255, 255)), ((230, 70, 70), '#fff')):
+            points = [(1, red), (2, white, 'linear')]
+            self.assertEqual([artkit.col(key(t, points)) for t in (0, 1, 1.5, 2, 9)], [(230, 70, 70)] * 2 + [(242, 162, 162)] + [(255, 255, 255)] * 2)
+        mood = [(0, 'normal'), (2, 'shock')]
+        self.assertEqual([key(t, mood) for t in (0, 1.9, 2, 5)], ['normal', 'normal', 'shock', 'shock'], 'a word changes at its point')
+        self.assertEqual(key(1.5, [(1, 0), (2, 10, ['back'])]), key(1.5, [(1, 0), (2, 10)]))
+        for points in ([(0, 1), (5, (1, 2))], [(0, (1, 2)), (5, (1, 2, 3))], [(0, 'red'), (5, 3)], [(0, 'normal'), (5, (1, 2, 3))], [(0, 4), (5, None)], [(0, (1, 2)), (5, (1, None))]):
+            for t in (-1, 0, 2, 9):
+                with self.subTest(points=points, t=t), self.assertRaisesRegex(artkit.ArtError, 'same kind'):
+                    key(t, points)
 
     def test_a_text_can_come_at_its_word(self):
         code = 'def draw(c,t,p):\n  c.grad("purple","purple")\n  c.text(540,1100,"หมดแรง",120,"white",at=c.cue("สาม"),move="slam")'

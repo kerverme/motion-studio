@@ -99,20 +99,41 @@ _EASES = {'linear': lambda x: x, 'ease': _ease, 'in': lambda x: x * x * x, 'out'
           'spring': lambda x: 1 - math.exp(-5 * x) * math.cos(11 * x) * (1 - x), 'bounce': _bounce, 'hold': lambda x: 0.0}
 
 
+def _is_colour(v):
+    try:
+        return bool(col(v))
+    except (ArtError, TypeError, ValueError):
+        return False
+
+
+def _alike(values):
+    """The values of the points of a key() in one form: numbers, tuples of numbers, colours or words."""
+    number = lambda v: isinstance(v, (int, float))
+    if all(map(number, values)):
+        return [float(v) for v in values]
+    if all(isinstance(v, (tuple, list)) and all(map(number, v)) for v in values) and len({len(v) for v in values}) == 1:
+        return [tuple(map(float, v)) for v in values]
+    colours = sum(map(_is_colour, values))
+    if colours == len(values):
+        return [col(v) for v in values]
+    if not colours and all(isinstance(v, str) for v in values):
+        return list(values)
+    raise ArtError('key(): the values of all points must be of the same kind (numbers, tuples of the same length, colours or words), not ' + repr(values)[:120])
+
+
 def _key(t, keys):
-    """The value at t of [(time, value), (time, value, how), …]; `how` is the way to that value. A value is a number or a tuple of numbers."""
+    """The value at t of [(time, value), (time, value, how), …]; `how` is the way to that value. A value is a number, a tuple of numbers or a
+    colour; any other word changes at its point. All points are read in every frame, so that a mistake shows in the preview already."""
     keys = list(keys)[:60]
     if not keys:
         raise ArtError('key(t, [(time, value, "ease"), ...]) needs at least one point')
-    if t <= keys[0][0]:
-        return keys[0][1]
-    for a, b in zip(keys, keys[1:]):
-        if t < b[0]:
-            u = _EASES.get(b[2] if len(b) > 2 else 'ease', _ease)((t - a[0]) / max(1e-6, b[0] - a[0]))
-            if isinstance(a[1], (tuple, list)):
-                return tuple(_lerp(x, y, u) for x, y in zip(a[1], b[1]))
-            return _lerp(a[1], b[1], u)
-    return keys[-1][1]
+    times, values = [float(k[0]) for k in keys], _alike([k[1] for k in keys])
+    k = next((k for k, at in enumerate(times) if t < at), len(keys))
+    if k == 0 or k == len(keys) or isinstance(values[0], str):
+        return values[max(0, k - 1)]
+    how = keys[k][2] if len(keys[k]) > 2 and isinstance(keys[k][2], str) else 'ease'
+    a, b, u = values[k - 1], values[k], _EASES.get(how, _ease)((t - times[k - 1]) / max(1e-6, times[k] - times[k - 1]))
+    return tuple(_lerp(x, y, u) for x, y in zip(a, b)) if isinstance(a, tuple) else _lerp(a, b, u)
 
 
 def col(c, alpha=None):

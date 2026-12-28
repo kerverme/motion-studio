@@ -328,16 +328,17 @@ def headline(img, t, seg, sp):
     if h:
         h = h if isinstance(h, dict) else {'text': h}
         th = opening(sp) if sp.get('_classic_motion') and sp.get('_opening_frame') else behind_cut(seg, sp, at(seg, h.get('at'), 0.0))
-        if t > th:
+        if t > th or sp.get('_moves'):      # the line below knows the height of the title before it comes
             im = tblock(h.get('text'), 88, 960, 800, col(h.get('color'), WHITE), 9, INK, 2)
-            arrive(img, sp, 'text', im, 540, y + im.height / 2 - 50, t, th)
+            if t > th:
+                arrive(img, sp, 'text', im, 540, y + im.height / 2 - 50, t, th)
             y += im.height + 10
         else:
             y += 100
     sb = sp.get('sub')
     if sb:
         sb = sb if isinstance(sb, dict) else {'text': sb}
-        ts = at(seg, sb.get('at'), 0.15)
+        ts = behind_cut(seg, sp, at(seg, sb.get('at'), 0.15))
         if t > ts:
             im = tblock(sb.get('text'), 70, 940, 800, col(sb.get('color'), YEL), 8, INK, 2)
             arrive(img, sp, 'text', im, 540, y + im.height / 2 - 30, t, ts, 1)
@@ -547,7 +548,7 @@ def T_hook(img, d, t, seg, sp):
     move = (sp.get('_moves') or {}).get('text')
     if move is None:
         rays(d, 540, 900, t, (255, 255, 255, 22))
-    else:
+    elif not UI['still']:
         moves.air(d, t, move)
     lines = sp.get('lines') or ([{'text': sp['headline']['text'] if isinstance(sp.get('headline'), dict) else sp.get('headline', '')}] if sp.get('headline') else [])
     y = 480
@@ -606,7 +607,7 @@ def _moved_number(img, d, t, seg, sp, ta, size, val, cy):
         return f"{sp.get('prefix', '')}{fmt_num(v, sp.get('decimals', 0))}{sp.get('suffix', '')}"
     if t < ta - 0.1:
         return
-    blue, move, x = (40, 60, 160), sp['_moves'].get('text') or 'pop', t - ta
+    blue, move, x = (40, 60, 160), sp['_moves'].get('text') or 'pop', 99.0 if UI['still'] else t - ta
     way_, dur = moves.counting(move)
     bg = card(960, 300)
     lab = sp.get('label')
@@ -614,47 +615,48 @@ def _moved_number(img, d, t, seg, sp, ta, size, val, cy):
         im = _rolling(text(val), size, blue, x / dur)
     elif way_ == 'letters':        # wrong digits until the right one is found, from the left to the right
         txt, n = text(val), 0
-        out = ''
+        out, digits = '', re.findall('[0-9]', txt)
         for k, ch in enumerate(txt):
-            n += ch.isdigit()
-            out += ch if not ch.isdigit() or x / dur > n / (sum(c.isdigit() for c in txt) + 1) else str(int(9.99 * artkit._rnd(k, int(x * 18))))
+            n += ch in digits
+            out += ch if ch not in digits or x / dur > n / (len(digits) + 1) else str(int(9.99 * artkit._rnd(k, int(x * 18))))
         im = text_img(out, size, 900, blue, 0)
     else:
         im = text_img(text(val * way_(x / dur)), size, 900, blue, 0)
     jolt = 1 + .13 * math.exp(-9 * (x - dur)) * math.cos(26 * (x - dur)) if x >= dur else 1
-    put(bg, im, 480, 130, jolt)
+    put(bg, im, 480, 130, jolt * min(1, 830 / text_img(text(val), size, 900, blue, 0).width))
     if lab:
         lab = lab if isinstance(lab, dict) else {'text': lab}
         tl = at(seg, lab.get('at'), 0.4)
         if t >= tl:
-            put(bg, tblock(lab.get('text'), 50, 880, 800, (90, 80, 120), 0, INK, 1), 480, 245, pop(t, tl))
+            put(bg, tblock(lab.get('text'), 50, 880, 800, (90, 80, 120), 0, INK, 1), 480, 245, 1 if UI['still'] else pop(t, tl))
     arrive(img, sp, 'items', bg, 540, cy, t, ta - 0.1)
     # Paper rain only where the scene asks for it or celebrates: many numbers are sad.
-    if x >= dur and (sp.get('burst') is True or move == 'burst'):
+    if t >= ta + dur and (sp.get('burst') is True or move == 'burst') and not UI['still']:
         confetti(d, t, ta + dur, 540, cy - 40, 40)
 
 
 def _rolling(txt, size, fill, u):
-    """The wheels of a counter: each digit turns to its place, one after the other."""
-    f = F(size, 900)
-    row = int(size * 1.36)
-    out = Image.new('RGBA', (int(f.getlength(txt)) + 20, row), (0, 0, 0, 0))
-    x, n = 10.0, 0
-    for ch in txt:
-        w = f.getlength(ch)
-        if ch.isdigit():
-            pos = (10 + int(ch)) * eio(clamp((u - n * .07) / .62))
-            n += 1
-            for k in (math.floor(pos), math.floor(pos) + 1):
-                c = str(k % 10)
-                ImageDraw.Draw(out).text((x + (w - f.getlength(c)) / 2, (k - pos) * row - size * .1), c, font=f, fill=fill)
-        else:
-            ImageDraw.Draw(out).text((x, -size * .1), ch, font=f, fill=fill)
-        x += w
+    """The wheels of a counter: each digit turns to its place, one after the other. They end as text_img() writes the text, with room above and
+    below; everything between two digits is written in one piece, because Thai signs belong to the letter before them."""
+    f, txt = F(size, 900), clean(txt) or ' '
+    l, tp, r, b = f.getbbox(txt)
+    row, room, n = int(size * 1.36), int(size * .25), 0
+    out = Image.new('RGBA', (r - l + 12, b - tp + 12 + 2 * room), (0, 0, 0, 0))
+    d = ImageDraw.Draw(out)
+    for part in re.finditer('[0-9]|[^0-9]+', txt):
+        x, y = 6 - l + f.getlength(txt[:part.start()]), 6 - tp + room
+        if part[0] not in '0123456789':
+            d.text((x, y), part[0], font=f, fill=fill)
+            continue
+        pos = (10 + int(part[0])) * eio(clamp((u - n * .07) / .62))
+        n += 1
+        for k in (math.floor(pos), math.floor(pos) + 1):
+            c = str(k % 10)
+            d.text((x + (f.getlength(part[0]) - f.getlength(c)) / 2, y + (k - pos) * row), c, font=f, fill=fill)
     return out
 
 
-def _moved_column(d, t, move, x, base, bw, full, since, c, win):
+def _moved_column(d, t, since, move, x, base, bw, full, c, win):
     """One bar of a comparison in the way of its scene: built from blocks, dropped in one piece, filled like a glass or grown. -> its height now"""
     edge, wide = ((255, 225, 60, 255), 12) if win else (INK + (255,), 8)
     look, x0, x1 = moves.column(move), x - bw / 2, x + bw / 2
@@ -678,12 +680,12 @@ def _moved_column(d, t, move, x, base, bw, full, since, c, win):
         return high
     high = max(8, full * moves.filling(move, since))
     if look == 'glass':
-        d.rounded_rectangle((x0, base - full - 36, x1, base), 26, fill=(235, 245, 255, 70), outline=(255, 255, 255, 150), width=6)
+        d.rounded_rectangle((x0, base - full - 14, x1, base), 26, fill=(235, 245, 255, 70), outline=(255, 255, 255, 150), width=6)
         wild = 5 + 16 * math.exp(-2.4 * since)
         top = [(x0 + bw * k / 16, base - high + math.sin(k * .75 + t * 5) * wild * .6) for k in range(17)]
         d.polygon(top + [(x1, base), (x0, base)], fill=c + (255,))
         d.line(top, fill=(255, 255, 255, 190), width=7)
-        d.rounded_rectangle((x0, base - full - 36, x1, base), 26, outline=edge, width=wide)
+        d.rounded_rectangle((x0, base - full - 14, x1, base), 26, outline=edge, width=wide)
         return max(high, 8)
     d.rounded_rectangle((x0, base - high, x1, base), min(26, high / 2), fill=c + (255,), outline=edge, width=wide)
     return high
@@ -711,7 +713,8 @@ def T_compare(img, d, t, seg, sp):
         win = hl is not None and int(hl) == i and t >= thl
         if t >= ti - 0.05:
             if move:
-                hgt = _moved_column(d, t, move, x, base, bw, max(8, hmax * vals[i] / mx), t - ti, c, win)
+                clock, since = (0.0, 99.0 * (t >= ti)) if UI['still'] else (t, t - ti)
+                hgt = _moved_column(d, clock, since, move, x, base, bw, max(8, hmax * vals[i] / mx), c, win)
             else:
                 d.rounded_rectangle((x - bw / 2, base - hgt, x + bw / 2, base), 26, fill=c + (255,), outline=(255, 225, 60, 255) if win else INK + (255,), width=12 if win else 8)
             disp = it.get('display') or fmt_num(it.get('value', 0))
@@ -1045,9 +1048,9 @@ def T_outro(img, d, t, seg, sp):
     t0 = SEG[seg]['s']
     rnd = random.Random(4)
     move = (sp.get('_moves') or {}).get('text')
-    if move is not None and move not in moves.CHEER:
+    if move is not None and move not in moves.CHEER and not UI['still']:
         moves.air(d, t, move)
-    for i in range(16 if move is None or move in moves.CHEER else 0):
+    for i in range(16 if move is None or move in moves.CHEER and not UI['still'] else 0):
         ph = rnd.uniform(0, 3)
         x = rnd.uniform(80, 1000)
         u = ((t - t0) * 0.35 + ph / 3) % 1.0
@@ -1065,7 +1068,7 @@ def T_outro(img, d, t, seg, sp):
     tc = at(seg, sp.get('icon_at'), 0.3)
     if sp.get('_classic_motion'):
         # The closing picture stands in the middle below the text. The big bubble used to cover it, faces included.
-        cy, size = y + 70 + bob(t, 0, 5), 1.15
+        cy, size = y + 70 + bob(0 if UI['still'] and move else t, 0, 5), 1.15
     else:
         cy, size = max(y + 200, 1000) + bob(t, 0, 12), 2.3
     comment_icon(d, 540, cy, size * pop(t, tc) if t >= tc else 0.01)
@@ -1195,9 +1198,11 @@ def custom_person_style(who):
     return person_style({'who': who})
 
 
-def person_mood(mood, body=None):
+def person_mood(mood, body=None, moved=None):
     if body and body['asleep'] and mood in ('normal', 'sleep'):
         return 'sleep'
+    if mood == 'sleep' and not body and not moved:      # scenes from before the movements were approved with open eyes
+        return 'normal'
     return mood if mood in ('normal', 'happy', 'shock', 'think', 'sad', 'sleep') else 'normal'
 
 
@@ -1209,7 +1214,7 @@ def T_custom(img, d, t, seg, sp):
     if fn is not None:
         hooks = {
             'put': put, 'text_img': text_img,
-            'person': lambda im, who, x, y, size, mood, talk, pose, wave, body=None: draw_person(im, x, y, size, t, style=custom_person_style(who), pose=pose, mood=person_mood(mood, body), talk=talk, wave=wave, body=body),
+            'person': lambda im, who, x, y, size, mood, talk, pose, wave, body=None: draw_person(im, x, y, size, t, style=custom_person_style(who), pose=pose, mood=person_mood(mood, body, sp.get('_moves')), talk=talk, wave=wave, body=body),
             'show': lambda im, pic, x, y, since, move: moves.show(_ui(im), pic, x, y, since, move),
             'cat': lambda im, x, y, size, mood, talk: draw_cat(im, x, y, size, t, mood=mood if mood in ('normal', 'happy', 'shock', 'worried') else 'normal', talk=talk),
             'cue': lambda w: at(seg, str(w)[:40], 0.0) - origin,

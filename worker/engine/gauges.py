@@ -2,7 +2,8 @@
 
 c.meter(kind, x, y, w, h, value, …) draws one with its centre at (x, y). `value` is a level from 0 to 1, or a list of (second, level): from
 that second of the scene on, the gauge goes to that level. Only the list shows a reaction, because only then the gauge knows what it was.
-`bad` is the end of the scale that is bad news: 'low' for strength or money, 'high' for risk, heat or debt. There the gauge is red and beats."""
+`bad` is the end of the scale that is bad news: 'low' for strength or money, 'high' for risk, heat or debt. There the gauge is red and beats.
+Every kind fits a lying and a standing box; what has a direction fills along the longer side, from the left or from the ground up."""
 import math
 
 INK = (30, 22, 50)
@@ -170,21 +171,23 @@ def _heart_at(c, x, y, r, col, half=0, turn=0.0, alpha=1.0):
 
 
 def _hearts(c, w, h, L, col):
-    n = max(2, min(8, round(w / h)))
-    left, before = _count(L.goal, n), _count(L.before, n)
+    long, short = max(w, h), min(w, h)
+    n = max(3, min(8, round(long / short)))
+    left, before, r = _count(L.goal, n), _count(L.before, n), min(short * .43, long / n * .46)
     for k in range(n):
-        x, r = -w / 2 + w * (k + .5) / n, h * .43
-        _heart_at(c, x, 0, r, (92, 80, 118))
+        along = long * ((k + .5) / n - .5)
+        x, y = (along, 0) if w >= h else (0, -along)
+        _heart_at(c, x, y, r, (92, 80, 118))
         if k < left:
             new = _clamp(L.since * 5 - (k - before) * .6) if L.gained and k >= before else 1
-            beat = (.13 if left == 1 else .035) * max(0.0, math.sin(L.t * (9 if left == 1 else 4))) * (k == left - 1)
+            beat = max(.13 * _alarm(L), .035 * math.sin(L.t * 4)) * (k == left - 1)
             if new > .05:
-                _heart_at(c, x, 0, r * (new * (1 + .5 * (1 - new)) + beat), col if L.own else RED)
-                c.ellipse(x - r * .4, -r * .38, r * .2, r * .13, WHITE, -30, .75 * new)
+                _heart_at(c, x, y, r * (new * (1 + .5 * (1 - new)) + beat), col if L.own else RED)
+                c.ellipse(x - r * .4, y - r * .38, r * .2, r * .13, WHITE, -30, .75 * new)
         elif k < before and L.lost and L.since < .9:
             q = L.since
             for side in (-1, 1):
-                _heart_at(c, x + side * 70 * q, -120 * q + 520 * q * q, r, col if L.own else RED, side, side * 90 * q, _clamp(1.7 - 1.9 * q))
+                _heart_at(c, x + side * 70 * q, y - 120 * q + 520 * q * q, r, col if L.own else RED, side, side * 90 * q, _clamp(1.7 - 1.9 * q))
 
 
 def _ring(c, w, h, L, col):
@@ -274,24 +277,43 @@ def _signal(c, w, h, L, col):
             c.rect(x, h / 2 - bh * full, bw, bh * full, col, bw * .24, outline=INK, ow=7)
 
 
+# Drawn lying (from the left) or standing (from the ground), and at most this thick for their length. In a box of the other shape they are turned.
+LYING, STANDING = {'bar': .4, 'stamina': .4}, {'tube': .6, 'thermo': .4}
+
+
+def _shaped(c, kind, w, h, L, col):
+    """The gauge itself in its box; a bar in a high box stands, a thermometer in a wide one lies."""
+    turn = -90 if kind in LYING and h > w else 90 if kind in STANDING and w > h else 0
+    if turn:
+        c.push(); c.rotate(turn)
+        KINDS[kind](c, h, w, L, col)
+        c.pop()
+    else:
+        KINDS[kind](c, w, h, L, col)
+
+
 KINDS = {'bar': _bar, 'stamina': _stamina, 'tube': _tube, 'battery': _battery, 'hearts': _hearts, 'ring': _ring, 'dial': _dial, 'thermo': _thermo, 'stack': _stack, 'signal': _signal}
 
 
 def draw(c, kind, x, y, w, h, value, t, color=None, label=None, bad='low'):
-    L = Level(value, t, bad)
+    L, kind = Level(value, t, bad), kind if kind in KINDS else 'bar'
     w, h = max(30.0, float(w)), max(20.0, float(h))
+    thick = LYING.get(kind) or STANDING.get(kind) or 1
+    w, h = (w, min(h, w * thick)) if w > h or w == h and kind in LYING else (min(w, h * thick), h)
     col = _colour(color, L.good(L.now))
     L.own = color is not None
     c.push()
     c.move(x + math.sin(t * 57) * 26 * L.jolt * L.worse, y + math.sin(t * 43) * 14 * L.jolt * L.worse)
     beat = _alarm(L)
+    c.push(); c.scale(1 + .05 * beat)       # bad news beats like a heart, whatever the gauge
     if beat and kind in ('bar', 'stamina', 'battery'):       # a red glow around a gauge that is nearly empty
         c.rect(-w / 2 - 20, -h / 2 - 20, w + 40, h + 40, RED, min(w, h) * .4, alpha=.34 * beat)
     elif beat and kind == 'ring':
         c.circle(0, 0, min(w, h) / 2 + 24, RED, alpha=.34 * beat)
     elif beat:
         col = _blend(col, WHITE, .4 * beat)
-    KINDS.get(kind, _bar)(c, w, h, L, col)
+    _shaped(c, kind, w, h, L, col)
+    c.pop()
     if label:
         size = max(44, min(64, min(w, h) * .5))
         c.text(0, -h / 2 - size * (.95 if w >= h else 1.15), str(label), size)

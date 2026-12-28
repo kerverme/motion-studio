@@ -99,6 +99,7 @@ def draw_person(base, cx, cy, S, t, style=None, pose='stand', mood='normal', tal
     white turtleneck, navy blazer, beige chinos, grey loafers. style keys (see look_style): hairstyle, hair, skin, skin_shadow,
     top, jacket, jacket_dark, inner, bottom, pants, shoes, frame, glasses (round|square|none), accessories, acc, strap.
     (cx, cy) = centre of the head, S = head width."""
+    S = max(10, S)
     if style and style.get('portrait_code'):
         from .artkit import draw_portrait
         return draw_portrait(base, style['portrait_code'], cx, cy, S, t, mood=mood, talk=talk, wave=wave, pose=pose, alpha=alpha, body=body)
@@ -117,7 +118,6 @@ def draw_person(base, cx, cy, S, t, style=None, pose='stand', mood='normal', tal
     gl = st.get('glasses')
     gl = 'none' if (not glasses or gl == 'none') else (gl if gl in ('round', 'square') else 'round')
     HAIR_HI = tuple(min(255, int(v * 1.6 + 40)) for v in HAIR)
-    S = max(10, S)
     L = int(S * 3.6 * K)
     s = S * K
     lay = Image.new('RGBA', (L, L), (0, 0, 0, 0))
