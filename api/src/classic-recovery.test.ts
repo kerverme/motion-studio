@@ -75,22 +75,33 @@ test('a saved checkpoint avoids provider reads and stale or incomplete previews 
   row.status='writing';assert.equal((await post({})).status,409);
   assert.deepEqual(reads,[]);assert.equal(checks.length,2);
 });
-test('a rewrite that stopped before it wrote texts is reviewed with the texts saved for the same storyboard',async()=>{
-  const {row,parents,post,reads,checks}=fixture(), texts={state:{classicSubmit:metadata}};
+test('a rewrite of a stopped draft is reviewed with the texts that were accepted for the same storyboard',async()=>{
+  const {row,parents,post,reads,checks}=fixture(), other={title_th:'ชื่ออื่น'};
+  const accepted=(classicSubmit:object)=>({state:{classicSubmit}});
+  const sent=(texts:object)=>({state:{history:[{type:'function_call',name:'submit_episode',arguments:JSON.stringify(texts)}]}});
   Object.assign(row,{parent_id:'second',log:[]});
-  parents.second={parent_id:'first',storyboard:{script},planner_checkpoint:null};
-  parents.first={parent_id:null,storyboard:{script:script.slice(1)},planner_checkpoint:texts};
-  assert.equal((await post({})).status,422,'the texts of another storyboard');
-  parents.first={parent_id:null,storyboard:{script},planner_checkpoint:null};
-  assert.equal((await post({})).status,422,'no draft before it has texts');
+  // The storyboard and the saved work of the draft before it (second), of the one before that (first), and its own.
+  const show=(own:any,second:any,first:any,board=script)=>{
+    row.planner_checkpoint=own;row.revision=String(checks.length);
+    parents.second={parent_id:'first',storyboard:{script},planner_checkpoint:second};
+    parents.first={parent_id:null,storyboard:{script:board},planner_checkpoint:first};
+    return post({});
+  };
+  assert.equal((await show(null,null,accepted(metadata),script.slice(1))).status,422,'the texts of another storyboard');
+  assert.equal((await show(null,null,null)).status,422,'no draft before it has texts');
   assert.equal(checks.length,0);
-  parents.first.planner_checkpoint=texts;
-  assert.equal((await post({})).status,200);
-  assert.deepEqual(checks[0].payload.owner_review.metadata,metadata);
-  // Its own texts come first.
-  row.revision='later';row.planner_checkpoint=texts;parents.second.planner_checkpoint={state:{classicSubmit:{title_th:'ชื่อเดิม'}}};
-  assert.equal((await post({})).status,200);
-  assert.deepEqual([checks[1].payload.owner_review.metadata,reads],[metadata,[]]);
+  for(const [what,own,second,first] of [
+    ['it stopped before it wrote texts',null,null,accepted(metadata)],
+    ['its own texts, and those of the draft before it, were sent back by a check',sent(other),sent(other),accepted(metadata)],
+    ['its own accepted texts come first',accepted(metadata),accepted(other),accepted(other)],
+    ['the latest accepted texts come next',null,accepted(metadata),accepted(other)],
+    ['nobody knows whether these were accepted, so its own come first',sent(metadata),sent(other),sent(other)],
+    ['and then the latest ones before it',null,sent(metadata),sent(other)],
+  ] as [string,any,any,any][]){
+    assert.equal((await show(own,second,first)).status,200,what);
+    assert.deepEqual(checks.at(-1).payload.owner_review.metadata,metadata,what);
+  }
+  assert.deepEqual([checks.length,reads],[6,[]]);
 });
 test('unrelated receipt IDs, ambiguous submissions and non-Classic drafts cannot open a new worker check',async()=>{
   const {row,post,reads,checks}=fixture();

@@ -2724,7 +2724,8 @@ function openDraft(id){
             d.status==='failed'&&!receipt?(d.rewrite_refusal ? h('p',{class:'sub'},d.rewrite_refusal) : d.uncertain_planner_charge
               ? h('div',{},h('p',{class:'sub'},'ยอดค่าใช้จ่ายของคำขอก่อนหน้ายังไม่ยืนยัน หากเริ่มร่างใหม่ อาจเสียเครดิตซ้ำ'),
                   h('button',{class:'btn',on:{click:()=>rewrite(d,d.note||'',{confirm_new_planning:true})}},'อนุมัติใช้เครดิตเริ่มร่างใหม่'))
-              : h('button',{class:savedArt?'btn quiet':'btn primary',on:{click:()=>rewrite(d,d.note||'')}},savedArt?'เริ่มเขียนใหม่ด้วย AI':'ลองใหม่')):'',
+              : [savedArt?h('p',{class:'sub',style:'margin:0;flex-basis:100%'},'ร่างใหม่จะแทนที่ร่างนี้ทันที และคุณอาจตรวจและอนุมัติภาพที่บันทึกไว้ไม่ได้อีก'):'',
+                  h('button',{class:savedArt?'btn quiet':'btn primary',on:{click:()=>rewrite(d,d.note||'')}},savedArt?'เริ่มเขียนใหม่ด้วย AI':'ลองใหม่')]):'',
             h('button',{class:'btn quiet',on:{click:()=>discard(d)}},'ทิ้ง')) : '');
         return;
       }

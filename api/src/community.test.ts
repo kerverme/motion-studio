@@ -199,8 +199,8 @@ test('a rewrite that its maximum cannot pay for is refused, so the finished draf
   await query(`INSERT INTO planner_spend_requests (lineage_id,draft_id,turn,call_key,stage,provider,model,reserved_usd)
     SELECT lineage_id,draft_id,turn+1,call_key,stage,provider,model,$1 FROM planner_spend_requests`, [most]);
   const left = (usd: number) => query("UPDATE planner_spend_requests SET state='settled', actual_usd=(2-$1::numeric)/(SELECT count(*) FROM planner_spend_requests)", [usd]);
-  const refused = async (why: RegExp, status: string, body = {}) => {
-    const answer = await rewrite(draftId, body);
+  const refused = async (why: RegExp, status: string) => {
+    const answer = await rewrite(draftId);
     assert.equal(answer.status, 409, status);
     const { error } = (await answer.json()) as any;
     assert.match(error, why);
@@ -217,7 +217,9 @@ test('a rewrite that its maximum cannot pay for is refused, so the finished draf
     await left(needs - 0.01);
     await refused(new RegExp(`เหลือ \\$\\d\\.\\d\\d .*ประมาณ \\$${needs.toFixed(2)} .*${instead.source}`), status);
   }
-  await refused(/ประมาณ/, 'ready', { model: 'gpt-6.2-astra' }); // a brain that has sent nothing yet
+  const otherModel = await rewrite(draftId, { model: 'gpt-6.2-astra' });
+  assert.deepEqual([otherModel.status, await drafts(), (await draft(draftId)).status], [409, 1, 'ready']);
+  assert.match(((await otherModel.json()) as any).error, /ยังไม่รู้ว่าสมองที่เลือกต้องใช้เงินเท่าไร .*ทิ้งร่างนี้ก่อน/);
   await left(2);
   await query("UPDATE planner_spend_caps SET blocked_reason='ยอดเกินที่จองไว้'");
   await refused(/หยุดส่งคำขอของงานนี้ไว้แล้ว: ยอดเกินที่จองไว้/, 'ready');

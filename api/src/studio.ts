@@ -2193,8 +2193,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   }
 
   /** Why this model, or this pair of brains, cannot write this draft again, or null. A stored rewrite replaces the draft
-   *  at once, so the owner hears it before that. */
-  async function rewriteRefusal(row: any, model: string, brains?: ClassicBrainsT | null): Promise<string | null> {
+   *  at once, so the owner hears it before that. `givesUp`: finished work of the draft is not taken over. */
+  async function rewriteRefusal(row: any, givesUp: boolean, model: string, brains?: ClassicBrainsT | null): Promise<string | null> {
     const community = row.source_type === 'community', outdated = await communityOutdated(row);
     if (outdated) return outdated + ' จึงเขียนใหม่ไม่ได้';
     const store = spendStore(pool), lineage = spendLineageOf(row), spend = await store.status(lineage);
@@ -2202,15 +2202,15 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (!spend) why = community ? NO_MAXIMUM : '';
     else if (spend.blocked_reason) why = `หยุดส่งคำขอของงานนี้ไว้แล้ว: ${spend.blocked_reason}`;
     else {
-      // A finished draft is given up for one that takes every step again: the largest request so far, and a tenth more
-      // for the old script that goes along. The brains that wrote it count too, because a new one has sent nothing yet.
-      // A failed draft goes on from what it saved, or starts again with nothing to lose: it is only refused when not
-      // even the smallest request so far would fit.
-      const ready = row.status === 'ready', models = [model, brains?.drawing.model];
-      if (ready) models.push(row.model, row.creative?.classic_brains?.drawing.model);
-      const one = await store.perRequest(lineage, models.filter((m): m is string => !!m));
-      const needs = !one ? 0 : ready ? one.most * 1.1 : one.least;
-      if (spend.committed_usd + needs > spend.cap_usd + 1e-9)
+      // What the draft's brains reserved for one request tells what a rewrite by the same brains needs. Finished work is
+      // given up only for a rewrite that can be paid for: it takes every step again, so the largest request counts, and a
+      // tenth more for the old script that goes along. Otherwise there is nothing to lose: the draft goes on with the work
+      // that is left, or starts again, and is only refused when not even the smallest request would fit.
+      const own = [row.model, row.creative?.classic_brains?.drawing.model ?? row.model], chosen = [model, brains?.drawing.model ?? model];
+      const sent = await store.perRequest(lineage), unknown = own.some((m, i) => chosen[i] !== m || !sent[m]);
+      const needs = unknown ? 0 : givesUp ? 1.1 * Math.max(...own.map(m => sent[m]!.most)) : Math.min(...own.map(m => sent[m]!.least));
+      if (unknown && givesUp) why = 'ร่างนี้มีเพดานค่าใช้จ่าย และยังไม่รู้ว่าสมองที่เลือกต้องใช้เงินเท่าไร';
+      else if (spend.committed_usd + needs > spend.cap_usd + 1e-9)
         why = `เพดานค่าใช้จ่ายของร่างนี้เหลือ ${spendMoney(Math.max(0, spend.cap_usd - spend.committed_usd))} แต่การเขียนใหม่ต้องมีเงินให้จองประมาณ ${spendMoney(needs)} ต่อหนึ่งคำขอ`;
     }
     return why && why + ' จึงเขียนใหม่ไม่ได้ · ' + (!community ? 'ถ้าต้องการบทใหม่ ให้สร้างร่างใหม่พร้อมเพดานใหม่'
@@ -2457,7 +2457,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   // The press checks this again. A ledger that cannot be read must not hide the draft.
   const refusalView = async (r: any) => {
     if (!['ready', 'failed'].includes(r.status)) return null;
-    try { return await rewriteRefusal(r, r.model, r.creative?.classic_brains); }
+    try { return await rewriteRefusal(r, r.status === 'ready', r.model, r.creative?.classic_brains); }
     catch (e) { console.error('studio rewrite check', r.id, e instanceof Error ? e.message : e); return null; }
   };
   app.get('/app/api/studio/drafts/:id', g, async (c) => {
@@ -2837,8 +2837,6 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (['queued','researching','writing'].includes(row.status)) {
       return c.json({error:'ร่างนี้อยู่ระหว่างทำงาน โปรดรอผลของร่างเดิมก่อนเขียนใหม่'},409);
     }
-    const refusal = await rewriteRefusal(row, model, classicBrains); // the story and the draft are checked again where the rewrite is stored
-    if (refusal) return c.json({error: refusal}, 409);
     if(!classicBrains){
       try{validateDrawingRequest(rewriteCreative?.engine,model,b.drawing_reasoning);}
       catch(e){return c.json({error:String(e)},422);}
@@ -2848,6 +2846,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const reuseCheckpoints = !!(row.status === 'failed' && row.storyboard &&
       (row.creative?.engine!=='lemo'||model===row.model&&(writing?.reasoning??b.reasoning??row.reasoning)===row.reasoning&&
         JSON.stringify(rewriteCreative.settings)===JSON.stringify(row.creative.settings)) && sameNarration && recurringCharacter === (row.recurring_character === true) && presenterKind === parsePresenterKind(row.presenter_kind, 'legacy') && (b.note === undefined || String(b.note).trim() === String(row.note || '').trim()));
+    // The story and the draft are checked again where the rewrite is stored.
+    const refusal = await rewriteRefusal(row, row.status === 'ready' || !!row.storyboard && !reuseCheckpoints, model, classicBrains);
+    if (refusal) return c.json({error: refusal}, 409);
     if(rewriteCreative?.engine==='classic'&&!classicBrains){
       const saved=model===row.model?row.creative.drawing_reasoning:undefined;
       const fallback=reuseCheckpoints&&model===row.model?undefined:drawingDefault(PROVIDER,model);

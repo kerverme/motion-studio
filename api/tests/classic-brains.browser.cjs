@@ -459,13 +459,27 @@ test('A capped Classic draft says beside the button what a rewrite can still use
   await edit.locator('summary').click();
   await edit.getByText(refusal,{exact:true}).waitFor();
   assert.deepEqual([await button('ให้ AI ปรับบท').count(),await edit.locator('textarea').count()],[0,0]);
-  // A failed draft that has too little left for its own brains may go on with cheaper ones. Nothing is sent for a stopped one.
+  // A failed draft that has too little left for its own brains may go on with other ones. Nothing is sent for a stopped lineage.
   await show({status:'failed',job_id:null,rewrite_refusal:refusal});
   await drawer.getByText(refusal,{exact:true}).waitFor();
   assert.deepEqual([await button('ลองใหม่').count(),await change.count()],[0,1]);
   await show({status:'failed',job_id:null,rewrite_refusal:refusal,spend:{...spend,blocked_reason:'ตรวจยอด'}});
   await drawer.getByText(refusal,{exact:true}).waitFor();
   assert.deepEqual([await button('ลองใหม่').count(),await change.count()],[0,0]);
+});
+
+test('A stopped draft that can be approved by hand says before the press what a rewrite puts at risk',async({browser,state})=>{
+  const {page}=await open(browser,{width:390,height:844,state});
+  const drawer=page.locator('.drawer'),warning=drawer.getByText('ร่างใหม่จะแทนที่ร่างนี้ทันที และคุณอาจตรวจและอนุมัติภาพที่บันทึกไว้ไม่ได้อีก',{exact:true});
+  for(const [done,button,warnings] of [[1,'เริ่มเขียนใหม่ด้วย AI',1],[0,'ลองใหม่',0]]){
+    state.draft={...savedDraft,status:'failed',job_id:null,scene_progress:{done,total:1}};
+    await page.reload();await ready(page);
+    await page.evaluate(id=>openDraft(id),draftId);
+    await drawer.getByRole('button',{name:button,exact:true}).waitFor();
+    assert.equal(await warning.count(),warnings,button);
+    await noOverflow(page);
+    if(output)await drawer.locator('.actions').screenshot({path:path.join(output,'mobile-stopped-'+done+'.png'),animations:'disabled'});
+  }
 });
 
 test('Desktop, tablet and mobile layouts do not overflow in linked or separate mode',async({browser,state})=>{
