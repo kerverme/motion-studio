@@ -194,7 +194,7 @@ input[type=datetime-local],input[type=password]{width:100%;padding:10px 12px;bor
 @media (prefers-reduced-motion:reduce){.bar.live i::after,.bar.live.indet i{animation:none}}
 
 /* jobs */
-.job{display:grid;grid-template-columns:1fr auto;gap:6px 16px;padding:16px 0;border-bottom:1px solid var(--line)}
+.job{display:grid;grid-template-columns:1fr auto;gap:6px 16px;padding:16px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .job b{font-family:var(--serif);font-weight:600;font-size:16.5px}
 .bar{height:4px;background:var(--line);border-radius:2px;overflow:hidden;grid-column:1/-1}
 .bar i{display:block;height:100%;background:var(--data);border-radius:2px}
@@ -638,7 +638,11 @@ async function draftPost(path, payload){
   try{
     const result=await api(path,{method:'POST',headers:{'idempotency-key':pending.key},body:pending.body});
     clear();return result;
-  }catch(e){if(e.status===401?!again:e.status>=400&&e.status<500&&e.status!==408)clear();throw e;}
+  }catch(e){
+    if(e.status===401?!again:e.status>=400&&e.status<500&&e.status!==408)clear();
+    else if(e.status!==401&&!e.body?.error)e.message='ยังไม่ได้คำตอบจากระบบ กดอีกครั้งเพื่อตรวจคำสั่งเดิม ระบบจะไม่สร้างงานซ้ำ';
+    throw e;
+  }
 }
 // The service is asked for this request first, and gets it only when it does not know it. The press before the login ended does
 // not send it any more: that question went on after the password by itself.
@@ -1398,8 +1402,8 @@ function lengthChoice(d){
   return {node:lengths.length?h('div',{class:'clip-length'},h('label',{class:'sub'},'ความยาวคลิป',clip.select),clip.hint):'',select:clip.select,changed,
     fields:()=>changed()?{target_seconds:clip.chosen().seconds}:{}};
 }
-/** `settings`: those of a Lemo draft as its page shows them, also when they are not saved. */
-function lengthRewrite(d,close,settings=()=>d.creative.settings){
+/** `settings`: those of a Lemo draft as its page shows them, also when they are not saved. `unsaved`: what does not go along. */
+function lengthRewrite(d,close,settings=()=>d.creative.settings,unsaved=''){
   const length=lengthChoice(d),error=h('p',{class:'err',role:'alert'});
   if(!length.node)return '';
   const button=h('button',{type:'button',class:'btn',disabled:true,on:{click:async()=>{
@@ -1412,7 +1416,7 @@ function lengthRewrite(d,close,settings=()=>d.creative.settings){
   length.select.addEventListener('change',()=>{button.disabled=!length.changed();});
   return h('details',{class:'length-change'},h('summary',{},'สั่งเขียนใหม่ด้วยความยาวอื่น'),
     h('p',{class:'sub'},'ความยาวใหม่ต้องเขียนบทและวาดใหม่ทั้งหมด มีค่าใช้จ่าย LLM เพิ่ม และร่างใหม่จะแทนที่ร่างนี้'),
-    rewriteTerms(d),length.node,h('div',{},button),error);
+    rewriteTerms(d),length.node,unsaved,h('div',{},button),error);
 }
 
 const removalSelections = {create:new Set(), working:new Set()}, removalShown = {};
@@ -2105,7 +2109,8 @@ function lemoBrains({writing,drawing,mode,review=false,repair=false,onRewrite,va
     finally{loading=false;update.disabled=chooser.disabled=false;showAll();}
   }
   function value(){
-    if(!catalog||loading)throw Error('รอตรวจรายชื่อโมเดลก่อน');
+    if(loading)throw Error('รอตรวจรายชื่อโมเดลก่อน');
+    if(!catalog)throw Error('โหลดรายชื่อโมเดลไม่ได้ กด “'+v.refresh+'” แล้วลองอีกครั้ง');
     const problem=(!repair&&w.note.textContent)||d.note.textContent;
     if(problem)throw Error(problem);
     return repair?{...d.state}:{brain_mode:chooser.value,writing_brain:{...w.state},scene_brain:{...d.state}};
@@ -2518,29 +2523,33 @@ async function creativeDraftView(body,d,refresh,close){
     put(body,title,runs,production);lemoJobTracker(production,d,close);
     if(!d.creative.selection?.plan||!d.storyboard?.script||!d.draft)return;
   }
-  const creative=d.creative,selection=creative.selection,plan=structuredClone(selection.plan),settings=structuredClone(creative.settings),script=structuredClone(d.storyboard.script);
+  const creative=d.creative,selection=creative.selection,plan=structuredClone(selection.plan),script=structuredClone(d.storyboard.script);
+  let settings=structuredClone(creative.settings);   // the saved ones; the form has its own until a save
   const editable=d.status==='ready'&&!d.job_id;
   const err=h('div',{class:'err',role:'alert'}),status=h('p',{class:'sub',role:'status',hidden:true});
   const editor=h('fieldset',{style:'border:0;min-width:0;margin:0;padding:0'});
   const details=h('details',{},h('summary',{},editable?'ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต':'ดูบทและรายละเอียดฉาก หรือสั่งวาดฉากใหม่'),editor);
   let dirty=false,busy=false,approve;
+  // A draft that is written again goes on from the saved script.
+  const words=()=>script.map(s=>s.text).join('\n'),savedWords=words();
+  const unsaved=h('p',{class:'warn',hidden:true},'บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน');
   function markEdited(){
     if(!editable)return;
-    dirty=true;
+    dirty=true;unsaved.hidden=words()===savedWords;
     if(approve)approve.disabled=true;
     status.hidden=false;status.textContent='บันทึกการแก้ไขเพื่อดูวงเงินล่าสุดก่อนยืนยันผลิต';
   }
   editor.addEventListener('input',markEdited);
   editor.addEventListener('change',markEdited);
   if(d.job_id)body.append(status,details,err);
-  else put(body,title,runs,lengthNotice(d),production,status,details,editable&&!d.rewrite_refusal?lengthRewrite(d,close,()=>dirty?formSettings():settings):'',err);
+  else put(body,title,runs,lengthNotice(d),production,status,details,editable&&!d.rewrite_refusal?lengthRewrite(d,close,shownSettings,unsaved):'',err);
   const savedWriter=settings.writing_brain||{provider:d.model?.startsWith('claude-')?'anthropic':'openai',model:d.model,reasoning:d.reasoning||(d.model?.startsWith('claude-')?'auto':'medium')};
   const savedDrawing=settings.scene_brain||{provider:'openai',model:d.model};
   const sceneBrain=lemoBrains({review:true,mode:settings.brain_mode,writing:savedWriter,
     drawing:{...savedDrawing,reasoning:lemoLevel(savedDrawing,d.reasoning)},
     onRewrite:async pair=>{
       if(!confirm('เริ่มเขียนบทใหม่ด้วยโมเดลที่เลือกและใช้เครดิตวางแผนเพิ่มเติม?'))return;
-      const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{creative:{...settings,...pair},note:d.note||''});
+      const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{creative:{...shownSettings(),...pair},note:d.note||''});
       openDraft(r.id);
     }});
   const quoteReady=editable?Promise.all([sceneBrain.load(),loadQuote()]):Promise.resolve();
@@ -2566,20 +2575,21 @@ async function creativeDraftView(body,d,refresh,close){
   const locked=h('input',{type:'checkbox',checked:settings.locked,disabled:!editable});locked.addEventListener('change',()=>{settings.locked=locked.checked;styleSel.disabled=modeSel.disabled=locked.checked;});
   const budget=h('input',{class:'field',type:'number',min:0,max:1000,step:'any',required:true,value:settings.max_usd});
   // The settings as the form shows them, for a save and for a draft that is written again.
-  const formSettings=()=>{
+  function formSettings(){
     const amount=budget.valueAsNumber;
     if(!Number.isFinite(amount)||amount<=0||amount>1000)throw Error('กรอกวงเงินผลิตมากกว่า 0 และไม่เกิน 1,000 USD');
-    settings.max_usd=amount;
-    const pair=sceneBrain.value();
-    if(settings.writing_brain||pair.brain_mode==='linked'||sceneBrain.changed())Object.assign(settings,pair);
-    else settings.scene_brain=lemoSceneChoice(savedDrawing,pair.scene_brain,d.reasoning);
-    settings.mode=locked.checked?'manual':modeSel.value;
-    if(settings.mode==='manual')settings.manual_style=styleSel.value;else delete settings.manual_style;
-    return settings;
-  };
+    const pair=sceneBrain.value(),shown={...settings,max_usd:amount,mode:locked.checked?'manual':modeSel.value};
+    if(settings.writing_brain||pair.brain_mode==='linked'||sceneBrain.changed())Object.assign(shown,pair);
+    else shown.scene_brain=lemoSceneChoice(savedDrawing,pair.scene_brain,d.reasoning);
+    if(shown.mode==='manual')shown.manual_style=styleSel.value;else delete shown.manual_style;
+    return shown;
+  }
+  function shownSettings(){return dirty?formSettings():settings;}
   const save=async()=>{
     if(sceneBrain.changed())throw Error('กรุณาเขียนบทใหม่หรือเลือกสมองเขียนบทเดิม');
-    return api('/app/api/creative/'+d.id,{method:'PATCH',body:JSON.stringify({settings:formSettings(),plan,...(creative.engine==='lemo'?{script}:{})})});
+    const shown=formSettings();
+    await api('/app/api/creative/'+d.id,{method:'PATCH',body:JSON.stringify({settings:shown,plan,...(creative.engine==='lemo'?{script}:{})})});
+    settings=shown;
   };
   const identity=h('div',{class:'chars'},h('h3',{},creative.engine==='lemo'?'Lemo Creative Motion':'Classic Motion Studio'),editable?sceneBrain.node:h('p',{},'สมองเขียนบท · '+lemoBrainSummary(savedWriter)+' · สมองวาดฉาก · '+lemoBrainSummary(savedDrawing,d.reasoning)),h('label',{},'การเลือกสไตล์',modeSel),h('label',{},'แนวภาพหลัก',styleSel),creative.engine==='lemo'?sample:'',h('div',{style:'display:flex;gap:8px;margin:12px 0'},plan.identity.palette.map(color=>h('span',{title:color,style:'display:block;border-radius:12px;width:45px;height:45px;background:'+color}))),h('p',{class:'sub'},'ตัวอย่างแนวภาพจาก fixture และพาเลต · เฟรมของเรื่องนี้จะปรากฏเมื่อเรนเดอร์ฉาก'),h('p',{},plan.identity.direction),h('ul',{},selection.selected.reasons.map(x=>h('li',{},x))),selection.low_confidence?h('p',{class:'warn'},selection.selected.unassessed?'เลือกสไตล์เอง · กรุณาตรวจแผนฉากก่อนผลิต':'AI ยังไม่มั่นใจในสไตล์นี้ กรุณาตรวจทางเลือกและยืนยันก่อนผลิต'):'',h('label',{class:'check'},locked,' ล็อกสไตล์ทั้งเรื่อง'),h('p',{class:'sub'},'ทางเลือก: '+selection.alternatives.map(x=>x.id+' '+Math.round(x.score*100)+'%').join(' · ')));
   const scenes=plan.scenes.map((scene,i)=>{
@@ -2904,7 +2914,8 @@ function openDraft(id){
         return bits.filter(Boolean).join(' · '); };
       // The server estimates the length from finished clips. The start of a scene and an edited script get their share of it.
       const letters=texts=>texts.join('').replace(/\s+/g,'').length, script=(dr.script||[]).map(s=>s.text);
-      const clipTime=texts=>d.estimated_seconds*letters(texts)/(letters(script)||1);
+      // An answer from before the choice has no estimate. Its page counted 13.4 characters per second.
+      const clipTime=texts=>(d.estimated_seconds??letters(script)/13.4)*letters(texts)/(letters(script)||1);
       const charInfo = h('span',{class:'sub'});
       const updChars = ()=>{ const texts=Object.values(segAreas).map(a=>a.value); charInfo.textContent = texts.join('').length+' ตัวอักษร ≈ '+fmtDur(clipTime(texts)); };
       const T0={}; (dr.script||[]).forEach((s,i)=>{ T0[s.id]=Math.round(clipTime(script.slice(0,i))); });
@@ -2959,7 +2970,7 @@ function openDraft(id){
         rewriteTerms(d), noteBox,
         canChangeCharacterPolicy?h('label',{class:'check'},useStoryCharacters,h('span',{},'เปลี่ยนเป็นตัวละครตามเนื้อเรื่อง · AI เลือกตัวละครและวาดตัวอย่างใหม่ตาม storyboard')):'',
         length.node,
-        h('div',{}, h('button',{class:'btn',on:{click:()=>rewrite(d, noteBox.value.trim()||(length.changed()?d.note||'':''),canChangeCharacterPolicy&&useStoryCharacters.checked?{presenter_kind:'context',recurring_character:false}:{},length)}},'เขียนใหม่'))));
+        h('div',{}, h('button',{class:'btn',on:{click:()=>rewrite(d, noteBox.value.trim()||d.note||'',canChangeCharacterPolicy&&useStoryCharacters.checked?{presenter_kind:'context',recurring_character:false}:{},length)}},'เขียนใหม่'))));
       put(body, head,
         isComm ? h('div',{class:'note'}, h('b',{},'เรื่องจากผู้ชนะโหวต Community'), ' · ร่างนี้เขียนจากเรื่องที่ผู้ชมส่งมา ตรวจว่าไม่มีข้อมูลส่วนตัวหรือเนื้อหาที่ไม่เหมาะ แล้วกด “อนุมัติและส่งผลิต” (ระบบไม่ผลิตและไม่โพสต์เอง)') : '',
         title,lengthNotice(d),d.status==='submitted'?clipCostPanel(d.costs):null, dr.angle?h('p',{class:'sub',style:'margin:0'}, dr.angle):'',

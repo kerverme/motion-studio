@@ -439,6 +439,7 @@ test('An optional spend cap is sent as typed with its baht amount; a blank cap s
   for(const context of blank.contexts)await context.close();
 });
 
+const unanswered='ยังไม่ได้คำตอบจากระบบ กดอีกครั้งเพื่อตรวจคำสั่งเดิม ระบบจะไม่สร้างงานซ้ำ';
 test('An order that the ended login refused goes out as the form says at the next press, and one without an answer as it was',async({browser,state})=>{
   state.orders=['login ended','login ended'];
   const {page}=await open(browser,{state});
@@ -463,6 +464,7 @@ test('An order that the ended login refused goes out as the form says at the nex
   // The order without an answer may have been stored. The login that ended after it says nothing about that.
   state.orders=['no answer','login ended'];
   await order('ช้างในสวน');
+  await page.getByText(unanswered,{exact:true}).waitFor();
   await order('นกบนฟ้า');
   await login();
   await order('นกบนฟ้า');
@@ -643,10 +645,11 @@ const heldOrder=async(state,press,controls,refusal)=>{
 const answered=page=>page.waitForFunction(()=>!Object.keys(sessionStorage).some(k=>k.startsWith('ms.request:')));
 const missed='บทยาวราว 3 นาที 14 วินาที แต่เลือกความยาวคลิปไว้ 3 นาที (จบราว 2:25–2:45 นาที) · อาจยาวเกิน 3 นาที ซึ่ง YouTube Shorts ไม่รับ · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต';
 test('The window of a draft that is written or has stopped names its length, and so does the list of running work',async({browser})=>{
+  const word='https://studio.test/'+'a'.repeat(80);   // breaks nowhere by itself
   for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
     const writing=(id,topic,target_seconds)=>({id,topic,target_seconds,status:'writing',log:[{at:'2026-12-29T03:01:00Z',msg:'รอบที่ 1: ค้นข้อมูล/วางบท'}],created_at:'2026-12-29T03:00:00Z',updated_at:'2026-12-29T03:01:00Z'});
     const state=newState({answer:(method,p)=>p==='/app/api/working'?[{jobs:[],now:'2026-12-29T03:01:05Z',
-      drafts:[writing('d1','แสงบนผิวน้ำ',180),writing('d2','เงาในน้ำ',60),writing('d3','ร่างเดิม',undefined)]}]:undefined});
+      drafts:[writing('d1','แสงบนผิวน้ำ',180),writing('d2','เงาในน้ำ',60),writing('d3','ร่างเดิม',undefined),writing('d4',word,60)]}]:undefined});
     const {page,context}=await open(browser,{width,height,state});
     // A press that got no answer goes out again as it was. This line says which length it had, whatever the form shows by now.
     for(const [fields,expected] of [
@@ -664,7 +667,7 @@ test('The window of a draft that is written or has stopped names its length, and
     await page.reload();await ready(page);
     await page.evaluate(()=>go('working'));
     await page.locator('.job b').nth(2).waitFor();
-    assert.deepEqual(await page.locator('.job > b').allInnerTexts(),['เขียนคลิป: [3 นาที] แสงบนผิวน้ำ','เขียนคลิป: เงาในน้ำ','เขียนคลิป: ร่างเดิม']);
+    assert.deepEqual(await page.locator('.job > b').allInnerTexts(),['เขียนคลิป: [3 นาที] แสงบนผิวน้ำ','เขียนคลิป: เงาในน้ำ','เขียนคลิป: ร่างเดิม','เขียนคลิป: '+word]);
     await noOverflow(page);
     // On a phone the state stands below the title, which has the whole width.
     const place=await page.locator('.job').first().evaluate(n=>{const [title,status]=[...n.children].map(x=>x.getBoundingClientRect());return {wide:title.width>=n.clientWidth-1,below:status.top>=title.bottom};});
@@ -696,7 +699,23 @@ test('The review page of a Community draft shows the length that the server esti
   await drawer.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ',{exact:true}).click();
   const length=drawer.getByLabel('ความยาวคลิป',{exact:true});
   await length.selectOption('120');
-  await heldOrder(state,()=>drawer.getByRole('button',{name:'เขียนใหม่',exact:true}).click(),[length],page.locator('.toast').getByText('เงินที่เหลือไม่พอ',{exact:true}));
+  const again=drawer.getByRole('button',{name:'เขียนใหม่',exact:true}),rewrites=()=>state.requests.filter(r=>r.path.endsWith('/rewrite')).map(r=>r.body);
+  await heldOrder(state,()=>again.click(),[length],page.locator('.toast').getByText('เงินที่เหลือไม่พอ',{exact:true}));
+  // The wishes of the draft stay until the owner writes others, like on the Classic page.
+  const show=async fields=>{Object.assign(state.draft,fields);state.requests=[];await page.reload();await ready(page);await page.evaluate(id=>openDraft(id),draftId);await facts.waitFor();};
+  for(const [wish,expected] of [['','เล่าแบบตลก'],[' ย่อบท ','ย่อบท']]){
+    await show({note:'เล่าแบบตลก'});
+    await drawer.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ',{exact:true}).click();
+    await drawer.getByPlaceholder(/^อยากให้แก้อะไร/).fill(wish);
+    await again.click();
+    await until(()=>rewrites().length,'rewrite request');
+    assert.deepEqual(rewrites(),[{note:expected}]);
+    await answered(page);
+  }
+  // A page that is open while the server goes back to the version before the choice: the pace is the one of that version.
+  await show({estimated_seconds:undefined,length_notice:undefined,clip_lengths:undefined,target_seconds:undefined});
+  assert.equal(await facts.innerText(),'1656 ตัวอักษร ≈ 2 นาที 2 วินาที');
+  assert.deepEqual((await starts()).filter((_,i)=>[0,1,17].includes(i)),['~0:00','~0:07','~1:55']);
 });
 
 test('Another length is chosen where a draft is written again: the note stays, and the pages name the length',async({browser,state})=>{
@@ -771,12 +790,15 @@ test('Another length is chosen where a draft is written again: the note stays, a
   assert.equal(await length.count(),0);
 });
 
-test('A Lemo draft names its length and starts again with another one',async({browser,state})=>{
+const lemoDraft=()=>{
   const dream=require('../../lemo-worker/tests/fixtures/dream.json'),[selected,...alternatives]=dream.creative.candidates.map(c=>({...c,score:.8}));
   const settings={version:1,engine:'lemo',mode:'auto',locked:false,tts_model:'eleven_v4',sfx_model:'eleven_text_to_sound_v3',max_usd:10};
-  state.draft={id:draftId,status:'ready',topic:'ความฝัน',note:'เล่าแบบตลก',model:'gpt-6.3-astra',reasoning:'high',usage:{},draft:{title_th:'ความฝัน',script:dream.script},
+  return {id:draftId,status:'ready',topic:'ความฝัน',note:'เล่าแบบตลก',model:'gpt-6.3-astra',reasoning:'high',usage:{},draft:{title_th:'ความฝัน',script:dream.script},
     storyboard:{script:dream.script,creative:dream.creative},creative:{engine:'lemo',settings,selection:{selected,alternatives,plan:dream.creative,low_confidence:false}},
     clip_lengths:clipLengths,target_seconds:90,estimated_seconds:88,length_notice:missed};
+};
+test('A Lemo draft names its length and starts again with another one',async({browser,state})=>{
+  const {settings}=(state.draft=lemoDraft()).creative;
   const {page}=await open(browser,{width:390,height:844,state});
   await ready(page);
   await page.evaluate(id=>openDraft(id),draftId);
@@ -812,6 +834,66 @@ test('A Lemo draft names its length and starts again with another one',async({br
   assert.deepEqual(rest,{note:'เล่าแบบตลก',target_seconds:180});
   assert.deepEqual({...settings,...creative,scene_brain:undefined},{...settings,max_usd:30,scene_brain:undefined});
   assert.equal(state.requests.filter(r=>r.method==='PATCH').length,0,'the draft that is replaced is not changed first');
+});
+
+test('The order buttons of a Lemo draft send what its form shows, also after a refusal, and name words that are not saved',async({browser,state})=>{
+  state.draft=lemoDraft();
+  let refused=true,down=false;
+  state.answer=(method,p)=>down&&p.endsWith('/scene-models')?[{error:'ปลายทางไม่ตอบ'},503]:refused&&p.endsWith('/rewrite')?[{error:'เงินที่เหลือไม่พอ'},409]:undefined;
+  const {page}=await open(browser,{width:390,height:844,state});
+  const drawer=page.locator('.drawer'),change=drawer.locator('details.length-change'),other=change.getByRole('button',{name:'เขียนใหม่ด้วยความยาวนี้',exact:true});
+  const budget=drawer.getByLabel('วงเงินผลิตสูงสุด (USD)',{exact:true}),said=text=>change.getByText(text,{exact:true});
+  const sent=()=>state.requests.filter(r=>r.method==='PATCH'||r.path.endsWith('/rewrite')).map(r=>r.body);
+  const show=async()=>{
+    state.requests=[];
+    await page.evaluate(()=>history.replaceState(null,'','/app'));   // else the page opens the draft of its address by itself
+    await page.reload();await ready(page);
+    await page.evaluate(id=>openDraft(id),draftId);
+    await drawer.getByText('ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต',{exact:true}).click();
+    await change.locator('summary').click();
+    await change.getByLabel('ความยาวคลิป',{exact:true}).selectOption('120');
+  };
+  await show();
+  // The brain writes on from the saved script. Words that only the form knows are not in it.
+  const words=drawer.getByLabel(/^บทฉาก /).first(),saved=await words.inputValue();
+  const unsaved=said('บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน');
+  await budget.fill('300');
+  assert.equal(await unsaved.isVisible(),false,'the maximum goes along without a save');
+  await words.fill(saved+' แล้วตื่น');
+  assert.equal(await unsaved.isVisible(),true);
+  await noOverflow(page);
+  assert.ok(await drawer.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  if(output)await change.screenshot({path:path.join(output,'mobile-clip-length-lemo-unsaved.png'),animations:'disabled'});
+  await words.fill(saved);
+  assert.equal(await unsaved.isVisible(),false);
+  // The maximum of a refused order is corrected. Every other button sends the corrected one.
+  await other.click();
+  await said('เงินที่เหลือไม่พอ').waitFor();
+  await budget.fill('20');
+  refused=false;
+  await drawer.getByLabel('ระดับการคิดเขียนบท',{exact:true}).selectOption('medium');
+  await drawer.getByRole('button',{name:'เขียนบทใหม่ด้วยสมองที่เลือก',exact:true}).click();
+  await until(()=>sent().length>1,'the order with another brain');
+  assert.deepEqual(sent().map(b=>[b.creative.max_usd,b.creative.writing_brain?.reasoning,b.target_seconds]),[[300,undefined,120],[20,'medium',undefined]]);
+  await answered(page);
+  await show();
+  await budget.fill('25');
+  await drawer.getByRole('button',{name:'ให้ AI ประเมินสไตล์ใหม่',exact:true}).click();
+  await until(()=>sent().length>1,'the order for another style');
+  assert.deepEqual([sent()[0].settings.max_usd,sent()[1].creative.max_usd,sent()[1].creative.mode],[25,25,'auto']);
+  await answered(page);
+  // Without the list of models no brain can be checked. The page names the button that asks for the list again.
+  down=true;await show();
+  await budget.fill('30');
+  await other.click();
+  await said('โหลดรายชื่อโมเดลไม่ได้ กด “อัปเดตโมเดล” แล้วลองอีกครั้ง').waitFor();
+  assert.deepEqual(sent(),[]);
+  down=false;
+  await drawer.getByRole('button',{name:'อัปเดตโมเดล',exact:true}).click();
+  await drawer.getByLabel('ระดับการคิดเขียนบท',{exact:true}).locator('option[value=medium]:enabled').waitFor({state:'attached'});
+  await other.click();
+  await until(()=>sent().length,'the order after the list came');
+  assert.equal(sent()[0].creative.max_usd,30);
 });
 
 test('The list of drafts names a length that is not one minute',async({browser})=>{
