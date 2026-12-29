@@ -639,6 +639,8 @@ const heldOrder=async(state,press,controls,refusal)=>{
   for(const control of controls)await until(async()=>!await off(control),'usable after the refusal');
   delete state.answer;state.requests=[];
 };
+/** The page has the answer to its order. One without an answer is kept, and goes out again as it was at the next press. */
+const answered=page=>page.waitForFunction(()=>!Object.keys(sessionStorage).some(k=>k.startsWith('ms.request:')));
 const missed='บทยาวราว 3 นาที 14 วินาที แต่เลือกความยาวคลิปไว้ 3 นาที (จบราว 2:25–2:45 นาที) · อาจยาวเกิน 3 นาที ซึ่ง YouTube Shorts ไม่รับ · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต';
 test('The window of a draft that is written or has stopped names its length, and so does the list of running work',async({browser})=>{
   for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
@@ -707,7 +709,7 @@ test('Another length is chosen where a draft is written again: the note stays, a
     await page.reload();await ready(page);
     await page.evaluate(id=>openDraft(id),draftId);
   };
-  const sent=async body=>{await until(()=>rewrites().length,'rewrite request');assert.deepEqual(rewrites(),[body]);};
+  const sent=async body=>{await until(()=>rewrites().length,'rewrite request');assert.deepEqual(rewrites(),[body]);await answered(page);};
   const edit=drawer.locator('details').filter({hasText:'ปรับบทหรือความยาวคลิป (ไม่บังคับ)'}),length=drawer.getByLabel('ความยาวคลิป',{exact:true});
   // A finished Classic draft.
   await show({});
@@ -792,8 +794,9 @@ test('A Lemo draft names its length and starts again with another one',async({br
   await other.click();
   await until(()=>rewrites().length,'rewrite request');
   assert.deepEqual(rewrites(),[{note:'เล่าแบบตลก',creative:settings,target_seconds:120}]);
+  await answered(page);   // and the page opens the new draft
+  assert.equal(await drawer.count(),1,'the window of the old draft is closed');
   // What the owner changed on the page goes along without a save, for example a higher maximum for the longer clip.
-  await page.reload();   // its address opens the draft again
   await drawer.getByText('ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต',{exact:true}).click();
   const budget=drawer.getByLabel('วงเงินผลิตสูงสุด (USD)',{exact:true});
   await budget.fill('0');
