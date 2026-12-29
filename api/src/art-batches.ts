@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { personCalls, DepictedSubjects, depictionProblems, type StoryboardT } from './storyboard.js';
 import {presentationSceneProblems,LAYOUTS} from './presentation.js';
+import {MAX_SCENES} from './clip-length.js';
 import {CAMERAS,CUTS,MOVES,VERB_NAMES} from './motion-language.js';
 
 const Name = z.string().trim().min(1).max(20);
@@ -17,7 +18,7 @@ const Character = z.object({
   portrait_description: z.string().trim().min(1).max(2500),
 }).passthrough();
 const Scene = z.object({ seg: Id, type: z.literal('custom'), code: DrawingCode(6000),depicted_subjects:DepictedSubjects.optional() }).passthrough();
-export const Artwork = z.object({ art: z.string().max(9000), art_saved: z.boolean().optional(), cast: z.array(Character).max(4), scenes: z.array(Scene).max(14) });
+export const Artwork = z.object({ art: z.string().max(9000), art_saved: z.boolean().optional(), cast: z.array(Character).max(4), scenes: z.array(Scene).max(MAX_SCENES) });
 export type ArtworkState = z.infer<typeof Artwork>;
 
 export const emptyArtwork = (): ArtworkState => ({ art: '', cast: [], scenes: [] });

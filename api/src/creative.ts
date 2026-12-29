@@ -6,6 +6,7 @@ import {SceneBrain,WritingBrain,brainFor} from './lemo-scene-models.js';
 import {checkEffort} from './lemo-effort.js';
 import {reserveRates} from './clip-costs.js';
 import {sourceKey} from './source-evidence.js';
+import {DEFAULT_SECONDS,MAX_SCENES,clipLength} from './clip-length.js';
 
 // Registry contains identifiers/metadata only, never upstream style documents.
 const BUILTIN_STYLES = [
@@ -70,12 +71,15 @@ export const CreativePlan=z.object({
   scenes:z.array(z.object({seg:z.string().regex(/^[a-z0-9_]{1,24}$/),objective:S,shot:S,camera:S,composition:S,elements:z.array(S).min(1).max(12),emotion:S,location:S,characters:z.array(z.string().max(100)).max(8),transition:S,
     events:z.array(z.object({at:z.number().min(0).max(1),action:S}).strict()).min(2).max(12),
     sound:z.object({decision:z.enum(['effects','ambience','silence']),reason:S,cues:z.array(z.object({id:z.string().regex(/^[a-z0-9_]{1,40}$/),word:z.string().min(1).max(100),occurrence:z.number().int().min(0).max(20).default(0),offset:z.number().min(-.5).max(2).default(0),action:S,prompt:S,duration:z.number().min(.5).max(30),gain:z.number().min(0).max(.6).default(.25)}).strict()).max(5)}).strict(),
-  }).strict()).min(1).max(14),
+  }).strict()).min(1).max(MAX_SCENES),
 }).strict();
 export type CreativePlanT=z.infer<typeof CreativePlan>;
 // Share the validator's complete field contract with the planner. An opaque
 // object encouraged empty SFX prompts and unsupported renderer fields.
-export const CreativePlanToolSchema=zodToJsonSchema(CreativePlan,{$refStrategy:'none'});
+const planSchema=zodToJsonSchema(CreativePlan,{$refStrategy:'none'}) as any;
+/** The contract for one clip length: stored plans may hold more scenes than a new plan of that length. */
+export const creativePlanTool=(max_scenes:number)=>({...planSchema,properties:{...planSchema.properties,scenes:{...planSchema.properties.scenes,maxItems:max_scenes}}});
+export const CreativePlanToolSchema=creativePlanTool(clipLength(DEFAULT_SECONDS).max_scenes);
 export function creativeSourceEvidence(sources:any[],seen:any[]){
   const evidence=new Map(seen.map(x=>[sourceKey(x.url),x]));
   return sources.map(source=>{
