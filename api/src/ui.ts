@@ -15,6 +15,7 @@ import {IS_STUDIO_DRAFT,DRAFT_SCENE_PROGRESS} from './studio-draft-queries.js';
 import {lemoTracking} from './lemo-tracking.js';
 import {OPEN_VOICE} from './voice-retry.js';
 import {plannerStatus} from './planner-checkpoint.js';
+import {COMMUNITY_WAITING_SQL} from './community.js';
 
 import {removalRequest, removeStudioItems} from './studio-removal.js';
 import {registerRevideo,revideoMediaUrl} from './revideo.js';
@@ -220,7 +221,8 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
     const r = await pool.query(`${CLIP_SQL} WHERE e.ui_status = $1 ORDER BY e.number DESC NULLS LAST LIMIT 200`, [tab]);
     const cnt = (await pool.query(`SELECT e.ui_status, count(*)::int AS n FROM episodes e WHERE EXISTS (SELECT 1 FROM publication_handoffs h WHERE h.episode_id = e.id) GROUP BY 1`)).rows;
     const working = (await pool.query("SELECT count(*)::int AS n FROM jobs WHERE kind IN ('episode','text_video','lemo','lemo_director') AND package#>>'{creative,engine}' IS DISTINCT FROM 'parallax_trial' AND NOT COALESCE(package ? 'ugc',false) AND status NOT IN ('READY_TO_POST','CANCELLED')")).rows[0].n;
-    const counts = { ready: cnt.find((x) => x.ui_status === 'ready')?.n ?? 0, used: cnt.find((x) => x.ui_status === 'used')?.n ?? 0, working };
+    const community = (await pool.query(COMMUNITY_WAITING_SQL)).rows[0].n || null;
+    const counts = { ready: cnt.find((x) => x.ui_status === 'ready')?.n ?? 0, used: cnt.find((x) => x.ui_status === 'used')?.n ?? 0, working, community };
     const costs=await costsByJob(pool,r.rows.filter(x=>x.source_type!=='revideo').map(x=>x.cost_job_id));
     return c.json({episodes:r.rows.map(x=>({...shape(x),costs:costs.get(x.cost_job_id)})).filter(e=>e.video_url),counts});
   });

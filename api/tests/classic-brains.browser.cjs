@@ -438,6 +438,59 @@ test('A capped draft shows the cap, spend, reservations, remaining amount and a 
   if(output)await drawer.locator('.lemo-summary').screenshot({path:path.join(output,'mobile-draft-spend.png'),animations:'disabled'});
 });
 
+test('A capped Classic draft says beside the button what a rewrite can still use, or why it is not possible',async({browser,state})=>{
+  const spend={lineage_id:'00000000-0000-4000-8000-0000000000d1',cap_usd:5,committed_usd:3.7,settled_usd:3.7,reserved_usd:0,remaining_usd:1.3,blocked_reason:null,requests:12,usd_to_thb:34};
+  const refusal='เพดานค่าใช้จ่ายของร่างนี้เหลือ $1.30 (฿44) แต่การเขียนใหม่ต้องมีเงินให้จองประมาณ $1.41 (฿48) ต่อหนึ่งคำขอ จึงเขียนใหม่ไม่ได้ · ถ้าต้องการบทใหม่ ให้สร้างร่างใหม่พร้อมเพดานใหม่';
+  const {page}=await open(browser,{width:390,height:844,state});
+  const drawer=page.locator('.drawer'),change=drawer.locator('details.brain-change'),button=name=>drawer.getByRole('button',{name,exact:true});
+  const show=async draft=>{
+    state.draft={...savedDraft,spend,...draft};
+    await page.reload();await ready(page);
+    await page.evaluate(id=>openDraft(id),draftId);
+  };
+  const edit=drawer.locator('details').filter({hasText:'ปรับบทเพิ่มเติม (ไม่บังคับ)'});
+  await show({rewrite_refusal:null});
+  await edit.locator('summary').click();
+  await button('ให้ AI ปรับบท').waitFor();
+  assert.match(await edit.innerText(),/เพดานเดิม \$5\.00 ใช้ไปแล้ว \$3\.70 เหลือ \$1\.30 · ร่างใหม่แทนที่ร่างนี้ทันที ถ้าเงินหมดก่อนเขียนเสร็จ จะไม่ได้ร่างนี้คืน/);
+  await noOverflow(page);
+  if(output)await edit.screenshot({path:path.join(output,'mobile-classic-rewrite.png'),animations:'disabled'});
+  await show({rewrite_refusal:refusal});
+  await edit.locator('summary').click();
+  await edit.getByText(refusal,{exact:true}).waitFor();
+  assert.deepEqual([await button('ให้ AI ปรับบท').count(),await edit.locator('textarea').count()],[0,0]);
+  // A failed draft that has too little left for its own brains may go on with other ones. Nothing is sent for a stopped lineage.
+  await show({status:'failed',job_id:null,rewrite_refusal:refusal});
+  await drawer.getByText(refusal,{exact:true}).waitFor();
+  assert.deepEqual([await button('ลองใหม่').count(),await change.count()],[0,1]);
+  await show({status:'failed',job_id:null,rewrite_refusal:refusal,spend:{...spend,blocked_reason:'ตรวจยอด'}});
+  await drawer.getByText(refusal,{exact:true}).waitFor();
+  assert.deepEqual([await button('ลองใหม่').count(),await change.count()],[0,0]);
+});
+
+test('A stopped draft that can be approved by hand says before the press what a rewrite puts at risk',async({browser,state})=>{
+  const {page}=await open(browser,{width:390,height:844,state});
+  const drawer=page.locator('.drawer'),change=drawer.locator('details.brain-change');
+  const warnings=place=>place.getByText('ร่างใหม่จะแทนที่ร่างนี้ทันที และคุณอาจตรวจและอนุมัติภาพที่บันทึกไว้ไม่ได้อีก',{exact:true}).count();
+  for(const [done,button,expected] of [[1,'เริ่มเขียนใหม่ด้วย AI',1],[0,'ลองใหม่',0]]){
+    state.draft={...savedDraft,status:'failed',job_id:null,scene_progress:{done,total:1}};
+    await page.reload();await ready(page);
+    await page.evaluate(id=>openDraft(id),draftId);
+    await drawer.getByRole('button',{name:button,exact:true}).waitFor();
+    assert.equal(await warnings(drawer.locator('.actions')),expected,button);
+    // A change of brains starts a new draft as well.
+    await change.locator('summary').click();
+    const level=change.getByLabel('ระดับการคิดสมองวาดฉาก',{exact:true});
+    await level.locator('option[value=high]:enabled').waitFor({state:'attached'});
+    await level.selectOption('high');
+    await change.getByRole('button',{name:'ตรวจสมองใหม่',exact:true}).click();
+    await change.getByRole('button',{name:'ยืนยันเปลี่ยนสมอง',exact:true}).waitFor();
+    assert.equal(await warnings(change.locator('.brain-summary[role=status]')),expected,'a change of brains');
+    await noOverflow(page);
+    if(output)await drawer.locator('.actions').screenshot({path:path.join(output,'mobile-stopped-'+done+'.png'),animations:'disabled'});
+  }
+});
+
 test('Desktop, tablet and mobile layouts do not overflow in linked or separate mode',async({browser,state})=>{
   for(const [name,width,height] of [['desktop',1440,1000],['tablet',820,1180],['mobile',390,844]]){
     const run=newState();

@@ -162,8 +162,8 @@ scripts/ci/reset-test-db.sh --migrate lemo_test
 OpenAI, Anthropic, Gemini, ElevenLabs, fal and Firecrawl cost the owner money.
 
 1. **Approval first.** Paid work starts only when the owner starts or approves it. A production has a fixed maximum, a
-   draft has one if the owner sets it, and nothing raises a maximum by itself. One thing in `motion-api` starts without
-   the owner: the draft of a winning topic from the Community website. Add no second one without the owner's agreement.
+   draft has one if the owner sets it, and nothing raises a maximum by itself. Nothing in `motion-api` starts paid work
+   without the owner. Add no such thing without the owner's agreement.
 2. **Reserve before sending.** The ledger row is written before the request: `creative_calls` with
    `UNIQUE(job_id, call_key)` and a `request_hash`, or the feature's own table. Another attempt uses the same key.
 3. **A change of the request is for new jobs only.** Key and hash are made from the content of the request. With other
@@ -229,7 +229,7 @@ side, and the owner coordinates both.
 2. **Re:Video, finished clips:** the page takes finished MP4s from Re:Video for publishing (`api/src/revideo.ts`,
    migration 047), through Re:Video's page `motion-picker.html` and the routes under `/integrations/revideo/imports/`.
 3. **Community website:** it sends the winning topics to `/api/community/winners` (`docs/community-api.md`). Each one
-   starts a paid draft at once.
+   waits until the owner orders its draft and accepts a maximum for it.
 4. **Workforce:** an outside caller with a token of its own that expires. It reads drafts, prices, and the state and
    files of jobs, asks for quotes, creates UGC drafts and copies Text to Video drafts. `api/src/workforce-access.ts`
    lists its routes.

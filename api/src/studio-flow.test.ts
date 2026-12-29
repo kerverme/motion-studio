@@ -80,6 +80,7 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
     if (query.startsWith('SELECT removed_at FROM drafts')) return {rows:[{removed_at:null}]};
     if (query.startsWith('SELECT * FROM drafts WHERE id=')) return { rows: [{ ...row, status }] };
     if (query.startsWith('SELECT id, draft FROM drafts')) return { rows: [] };
+    if (query.includes('FROM planner_spend_caps')) return { rows: [] }; // no spending maximum
     if (query.startsWith('SELECT reference_image, thumb')) return { rows: [{ reference_image: 'data:image/jpeg;base64,cmVmZXJlbmNl', thumb: null }] };
     if (query.startsWith('INSERT INTO art_checks')) {
       previews++; assert.equal(calls >= 11, true, 'cannot preview before all incremental assets are saved');

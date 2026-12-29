@@ -96,7 +96,7 @@ async function start(){
   const child=spawn(process.execPath,['--import',join(tmp,'local-only.mjs'),'--import','tsx','src/index.ts'],{
     cwd:apiDir,env:{PATH:process.env.PATH,HOME:tmp,PORT:String(n),HOST:'127.0.0.1',DATABASE_URL:pgUrl,
       OPENAI_API_KEY:'local-test',OPENAI_BASE_URL:providerUrl,MOTION_LLM_PROVIDER:'openai',LEMO_WORKER_HEALTH_URL:providerUrl+'/health',
-      MOTION_UI_PASSWORD:'local-test',MOTION_API_TOKEN:'local-test',LEMO_DEVELOPMENT:'true'},
+      MOTION_UI_PASSWORD:'local-test',MOTION_API_TOKEN:'local-test',MOTION_COMMUNITY_TOKEN:'website-test',LEMO_DEVELOPMENT:'true'},
     stdio:['ignore','pipe','pipe']
   });
   const replica={child,base:'http://127.0.0.1:'+n,log:''};
@@ -154,6 +154,11 @@ try{
     globalThis.fetch=(url,...args)=>new URL(url instanceof Request?url.url:url).origin===${JSON.stringify(providerUrl)}
       ?real(url,...args):Promise.reject(Error('External requests are disabled in integration tests'));`);
   let replica=await start();
+  // This story waits for the owner while the service is restarted twice below.
+  const story7=await fetch(replica.base+'/api/community/winners',{method:'POST',headers:{authorization:'Bearer website-test','content-type':'application/json'},
+    body:JSON.stringify({feature:'community',submission_id:'story-7',notion_page_id:'notion-page-7',round_id:'round-7',content_revision:1,winner:{title:'ถ้าแมวเป็นเจ้านายหนึ่งวัน'},consent_status:'verified',verified_vote_count:7})});
+  assert.equal(story7.status,202);
+  const winner=await story7.json();
   const database=new pg.Client({connectionString:pgUrl});await database.connect();
   try{
     await database.query("INSERT INTO video_arena_snapshots(category,models) VALUES('text-to-video',$1) ON CONFLICT(category) DO UPDATE SET models=excluded.models",[JSON.stringify(ranked)]);
@@ -182,6 +187,22 @@ try{
     console.log('PASS Model guides: nothing sent without a press, three presses at once sent one request for each model, two SIGKILLs sent none again and lost no answer.');
   }finally{await database.end();}
   posts.length=0;pending.clear();
+  const order={maximum_usd:5,accept_cost:true,after:null};
+  const presses=await Promise.all([1,2,3].map(()=>send(replica,'community/'+winner.id+'/redraft',order)));
+  assert.deepEqual(presses.map(r=>r.status).sort(),[201,409,409],'three presses at once');
+  const ordered=(await presses.find(r=>r.status===201).json()).draft_id,reads=()=>gets.filter(s=>s==='research').length;
+  await wait('the provider has the request of the ordered draft',()=>reads()>0);
+  await stop(replica);
+  replica=await start();
+  const before=reads();
+  await wait('the restarted service reads the same request',()=>reads()>before);
+  assert.deepEqual(posts,['research']);
+  const {spend}=await api(replica,'/'+ordered);
+  assert.deepEqual([spend.cap_usd,spend.requests],[5,1]);
+  assert.equal((await send(replica,'community/'+winner.id+'/reject',{note:'test'})).status,200);
+  console.log('PASS Community: a story waited through two restarts without a request, three presses at once ordered one draft with one request, a SIGKILL sent none again.');
+  // The rejected draft stays in the database. It must add nothing to the requests that are counted below.
+  posts.length=0;gets.length=0;
   const {id}=await create(replica);
   replica=await takeover('research',replica);
   replica=await takeover('nested',replica);
