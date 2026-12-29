@@ -303,9 +303,10 @@ const stageFor = (a: Active, role: Role): 'writing' | 'drawing' => role === 'sin
 const answerLimit = (limit: number, a: Active, role: Role) => role === 'drawing' ? limit : outputLimit(limit, clipLength(a.target_seconds));
 /** A refusal that names what it measured. `fault` is the same for every measurement, so that the third one stops the draft. */
 const refusal = (message: string, fault?: string) => Object.assign(new Error(message), {fault});
-/** Faults of a script of a chosen length: a call that comes before the script is ready, and a script too far off to replace the
- *  saved one. They are counted over all tools, until the draft gets on. */
-const TOO_EARLY = 'the script goes first', TOO_FAR_OFF = 'clip length';
+/** Faults of a draft of a chosen length: a call that comes before the script is ready, a script too far off to replace the saved
+ *  one, and a plan with too many scenes or sounds. They are counted over all tools, until the draft gets on. */
+const TOO_EARLY = 'the script goes first', TOO_FAR_OFF = 'clip length', TOO_MANY_SCENES = 'too many segments', TOO_MANY_SOUNDS = 'too many sounds';
+const LENGTH_FAULTS = [TOO_EARLY, TOO_FAR_OFF, TOO_MANY_SCENES, TOO_MANY_SOUNDS];
 const forcedNote = (force: string) => `Studio requires the ${force} tool for this step. Respond only by calling ${force}.`;
 const focusedNote = (rs: ToolResult[], note?: string) => 'Studio completed a focused step outside this transcript. Its tool results: ' +
   rs.map(r => (r.is_error ? 'ERROR: ' : '') + r.content).join('\n').slice(0, 6000) + (note ? '\n' + note : '');
@@ -1638,8 +1639,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // A Classic script that has to pass its check first. Nothing is drawn and nothing submitted meanwhile.
     const fitting = () => !active.lemo && !!story?.pending;
     const toolFailures = new Map<string, Map<string, { turn: number; count: number }>>();
-    // Another script is saved, or an asset is drawn that was missing: what failed before is no longer repeated in vain.
-    const gotOn = () => { for (const fault of [TOO_EARLY, TOO_FAR_OFF]) toolFailures.delete(fault); };
+    // Another script is saved, its repair is over, or an asset is drawn that was missing: what failed before is no longer repeated in vain.
+    const gotOn = () => { for (const fault of LENGTH_FAULTS) toolFailures.delete(fault); };
     let pendingImages: { text: string; images: string[] } | null = null;
     let lastPreview: { key: string; result: NonNullable<Awaited<ReturnType<typeof artCheck>>> } | undefined;
 
@@ -1906,6 +1907,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         results.push({type:'tool_result',tool_use_id:toolUseId,is_error:true,returned:true,content:active.lemo ? storyFeedback(problems) : scriptFeedback(problems)});
       };
       const acceptStory = async (problems: StoryProblem[]) => {
+        if (story!.pending) gotOn();
         story = {...story!, pending: false};
         active.drawing = true;
         compactSource();
@@ -2034,7 +2036,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               Storyboard.parse(withPresentationPolicy(withDepictionPolicy(withDirectionPolicy(withCharacterPolicy({...u.input,...(storyMode === 'general' ? {story_mode:storyMode} : {})}, recurringCharacter),directionVersion,row.note || ''),presenterKind==='context'),visualVersion));
             const referenceProblem = referencePresenterProblem(plan, recurringCharacter, reqChars[0]?.name);
             if (referenceProblem) throw new Error(referenceProblem);
-            if (plan.script.length > length.max_scenes) throw refusal(`clip length: the plan has ${plan.script.length} segments; this clip takes at most ${length.max_scenes}. Merge or drop segments and save the complete plan with plan_story.`, 'too many segments');
+            if (plan.script.length > length.max_scenes) throw refusal(`clip length: the plan has ${plan.script.length} segments; this clip takes at most ${length.max_scenes}. Merge or drop segments and save the complete plan with plan_story.`, TOO_MANY_SCENES);
             // A script that is close enough to be drawn is not replaced by one that is not. Until something is drawn for it, another plan is checked like the first.
             const off = lengthOf(plan.script), drawable: boolean = !active.lemo && !!storyboard && !lengthOf(storyboard.script)?.hard;
             const drawn: boolean = !active.lemo && !!active.drawing && !!(artwork.scenes.length || artwork.cast.length || artwork.art_saved || artwork.art);
@@ -2047,7 +2049,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               const missing=active.lemo?[]:creativePackageProblems({script:plan.script,sfx:sounds},plan,row.note||'');
               const loud=chosen&&sounds.length>length.max_sounds?[`the plan has ${sounds.length} sound cues; this clip takes at most ${length.max_sounds}`]:[];
               if(missing.length||loud.length)throw refusal('creative.scenes sound: '+[...missing,...loud,...(story&&!drawn?storyChecks(plan.script).map(p=>p.en):[])].join('; ')+'. Save the complete corrected plan with plan_story.',
-                [...missing,...(loud.length?['too many sounds']:[])].join('; '));
+                [...missing,...(loud.length?[TOO_MANY_SOUNDS]:[])].join('; '));
               row.creative={...row.creative,settings:row.creative.settings.locked?{...row.creative.settings,mode:'manual',manual_style:selection.selected.id}:row.creative.settings,selection};
               await db.query('UPDATE drafts SET creative=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify(row.creative)]);
             }
@@ -2265,7 +2267,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         const target = result.fault ? '' : use.name === 'draw_scene' ? use.input?.scene?.seg :
           use.name === 'draw_character' ? use.input?.character?.name :
           use.name === 'read_page' ? use.input?.url : '';
-        const key = [TOO_EARLY, TOO_FAR_OFF].includes(result.fault) ? result.fault : JSON.stringify([use.name,target]);
+        const key = chosen && LENGTH_FAULTS.includes(result.fault) ? result.fault : JSON.stringify([use.name,target]);
         if (!result.is_error || result.returned) { toolFailures.delete(key); continue; }
         // Measurements vary between previews even when the same scenes keep failing.
         const reason = result.fault ?? result.content.replace(/(drawing is slow \()\d+( ms per frame\))/g, '$1…$2');
@@ -2281,7 +2283,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           if (story?.pending && (use.name !== 'submit_episode' || result.fault) && (active.lemo || !lengthOf(storyboard!.script)?.hard)) {
             story = {...story, returns: MAX_STORY_RETURNS};
             await acceptStory(storyChecks(storyboard!.script));
-            needsFirstSubmit = !!active.lemo; toolFailures.delete(key); gotOn();
+            needsFirstSubmit = !!active.lemo; toolFailures.delete(key);
             result.content += ' Studio keeps the last complete plan as written. ' + (active.lemo ? 'Submit its episode metadata now.' :
               separate ? 'The drawing brain draws it next; Studio asks you for the episode metadata afterwards.' : 'Draw its missing assets now, one at a time.');
             continue;

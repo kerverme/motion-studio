@@ -363,6 +363,8 @@ test('an answer that brings nothing new is no progress: the third time the same 
   for(const again of [first,helpers])await stopped(plan(good),...misses.map((miss):Turn=>()=>[miss,again]));
   for(const between of [()=>['plan_story',good],(n:number)=>draw('missing'+n)[0]] as ((n:number)=>Call)[])
     await stopped(plan(good),...misses.flatMap((miss,n):Turn[]=>n?[()=>between(n),()=>miss]:[()=>miss]));
+  // A plan with too many scenes or sounds, which the saved plan in between does not make good.
+  for(const wrong of [directed(15,70),directed(11,95,{cues:2})])await stopped(...[1,2,3].flatMap(()=>[plan(good),plan(wrong)]));
   // Too early, whichever tool it is, and the script that went back once more.
   const short=directed(10,50),row=await stopped(plan(short),()=>draw('s1'),()=>[helpers],plan(short),()=>['submit_episode',metadata]);
   assert.deepEqual(row.artwork.scenes,[]);
@@ -380,6 +382,11 @@ test('what an answer achieves counts before what fails in it, wherever it stands
       return stop(body);
     }]);
     assert.deepEqual(row.storyboard.script,near.script);assert.equal(row.artwork.scenes.length,1);
+  }
+  // A script a little off, each time with one far off beside it: the third answer takes it as written, and the draft goes on.
+  for(const both of [[['plan_story',near],far],[far,['plan_story',near]]] as Call[][]){
+    const row=await run(await seed(90),[()=>both,()=>both,()=>both,body=>{assert.ok(tools(body).includes('draw_scene'));return stop(body);}]);
+    assert.deepEqual(row.storyboard.script,near.script);
   }
   // Two drawings that came too early, the third one in front of the repair that passes.
   const passed=await run(await seed(90),[plan(board(10,50)),()=>draw('s1'),()=>draw('s2'),()=>[early,['plan_story',good]],body=>{
@@ -535,6 +542,9 @@ test('a one-minute draft has no length check and stores nothing new in its draft
   const full=board(8,95);
   const ready=await run(await seed(60),[plan(full),()=>draw(...full.script.map(s=>s.id)),()=>['submit_episode',metadata],()=>['submit_episode',metadata]]);
   assert.equal(ready.status,'ready',ready.error);assert.equal('target_seconds' in ready.draft,false);
+  // Failures are counted as before the choice: a plan that is saved in between ends the count.
+  const counted=await run(await seed(60),[...[1,2,3,4].flatMap(()=>[plan(full),plan(board(15,60))]),stop]);
+  assert.doesNotMatch(counted.error,/พบข้อผิดพลาดเดิม/);
 });
 
 test('Lemo: the length joins the story list, may still be researched, and never stops a draft',async()=>{
