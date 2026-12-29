@@ -876,9 +876,18 @@ test('The order buttons of a Lemo draft send what its form shows, also after a r
   await until(()=>sent().length>1,'the order with another brain');
   assert.deepEqual(sent().map(b=>[b.creative.max_usd,b.creative.writing_brain?.reasoning,b.target_seconds]),[[300,undefined,120],[20,'medium',undefined]]);
   await answered(page);
-  await show();
+  // This button saves before it orders. The words are saved, also when the order is refused.
+  const style=drawer.getByRole('button',{name:'ให้ AI ประเมินสไตล์ใหม่',exact:true});
+  refused=true;await show();
+  await words.fill(saved+' แล้วตื่น');
+  assert.equal(await unsaved.isVisible(),true);
+  await style.click();
+  await drawer.locator('.err').getByText('เงินที่เหลือไม่พอ',{exact:true}).last().waitFor();
+  assert.equal(sent()[0].script[0].text,saved+' แล้วตื่น');
+  assert.equal(await unsaved.isVisible(),false);
+  refused=false;await show();
   await budget.fill('25');
-  await drawer.getByRole('button',{name:'ให้ AI ประเมินสไตล์ใหม่',exact:true}).click();
+  await style.click();
   await until(()=>sent().length>1,'the order for another style');
   assert.deepEqual([sent()[0].settings.max_usd,sent()[1].creative.max_usd,sent()[1].creative.mode],[25,25,'auto']);
   await answered(page);

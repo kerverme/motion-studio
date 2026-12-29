@@ -2531,7 +2531,8 @@ async function creativeDraftView(body,d,refresh,close){
   const details=h('details',{},h('summary',{},editable?'ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต':'ดูบทและรายละเอียดฉาก หรือสั่งวาดฉากใหม่'),editor);
   let dirty=false,busy=false,approve;
   // A draft that is written again goes on from the saved script.
-  const words=()=>script.map(s=>s.text).join('\n'),savedWords=words();
+  const words=()=>script.map(s=>s.text).join('\n');
+  let savedWords=words();
   const unsaved=h('p',{class:'warn',hidden:true},'บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน');
   function markEdited(){
     if(!editable)return;
@@ -2589,7 +2590,7 @@ async function creativeDraftView(body,d,refresh,close){
     if(sceneBrain.changed())throw Error('กรุณาเขียนบทใหม่หรือเลือกสมองเขียนบทเดิม');
     const shown=formSettings();
     await api('/app/api/creative/'+d.id,{method:'PATCH',body:JSON.stringify({settings:shown,plan,...(creative.engine==='lemo'?{script}:{})})});
-    settings=shown;
+    settings=shown;savedWords=words();
   };
   const identity=h('div',{class:'chars'},h('h3',{},creative.engine==='lemo'?'Lemo Creative Motion':'Classic Motion Studio'),editable?sceneBrain.node:h('p',{},'สมองเขียนบท · '+lemoBrainSummary(savedWriter)+' · สมองวาดฉาก · '+lemoBrainSummary(savedDrawing,d.reasoning)),h('label',{},'การเลือกสไตล์',modeSel),h('label',{},'แนวภาพหลัก',styleSel),creative.engine==='lemo'?sample:'',h('div',{style:'display:flex;gap:8px;margin:12px 0'},plan.identity.palette.map(color=>h('span',{title:color,style:'display:block;border-radius:12px;width:45px;height:45px;background:'+color}))),h('p',{class:'sub'},'ตัวอย่างแนวภาพจาก fixture และพาเลต · เฟรมของเรื่องนี้จะปรากฏเมื่อเรนเดอร์ฉาก'),h('p',{},plan.identity.direction),h('ul',{},selection.selected.reasons.map(x=>h('li',{},x))),selection.low_confidence?h('p',{class:'warn'},selection.selected.unassessed?'เลือกสไตล์เอง · กรุณาตรวจแผนฉากก่อนผลิต':'AI ยังไม่มั่นใจในสไตล์นี้ กรุณาตรวจทางเลือกและยืนยันก่อนผลิต'):'',h('label',{class:'check'},locked,' ล็อกสไตล์ทั้งเรื่อง'),h('p',{class:'sub'},'ทางเลือก: '+selection.alternatives.map(x=>x.id+' '+Math.round(x.score*100)+'%').join(' · ')));
   const scenes=plan.scenes.map((scene,i)=>{
