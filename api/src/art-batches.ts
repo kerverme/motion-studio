@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { personCalls, DepictedSubjects, depictionProblems, type StoryboardT } from './storyboard.js';
 import {presentationSceneProblems,LAYOUTS} from './presentation.js';
@@ -99,6 +100,9 @@ export function artworkComplete(state: ArtworkState, plan: StoryboardT): boolean
   } catch { return false; }
 }
 
+// Compared by value, never as text: a plan read back from the database has the keys of its objects in another order.
+const DRAWN_FIELDS = ['visual','action','camera','layout','characters','subjects','motion_beats','continuity'] as const;
+
 /** Replanning invalidates only assets whose actual shot or narration changed. */
 export function reconcileArtwork(oldPlan: StoryboardT | null, newPlan: StoryboardT, state: ArtworkState): ArtworkState {
   const previous = Artwork.parse(state);
@@ -110,12 +114,8 @@ export function reconcileArtwork(oldPlan: StoryboardT | null, newPlan: Storyboar
     const newLine = newPlan.script.find(line => line.id === seg);
     return !!oldShot && !!newShot && !!oldLine && !!newLine &&
       oldPlan?.depiction_version===newPlan.depiction_version &&
-      oldPlan?.presentation_version===newPlan.presentation_version && oldShot.layout===newShot.layout &&
-      JSON.stringify(oldShot.subjects)===JSON.stringify(newShot.subjects) &&
-      JSON.stringify(oldShot.motion_beats)===JSON.stringify(newShot.motion_beats) &&
-      JSON.stringify(oldShot.continuity)===JSON.stringify(newShot.continuity) &&
-      oldShot.visual === newShot.visual && oldShot.action === newShot.action && oldShot.camera === newShot.camera &&
-      oldShot.characters.length === newShot.characters.length && oldShot.characters.every((name, i) => name === newShot.characters[i]) &&
+      oldPlan?.presentation_version===newPlan.presentation_version &&
+      DRAWN_FIELDS.every(field => isDeepStrictEqual(oldShot[field], newShot[field])) &&
       oldLine.text === newLine.text && oldLine.beat === newLine.beat;
   };
   const next = {

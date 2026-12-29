@@ -471,7 +471,7 @@ const studio = registerStudio(app, pool, { guard: ui.requireUi,
   return r.success ? [] : r.error.issues.slice(0, 10).map((i) => `${i.path.join('.')}: ${i.message}`);
 } });
 setInterval(() => void studio.pump(), 10_000).unref();
-registerCommunity(app, pool, { guard: ui.requireUi, newDraft: studio.newCommunityDraft });
+registerCommunity(app, pool, { guard: ui.requireUi, newDraft: studio.newCommunityDraft, pump: studio.pump });
 
 // ---------------------------------------------------------------- operations
 app.post('/ops/retention', requireAuth, async (c) => {

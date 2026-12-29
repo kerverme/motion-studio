@@ -473,6 +473,7 @@ async function renderUgc(config,drafts){
     put(work,
       history.length?h('details',{},h('summary',{},'คลิปที่เคยผลิต'),history.map(x=>button(ugcDate(x.created_at),async()=>{
         const j=await api(ugcPath+'/jobs/'+x.id);
+        await loginPage;   // nothing can lie over such a dialog
         const preview=h('dialog',{},h('video',{class:'ugc-player',controls:true,src:j.video}),h('a',{class:'btn',href:j.download},'ดาวน์โหลด MP4'),
           button('ปิด',()=>{preview.close();preview.remove();}));
         root.append(preview);preview.showModal();

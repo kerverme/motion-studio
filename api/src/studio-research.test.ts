@@ -11,7 +11,7 @@ const {registerStudio}=await import('../tests/studio-fixture.js');
 test('studio enforces exact OpenAI read before fallback, caches deeper extraction and protects budget approval',async()=>{
   const db=new PGlite();
   await db.exec("CREATE TABLE drafts(id uuid PRIMARY KEY,parent_id uuid,usage jsonb NOT NULL DEFAULT '{}',research jsonb NOT NULL DEFAULT '[]');");
-  await db.exec(readFileSync(new URL('../migrations/015_research_budget.sql',import.meta.url),'utf8'));
+  for(const file of ['015_research_budget.sql','053_planner_spend_cap.sql'])await db.exec(readFileSync(new URL('../migrations/'+file,import.meta.url),'utf8'));
   const id='10000000-0000-0000-0000-000000000051',job='10000000-0000-0000-0000-000000000052',url='https://official.example/full-table';
   let status='queued',turns=0,firecrawlCalls=0,openaiReads=0,finalUsage:any,fetchFailure:unknown;
   let done!:()=>void;const finished=new Promise<void>(r=>done=r);

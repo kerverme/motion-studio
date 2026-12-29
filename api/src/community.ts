@@ -6,13 +6,18 @@
 //   - POST /api/community/winners with Authorization: Bearer <MOTION_COMMUNITY_TOKEN>. Idempotent: the same
 //     (round_id, submission_id, content_revision, content) returns the existing record; a round can only ever have one winner,
 //     and a received winner cannot be changed (409).
-//   - We write a draft with the studio brain, treating the submission as UNTRUSTED story material. Nothing is produced until the
-//     owner approves the draft in the web UI (community drafts never auto-produce), and nothing is posted automatically.
+//   - A winner is only stored: writing its draft is paid work, so it waits until the owner orders it in the web UI and accepts
+//     a spending maximum for it. The studio brain then writes it, treating the submission as UNTRUSTED story material.
+//   - Nothing is produced until the owner approves the draft (community drafts never auto-produce), and nothing is posted
+//     automatically.
 //   - GET /api/community/winners/:submission_id lets the website read the status back and mirror it into its Notion pages.
 import type { Context, Hono, Next } from 'hono';
 import type pg from 'pg';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { parseSpendCap } from './planner-spend.js';
+import { shownError, WAITS_FOR_REVIEW } from './studio-draft-queries.js';
+import type { PlannerDb } from './studio-queue.js';
 
 const env = process.env;
 const TOKEN = () => env.MOTION_COMMUNITY_TOKEN || '';
@@ -75,6 +80,7 @@ ${JSON.stringify(data, null, 1)}
 }
 
 // Status shown to the owner and returned to the website (derived, so it never drifts from the draft/job it describes).
+// awaiting_claude means that no draft is finished: the owner has not ordered one yet, or it is being written.
 export const STATUS_SQL = `CASE
   WHEN w.rejected_at IS NOT NULL THEN 'rejected'
   WHEN EXISTS (SELECT 1 FROM publish_log pl WHERE pl.episode_id = d.episode_id AND (pl.post_status = 'sent')) THEN 'published'
@@ -88,7 +94,7 @@ export const STATUS_SQL = `CASE
   ELSE 'awaiting_claude' END`;
 
 const LIST_SQL = `SELECT w.*, d.status AS draft_status, d.draft->>'title_th' AS draft_title, d.error AS draft_error, j.status AS job_status,
-    e.number AS episode_number, ${STATUS_SQL} AS status
+    e.number AS episode_number, ${STATUS_SQL} AS status, COALESCE(${WAITS_FOR_REVIEW}, false) AS waits_for_review
   FROM community_winners w LEFT JOIN drafts d ON d.id = w.draft_id LEFT JOIN jobs j ON j.id = d.job_id LEFT JOIN episodes e ON e.id = d.episode_id`;
 
 function safeEq(a: string, b: string) {
@@ -109,9 +115,33 @@ const publicView = (r: any) => ({
   notion_page_id: r.notion_page_id, status: r.status, episode_number: r.episode_number ?? null, received_at: r.created_at, updated_at: r.updated_at,
 });
 
+/** Counts the stories that wait for the owner: no draft ordered yet, a finished draft to approve, or its pictures to look at. */
+export const COMMUNITY_WAITING_SQL = `SELECT count(*)::int AS n FROM community_winners w LEFT JOIN drafts d ON d.id = w.draft_id
+  WHERE w.rejected_at IS NULL AND (w.draft_id IS NULL OR d.status = 'ready' OR ${WAITS_FOR_REVIEW})`;
+
+/** Says in Thai why a press started nothing. */
+export class CommunityRefusal extends Error {
+  constructor(readonly status: 400 | 404 | 409 | 429 | 503, message: string) { super(message); }
+}
+
+/** Why a story in this state gets no new draft. Every other state is past the owner's approval. */
+const NO_NEW_DRAFT: Record<string, string> = {
+  awaiting_claude: 'กำลังเขียนร่างของเรื่องนี้อยู่แล้ว',
+  claude_draft_ready: 'ร่างของเรื่องนี้เสร็จแล้วและรอคุณตรวจ',
+  rejected: 'เรื่องนี้ถูกปฏิเสธแล้ว',
+};
+
+const Order = z.object({
+  maximum_usd: z.union([z.number(), z.string()]),
+  accept_cost: z.literal(true),
+  after: z.string().uuid().nullable(), // the draft that the page showed, so a second press or an outdated page starts nothing
+}).strict();
+
 type Deps = {
   guard: (c: Context, next: Next) => Promise<any>;
-  newDraft: (winnerId: string, p: WinnerT) => Promise<string>; // creates a draft for this winner and queues the brain
+  /** Saves a queued draft of this winner with its spending maximum. Runs inside the transaction of the press. */
+  newDraft: (db: PlannerDb, winnerId: string, p: WinnerT, maximumUsd: number) => Promise<string>;
+  pump: () => Promise<void>; // lets the writer take the draft
 };
 
 export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
@@ -126,7 +156,7 @@ export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
     const p = normalise(parsed.data);
     const digest = sha(p.winner);
     const cl = await pool.connect();
-    let created: { id: string } | null = null;
+    let id: string;
     try {
       await cl.query('BEGIN');
       await cl.query('SELECT pg_advisory_xact_lock(hashtext($1))', ['community-round:' + p.round_id]);
@@ -140,8 +170,8 @@ export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
           ? 'this round\'s winner was already received with different content or revision; a received winner cannot be changed'
           : 'this round already has a different winner', existing: publicView(row) }, 409);
       }
-      created = (await cl.query(`INSERT INTO community_winners (submission_id, round_id, content_revision, notion_page_id, verified_vote_count, payload, payload_sha)
-        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [p.submission_id, p.round_id, p.content_revision, p.notion_page_id, p.verified_vote_count, JSON.stringify(p), digest])).rows[0];
+      id = (await cl.query(`INSERT INTO community_winners (submission_id, round_id, content_revision, notion_page_id, verified_vote_count, payload, payload_sha)
+        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id`, [p.submission_id, p.round_id, p.content_revision, p.notion_page_id, p.verified_vote_count, JSON.stringify(p), digest])).rows[0].id;
       await cl.query('COMMIT');
     } catch (e) {
       await cl.query('ROLLBACK').catch(() => {});
@@ -149,13 +179,7 @@ export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
     } finally {
       cl.release();
     }
-    try {
-      await deps.newDraft(created!.id, p);
-    } catch (e) {
-      // the winner is stored; the owner can start the draft again from the UI
-      await pool.query('UPDATE community_winners SET error=$2, updated_at=now() WHERE id=$1', [created!.id, String(e instanceof Error ? e.message : e).slice(0, 300)]);
-    }
-    const row = (await pool.query(`${LIST_SQL} WHERE w.id=$1`, [created!.id])).rows[0];
+    const row = (await pool.query(`${LIST_SQL} WHERE w.id=$1`, [id])).rows[0];
     return c.json(publicView(row), 202);
   });
 
@@ -170,34 +194,75 @@ export function registerCommunity(app: Hono, pool: pg.Pool, deps: Deps) {
   const isId = (s: string) => /^[0-9a-f-]{36}$/.test(s);
 
   app.get('/app/api/community', g, async (c) => {
-    const r = await pool.query(`${LIST_SQL} ORDER BY w.created_at DESC LIMIT 60`);
+    // The latest 60, and every older story until it is rejected or its draft is approved.
+    const r = await pool.query(`${LIST_SQL} WHERE w.rejected_at IS NULL AND d.status IS DISTINCT FROM 'submitted'
+        OR w.id IN (SELECT id FROM community_winners ORDER BY created_at DESC LIMIT 60)
+      ORDER BY w.created_at DESC`);
     return c.json({ configured: !!TOKEN(), winners: r.rows.map((x) => ({ ...publicView(x), winner: x.payload.winner, verified_vote_count: x.verified_vote_count,
-      draft_id: x.draft_id, draft_title: x.draft_title, draft_error: x.draft_error, error: x.error, rejected_at: x.rejected_at, reject_note: x.reject_note })) });
+      draft_id: x.draft_id, draft_title: x.draft_title, waits_for_review: x.waits_for_review, draft_error: shownError(x.draft_status, x.waits_for_review, x.draft_error), rejected_at: x.rejected_at, reject_note: x.reject_note })) });
   });
 
-  // write a new draft (after the brain failed, or after the owner discarded the previous one)
-  app.post('/app/api/community/:id/redraft', g, async (c) => {
-    const id = c.req.param('id');
-    if (!isId(id)) return c.json({ error: 'not found' }, 404);
-    const row = (await pool.query(`${LIST_SQL} WHERE w.id=$1`, [id])).rows[0];
-    if (!row) return c.json({ error: 'not found' }, 404);
-    if (!['claude_failed', 'draft_discarded', 'awaiting_claude'].includes(row.status) || (row.status === 'awaiting_claude' && row.draft_id)) {
-      return c.json({ error: `เขียนร่างใหม่ไม่ได้ในสถานะนี้ (${row.status})` }, 409);
+  // One press at a time for each winner. It is read after the lock: a locking read that also joins the drafts would show
+  // a draft that was linked during the wait by its id alone, without its state.
+  async function withWinner<T>(id: string, work: (cl: pg.PoolClient, row: any) => Promise<T>) {
+    if (!isId(id)) throw new CommunityRefusal(404, 'ไม่พบเรื่องนี้');
+    const cl = await pool.connect();
+    try {
+      await cl.query('BEGIN');
+      await cl.query('SELECT 1 FROM community_winners WHERE id=$1 FOR UPDATE', [id]);
+      const row = (await cl.query(`${LIST_SQL} WHERE w.id=$1`, [id])).rows[0];
+      if (!row) throw new CommunityRefusal(404, 'ไม่พบเรื่องนี้');
+      const result = await work(cl, row);
+      await cl.query('COMMIT');
+      return result;
+    } catch (e) {
+      await cl.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally {
+      cl.release();
     }
-    await pool.query('UPDATE community_winners SET error=NULL, updated_at=now() WHERE id=$1', [id]);
-    const draftId = await deps.newDraft(id, row.payload);
-    return c.json({ draft_id: draftId }, 201);
+  }
+  const refused = (c: Context, e: unknown) => {
+    if (e instanceof CommunityRefusal) return c.json({ error: e.message }, e.status);
+    throw e;
+  };
+
+  // The owner orders a draft: the first one, or another one after a draft failed or was discarded.
+  app.post('/app/api/community/:id/redraft', g, async (c) => {
+    try {
+      const order = Order.safeParse(await c.req.json().catch(() => null));
+      if (!order.success) throw new CommunityRefusal(400, 'คำขอไม่ครบ จึงยังไม่ได้เริ่มเขียนร่างและไม่มีค่าใช้จ่าย โปรดโหลดหน้านี้ใหม่ แล้วยอมรับค่าใช้จ่ายสูงสุดก่อนกด');
+      let maximum: number | undefined;
+      try { maximum = parseSpendCap(order.data.maximum_usd); } catch (e) { throw new CommunityRefusal(400, (e as Error).message); }
+      if (maximum === undefined) throw new CommunityRefusal(400, 'ใส่ค่าใช้จ่ายสูงสุดของร่างนี้ก่อน');
+      const draftId = await withWinner(c.req.param('id')!, async (cl, row) => {
+        if (row.draft_id !== order.data.after) throw new CommunityRefusal(409, 'เรื่องนี้มีร่างใหม่กว่าที่หน้านี้แสดง จึงไม่ได้เริ่มเขียนซ้ำ โปรดดูรายการล่าสุด');
+        if (row.rejected_at || row.draft_id && !['claude_failed', 'draft_discarded'].includes(row.status)) {
+          throw new CommunityRefusal(409, `${NO_NEW_DRAFT[row.status] ?? 'เรื่องนี้ส่งผลิตแล้ว'} จึงไม่ได้เริ่มเขียนร่างใหม่`);
+        }
+        // The new draft takes the place of this one, which could not be produced any more and leaves the list, like after a
+        // rewrite. Pictures that were confirmed a moment ago win: nothing is ordered over a finished draft.
+        if (row.draft_status === 'failed' && !(await cl.query("UPDATE drafts SET status='discarded', updated_at=now() WHERE id=$1 AND status='failed'", [row.draft_id])).rowCount) {
+          throw new CommunityRefusal(409, 'ร่างของเรื่องนี้เพิ่งเปลี่ยนสถานะ จึงไม่ได้เริ่มเขียนร่างใหม่ โปรดดูรายการล่าสุด');
+        }
+        return deps.newDraft(cl, row.id, row.payload, maximum);
+      });
+      void deps.pump();
+      return c.json({ draft_id: draftId }, 201);
+    } catch (e) { return refused(c, e); }
   });
 
   app.post('/app/api/community/:id/reject', g, async (c) => {
-    const id = c.req.param('id');
-    if (!isId(id)) return c.json({ error: 'not found' }, 404);
     const b = await c.req.json().catch(() => ({}));
-    const row = (await pool.query(`${LIST_SQL} WHERE w.id=$1`, [id])).rows[0];
-    if (!row) return c.json({ error: 'not found' }, 404);
-    if (['queued_for_production', 'produced', 'published'].includes(row.status)) return c.json({ error: 'ส่งผลิตไปแล้ว ปฏิเสธไม่ได้' }, 409);
-    await pool.query("UPDATE drafts SET status='discarded', updated_at=now() WHERE id=$1 AND status IN ('ready','failed','queued')", [row.draft_id]);
-    await pool.query('UPDATE community_winners SET rejected_at=now(), reject_note=$2, updated_at=now() WHERE id=$1', [id, String(b.note || '').trim().slice(0, 500) || null]);
-    return c.json({ ok: true });
+    try {
+      await withWinner(c.req.param('id')!, async (cl, row) => {
+        if (['queued_for_production', 'produced', 'published'].includes(row.status)) throw new CommunityRefusal(409, 'ส่งผลิตไปแล้ว ปฏิเสธไม่ได้');
+        // removed_at stops a draft that is not finished for good, so its writer sends nothing more.
+        await cl.query(`UPDATE drafts SET removed_at=CASE WHEN status IN ('ready','failed') THEN removed_at ELSE now() END, status='discarded', updated_at=now()
+          WHERE id=$1 AND status IN ('ready','failed','queued','researching','writing')`, [row.draft_id]);
+        await cl.query('UPDATE community_winners SET rejected_at=now(), reject_note=$2, updated_at=now() WHERE id=$1', [row.id, String(b.note || '').trim().slice(0, 500) || null]);
+      });
+      return c.json({ ok: true });
+    } catch (e) { return refused(c, e); }
   });
 }

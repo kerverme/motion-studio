@@ -5,7 +5,7 @@ import { DEFAULT_OPENAI_MODEL, DEFAULT_REASONING as REASONING, REASONING_LEVELS,
 import {registerClassicRecovery} from './classic-recovery.js';
 import {savedLemoDraft} from './lemo-recovery.js';
 import {needsFreshPlannerConsent,legacyPlannerReceipt, registerLegacyPlannerResume} from './legacy-planner-resume.js';
-import {CreativeSettings,CreativePlanToolSchema,creativeSourceEvidence,chooseStyle,creativePrompt,releaseGates,lemoStyles} from './creative.js';
+import {CreativeSettings,type CreativeSettingsT,type CreativePlanT,CreativePlanToolSchema,creativeSourceEvidence,chooseStyle,creativePrompt,releaseGates,lemoStyles} from './creative.js';
 import {registerCreative} from './creative-routes.js';
 import {selectedContext,trendPrompt} from './trends/store.js';
 import {trendSettings} from './trends/routes.js';
@@ -16,8 +16,8 @@ import {trendSettings} from './trends/routes.js';
 import type { Hono, Context, Next } from 'hono';
 import type pg from 'pg';
 import { z } from 'zod';
-import { communityBlock } from './community.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { communityBlock, CommunityRefusal } from './community.js';
+import { randomUUID } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +30,7 @@ import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchE
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
 import { HOOK_CHARS, HOOK_SECS, LEMO_CPS, MAX_STORY_RETURNS, REHOOK_SECS, STORY_LIMITS, storyFeedback, storyNotes, storyProblems, type StoryProblem } from './story-gate.js';
 import { draftRequest } from './draft-request.js';
-import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS } from './studio-draft-queries.js';
+import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS, REVIEW_NOTICE, shownError, waitsForReview, withReviewNotice } from './studio-draft-queries.js';
 import { NARRATION_STYLES, SOURCE_TEXT_LIMIT, SOURCE_READ_LIMIT, parseNarration, parseSourceText, narrationPrompt, sourceMaterialBlock, readSourceMaterial } from './narration.js';
 import { parseRecurringCharacter, parsePresenterKind, withCharacterPolicy, referencePresenterProblem, characterPolicyPrompt, type PresenterKind } from './character-policy.js';
 import { directorVersion, withDirectionPolicy, directionProblems, directionPrompt, exportedDirection, soundPolicy } from './direction.js';
@@ -69,7 +69,7 @@ function validateDrawingRequest(engine:unknown,model:string,value:unknown){
   checkEffort({provider:PROVIDER,model,reasoning:value},'drawing');
 }
 const MODEL_RE = /^[a-z0-9][a-z0-9.\-]{2,60}$/;
-const MAX_TURNS = Number(env.MOTION_LLM_MAX_TURNS || 48);
+const MAX_TURNS = Number(env.MOTION_LLM_MAX_TURNS || 48) || 0; // a limit that is not a number allows no round
 const MAX_INPUT_TOKENS = Number(env.MOTION_LLM_MAX_INPUT_TOKENS || 1_200_000); // incl. cache reads, per draft
 // OpenAI research is required first, including when Anthropic writes the story.
 const WEB_SEARCH = (env.MOTION_OPENAI_WEB_SEARCH || 'true') !== 'false';
@@ -80,6 +80,8 @@ const VOICE_ID = env.MOTION_DEFAULT_VOICE_ID || 'bcdIY58WBBzAMmef52NW';
 const DRAFT_MAX_CREDITS = Number(env.MOTION_DRAFT_MAX_CREDITS || 4500);
 const MAX_YEARS = Number(env.MOTION_SOURCE_MAX_YEARS || 2);
 const SERIES_TAG = env.MOTION_SERIES_TAG || 'จะเกิดอะไรขึ้นถ้า...?';
+// An earlier version started the drafts of Community winners by itself and without a maximum. They send nothing more.
+const NO_MAXIMUM = 'ร่างนี้ไม่มีเพดานค่าใช้จ่าย';
 
 const llmKey = () => (PROVIDER === 'openai' ? !!env.OPENAI_API_KEY : !!env.ANTHROPIC_API_KEY);
 export const configured = () => ({ llm: llmKey(), provider: PROVIDER, key_name: PROVIDER === 'openai' ? 'OPENAI_API_KEY' : 'ANTHROPIC_API_KEY',
@@ -1085,7 +1087,10 @@ export function buildPackage(topic: string, d: DraftT, research: Seen[]) {
   };
 }
 
-/** Validate the sounds that will actually be produced, after Creative replaces the legacy cues. */
+/** The sounds of a creative plan, as production receives them. */
+const plannedSounds=(plan:CreativePlanT,settings:CreativeSettingsT)=>plan.scenes.flatMap(scene=>scene.sound.cues.map(c=>({id:scene.seg+'_'+c.id,prompt:c.prompt,duration:c.duration,model_id:settings.sfx_model,cues:[{seg:scene.seg,word:c.word,n:c.occurrence,offset:c.offset,gain:c.gain}],purpose:c.action})));
+/** Validate the sounds that will actually be produced, after Creative replaces the legacy cues. The plan step uses the same rules: at
+ * the end nobody can change a plan any more. How a sound is described is left to the schema of the plan, since "น้ำหก" says it all. */
 export function creativePackageProblems(pkg:any, board:StoryboardT, ownerNote=''):string[] {
   const errors:string[]=[], actual:{seg:string;key:string;effect:string}[]=[];
   const scripts=new Map<string,string>(pkg.script.map((s:any)=>[s.id,s.text]));
@@ -1096,7 +1101,6 @@ export function creativePackageProblems(pkg:any, board:StoryboardT, ownerNote=''
     if(found<0)errors.push(`Creative sound ${fx.id}: spoken anchor/occurrence is missing in ${cue.seg}`);
     const effect=String(fx.prompt||'').trim().toLowerCase().replace(/\s+/g,' ');
     actual.push({seg:cue.seg,effect,key:JSON.stringify([effect,cue.seg,word,cue.n||0,cue.offset||0])});
-    if(board.direction_version===1 && String(fx.purpose||'').trim().length<8)errors.push(`Creative sound ${fx.id}: describe the visible event it makes audible`);
   }
   if(board.direction_version===1){
     let policy;
@@ -1117,7 +1121,7 @@ type Deps = {
   plannerNow?: () => number;
   models?: ModelSource;
   brainCatalog?: typeof classicCatalog;
-  /** Ledger of the optional per-lineage USD cap (tests inject an in-memory store). */
+  /** Ledger of the per-lineage USD cap (tests inject an in-memory store). */
   plannerSpend?: (db: PlannerDb) => SpendStore;
   guard: (c: Context, next: Next) => Promise<any>;
   putReference?: (key:string,bytes:Buffer,mime:string)=>Promise<void>;
@@ -1266,6 +1270,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   };
 
   const log = (id: string, msg: string, status?: string) => writeLog(pool,id,msg,status);
+  const spendStore = deps.plannerSpend ?? ((db: PlannerDb): SpendStore => new PgSpendStore(db));
+  const spendLineageOf = (row: any) => String(row.creative?.spend_lineage || row.research_job_id || row.id);
 
   function prepareCreative(row:any){
     const settings=CreativeSettings.parse(row.creative.settings),board=Storyboard.parse(row.storyboard);
@@ -1287,7 +1293,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       }
     }
     pkg.voice={...pkg.voice,voice_id:settings.voice_id||pkg.voice.voice_id,model_id:settings.tts_model,language_code:'th'};
-    pkg.sfx=selection.plan.scenes.flatMap(scene=>scene.sound.cues.map(c=>({id:scene.seg+'_'+c.id,prompt:c.prompt,duration:c.duration,model_id:settings.sfx_model,cues:[{seg:scene.seg,word:c.word,n:c.occurrence,offset:c.offset,gain:c.gain}],purpose:c.action})));
+    pkg.sfx=plannedSounds(selection.plan,settings);
     // No unquoted music generation when a default track is unavailable.
     if(row.creative.engine==='lemo')pkg.music={source:row.music_mode==='ai'?'generate':'default',prompt:'Instrumental soundtrack, no vocals. '+selection.plan.analysis.tone,model_id:'music_v1',volume:.2};
     pkg.storyboard=board.shots;
@@ -1369,20 +1375,19 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const previous = readPlannerCheckpoint(row.planner_checkpoint, planner);
     if (row.status !== 'queued' && !previous) throw new PlannerRecoveryError('ร่างที่ถูกขัดจังหวะไม่มีจุดบันทึกสำหรับกลับไปทำงานเดิม');
     // Optional hard USD cap shared by the draft and its retries and rewrites (creative.spend_lineage;
-    // a trend's research job can be shared by unrelated drafts). Every model and Firecrawl request
-    // reserves its maximum cost before it is sent.
+    // a trend's research job can be shared by unrelated drafts). The draft of a Community winner has one
+    // from the owner's order. Every model and Firecrawl request reserves its maximum cost before it is sent.
     let spend: SpendGuard | null = null;
-    const spendLineage = String(row.creative?.spend_lineage || row.research_job_id || row.id);
-    if (brains) {
-      const store = (deps.plannerSpend ?? (d => new PgSpendStore(d)))(db);
-      const cap = row.creative?.spend_cap_usd;
-      if (cap != null) await store.ensure(spendLineage, parseSpendCap(cap)!);
-      const status = await store.status(spendLineage);
-      if (status?.blocked_reason) throw new SpendCapError(`หยุดส่งคำขอของงานนี้ไว้แล้ว: ${status.blocked_reason} · ไม่ส่งคำขอเพิ่มจนกว่าเจ้าของจะตรวจ`);
-      if (status) {
-        spend = new SpendGuard(store, spendLineage, id);
-        if (!previous) await log(id, `เพดานค่าใช้จ่ายของงานนี้ ${spendMoney(status.cap_usd)} รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมและเขียนใหม่ · ใช้และจองไว้แล้ว ${spendMoney(status.committed_usd)} · จองยอดสูงสุดก่อนส่งทุกคำขอ`);
-      }
+    const spendLineage = spendLineageOf(row);
+    const store = spendStore(db);
+    const cap = row.creative?.spend_cap_usd;
+    if (cap != null) await store.ensure(spendLineage, parseSpendCap(cap)!);
+    const status = await store.status(spendLineage);
+    if (status?.blocked_reason) throw new SpendCapError(`หยุดส่งคำขอของงานนี้ไว้แล้ว: ${status.blocked_reason} · ไม่ส่งคำขอเพิ่มจนกว่าเจ้าของจะตรวจ`);
+    if (!status && row.source_type === 'community') throw new SpendCapError(`${NO_MAXIMUM} จึงไม่ส่งคำขอเพิ่ม · สั่งเขียนร่างใหม่ได้ในแท็บ Community`);
+    if (status) {
+      spend = new SpendGuard(store, spendLineage, id);
+      if (!previous) await log(id, `เพดานค่าใช้จ่ายของงานนี้ ${spendMoney(status.cap_usd)} รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมและเขียนใหม่ · ใช้และจองไว้แล้ว ${spendMoney(status.committed_usd)} · จองยอดสูงสุดก่อนส่งทุกคำขอ`);
     }
     const saved = previous?.state;
     let checkpoint: PlannerCheckpoint = previous ?? {version:1,provider:planner,turn:-1,calls:{}};
@@ -1430,7 +1435,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if (!Object.hasOwn(checkpoint.calls,key)) throw new PlannerRecoveryError('จุดบันทึกคำขอ OpenAI ไม่ตรงกัน');
       // Retrieval applies include[] to this GET, separately from the original POST.
       // The result saved here is subsequently replayed by the pending tool.
-      await openai({include:['web_search_call.action.sources']},undefined,plannerRequest(key));
+      await openai({include:['web_search_call.action.sources']},undefined,plannerRequest(key)).catch(e => {
+        // A failed request of the brain itself is saved. The round that sent it meets it again, and knows whether the pictures are ready for the owner.
+        // A read belongs to a tool of that round, and the round may not come to this tool again: its failure stops the draft here.
+        if (!(e instanceof PlannerRecoveryError) || !['main','draw-main'].includes(key)) throw e;
+      });
     }
     const seen = new Map<string, Seen>();
     const research: any[] = Array.isArray(row.research) ? [...row.research] : [];
@@ -1565,6 +1574,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let pendingReview = '';
     let submits = 0;
     let rejectedLemoSubmits = 0;
+    // Why no request may follow, while the pictures that the last answer changed are drawn once more.
+    let stopped: string | null = saved?.stopped ?? null;
     // Story check for a Lemo script written in this run. A saved storyboard, Parallax and a checkpoint
     // from before the check have no count, so they are never sent back.
     let story: {returns: number; pending: boolean} | null = saved ? saved.story ?? null :
@@ -1644,6 +1655,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         attemptedVerification:[...attemptedVerification],sourceReviewTurn,sourceReviewEvidence,reviewedArt,
         submits,rejectedLemoSubmits,sceneRepairs,classicSubmit,recheckMetadata,needsFirstSubmit,toolFailures:[...toolFailures].map(([key,values])=>[key,[...values]]),
         ...(story?{story}:{}),
+        ...(stopped?{stopped}:{}),
         ...(separate?{drawing:drawState,visualReview,drawingReview,lastRole}:{})};
       checkpoint={version:1,provider:planner,turn,state,calls,...(checkpoint.turn===turn && checkpoint.wait?{wait:checkpoint.wait}:{})};
       if (row.status==='queued') {
@@ -1654,10 +1666,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       }
     }
 
-    const manualReviewAvailable = () => !active.lemo && classicSubmit && storyboard && artworkComplete(artwork, storyboard);
-    const reviewNotice = 'เก็บบทและภาพครบแล้ว · เปิดตรวจภาพที่บันทึกไว้เพื่อดูผลรายฉากและยืนยันด้วยตนเอง';
+    const picturesSaved = () => !active.lemo && !!classicSubmit && !sceneRepairs.length && !!storyboard && artworkComplete(artwork, storyboard);
+    // The worker has drawn every saved picture without a fault. Only the look at them is left, and the owner can take it without AI.
+    const readyForOwner = () => picturesSaved() && !!reviewedArt;
+    const leaveToOwner = async () => {
+      if (pendingReview) { reviewedArt = pendingReview; pendingReview = ''; }
+      await persistArtwork([]);
+      // No round is left after this one: a process that ends before the stop is saved must not send another request.
+      await beginRound(MAX_TURNS);
+      throw new PlannerRecoveryError(stopped ? withReviewNotice(stopped) : REVIEW_NOTICE);
+    };
     const inputTokens = () => usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
-    const budgetNotice = () => manualReviewAvailable() ? reviewNotice : 'ครบงบโทเค็นของร่างนี้แล้ว เก็บบทและภาพที่วาดสำเร็จไว้ สามารถลองใหม่เพื่อทำต่อได้';
+    const budgetNotice = () => readyForOwner() ? REVIEW_NOTICE : 'ครบงบโทเค็นของร่างนี้แล้ว เก็บบทและภาพที่วาดสำเร็จไว้ สามารถลองใหม่เพื่อทำต่อได้';
     const researchOptions=(key:string)=>{
       if (inputTokens() >= MAX_INPUT_TOKENS && !Object.hasOwn(checkpoint.calls,key)) throw new PlannerRecoveryError(budgetNotice());
       return {apiKey:env.OPENAI_API_KEY!,baseUrl:OPENAI_URL,
@@ -1700,13 +1720,20 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if(row.trend_context.warning)await log(id,row.trend_context.warning);
     }
 
-    for (let turn = Math.max(0,previous?.turn ?? 0); turn < MAX_TURNS; turn++) {
+    let lastPreviewUsed = false;
+    for (let turn = Math.max(0,previous?.turn ?? 0); ; turn++) {
+      // Pictures changed by the last answer before a stop are drawn once more, which is free: the stop then says whether they have a fault.
+      const undrawn = !lastPreviewUsed && picturesSaved() && !reviewedArt;
+      if (turn >= MAX_TURNS && !undrawn && !stopped) break;
       // The drawing brain's handoff is part of the transcript checkpointed for its first round.
       if (separate && roleNow() === 'drawing') await drawing();
       await beginRound(turn);
-      usage.turns = turn + 1;
+      usage.turns = Math.min(turn + 1, MAX_TURNS);
       const totalIn = inputTokens();
-      if (totalIn >= MAX_INPUT_TOKENS) throw new Error(budgetNotice());
+      if (stopped || turn >= MAX_TURNS || totalIn >= MAX_INPUT_TOKENS) {
+        if (!undrawn) throw new Error(!stopped ? budgetNotice() : readyForOwner() ? withReviewNotice(stopped) : stopped);
+        lastPreviewUsed = recheckMetadata = true;
+      }
       const mustRepair = sceneRepairs.length > 0;
       const localSubmit = recheckMetadata && classicSubmit && !mustRepair;
       recheckMetadata = false;
@@ -1754,9 +1781,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           storyboard,artwork})},brainHistory.at(-1)];
       }
       spendStage = role === 'drawing' || (role === 'single' && active.drawing && !active.lemo) ? (mustRepair ? 'repair' : 'drawing') : 'writing';
-      const { uses, usage: u, web, receipt, stop } = localSubmit
+      const answer = localSubmit
         ? {uses:[{id:'local-preview-'+turn,name:'submit_episode',input:classicSubmit}],usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},web:undefined,receipt:undefined,stop:undefined}
-        : await brainConv.turn(forcedTool, focused, offeredTools);
+        : await brainConv.turn(forcedTool, focused, offeredTools).catch(e => {
+          // The request was not sent, or was turned down for certain. An uncertain one stays a stop that the owner has to decide on.
+          const certain = e instanceof PlannerRecoveryError && !needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint});
+          if (certain && readyForOwner()) throw new PlannerRecoveryError(withReviewNotice(e.message),{cause:e});
+          if (!certain || !undrawn) throw e;
+          stopped = e.message;
+          return null;
+        });
+      if (!answer) continue;
+      const { uses, usage: u, web, receipt, stop } = answer;
       if (web) {
         usage.web_searches += web.searches;
         active.searches = usage.web_searches;
@@ -1778,7 +1814,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if (!localSubmit && brains) addStage(usage, stage, turnBrain, u, receipt, turnCost(turnBrain.model, u));
       await saveUsage();
       if (stop === 'refusal') {
-        throw new Error(`${brainSummary(turnBrain)} ปฏิเสธคำขอของ${role === 'drawing' ? 'สมองวาดฉาก' : 'สมองเขียนบท'} จึงหยุดโดยไม่ส่งซ้ำ เก็บบทและภาพที่ทำเสร็จไว้แล้ว · เลือกสมองอื่นแล้วเขียนใหม่ได้`);
+        const refused = `${brainSummary(turnBrain)} ปฏิเสธคำขอของ${role === 'drawing' ? 'สมองวาดฉาก' : 'สมองเขียนบท'} จึงหยุดโดยไม่ส่งซ้ำ เก็บบทและภาพที่ทำเสร็จไว้แล้ว · เลือกสมองอื่นแล้วเขียนใหม่ได้`;
+        if (undrawn) { stopped = refused; continue; }
+        throw new Error(readyForOwner() ? withReviewNotice(refused) : refused);
       }
       if (!uses.length) {
         if (mustRepair) {
@@ -1925,6 +1963,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             if(row.creative){
               if(!plan.creative)throw new Error('creative: Required. Include the complete creative object in plan_story, as its schema describes.');
               const selection=chooseStyle(plan.creative,row.creative.settings,plan.script);
+              // What production would refuse at the end comes back now, while nothing is drawn.
+              const missing=active.lemo?[]:creativePackageProblems({script:plan.script,sfx:plannedSounds(selection.plan,row.creative.settings)},plan,row.note||'');
+              if(missing.length)throw new Error('creative.scenes sound: '+missing.join('; ')+'. Save the complete corrected plan with plan_story.');
               row.creative={...row.creative,settings:row.creative.settings.locked?{...row.creative.settings,mode:'manual',manual_style:selection.selected.id}:row.creative.settings,selection};
               await db.query('UPDATE drafts SET creative=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify(row.creative)]);
             }
@@ -1982,7 +2023,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               await db.query("UPDATE drafts SET draft=$2,creative=$3,status='ready',research=$4,usage=$5,problems='[]',error=NULL,planner_checkpoint=NULL,updated_at=now() WHERE id=$1 AND removed_at IS NULL",[id,JSON.stringify(d),JSON.stringify(row.creative),JSON.stringify(research),JSON.stringify(usage)]);
               await log(id,row.creative.parallax?'สตอรีบอร์ด Parallax พร้อมตรวจและประเมินค่าใช้จ่าย':'บทและสไตล์ Lemo พร้อมตรวจ · ต้องอนุมัติค่าใช้จ่ายก่อนผลิต');return;
             }
-            submits++;
+            // The free preview before a stop is no submission of a brain, and the stop itself keeps the checkpoint.
+            if (!lastPreviewUsed) submits++;
+            const roundsLeft = lastPreviewUsed || submits < 7;
             await db.query("UPDATE drafts SET status='writing', updated_at=now() WHERE id=$1 AND removed_at IS NULL", [id]);
             await log(id, submits === 1 ? 'เขียนสคริปต์และวางฉากเสร็จ กำลังตรวจกฎ' : `แก้ตามที่ตรวจพบ (รอบ ${submits})`);
             const parsed = Draft.safeParse(draftWithCharacterPolicy({ ...mergeArtwork({script:storyboard.script,...u.input}, artwork), storyboard, ...(storyMode === 'general' ? {story_mode:storyMode} : {}) }, recurringCharacter, presenterKind, directionVersion, row.note || '', visualVersion));
@@ -2019,9 +2062,14 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               const {art:_art,scenes:_scenes,cast:_cast,script:_script,storyboard:_board,...metadata} = u.input;
               classicSubmit = metadata;
               const payload = artCheckPayload(d);
-              const previewKey = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-              let ac = reviewedArt !== previewKey && lastPreview?.key === previewKey ? lastPreview.result : undefined;
-              if (reviewedArt !== previewKey && !ac) {
+              // Sorted keys: a scene read back from the database has them in another order and is still the same picture.
+              const previewKey = creativeHash(payload);
+              // The look belongs to other pictures, for example to those in the style before.
+              if (reviewedArt !== previewKey) reviewedArt = '';
+              // Of two submissions in one answer, the last one says which pictures the draft has.
+              pendingImages = null;
+              let ac = !reviewedArt && lastPreview?.key === previewKey ? lastPreview.result : undefined;
+              if (!reviewedArt && !ac) {
                 await log(id, 'ส่งภาพที่โมเดลเขียนโค้ดให้ worker ลองวาด');
                 ac = await artCheck(db, id, payload) ?? undefined;
                 if (!ac) throw new Error('worker ยังไม่ตอบการลองวาด ร่างยังไม่พร้อมผลิต กรุณาลองใหม่เมื่อ worker พร้อม');
@@ -2051,9 +2099,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               problems.push(...f.errs);
               est = f.est;
             }
-            if (problems.length && submits < 7) {
-              await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(problems)]);
-              await log(id, `ตรวจพบ ${problems.length} จุดต้องแก้`);
+            // Pictures that were drawn without an error still need a look. That is the next step, not a fault of the draft, and
+            // after seven submissions the owner takes it. The checkpoint keeps the accepted texts, which that needs.
+            if (showImages && !roundsLeft) await leaveToOwner();
+            if (problems.length && roundsLeft) {
+              await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(showImages ? [] : problems)]);
+              await log(id, showImages ? 'วาดตัวอย่างครบทุกฉากแล้ว กำลังตรวจภาพเทียบกับบท' : `ตรวจพบ ${problems.length} จุดต้องแก้`);
               if (separate) {
                 // Preview review, motion review and scene repairs belong to the drawing brain;
                 // narration, sources, sound and the rest of the metadata to the writing brain.
@@ -2144,6 +2195,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             result.content += ' Studio keeps the last complete plan as written. Submit its episode metadata now.';
             continue;
           }
+          // The third look at pictures that were drawn without a fault is no failure of the draft.
+          if (pendingImages && picturesSaved()) await leaveToOwner();
           const detail = `${use.name} · ${result.content.slice(0, 900)}`;
           if (!sceneRepairs.length) await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify([detail])]);
           const stop = count >= 3 ? 'พบข้อผิดพลาดเดิม 3 รอบ' : 'ส่งข้อมูลร่างแล้ว 7 ครั้งยังไม่ผ่าน';
@@ -2173,7 +2226,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // Save the last completed assets and their metadata even when the final allowed turn was a repair.
     await beginRound(MAX_TURNS);
     await db.query("UPDATE drafts SET status='failed', error=$2, usage=$3, research=$4, updated_at=now() WHERE id=$1 AND removed_at IS NULL",
-      [id, manualReviewAvailable() ? reviewNotice : 'เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด', JSON.stringify(usage), JSON.stringify(research)]);
+      [id, readyForOwner() ? REVIEW_NOTICE : 'เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด', JSON.stringify(usage), JSON.stringify(research)]);
   }
 
   // The in-process flag avoids competing checkout attempts; Postgres serializes all replicas.
@@ -2187,17 +2240,47 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     finally { busy = false; }
   }
 
+  /** Why this draft of a Community winner is no longer the one to use, or null. */
+  async function communityOutdated(row: any): Promise<string | null> {
+    if (row.source_type !== 'community') return null;
+    const cw = (await pool.query('SELECT rejected_at, draft_id FROM community_winners WHERE id=$1', [row.community_id])).rows[0];
+    if (!cw || cw.rejected_at) return 'เรื่อง Community นี้ถูกปฏิเสธแล้ว';
+    return cw.draft_id === row.id ? null : 'นี่ไม่ใช่ร่างล่าสุดของเรื่อง Community นี้';
+  }
+
+  /** Why this model, or this pair of brains, cannot write this draft again, or null. A stored rewrite replaces the draft
+   *  at once, so the owner hears it before that. `givesUp`: finished work of the draft is not taken over. */
+  async function rewriteRefusal(row: any, givesUp: boolean, model: string, brains?: ClassicBrainsT | null): Promise<string | null> {
+    const community = row.source_type === 'community', outdated = await communityOutdated(row);
+    if (outdated) return outdated + ' จึงเขียนใหม่ไม่ได้';
+    const store = spendStore(pool), lineage = spendLineageOf(row), spend = await store.status(lineage);
+    let why = '';
+    if (!spend) why = community ? NO_MAXIMUM : '';
+    else if (spend.blocked_reason) why = `หยุดส่งคำขอของงานนี้ไว้แล้ว: ${spend.blocked_reason}`;
+    else {
+      // The measure is what the draft's brains reserved for one request, not what a whole rewrite costs. A rewrite that gives
+      // up finished work takes every step again, so the largest request has to fit, and a tenth more for the old script that
+      // goes along. Otherwise the draft goes on with the work that is left, or starts again, and is only refused when not even
+      // the smallest request would fit.
+      const own = [row.model, row.creative?.classic_brains?.drawing.model ?? row.model], chosen = [model, brains?.drawing.model ?? model];
+      const sent = await store.perRequest(lineage), unknown = own.some((m, i) => chosen[i] !== m || !sent[m]);
+      const needs = unknown ? 0 : givesUp ? 1.1 * Math.max(...own.map(m => sent[m]!.most)) : Math.min(...own.map(m => sent[m]!.least));
+      if (unknown && givesUp) why = 'ร่างนี้มีเพดานค่าใช้จ่าย และยังไม่รู้ว่าสมองที่เลือกต้องใช้เงินเท่าไร';
+      else if (spend.committed_usd + needs > spend.cap_usd + 1e-9)
+        why = `เพดานค่าใช้จ่ายของร่างนี้เหลือ ${spendMoney(Math.max(0, spend.cap_usd - spend.committed_usd))} แต่การเขียนใหม่ต้องมีเงินให้จองประมาณ ${spendMoney(needs)} ต่อหนึ่งคำขอ`;
+    }
+    return why && why + ' จึงเขียนใหม่ไม่ได้ · ' + (!community ? 'ถ้าต้องการบทใหม่ ให้สร้างร่างใหม่พร้อมเพดานใหม่'
+      : row.status === 'ready' ? 'ถ้าต้องการร่างใหม่ ทิ้งร่างนี้ก่อน แล้วสั่งเขียนในแท็บ Community' : 'สั่งเขียนร่างใหม่ได้ในแท็บ Community') || null;
+  }
+
   async function produce(id: string) {
     const row = (await pool.query(STUDIO_DRAFT_BY_ID, [id])).rows[0];
     if (!row) return { status: 404, body: { error: 'not found' } };
     if (row.status === 'submitted' && row.job_id) return { status: 200, body: { job_id: row.job_id, duplicate: true } };
     if(row.creative)return {status:409,body:{error:'Review and approve the itemized Creative Motion estimate before production'}};
     if (row.status !== 'ready') return { status: 409, body: { error: `draft is ${row.status}` } };
-    if (row.source_type === 'community') {
-      const cw = (await pool.query('SELECT rejected_at, draft_id FROM community_winners WHERE id=$1', [row.community_id])).rows[0];
-      if (!cw || cw.rejected_at) return { status: 409, body: { error: 'เรื่อง Community นี้ถูกปฏิเสธแล้ว จึงส่งผลิตไม่ได้' } };
-      if (cw.draft_id !== id) return { status: 409, body: { error: 'นี่ไม่ใช่ร่างล่าสุดของเรื่อง Community นี้' } };
-    }
+    const outdated = await communityOutdated(row);
+    if (outdated) return { status: 409, body: { error: outdated + ' จึงส่งผลิตไม่ได้' } };
     let canonicalDraft:Record<string,any>;
     try {canonicalDraft=draftWithCharacterPolicy(row.draft, row.recurring_character === true, parsePresenterKind(row.presenter_kind, 'legacy'),directorVersion(row.director_version),row.note || '',presentationVersion(row.presentation_version));}
     catch(error){return {status:422,body:{error:'draft does not pass the checks',problems:[error instanceof Error?error.message:'invalid directed draft']}};}
@@ -2269,12 +2352,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     parallax:!!(r.is_parallax||r.creative?.parallax),
     trend_context:r.trend_context||null,
     id: r.id, topic: r.topic, note: r.note, status: r.status, title: r.draft?.title_th ?? null, angle: r.draft?.angle ?? null, created_at: r.created_at,
-    planning:plannerStatus(r.status,r.planner_wait??r.planner_checkpoint?.wait,deps.plannerNow?.()), scene_progress:r.scene_progress??null,
+    planning:plannerStatus(r.status,r.planner_wait??r.planner_checkpoint?.wait,deps.plannerNow?.()), scene_progress:r.scene_progress??null, waits_for_review:waitsForReview(r),
     director_version:directorVersion(r.director_version), presentation_version:presentationVersion(r.presentation_version),
     recurring_character: r.recurring_character === true, presenter_kind:parsePresenterKind(r.presenter_kind, 'legacy'), has_character_reference:r.has_character_reference ?? (Array.isArray(r.characters) && r.characters.length > 0),
     narration_style: r.narration_style || 'standard', narration_custom: r.narration_custom || '', source_text_characters: String(r.source_text || '').length,
     updated_at: r.updated_at, estimated_credits: r.estimated_credits, job_id: r.job_id, job_status: r.job_status ?? null, job_progress: r.job_progress ?? null,
-    episode_number: r.episode_number ?? null, last: r.last ?? (r.log || []).slice(-1)[0]?.msg ?? null, error: r.error, auto_produce: r.auto_produce, source_type: r.source_type ?? 'studio', community_id: r.community_id ?? null,
+    episode_number: r.episode_number ?? null, last: r.last ?? (r.log || []).slice(-1)[0]?.msg ?? null, error: shownError(r.status, waitsForReview(r), r.error), auto_produce: r.auto_produce, source_type: r.source_type ?? 'studio', community_id: r.community_id ?? null,
   });
 
   const openAIBrainOptions=registerOpenAIBrainCatalog(app,g,deps.models);
@@ -2393,7 +2476,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // This polled list must not load private planner transcripts or reference images.
     const r = await pool.query(`SELECT d.id, d.creative ? 'parallax' AS is_parallax, d.topic, d.note, d.status, d.trend_context, d.created_at, d.updated_at,
       d.director_version, d.presentation_version, d.recurring_character, d.presenter_kind, d.narration_style,
-      d.narration_custom, d.source_text, d.estimated_credits, d.job_id, d.error, d.auto_produce, d.source_type, d.community_id,
+      d.narration_custom, d.source_text, d.estimated_credits, d.job_id, d.error, d.problems, d.auto_produce, d.source_type, d.community_id,
       jsonb_build_object('title_th', d.draft->'title_th', 'angle', d.draft->'angle') AS draft,
       (d.log->-1)->>'msg' AS last,
       d.planner_checkpoint->'wait' AS planner_wait, ${DRAFT_SCENE_PROGRESS},
@@ -2419,14 +2502,19 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   };
   // The lineage's spend cap ledger for the draft view (planned research, writing, drawing and repairs).
   const spendView = async (r: any) => {
-    if (r.creative?.engine !== 'classic' || !r.creative.classic_brains) return null;
-    const lineage = String(r.creative.spend_lineage || r.research_job_id || r.id);
+    const lineage = spendLineageOf(r);
     try {
-      const status = await (deps.plannerSpend ?? (d => new PgSpendStore(d)))(pool).status(lineage);
+      const status = await spendStore(pool).status(lineage);
       if (status) return {...status, remaining_usd: Math.max(0, status.cap_usd - status.committed_usd), usd_to_thb: THB_PER_USD};
     } catch (e) { console.error('studio spend status', r.id, e instanceof Error ? e.message : e); return null; }
-    const cap = Number(r.creative.spend_cap_usd);
+    const cap = Number(r.creative?.spend_cap_usd);
     return Number.isFinite(cap) && cap > 0 ? {lineage_id: lineage, cap_usd: cap, committed_usd: 0, settled_usd: 0, reserved_usd: 0, remaining_usd: cap, blocked_reason: null, requests: 0, usd_to_thb: THB_PER_USD} : null;
+  };
+  // The press checks this again. A ledger that cannot be read must not hide the draft.
+  const refusalView = async (r: any) => {
+    if (!['ready', 'failed'].includes(r.status)) return null;
+    try { return await rewriteRefusal(r, r.status === 'ready', r.model, r.creative?.classic_brains); }
+    catch (e) { console.error('studio rewrite check', r.id, e instanceof Error ? e.message : e); return null; }
   };
   app.get('/app/api/studio/drafts/:id', g, async (c) => {
     const id = c.req.param('id');
@@ -2443,7 +2531,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     return c.json({ ...summary(r),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       brain_labels: draftBrainLabels(r),
-      research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r), research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
+      research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r),
+      rewrite_refusal: await refusalView(r), research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
   });
 
   app.post('/app/api/studio/drafts/:id/research-budget',g,async(c)=>{
@@ -2488,8 +2577,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         style:row.style && STYLES[row.style]?row.style:recurring?'classic':cast.style,music_mode:row.music_mode==='ai'?'ai' as const:'default' as const},shown);
       const evidence=savedResearchEvidence(row.research || []);
       const seen=new Map(evidence.map(s=>[normUrl(s.url),s]));
-      const recent=await recentEpisodes(pool,row.id);
-      const {problems,warnings}=checkDraft(d,seen,recent,{bespoke:true,requiredNames:characters.map((c:ReqChar)=>c.name),
+      // Like the way to production: which formats other clips use was a rule for the writer, and those clips change while a draft waits.
+      const {problems,warnings}=checkDraft(d,seen,[],{bespoke:true,requiredNames:characters.map((c:ReqChar)=>c.name),
         ownerNote:row.note || '',allowPendingMotionReview:motionReview===undefined});
       const final=finalCheck(row.topic,d,evidence);
       problems.push(...final.errs);
@@ -2813,6 +2902,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const reuseCheckpoints = !!(row.status === 'failed' && row.storyboard &&
       (row.creative?.engine!=='lemo'||model===row.model&&(writing?.reasoning??b.reasoning??row.reasoning)===row.reasoning&&
         JSON.stringify(rewriteCreative.settings)===JSON.stringify(row.creative.settings)) && sameNarration && recurringCharacter === (row.recurring_character === true) && presenterKind === parsePresenterKind(row.presenter_kind, 'legacy') && (b.note === undefined || String(b.note).trim() === String(row.note || '').trim()));
+    // The story and the draft are checked again where the rewrite is stored.
+    const refusal = await rewriteRefusal(row, row.status === 'ready' || !!row.storyboard && !reuseCheckpoints, model, classicBrains);
+    if (refusal) return c.json({error: refusal}, 409);
     if(rewriteCreative?.engine==='classic'&&!classicBrains){
       const saved=model===row.model?row.creative.drawing_reasoning:undefined;
       const fallback=reuseCheckpoints&&model===row.model?undefined:drawingDefault(PROVIDER,model);
@@ -2820,9 +2912,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     const directionVersion = reuseCheckpoints ? directorVersion(row.director_version) : 1;
     const visualVersion = reuseCheckpoints ? presentationVersion(row.presentation_version) : 1;
-    // Publish the child and all reusable assets together, while the parent is still in the state reviewed.
+    // Publish the child and all reusable assets together, while the parent is still in the state reviewed. A Community
+    // winner is locked before its draft, like for every other press, and must still want a rewrite of this draft.
     const r = await pool.query(`WITH rewrite_source AS (
-      SELECT id FROM drafts WHERE id=$3 AND status=$28 AND status<>'discarded' AND removed_at IS NULL FOR UPDATE
+      SELECT id FROM drafts WHERE id=$3 AND status=$28 AND status<>'discarded' AND removed_at IS NULL AND ($9::uuid IS NULL
+        OR EXISTS(SELECT 1 FROM community_winners WHERE id=$9 AND draft_id=$3 AND rejected_at IS NULL FOR UPDATE)) FOR UPDATE
     ), child AS (
       INSERT INTO drafts (topic,note,parent_id,auto_produce,model,reasoning,characters,source_type,community_id,style,music_mode,
         story_mode,source_text,research_job_id,request_key,request_hash,narration_style,narration_custom,recurring_character,
@@ -2858,14 +2952,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     return r.rowCount ? c.json({ ok: true }) : c.json({ error: 'ลบได้เฉพาะร่างที่ยังไม่ส่งผลิต' }, 409);
   });
 
-  // a draft for a community winner: written by the same brain, never auto-produced, linked both ways
-  async function newCommunityDraft(winnerId: string, p: { winner: { title: string } }) {
-    const r = await pool.query(`INSERT INTO drafts (topic, auto_produce, model, reasoning, source_type, community_id) VALUES ($1,false,$2,$3,'community',$4) RETURNING id`,
-      [p.winner.title.slice(0, 400), MODEL, PROVIDER === 'openai' ? REASONING : null, winnerId]);
-    const id = r.rows[0].id;
-    await pool.query('UPDATE community_winners SET draft_id=$2, updated_at=now() WHERE id=$1', [winnerId, id]);
-    await log(id, 'เรื่องผู้ชนะโหวต Community เข้ามาแล้ว รอคิวเขียนร่าง (ต้องให้เจ้าของอนุมัติก่อนผลิต)');
-    pump();
+  // The draft that the owner ordered for a Community winner: written by the default brain up to the accepted maximum,
+  // never auto-produced, linked both ways. Everything is saved in the caller's transaction, and pump() takes it from there.
+  async function newCommunityDraft(db: PlannerDb, winnerId: string, p: { winner: { title: string } }, maximumUsd: number) {
+    const cf = configured();
+    if (!researchReady(cf)) throw new CommunityRefusal(503, `ยังไม่ได้ตั้งค่า ${researchMissing(cf)} ใน Railway (motion-api)`);
+    const n = (await db.query(DAILY_STUDIO_DRAFT_COUNT)).rows[0].n;
+    if (n >= DAILY_LIMIT) throw new CommunityRefusal(429, `ครบโควตา ${DAILY_LIMIT} ร่างต่อวันแล้ว`);
+    const { id, research_job_id } = (await db.query(`INSERT INTO drafts (topic, auto_produce, model, reasoning, source_type, community_id) VALUES ($1,false,$2,$3,'community',$4) RETURNING id, research_job_id`,
+      [p.winner.title.slice(0, 400), MODEL, PROVIDER === 'openai' ? REASONING : null, winnerId])).rows[0];
+    await spendStore(db).ensure(research_job_id, maximumUsd);
+    await db.query('UPDATE community_winners SET draft_id=$2, updated_at=now() WHERE id=$1', [winnerId, id]);
+    await writeLog(db, id, 'คุณสั่งเขียนร่างจากเรื่องผู้ชนะโหวต Community แล้ว รอคิวเขียน (ต้องอนุมัติอีกครั้งก่อนผลิต)');
     return id as string;
   }
 
