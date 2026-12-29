@@ -649,6 +649,7 @@ const heldOrder=async(state,press,controls,refusal)=>{
 /** The page has the answer to its order. One without an answer is kept, and goes out again as it was at the next press. */
 const answered=page=>page.waitForFunction(()=>!Object.keys(sessionStorage).some(k=>k.startsWith('ms.request:')));
 const unsavedWords='บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน';
+const drawnWords='บทที่แก้ไว้บันทึกไม่ได้ เพราะวาดภาพตามบทเดิมแล้ว ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการบทที่แก้ ให้พิมพ์ไว้ในช่องคำแนะนำด้านบน';
 const missed='บทยาวราว 3 นาที 14 วินาที แต่เลือกความยาวคลิปไว้ 3 นาที (จบราว 2:25–2:45 นาที) · อาจยาวเกิน 3 นาที ซึ่ง YouTube Shorts ไม่รับ · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต';
 test('The window of a draft that is written or has stopped names its length, and so does the list of running work',async({browser})=>{
   const word='https://studio.test/'+'a'.repeat(80);   // breaks nowhere by itself
@@ -727,8 +728,18 @@ test('The review page of a Community draft shows the length that the server esti
     assert.deepEqual(rewrites(),[{note:expected}]);
     await answered(page);
   }
+  // The server refuses another script once the pictures are drawn. The words can only go along as a wish.
+  const {draft}=state.draft;
+  await show({draft:{...draft,storyboard:{script,shots:[]}}});
+  await drawer.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ',{exact:true}).click();
+  const drawn=drawer.getByText(drawnWords,{exact:true});
+  assert.equal(await drawn.isVisible(),false);
+  await drawer.getByLabel('บทพูด s2',{exact:true}).fill('แสงเปลี่ยนไป');
+  assert.deepEqual([await drawn.isVisible(),await unsaved.count()],[true,0]);
+  await noOverflow(page);
+  if(output)await drawer.locator('details').filter({hasText:'สั่งเขียนใหม่พร้อมคำแนะนำ'}).screenshot({path:path.join(output,'mobile-clip-length-community-drawn.png'),animations:'disabled'});
   // A page that is open while the server goes back to the version before the choice: the pace is the one of that version.
-  await show({estimated_seconds:undefined,length_notice:undefined,clip_lengths:undefined,target_seconds:undefined});
+  await show({draft,estimated_seconds:undefined,length_notice:undefined,clip_lengths:undefined,target_seconds:undefined});
   assert.equal(await facts.innerText(),'1656 ตัวอักษร ≈ 2 นาที 2 วินาที');
   assert.deepEqual((await starts()).filter((_,i)=>[0,1,17].includes(i)),['~0:00','~0:07','~1:55']);
 });

@@ -107,11 +107,15 @@ test('before the approval the owner reads that a script misses the chosen length
 
 test('the page asks for another script only where the owner still has a way to change it',async()=>{
   const advice=' · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต',spent='หยุดส่งคำขอของงานนี้ไว้แล้ว: ตรวจยอด';
-  // A Classic script changes only by a new draft. Lemo and Community scripts are edited on the page.
-  for(const [engine,community,able] of [['classic',false,false],['lemo',false,true],['classic',true,true]] as const){
-    const id=await create({target_seconds:90,creative:{engine}}),detail=async()=>(await app.request(path+'/'+id)).json() as any;
-    await db.query("UPDATE drafts SET status='ready',draft=$2 WHERE id=$1",[id,JSON.stringify({title_th:'แสงบนผิวน้ำ',script:script(10,130)})]);
+  // A Lemo script is edited on the page, and a Community script as long as nothing is drawn for it. The others change only by a new draft.
+  for(const [engine,community,drawn,able] of [['classic',false,true,false],['lemo',false,false,true],['classic',true,true,false],['classic',true,false,true]] as const){
+    const id=await create({target_seconds:90,creative:{engine}}),detail=async()=>(await app.request(path+'/'+id)).json() as any,lines=script(10,130);
+    await db.query("UPDATE drafts SET status='ready',draft=$2 WHERE id=$1",[id,JSON.stringify({title_th:'แสงบนผิวน้ำ',script:lines,...(drawn?{storyboard:{script:lines}}:{})})]);
     if(community)await db.query('UPDATE drafts SET creative=NULL WHERE id=$1',[id]);
+    if(engine==='classic'){
+      const edit=await send(path+'/'+id,{script:lines.map(s=>({...s,text:s.text.slice(1)}))},'PATCH');
+      assert.equal(/มีภาพวาดตามสตอรีบอร์ดแล้ว/.test(await edit.text()),drawn);
+    }
     const before=await detail();
     assert.equal(before.rewrite_refusal,null);assert.ok(before.length_notice.endsWith(advice),before.length_notice);
     await db.query('INSERT INTO planner_spend_caps(lineage_id,cap_usd,blocked_reason) VALUES($1,5,$2)',[(await row(id)).research_job_id??id,'ตรวจยอด']);

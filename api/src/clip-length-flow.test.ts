@@ -336,12 +336,14 @@ test('the same fault stops a draft after three rounds, also when it measures ano
 
 test('a fault is counted from the start again when the draft got on in between',async()=>{
   // A drawing that comes too early, in front of each repair: the scripts get better, and the fourth one has the length.
-  const scripts=[board(10,50),board(10,55),board(10,60),board(11,95)];
-  const early=await run(await seed(90),[plan(scripts[0]),...scripts.slice(1).map((script,i):Turn=>()=>[...draw('s'+(i+1)),['plan_story',script]]),body=>{
-    assert.equal(JSON.parse(answered(body).at(-1)!).status,'saved');assert.ok(tools(body).includes('draw_scene'));
-    return stop(body);
-  }]);
-  assert.deepEqual(early.storyboard.script,scripts[3].script);
+  const chars=[50,55,60,95],repair={plan_story:(n:number)=>board(11,n),revise_story:(n:number)=>({segments:segments(11,n)})};
+  for(const [name,better] of Object.entries(repair)){
+    const early=await run(await seed(90),[plan(board(11,chars[0])),...chars.slice(1).map((n,i):Turn=>()=>[...draw('s'+(i+1)),[name,better(n)]]),body=>{
+      assert.equal(JSON.parse(answered(body).at(-1)!).status,'saved');assert.ok(tools(body).includes('draw_scene'));
+      return stop(body);
+    }]);
+    assert.deepEqual(early.storyboard.script,board(11,95).script,name);
+  }
   // Three changes that miss the length, each after another drawing.
   const good=directed(11,95),shots=good.shots;
   const spread=await run(await seed(90,created),[plan(good),...[40,41,42].flatMap((n,i):Turn[]=>[()=>paint(shots.slice(i,i+1)),plan(directed(11,n))]),
@@ -349,11 +351,55 @@ test('a fault is counted from the start again when the draft got on in between',
   assert.equal(spread.artwork.scenes.length,4);assert.deepEqual(spread.storyboard.script,good.script);
 });
 
+test('an answer that brings nothing new is no progress: the third time the same fault stops the draft',async()=>{
+  const good=directed(11,95),[first]=paint(good.shots),helpers:Call=['save_art',{art:'def helper(c):\n  pass'}];
+  const misses=[40,41,42].map((n):Call=>['plan_story',directed(11,n)]);
+  const stopped=async(...turns:Turn[])=>{
+    const row=await run(await seed(90,created),turns);
+    assert.match(row.error,/^พบข้อผิดพลาดเดิม 3 รอบ จึงหยุดเรียกโมเดล: /);
+    return row;
+  };
+  // Beside or between changes that miss the length: the same picture again, the same helpers, the saved plan, drawings that fail.
+  for(const again of [first,helpers])await stopped(plan(good),...misses.map((miss):Turn=>()=>[miss,again]));
+  for(const between of [()=>['plan_story',good],(n:number)=>draw('missing'+n)[0]] as ((n:number)=>Call)[])
+    await stopped(plan(good),...misses.flatMap((miss,n):Turn[]=>n?[()=>between(n),()=>miss]:[()=>miss]));
+  // Too early, whichever tool it is, and the script that went back once more.
+  const short=directed(10,50),row=await stopped(plan(short),()=>draw('s1'),()=>[helpers],plan(short),()=>['submit_episode',metadata]);
+  assert.deepEqual(row.artwork.scenes,[]);
+});
+
+test('what an answer achieves counts before what fails in it, wherever it stands',async()=>{
+  const near=board(9,95),good=board(11,95),far:Call=['plan_story',board(11,40)],[early]=draw('s1'),submit:Call=['submit_episode',metadata];
+  // The third refusal takes the script as written. The other call of the same answer does not stop the draft then.
+  for(const both of [[far,early],[early,far],[far,submit],[submit,far]]){
+    const row=await run(await seed(90),[plan(near),()=>both,()=>both,()=>both,body=>{
+      assert.equal(answered(body).slice(-2).filter(a=>/Studio keeps the last complete plan as written\. Draw its missing assets now/.test(a)).length,1);
+      return [far,early];
+    },body=>{
+      assert.match(answered(body).at(-2)!,/^ERROR: clip length: /);assert.doesNotMatch(answered(body).at(-1)!,/^ERROR/);
+      return stop(body);
+    }]);
+    assert.deepEqual(row.storyboard.script,near.script);assert.equal(row.artwork.scenes.length,1);
+  }
+  // Two drawings that came too early, the third one in front of the repair that passes.
+  const passed=await run(await seed(90),[plan(board(10,50)),()=>draw('s1'),()=>draw('s2'),()=>[early,['plan_story',good]],body=>{
+    assert.ok(tools(body).includes('draw_scene'));
+    return stop(body);
+  }]);
+  assert.deepEqual(passed.storyboard.script,good.script);
+  // A third change that misses the length, in front of the pictures of all scenes or of a change that keeps it.
+  const kept=board(11,94),beside:[Call[],number][]=[[draw(...good.script.map(s=>s.id)),11],[[['plan_story',kept]],0]];
+  for(const [calls,drawn] of beside){
+    const row=await run(await seed(90),[plan(good),()=>far,()=>far,()=>[far,...calls],stop]);
+    assert.equal(row.artwork.scenes.length,drawn);assert.deepEqual(row.storyboard.script,(drawn?good:kept).script);
+  }
+});
+
 test('repairs that keep failing: a script close to the length is drawn, one far from it stops the draft as usual',async()=>{
   const broken:Turn=()=>['revise_story',{segments:[{seg:'missing',text:words(50)}]}];
-  // Drawing instead of repairing is no better, whichever scene it is.
-  const drawing=['s1','s2','s3'].map((seg):Turn=>()=>draw(seg));
-  for(const [name,repairs] of [['revise_story',[broken,broken,broken]],['draw_scene',drawing]] as const){
+  // Drawing or submitting instead of repairing is no better, whichever scene it is.
+  const drawing=['s1','s2','s3'].map((seg):Turn=>()=>draw(seg)),submit:Turn=()=>['submit_episode',metadata];
+  for(const [name,repairs] of [['revise_story',[broken,broken,broken]],['draw_scene',drawing],['submit_episode',[submit,drawing[0],submit]]] as const){
     const near=await run(await seed(90),[plan(board(9,95)),...repairs,body=>{
       assert.match(answered(body).at(-1)!,/Studio keeps the last complete plan as written\. Draw its missing assets now/);
       assert.equal(body.tool_choice,'auto');assert.ok(tools(body).includes('draw_scene'));

@@ -1403,7 +1403,9 @@ function lengthChoice(d){
     fields:()=>changed()?{target_seconds:clip.chosen().seconds}:{}};
 }
 /** A draft that is written again goes on from the saved script. This line is shown while the form has other words. */
-const unsavedWords=()=>h('p',{class:'warn',hidden:true},'บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน');
+const unsavedWords=drawn=>h('p',{class:'warn',hidden:true},drawn
+  ?'บทที่แก้ไว้บันทึกไม่ได้ เพราะวาดภาพตามบทเดิมแล้ว ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการบทที่แก้ ให้พิมพ์ไว้ในช่องคำแนะนำด้านบน'
+  :'บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน');
 /** `settings`: those of a Lemo draft as its page shows them, also when they are not saved. `unsaved`: what does not go along. */
 function lengthRewrite(d,close,settings=()=>d.creative.settings,unsaved=''){
   const length=lengthChoice(d),error=h('p',{class:'err',role:'alert'});
@@ -2917,7 +2919,7 @@ function openDraft(id){
       const letters=texts=>texts.join('').replace(/\s+/g,'').length, script=(dr.script||[]).map(s=>s.text);
       // An answer from before the choice has no estimate. Its page counted 13.4 characters per second.
       const clipTime=texts=>(d.estimated_seconds??letters(script)/13.4)*letters(texts)/(letters(script)||1);
-      const charInfo = h('span',{class:'sub'}), unsaved=unsavedWords();
+      const charInfo = h('span',{class:'sub'}), unsaved=unsavedWords(!!dr.storyboard);
       let savedWords;   // what the boxes hold at first; a save draws this page again
       const updChars = ()=>{ const texts=Object.values(segAreas).map(a=>a.value), words=texts.join('\n'); unsaved.hidden=words===(savedWords??=words); charInfo.textContent = texts.join('').length+' ตัวอักษร ≈ '+fmtDur(clipTime(texts)); };
       const T0={}; (dr.script||[]).forEach((s,i)=>{ T0[s.id]=Math.round(clipTime(script.slice(0,i))); });
