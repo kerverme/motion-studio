@@ -39,6 +39,14 @@ test('low-volume foley remains valid; actual missing cues cannot hide behind leg
   const res=await estimate(app,row.id);assert.equal(res.status,422);assert.match((await res.json()).error,/6 distinct/);
   assert.equal(row.draft.sfx.length,6,'legacy metadata still contains six effects');
 });
+test('a sound that the plan was accepted with is not refused at the end for its few words',async()=>{
+  // In Thai a few letters say what is seen: water is spilled, a shadow grows, a glass falls over.
+  const row=fixture(),cues=row.storyboard.creative!.scenes.flatMap(s=>s.sound.cues);
+  cues.forEach((cue,i)=>{cue.action=['น้ำหก','เงายืด','แก้วล้ม'][i%3];});
+  assert.doesNotThrow(()=>chooseStyle(row.storyboard.creative,row.creative.settings,row.storyboard.script),'the plan step takes these words');
+  row.draft.storyboard=row.storyboard;
+  const res=await estimate(appFor(row),row.id);assert.equal(res.status,200,await res.clone().text());
+});
 test('creative credit limit is rechecked after replacing audio contract',async()=>{
   const row=fixture(),app=appFor(row,()=>[],p=>p.sfx.some((s:any)=>s.model_id)?5000:100);
   const res=await estimate(app,row.id);assert.equal(res.status,422);assert.match((await res.json()).error,/production audio exceeds/);
