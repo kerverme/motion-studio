@@ -194,7 +194,7 @@ input[type=datetime-local],input[type=password]{width:100%;padding:10px 12px;bor
 @media (prefers-reduced-motion:reduce){.bar.live i::after,.bar.live.indet i{animation:none}}
 
 /* jobs */
-.job{display:grid;grid-template-columns:1fr auto;gap:6px 16px;padding:16px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.job{display:grid;grid-template-columns:minmax(38%,1fr) auto;gap:6px 16px;padding:16px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .job b{font-family:var(--serif);font-weight:600;font-size:16.5px}
 .bar{height:4px;background:var(--line);border-radius:2px;overflow:hidden;grid-column:1/-1}
 .bar i{display:block;height:100%;background:var(--data);border-radius:2px}
@@ -640,7 +640,7 @@ async function draftPost(path, payload){
     clear();return result;
   }catch(e){
     if(e.status===401?!again:e.status>=400&&e.status<500&&e.status!==408)clear();
-    else if(e.status!==401&&!e.body?.error)e.message='ยังไม่ได้คำตอบจากระบบ กดอีกครั้งเพื่อตรวจคำสั่งเดิม ระบบจะไม่สร้างงานซ้ำ';
+    else if(e.status!==401&&(!e.body?.error||e.body.error==='internal error'))e.message='ยังไม่ได้คำตอบจากระบบ กดอีกครั้งเพื่อตรวจคำสั่งเดิม ระบบจะไม่สร้างงานซ้ำ';
     throw e;
   }
 }
@@ -1402,6 +1402,8 @@ function lengthChoice(d){
   return {node:lengths.length?h('div',{class:'clip-length'},h('label',{class:'sub'},'ความยาวคลิป',clip.select),clip.hint):'',select:clip.select,changed,
     fields:()=>changed()?{target_seconds:clip.chosen().seconds}:{}};
 }
+/** A draft that is written again goes on from the saved script. This line is shown while the form has other words. */
+const unsavedWords=()=>h('p',{class:'warn',hidden:true},'บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน');
 /** `settings`: those of a Lemo draft as its page shows them, also when they are not saved. `unsaved`: what does not go along. */
 function lengthRewrite(d,close,settings=()=>d.creative.settings,unsaved=''){
   const length=lengthChoice(d),error=h('p',{class:'err',role:'alert'});
@@ -2530,10 +2532,8 @@ async function creativeDraftView(body,d,refresh,close){
   const editor=h('fieldset',{style:'border:0;min-width:0;margin:0;padding:0'});
   const details=h('details',{},h('summary',{},editable?'ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต':'ดูบทและรายละเอียดฉาก หรือสั่งวาดฉากใหม่'),editor);
   let dirty=false,busy=false,approve;
-  // A draft that is written again goes on from the saved script.
-  const words=()=>script.map(s=>s.text).join('\n');
+  const words=()=>script.map(s=>s.text).join('\n'),unsaved=unsavedWords();
   let savedWords=words();
-  const unsaved=h('p',{class:'warn',hidden:true},'บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน');
   function markEdited(){
     if(!editable)return;
     dirty=true;unsaved.hidden=words()===savedWords;
@@ -2917,8 +2917,9 @@ function openDraft(id){
       const letters=texts=>texts.join('').replace(/\s+/g,'').length, script=(dr.script||[]).map(s=>s.text);
       // An answer from before the choice has no estimate. Its page counted 13.4 characters per second.
       const clipTime=texts=>(d.estimated_seconds??letters(script)/13.4)*letters(texts)/(letters(script)||1);
-      const charInfo = h('span',{class:'sub'});
-      const updChars = ()=>{ const texts=Object.values(segAreas).map(a=>a.value); charInfo.textContent = texts.join('').length+' ตัวอักษร ≈ '+fmtDur(clipTime(texts)); };
+      const charInfo = h('span',{class:'sub'}), unsaved=unsavedWords();
+      let savedWords;   // what the boxes hold at first; a save draws this page again
+      const updChars = ()=>{ const texts=Object.values(segAreas).map(a=>a.value), words=texts.join('\n'); unsaved.hidden=words===(savedWords??=words); charInfo.textContent = texts.join('').length+' ตัวอักษร ≈ '+fmtDur(clipTime(texts)); };
       const T0={}; (dr.script||[]).forEach((s,i)=>{ T0[s.id]=Math.round(clipTime(script.slice(0,i))); });
       const BEAT={hook:'ฮุค',rehook:'ดึงกลับ',info:'ข้อมูล',payoff:'เฉลย',cta:'ชวนคอมเมนต์'};
       const mmss=x=>Math.floor(x/60)+':'+String(Math.round(x%60)).padStart(2,'0');
@@ -2970,7 +2971,7 @@ function openDraft(id){
       const rewriteBox = h('details',{}, h('summary',{},'สั่งเขียนใหม่พร้อมคำแนะนำ'), d.rewrite_refusal ? h('p',{class:'sub'},d.rewrite_refusal) : h('div',{style:'margin-top:10px;display:flex;flex-direction:column;gap:8px'},
         rewriteTerms(d), noteBox,
         canChangeCharacterPolicy?h('label',{class:'check'},useStoryCharacters,h('span',{},'เปลี่ยนเป็นตัวละครตามเนื้อเรื่อง · AI เลือกตัวละครและวาดตัวอย่างใหม่ตาม storyboard')):'',
-        length.node,
+        length.node,unsaved,
         h('div',{}, h('button',{class:'btn',on:{click:()=>rewrite(d, noteBox.value.trim()||d.note||'',canChangeCharacterPolicy&&useStoryCharacters.checked?{presenter_kind:'context',recurring_character:false}:{},length)}},'เขียนใหม่'))));
       put(body, head,
         isComm ? h('div',{class:'note'}, h('b',{},'เรื่องจากผู้ชนะโหวต Community'), ' · ร่างนี้เขียนจากเรื่องที่ผู้ชมส่งมา ตรวจว่าไม่มีข้อมูลส่วนตัวหรือเนื้อหาที่ไม่เหมาะ แล้วกด “อนุมัติและส่งผลิต” (ระบบไม่ผลิตและไม่โพสต์เอง)') : '',

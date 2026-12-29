@@ -87,6 +87,7 @@ async function open(browser,{width=1440,height=1000,state}){
       const order=method==='POST'?state.orders?.shift():null;
       if(order==='login ended')return reply({error:'unauthorized'},401);
       if(order==='no answer')return route.abort();
+      if(order==='internal error')return reply({error:'internal error'},500);
       return method==='POST'?reply({id:draftId},201):reply({drafts:[]});
     }
     if(p==='/app/api/studio/drafts/'+draftId+'/rewrite')return reply({id:draftId},201);
@@ -461,17 +462,21 @@ test('An order that the ended login refused goes out as the form says at the nex
   assert.deepEqual([refused.body.topic,refused.body.spend_cap_usd,refused.body.creative.tts_model,refused.body.recurring_character],['แมวบนดวงจันทร์','3','eleven_v3',true]);
   assert.deepEqual([same.body,sent.body],[refused.body,{...refused.body,topic:'ปลาในทะเลลึก'}]);
   assert.equal(new Set([refused.key,same.key,sent.key]).size,3);
-  // The order without an answer may have been stored. The login that ended after it says nothing about that.
-  state.orders=['no answer','login ended'];
-  await order('ช้างในสวน');
-  await page.getByText(unanswered,{exact:true}).waitFor();
-  await order('นกบนฟ้า');
-  await login();
-  await order('นกบนฟ้า');
-  await page.getByRole('dialog').waitFor();
-  const [first,...repeated]=drafts(state).slice(3);
-  assert.equal(first.body.topic,'ช้างในสวน');
-  assert.deepEqual(repeated.map(r=>[r.key,r.body]),[[first.key,first.body],[first.key,first.body]]);
+  // The order without an answer may have been stored, and so may one that ended in a fault of the server.
+  // The login that ended after it says nothing about that.
+  for(const lost of ['no answer','internal error']){
+    const before=drafts(state).length;
+    state.orders=[lost,'login ended'];
+    await order('ช้างในสวน');
+    await page.getByText(unanswered,{exact:true}).waitFor();
+    await order('นกบนฟ้า');
+    await login();
+    await order('นกบนฟ้า');
+    await page.getByRole('dialog').getByRole('button',{name:'ปิด'}).click();
+    const [first,...repeated]=drafts(state).slice(before);
+    assert.equal(first.body.topic,'ช้างในสวน');
+    assert.deepEqual(repeated.map(r=>[r.key,r.body]),[[first.key,first.body],[first.key,first.body]],lost);
+  }
 });
 
 test('Topics and an example of the telling: the next press sends what the ended login refused, the password does not',async({browser,state})=>{
@@ -643,13 +648,15 @@ const heldOrder=async(state,press,controls,refusal)=>{
 };
 /** The page has the answer to its order. One without an answer is kept, and goes out again as it was at the next press. */
 const answered=page=>page.waitForFunction(()=>!Object.keys(sessionStorage).some(k=>k.startsWith('ms.request:')));
+const unsavedWords='บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน';
 const missed='บทยาวราว 3 นาที 14 วินาที แต่เลือกความยาวคลิปไว้ 3 นาที (จบราว 2:25–2:45 นาที) · อาจยาวเกิน 3 นาที ซึ่ง YouTube Shorts ไม่รับ · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต';
 test('The window of a draft that is written or has stopped names its length, and so does the list of running work',async({browser})=>{
   const word='https://studio.test/'+'a'.repeat(80);   // breaks nowhere by itself
-  for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
-    const writing=(id,topic,target_seconds)=>({id,topic,target_seconds,status:'writing',log:[{at:'2026-12-29T03:01:00Z',msg:'รอบที่ 1: ค้นข้อมูล/วางบท'}],created_at:'2026-12-29T03:00:00Z',updated_at:'2026-12-29T03:01:00Z'});
+  const dream='ทำไมเราถึงรู้สึกเหมือนเคยอยู่ในเหตุการณ์นี้มาก่อน';
+  for(const [name,width,height] of [['desktop',1440,1000],['tablet',768,1024],['mobile',390,844]]){
+    const writing=(id,topic,target_seconds,updated_at='2026-12-29T03:01:00Z')=>({id,topic,target_seconds,status:'writing',log:[{at:updated_at,msg:'รอบที่ 1: ค้นข้อมูล/วางบท'}],created_at:'2026-12-29T02:50:00Z',updated_at});
     const state=newState({answer:(method,p)=>p==='/app/api/working'?[{jobs:[],now:'2026-12-29T03:01:05Z',
-      drafts:[writing('d1','แสงบนผิวน้ำ',180),writing('d2','เงาในน้ำ',60),writing('d3','ร่างเดิม',undefined),writing('d4',word,60)]}]:undefined});
+      drafts:[writing('d1','แสงบนผิวน้ำ',180),writing('d2','เงาในน้ำ',60),writing('d3','ร่างเดิม',undefined),writing('d4',word,60),writing('d5',dream,60,'2026-12-29T02:54:25Z')]}]:undefined});
     const {page,context}=await open(browser,{width,height,state});
     // A press that got no answer goes out again as it was. This line says which length it had, whatever the form shows by now.
     for(const [fields,expected] of [
@@ -667,8 +674,12 @@ test('The window of a draft that is written or has stopped names its length, and
     await page.reload();await ready(page);
     await page.evaluate(()=>go('working'));
     await page.locator('.job b').nth(2).waitFor();
-    assert.deepEqual(await page.locator('.job > b').allInnerTexts(),['เขียนคลิป: [3 นาที] แสงบนผิวน้ำ','เขียนคลิป: เงาในน้ำ','เขียนคลิป: ร่างเดิม','เขียนคลิป: '+word]);
+    assert.deepEqual(await page.locator('.job > b').allInnerTexts(),['เขียนคลิป: [3 นาที] แสงบนผิวน้ำ','เขียนคลิป: เงาในน้ำ','เขียนคลิป: ร่างเดิม','เขียนคลิป: '+word,'เขียนคลิป: '+dream]);
     await noOverflow(page);
+    // The long state of work without news leaves the title a readable width.
+    await page.locator('.job').last().getByText(/ไม่มีความเคลื่อนไหว/).waitFor();
+    const shares=await page.locator('.job').evaluateAll(rows=>rows.map(n=>n.children[0].getBoundingClientRect().width/n.clientWidth));
+    assert.ok(shares.every(share=>share>1/3),name+' '+shares.map(share=>share.toFixed(2)));
     // On a phone the state stands below the title, which has the whole width.
     const place=await page.locator('.job').first().evaluate(n=>{const [title,status]=[...n.children].map(x=>x.getBoundingClientRect());return {wide:title.width>=n.clientWidth-1,below:status.top>=title.bottom};});
     assert.deepEqual(place,{wide:name==='mobile',below:name==='mobile'});
@@ -694,13 +705,17 @@ test('The review page of a Community draft shows the length that the server esti
   // Two scenes without words: 1,456 of 1,638 letters are left.
   for(const id of ['s2','s18'])await drawer.getByLabel('บทพูด '+id,{exact:true}).fill('');
   assert.equal(await facts.innerText(),'1472 ตัวอักษร ≈ 2 นาที 11 วินาที · เลือกไว้ 3 นาที');
+  const unsaved=drawer.getByText(unsavedWords,{exact:true});
   await noOverflow(page);
   if(output)await drawer.screenshot({path:path.join(output,'mobile-clip-length-community.png'),animations:'disabled'});
   await drawer.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ',{exact:true}).click();
+  assert.equal(await unsaved.isVisible(),true,'the new draft goes on from the saved script');
   const length=drawer.getByLabel('ความยาวคลิป',{exact:true});
   await length.selectOption('120');
   const again=drawer.getByRole('button',{name:'เขียนใหม่',exact:true}),rewrites=()=>state.requests.filter(r=>r.path.endsWith('/rewrite')).map(r=>r.body);
   await heldOrder(state,()=>again.click(),[length],page.locator('.toast').getByText('เงินที่เหลือไม่พอ',{exact:true}));
+  for(const id of ['s2','s18'])await drawer.getByLabel('บทพูด '+id,{exact:true}).fill(line);
+  assert.equal(await unsaved.isVisible(),false);
   // The wishes of the draft stay until the owner writes others, like on the Classic page.
   const show=async fields=>{Object.assign(state.draft,fields);state.requests=[];await page.reload();await ready(page);await page.evaluate(id=>openDraft(id),draftId);await facts.waitFor();};
   for(const [wish,expected] of [['','เล่าแบบตลก'],[' ย่อบท ','ย่อบท']]){
@@ -856,7 +871,7 @@ test('The order buttons of a Lemo draft send what its form shows, also after a r
   await show();
   // The brain writes on from the saved script. Words that only the form knows are not in it.
   const words=drawer.getByLabel(/^บทฉาก /).first(),saved=await words.inputValue();
-  const unsaved=said('บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน');
+  const unsaved=said(unsavedWords);
   await budget.fill('300');
   assert.equal(await unsaved.isVisible(),false,'the maximum goes along without a save');
   await words.fill(saved+' แล้วตื่น');
