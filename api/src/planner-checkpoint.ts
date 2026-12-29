@@ -127,6 +127,13 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
           const delay=elapsed>=24*3600_000 ? 15*60_000 : elapsed>=3600_000 ? 60_000 : POLL_MS;
           return setWait(state,{provider_status:state,checked_at,next_poll_at:checked_at+delay},undefined,receipt);
         };
+        // What cannot be saved is taken back: the run must not count on more than the record says.
+        const keep = async (call: PlannerCheckpoint['calls'][string], write: () => Promise<void>) => {
+          const before=calls[key], waited=checkpoint.wait;
+          calls[key]=call;
+          try { await write(); }
+          catch (e) { calls[key]=before; checkpoint.wait=waited; throw e; }
+        };
         if (wait && ['failed','blocked','cancelled'].includes(wait.state))
           throw new PlannerRecoveryError(waitLabels[wait.state]+(wait.error?' · '+wait.error:''));
         if (Object.hasOwn(calls,key) && !prior?.response_id) {
@@ -146,10 +153,8 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
             responseId:prior?.response_id,keepAccepted:true,pollOnce:true,retryCreate:false,
             timeoutMs:prior?.response_id ? 5_000 : 15_000,
             onAccepted:async (response_id,status)=>{
-              calls[key]={...calls[key],response_id};
               const receipt='OpenAI รับคำขอแล้ว ['+response_id+']';
-              if (status==='queued' || status==='in_progress') await schedule(status,receipt);
-              else await persist(receipt, true);
+              await keep({...calls[key],response_id}, () => status==='queued' || status==='in_progress' ? schedule(status,receipt) : persist(receipt, true));
             },
           });
         } catch (e) {
@@ -184,9 +189,11 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
           await setWait(state,{checked_at:now()},code);
           throw new PlannerRecoveryError(waitLabels[state]+' · '+code);
         }
-        calls[key]={...calls[key],result:response};
-        if (checkpoint.wait?.key===key) delete checkpoint.wait;
-        await persist(wait?.provider_status?'อ่านคำตอบ OpenAI เดิมสำเร็จ กำลังทำขั้นถัดไป':undefined);
+        // An answer that could not be saved can be read again by the ID of the accepted request.
+        await keep({...calls[key],result:response}, () => {
+          if (checkpoint.wait?.key===key) delete checkpoint.wait;
+          return persist(wait?.provider_status?'อ่านคำตอบ OpenAI เดิมสำเร็จ กำลังทำขั้นถัดไป':undefined);
+        });
         return response;
       };
     },
@@ -199,7 +206,8 @@ export function plannerCalls(checkpoint: PlannerCheckpoint, save: (event?: strin
       await persist();
       const result=await run();
       calls[key]={result};
-      await persist(undefined, true);
+      // An answer that could not be saved is gone with this process. What stays is a request nobody can vouch for, as saved.
+      try { await persist(undefined, true); } catch (e) { calls[key]={}; throw e; }
       return result;
     },
   };

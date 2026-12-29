@@ -29,6 +29,24 @@ const base = process.argv[2];
       await model.selectOption('gpt-6.1-terra');
       assert.equal(await panel.locator('input:visible').count(), 1);
       assert.equal(await panel.locator('select:visible').count(), 1);
+      // The login has ended: the search was not stored. After the password its button can be pressed at once.
+      const search = () => panel.evaluate((f) => f.requestSubmit());
+      if (width > 700) {
+        // Here its first try got lost. It stays the same search, with the same number.
+        await page.route('**/trends/refresh', (r) => r.abort(), { times: 1 });
+        await search();
+        await panel.getByText(/ระบบจะใช้รหัสเดิม/).waitFor();
+      }
+      await page.route('**/app/api/login', (r) => r.fulfill({ json: { ok: true } }));
+      await page.route('**/trends/refresh', (r) => r.fulfill({ status: 401, json: { error: 'unauthorized' } }), {
+        times: 1,
+      });
+      await search();
+      await page.getByLabel('รหัสผ่าน').fill('fixture');
+      await page.getByRole('button', { name: 'เข้าสู่ระบบ' }).click();
+      await panel.getByText('คำสั่งล่าสุดยังไม่ได้ทำ เพราะการเข้าสู่ระบบหมดอายุ กดอีกครั้งได้เลย').waitFor();
+      assert.ok(await panel.getByRole('button', { name: 'ค้นหาเทรนด์', exact: true }).isEnabled());
+      const earlier = posts.splice(0);
       await Promise.all([
         page.waitForResponse((r) => r.url().endsWith('/trends/refresh') && r.ok()),
         panel.evaluate((f) => {
@@ -48,6 +66,7 @@ const base = process.argv[2];
       assert.equal(await query.inputValue(), 'หาคอนเทน viral ' + width);
       assert.equal(await model.inputValue(), 'gpt-6.1-terra');
       assert.equal(posts.length, 1);
+      assert.equal(new Set([...earlier, ...posts].map((p) => p.request_id)).size, width > 700 ? 1 : 2);
       let block = true;
       await page.route('**/trends/current', (r) => {
         if (block) {

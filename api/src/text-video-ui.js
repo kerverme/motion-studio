@@ -132,7 +132,7 @@ function openTextVideo(id,repairProposal){
     refresh();
   },true);
 }
-setInterval(()=>{if(typeof S!=='undefined'&&S.view==='text_video'&&!document.querySelector('.drawer')&&!document.hidden)api(TV_PATH+'/plans').then(r=>renderTextVideoList(r.plans)).catch(()=>{});},5000);
+setInterval(()=>{if(typeof S!=='undefined'&&S.view==='text_video'&&signedIn()&&!document.querySelector('.drawer')&&!document.hidden)api(TV_PATH+'/plans').then(r=>renderTextVideoList(r.plans)).catch(()=>{});},5000);
 
 const TV_ROUTES={best_value:'อัตโนมัติ · คุ้มค่า',best_quality:'อัตโนมัติ · คุณภาพสูงสุด',within_budget:'อัตโนมัติ · ภายในงบ',manual:'เลือกเอง'};
 const TV_CATEGORIES={'text-to-video':'ข้อความเป็นวิดีโอ','image-to-video':'ภาพเป็นวิดีโอ','video-editing':'ตัดต่อวิดีโอ','video-to-video':'วิดีโอเป็นวิดีโอ'};

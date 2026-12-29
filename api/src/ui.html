@@ -98,6 +98,7 @@ main{padding:36px 40px 80px;min-width:0;max-width:1180px}
 
 /* drawer */
 .drawer.wide{width:min(680px,100%)}
+.drawer:focus{outline:none}
 .scrim{position:fixed;inset:0;background:rgba(12,16,14,.42);z-index:40;animation:fade .18s ease}
 .drawer{position:fixed;top:0;right:0;bottom:0;width:min(480px,100%);background:var(--surface);z-index:41;overflow:auto;box-shadow:-24px 0 60px -30px rgba(0,0,0,.5);animation:slide .22s cubic-bezier(.2,.8,.2,1)}
 @keyframes slide{from{transform:translateX(24px);opacity:.4}to{transform:none;opacity:1}}
@@ -435,7 +436,7 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 @keyframes pl{50%{opacity:.25}}
 @media (prefers-reduced-motion:reduce){.pulse{animation:none}}
 .logl{list-style:none;margin:0;padding:0;font-size:13.5px;color:var(--ink-2);display:flex;flex-direction:column;gap:4px}
-.logl li{display:grid;grid-template-columns:52px 1fr;gap:8px}
+.logl li{display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;overflow-wrap:anywhere}
 .logl time{color:var(--ink-3);font-variant-numeric:tabular-nums}
 .segc{border:1px solid var(--line);border-radius:var(--r-md);background:var(--raised);padding:10px 12px}
 .segc+.segc{margin-top:8px}
@@ -452,7 +453,7 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .d-sticky{position:sticky;bottom:0;background:var(--surface);border-top:1px solid var(--line-2);padding:12px 22px;display:flex;gap:8px;flex-wrap:wrap;justify-content:flex-end;margin:0 -22px -40px}
 
 /* login */
-.login{min-height:100vh;display:grid;place-items:center;padding:24px}
+.login{position:fixed;inset:0;z-index:50;overflow:auto;display:grid;place-items:center;padding:24px;background:var(--page)}
 .login form{width:min(340px,100%);display:flex;flex-direction:column;gap:14px}
 .login h1{font-family:var(--serif);font-weight:600;font-size:30px;margin:0}
 .login p{margin:0 0 6px;color:var(--ink-2)}
@@ -604,10 +605,19 @@ function h(tag, attrs, ...kids){
   return e;
 }
 const put = (node, ...kids) => node.replaceChildren(...kids.flat(Infinity).filter(k=>k!=null && k!==false && k!==''));
+const LOGIN_ENDED='คำสั่งล่าสุดยังไม่ได้ทำ เพราะการเข้าสู่ระบบหมดอายุ กดอีกครั้งได้เลย';
+const loginEnded=()=>Object.assign(new Error(LOGIN_ENDED),{status:401});
 async function api(path, opts={}){
-  const r = await fetch(path, {credentials:'same-origin', ...opts, headers:{'x-motion-ui':'1','content-type':'application/json',...(opts.headers||{})}});
+  const read=(opts.method||'GET')==='GET';
+  if(read&&loginPage)await loginPage;
+  const asked=logins, r = await fetch(path, {credentials:'same-origin', ...opts, headers:{'x-motion-ui':'1','content-type':'application/json',...(opts.headers||{})}});
   let j=null; try{ j=await r.json(); }catch{}
-  if (r.status===401 && !path.endsWith('/login')) { login(); throw new Error('unauthorized'); }
+  // Refused before anything was done. A read goes on by itself after the password, an order needs a new press.
+  if (r.status===401 && !path.endsWith('/login')) {
+    if(asked===logins)login();   // else the refusal is older than the last password
+    if(!read)throw loginEnded();
+    return api(path,opts);
+  }
   if (!r.ok){ const e=new Error((j&&j.error)||('HTTP '+r.status)); e.body=j; e.status=r.status; throw e; }
   return j;
 }
@@ -617,6 +627,7 @@ async function draftPost(path, payload){
   const body=JSON.stringify(payload), slot='ms.request:'+path;
   let pending=draftRequests.get(slot);
   try{pending=JSON.parse(sessionStorage.getItem(slot)||'null')||pending;}catch{}
+  const again=!!pending;   // whether it was stored the first time is still unknown
   if (!pending) pending={body,key:crypto.randomUUID()};
   else toast('กำลังตรวจคำขอเดิมที่ยังไม่ทราบผล เพื่อป้องกันสร้างงานซ้ำ');
   draftRequests.set(slot,pending);
@@ -625,9 +636,21 @@ async function draftPost(path, payload){
   try{
     const result=await api(path,{method:'POST',headers:{'idempotency-key':pending.key},body:pending.body});
     clear();return result;
-  }catch(e){if(e.status>=400&&e.status<500&&e.status!==408)clear();throw e;}
+  }catch(e){if(e.status===401?!again:e.status>=400&&e.status<500&&e.status!==408)clear();throw e;}
 }
-function toast(msg){ const t=h('div',{class:'toast',role:'status'},msg); document.body.append(t); setTimeout(()=>t.remove(),3200); }
+// The service is asked for this request first, and gets it only when it does not know it. The press before the login ended does
+// not send it any more: that question went on after the password by itself.
+async function askThenSend(path, pending){
+  const pressed=logins;
+  try{return await api(path+'/'+pending.request_id);}
+  catch(e){
+    if(e.status!==404)throw e;
+    if(pressed!==logins)throw loginEnded();
+    return api(path,{method:'POST',body:JSON.stringify(pending)});
+  }
+}
+function toast(msg){ if(msg===LOGIN_ENDED&&loginPage)return;   // that page says it
+  const t=h('div',{class:'toast',role:'status'},msg); document.body.append(t); setTimeout(()=>t.remove(),3200); }
 
 /* post state -> words */
 function postState(p){
@@ -647,14 +670,31 @@ function latestByService(pubs){
 }
 
 /* ---------- login ---------- */
-function login(msg){
-  const pw = h('input',{type:'password',id:'pw',autocomplete:'current-password',required:true,'aria-label':'รหัสผ่าน',placeholder:'รหัสผ่าน'});
-  const err = h('div',{class:'err',role:'alert'},msg||'');
-  const form = h('form',{on:{submit:async e=>{ e.preventDefault(); err.textContent='';
-      try{ await api('/app/api/login',{method:'POST',body:JSON.stringify({password:pw.value})}); start(); }
-      catch(x){ err.textContent = x.message==='wrong password' ? 'รหัสผ่านไม่ถูกต้อง' : x.message==='too many attempts, try again later' ? 'ลองผิดหลายครั้งเกินไป รอ 15 นาทีแล้วลองใหม่' : x.message; pw.value=''; pw.focus(); } }}},
-    h('h1',{},'Motion Studio'), h('p',{},'คลังคลิปและการโพสต์'), pw, h('button',{class:'btn primary',type:'submit'},'เข้าสู่ระบบ'), err);
-  put(root, h('div',{class:'login'}, form)); pw.focus();
+// The login page lies over the tab and its windows. They stay as they are, with everything that was typed there.
+let logins=0, loginPage=null;   // while the page is there: a promise that the accepted password keeps
+const signedIn=()=>!loginPage, windows=()=>[...document.querySelectorAll('.drawer')];
+function login(){
+  if(loginPage)return;   // the password may be half typed
+  document.querySelector('dialog[open]')?.close();   // nothing can lie over such a dialog
+  const at=document.activeElement;
+  loginPage=new Promise(goOn=>{
+    const pw = h('input',{type:'password',id:'pw',autocomplete:'current-password',required:true,'aria-label':'รหัสผ่าน',placeholder:'รหัสผ่าน'});
+    const err = h('div',{class:'err',role:'alert'});
+    const send = h('button',{class:'btn primary',type:'submit'},'เข้าสู่ระบบ');   // off meanwhile: Enter repeats, and five wrong passwords lock the login
+    const page = h('div',{class:'login'}, h('form',{on:{submit:async e=>{ e.preventDefault(); err.textContent=''; send.disabled=true;
+        try{ await api('/app/api/login',{method:'POST',body:JSON.stringify({password:pw.value})}); }
+        catch(x){ err.textContent = x.message==='wrong password' ? 'รหัสผ่านไม่ถูกต้อง' : x.message==='too many attempts, try again later' ? 'ลองผิดหลายครั้งเกินไป รอ 15 นาทีแล้วลองใหม่' : x.message; pw.value=''; send.disabled=false; pw.focus(); return; }
+        page.remove(); loginPage=null; logins++;
+        for(const el of [root,...windows()])el.inert=false;
+        // The keyboard goes back to the field it was in, unless one Enter too many would send something there.
+        const top=windows().at(-1), field=at.matches('textarea,select,input:not(form *)')&&(top||root).contains(at)?at:top;
+        field?.focus({preventScroll:true});
+        goOn(); }}},
+      h('h1',{},'Motion Studio'), h('p',{},root.firstChild?'การเข้าสู่ระบบหมดอายุ ใส่รหัสผ่านแล้วทำต่อได้ สิ่งที่พิมพ์ไว้ยังอยู่ ถ้าเพิ่งกดปุ่มใดไป ให้กดอีกครั้ง':'คลังคลิปและการโพสต์'),
+      pw, send, err));
+    for(const el of [root,...windows()])el.inert=true;
+    document.body.append(page); pw.focus();
+  });
 }
 
 /* ---------- frame ---------- */
@@ -669,10 +709,17 @@ function frame(){
       h('div',{class:'rail-foot'}, h('a',{href:'/app/api/export',download:true},'สำรองข้อมูล (JSON)'), h('button',{on:{click:logout}},'ออกจากระบบ'))),
     h('div',{}, h('div',{class:'mobile-top'}, h('div',{class:'brand'},'Motion Studio'), h('button',{class:'btn quiet',on:{click:logout}},'ออก')), mainEl)));
 }
-async function logout(){ await api('/app/api/logout',{method:'POST'}); login(); }
+async function logout(){
+  await api('/app/api/logout',{method:'POST'});
+  S.liveOn=false; loadShown=loadSeq; put(root);   // an answer that is still on its way comes too late
+  login(); await loginPage; start();
+}
 function go(v){ if (v!==S.view) removalSelections[S.view]?.clear(); S.view=v; S.liveOn=false; try{ localStorage.setItem('ms.view',v); }catch{} load(); }
 
-let loadSeq=0;
+let loadSeq=0, loadShown=0;
+// An answer is late when a newer one is shown already, or when a press has asked for a newer one. The reads of a timer do not
+// make each other late, or a tab whose answers are slower than its timer would never be shown.
+const late=seq=>{ if(seq<=loadShown)return true; loadShown=seq; return false; };
 function renderProductTrends(config){
   const query = h('input',{id:'trend-query',maxlength:150,placeholder:'เช่น รองเท้าออกกำลังกาย หรือของแต่งบ้าน'});
   const model = h('select',{id:'trend-model'},config.models.map(id=>h('option',{value:id},id)));
@@ -708,38 +755,53 @@ function renderProductTrends(config){
     form,status,results);
 }
 
-async function load(quiet){
-  const seq=++loadSeq;
+// Puts the keyboard back after a list was built again: on the control that it was on, or on the one that took its place.
+function focusAgain(at){
+  if(at&&!at.isConnected)at=at.dataset.key&&document.querySelector('[data-key="'+at.dataset.key+'"]');
+  if(at)at.focus({preventScroll:true});
+}
+async function load(quiet,timer){
+  if(!timer)loadShown=loadSeq;
+  const seq=++loadSeq, rows=++draftRefresh;
   try{
     if (S.view==='create'){
       const [st, dr, e, ch] = await Promise.all([api('/app/api/studio/status'), api('/app/api/studio/drafts'), api('/app/api/episodes?tab=ready'), api('/app/api/studio/characters')]);
-      if(seq!==loadSeq)return;
-      CHARS = ch.characters||[]; S.formats=st.formats; S.counts={...e.counts, create: dr.drafts.filter(d=>d.status==='ready').length||null}; frame(); studio(st, dr.drafts);
+      if(late(seq))return;
+      CHARS = ch.characters||[]; S.formats=st.formats; S.counts={...e.counts, create: dr.drafts.filter(needsOwner).length||null}; frame(); studio(st, dr.drafts);
+      if(rows!==draftRefresh)listAgain();   // a window was closed meanwhile: these drafts are older than what it showed
     } else if (S.view==='text_video'){
-      const [cfg, plans] = await Promise.all([api('/app/api/text-video/config'),api('/app/api/text-video/plans')]);frame();renderTextVideo(cfg,plans.plans);
+      const [cfg, plans] = await Promise.all([api('/app/api/text-video/config'),api('/app/api/text-video/plans')]);if(late(seq))return;frame();renderTextVideo(cfg,plans.plans);
     } else if (S.view==='ugc'){
       const [cfg,list]=await Promise.all([api('/app/api/ugc/config'),api('/app/api/ugc/drafts')]);
-      if (seq===loadSeq && S.view==='ugc') { frame(); renderUgc(cfg,list.drafts); }
+      if(late(seq))return;
+      frame(); renderUgc(cfg,list.drafts);
     } else if (S.view==='product_trends'){
       const config = await api('/app/api/product-trends');
-      if (S.view==='product_trends') { frame(); renderProductTrends(config); }
+      if(late(seq))return;
+      frame(); renderProductTrends(config);
     } else if (S.view==='community'){
       const [cm, e] = await Promise.all([api('/app/api/community'), api('/app/api/episodes?tab=ready')]);
-      if(seq!==loadSeq)return;
+      if(late(seq))return;
       const focus=document.activeElement;
       S.counts={...S.counts, ...e.counts}; frame(); community(cm);
-      if(focus&&focus.isConnected)focus.focus({preventScroll:true});
+      focusAgain(focus);
     } else if (S.view==='ready' || S.view==='used'){
-      const r = await api('/app/api/episodes?tab='+S.view); S.counts=r.counts; S.eps=r.episodes; frame(); clips();
+      const r = await api('/app/api/episodes?tab='+S.view); if(late(seq))return; S.counts=r.counts; S.eps=r.episodes; frame(); clips();
     } else if (S.view==='working'){
-      const [w, e] = await Promise.all([api('/app/api/working'), api('/app/api/episodes?tab=ready')]); if(seq!==loadSeq)return; S.counts={...S.counts, ...e.counts, working: (w.jobs.length + (w.drafts||[]).length) || null};
+      const [w, e] = await Promise.all([api('/app/api/working'), api('/app/api/episodes?tab=ready')]); if(late(seq))return; S.counts={...S.counts, ...e.counts, working: (w.jobs.length + (w.drafts||[]).length) || null};
       if (!S.liveOn) liveShell(); working(w);
       const badge=document.querySelector('.nav [aria-current="page"] .n'); if(badge)badge.textContent=S.counts.working||''; if (!LIVE.raf) LIVE.raf = requestAnimationFrame(tick);
     } else {
       const [a, i, e] = await Promise.all([api('/app/api/analytics?days='+S.days), api('/app/api/integrations'), api('/app/api/episodes?tab=ready')]);
+      if(late(seq))return;
       S.counts=e.counts; frame(); analytics(a, i);
     }
-  }catch(x){ if (x.message!=='unauthorized' && !quiet) toast(x.message); }
+  }catch(x){
+    if(root.firstChild){ if(!quiet)toast(x.message); return; }
+    // The first read after a visit or a logout: there is no older tab that could stay.
+    frame();
+    put(mainEl,h('p',{class:'err',role:'alert'},'อ่านหน้านี้ไม่สำเร็จ · '+x.message),h('button',{class:'btn primary',on:{click:()=>load()}},'ลองอีกครั้ง'));
+  }
 }
 
 /* ---------- clips ---------- */
@@ -871,16 +933,18 @@ function drawer(build, wide, onClose){
   const closeBtn = h('button',{class:'btn quiet',on:{click:()=>close()}},'ปิด');
   const titleEl = h('span',{class:'sub'});
   const previousFocus=document.activeElement;
-  const panel = h('div',{class:'drawer '+(wide?'wide':'clip-dialog'),role:'dialog','aria-modal':'true','aria-label':wide?'ร่างคลิป':'รายละเอียดคลิป'}, h('div',{class:'d-top'}, titleEl, closeBtn), body);
+  const panel = h('div',{class:'drawer '+(wide?'wide':'clip-dialog'),tabindex:-1,inert:!signedIn(),role:'dialog','aria-modal':'true','aria-label':wide?'ร่างคลิป':'รายละเอียดคลิป'}, h('div',{class:'d-top'}, titleEl, closeBtn), body);
   const onKey = e=>{
+    if(panel.inert)return;   // the login page lies over it
     if(e.key==='Escape'){close();return;}
     if(e.key!=='Tab' || !panel.classList.contains('clip-dialog'))return;
     const items=[...panel.querySelectorAll('button:not(:disabled),a[href],select:not(:disabled),input:not(:disabled),textarea:not(:disabled),video[controls]')].filter(el=>el.getClientRects().length);
     const first=items[0],last=items.at(-1);
-    if(e.shiftKey && document.activeElement===first){e.preventDefault();last?.focus();}
+    if(e.shiftKey && [first,panel].includes(document.activeElement)){e.preventDefault();last?.focus();}
     if(!e.shiftKey && document.activeElement===last){e.preventDefault();first?.focus();}
   };
-  function close(reload){ scrim.remove(); panel.remove(); onClose?.(); document.removeEventListener('keydown',onKey); if(previousFocus?.isConnected)previousFocus.focus(); if(reload) load(); }
+  // A press may be answered after its window was closed. Then the keyboard is somewhere else already.
+  function close(reload){ const open=panel.isConnected; scrim.remove(); panel.remove(); onClose?.(reload); document.removeEventListener('keydown',onKey); if(open)focusAgain(previousFocus); if(reload)listAgain(true); }
   document.addEventListener('keydown',onKey);
   document.body.append(scrim, panel);
   build({body, titleEl, close});
@@ -1034,6 +1098,7 @@ function draftState(d){
     }
     return ['wait','กำลังผลิต · '+(STAGE[d.job_status]||d.job_status),true];
   }
+  if (d.waits_for_review) return ['go','ภาพครบแล้ว · รอคุณตรวจ'];
   const [style,label,busy]=DSTATE[d.status]||['',d.status];
   return [style,d.planning?.label||label,busy];
 }
@@ -1201,10 +1266,17 @@ function musicPanel(){
 const CSTATE = {awaiting_claude:['wait','กำลังเขียนร่าง'], claude_draft_ready:['go','รออนุมัติ'], claude_failed:['bad','เขียนร่างไม่สำเร็จ'], draft_discarded:['','ทิ้งร่างแล้ว'],
   queued_for_production:['wait','อนุมัติแล้ว · กำลังผลิต'], production_failed:['bad','ผลิตไม่สำเร็จ'], produced:['ok','ผลิตเสร็จ'], published:['ok','โพสต์แล้ว'], rejected:['bad','ปฏิเสธแล้ว']};
 // Only the service's own refusal is certain. After a lost or broken answer the press may have been stored all the same.
-const communityWhy = x => x.body&&x.body.error&&x.status!==500 ? x.message : 'ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่ ดูสถานะล่าสุดในรายการก่อนกดใหม่';
+const communityWhy = x => x.message===LOGIN_ENDED||x.body&&x.body.error&&x.status!==500 ? x.message : 'ยังไม่แน่ใจว่าคำสั่งนี้ถูกบันทึกหรือไม่ ดูสถานะล่าสุดในรายการก่อนกดใหม่';
 // Reads the list after a press, and again every few seconds until that works. Until then the answer to the press stays
 // the last word: that one read failed says nothing about it.
 const communityReload = () => { S.commBusy=true; return load(true); };
+// The window of a draft may have changed it, so the list behind it is read again, and every few seconds until that works.
+// After a press that starts or ends a draft (whole) the rest of the tab is read as well.
+function listAgain(whole){
+  if(S.view==='community')communityReload();
+  else if(S.view==='create'){ S.studioBusy=true; whole?load(true):refreshDraftRows().catch(()=>{}); }
+  else if(whole)load();
+}
 // Writing costs money, so it starts only with a maximum that the owner accepts here with the red tick.
 function communityOrder(w){
   const draft=w.draft_id?'ร่างใหม่':'ร่าง', title='เพดานค่าใช้จ่ายของ'+draft+'นี้ (USD)';
@@ -1223,7 +1295,6 @@ function communityOrder(w){
     try{ await api('/app/api/community/'+w.id+'/redraft',{method:'POST',body}); go.textContent='สั่งเขียนร่างแล้ว'; toast(go.textContent); }
     catch(x){
       amount.disabled=false; tick.checked=false; draw();
-      if(x.message==='unauthorized')return;
       err.textContent=communityWhy(x);
     }
     await communityReload();
@@ -1248,26 +1319,28 @@ function community(cm){
   const fld = (k,v) => v && (!Array.isArray(v)||v.length) ? [h('dt',{},k), h('dd',{style:'white-space:pre-wrap'}, Array.isArray(v)?v.join(', '):v)] : '';
   const row = w => {
     const waiting = w.status==='awaiting_claude' && !w.draft_id;
-    const [cls, txt] = waiting ? ['go','รอคุณกดเขียนร่าง'] : CSTATE[w.status]||['',w.status];
+    const look = w.waits_for_review && w.status==='claude_failed';   // the script and every picture are saved, only the look is missing
+    const [cls, txt] = waiting ? ['go','รอคุณกดเขียนร่าง'] : look ? ['go','ภาพครบแล้ว · รอคุณตรวจ'] : CSTATE[w.status]||['',w.status];
     const x = w.winner||{};
     const reject = async () => {
       try{ await api('/app/api/community/'+w.id+'/reject',{method:'POST',body:JSON.stringify({note:rejNote.value})}); toast('ปฏิเสธแล้ว'); }
-      catch(x){ if(x.message==='unauthorized')return; toast(communityWhy(x)); }
+      catch(x){ toast(communityWhy(x)); }
       await communityReload();
     };
     let rejNote;
-    return h('details',{class:'panel',style:'margin-bottom:10px;padding:14px 16px',open:waiting||w.status==='claude_draft_ready'},
+    return h('details',{class:'panel',style:'margin-bottom:10px;padding:14px 16px',open:waiting||look||w.status==='claude_draft_ready'},
       h('summary',{style:'display:grid;grid-template-columns:1fr auto;gap:2px 12px;margin:0'},
         h('b',{style:'font-family:var(--serif);font-size:16.5px;color:var(--ink)'}, x.title),
         h('span',{class:'chip '+cls}, busy(w)?h('i',{class:'pulse','aria-hidden':'true'}):'', txt),
         h('span',{class:'sub',style:'grid-column:1/3'}, [x.nickname?'โดย '+x.nickname:'', 'รอบ '+w.round_id, fmtN(w.verified_vote_count)+' โหวต', 'รับเมื่อ '+fmtD(w.received_at), w.episode_number?'EP'+String(w.episode_number).padStart(3,'0'):''].filter(Boolean).join(' · '))),
       h('dl',{class:'facts',style:'margin-top:12px'}, fld('ชื่อเล่น',x.nickname), fld('รายละเอียด',x.details), fld('บุคลิก',x.traits), fld('สถานที่',x.place), fld('วีรกรรม',x.anecdote),
         fld('Submission',w.submission_id+' · rev '+w.content_revision), fld('Notion',w.notion_page_id)),
-      w.draft_error ? h('div',{class:'err'}, w.draft_error) : '',
+      look ? h('p',{}, (w.draft_error?w.draft_error+' · ':'')+'บทและภาพครบทุกฉากแล้ว ตรวจเองได้โดยไม่เสียเครดิต AI เพิ่ม') : w.draft_error ? h('div',{class:'err'}, w.draft_error) : '',
       w.reject_note ? h('div',{class:'sub'},'เหตุผลที่ปฏิเสธ: '+w.reject_note) : '',
-      waiting || ['claude_failed','draft_discarded'].includes(w.status) ? communityOrder(w) : '',
+      look ? h('details',{}, h('summary',{},'สั่งเขียนร่างใหม่แทนร่างนี้ (มีค่าใช้จ่าย)'), communityOrder(w)) :
+        waiting || ['claude_failed','draft_discarded'].includes(w.status) ? communityOrder(w) : '',
       h('div',{class:'row',style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:10px'},
-        w.draft_id && !['rejected'].includes(w.status) ? h('button',{class:'btn'+(w.status==='claude_draft_ready'?' primary':''),on:{click:()=>openDraft(w.draft_id)}}, w.status==='claude_draft_ready'?'ตรวจร่างและอนุมัติ':'เปิดร่าง') : '',
+        w.draft_id && !['rejected'].includes(w.status) ? h('button',{class:'btn'+(look||w.status==='claude_draft_ready'?' primary':''),'data-key':'open-'+w.id,on:{click:()=>openDraft(w.draft_id)}}, look?'ตรวจภาพและยืนยัน':w.status==='claude_draft_ready'?'ตรวจร่างและอนุมัติ':'เปิดร่าง') : '',
         !['queued_for_production','produced','published','rejected'].includes(w.status) ? [
           rejNote = h('input',{type:'text',class:'field reject-note',style:'width:auto;flex:1;min-width:160px;padding:8px 10px',placeholder:'เหตุผลที่ปฏิเสธ (ไม่บังคับ)','aria-label':'เหตุผลที่ปฏิเสธ'}),
           h('button',{class:'btn quiet',on:{click:reject}},writing(w)?'ปฏิเสธและหยุดเขียน':'ปฏิเสธ')] : ''));
@@ -1295,7 +1368,7 @@ const NARRATION_PRESETS = [
 ];
 const narrationLabel=id=>(NARRATION_PRESETS.find(x=>x.id===id)||NARRATION_PRESETS[0]).label;
 
-const removalSelections = {create:new Set(), working:new Set()};
+const removalSelections = {create:new Set(), working:new Set()}, removalShown = {};
 let removing = false;
 function removalControls(view) {
   const selected = removalSelections[view];
@@ -1342,7 +1415,7 @@ function removalControls(view) {
         }
       }
     } catch (error) { toast(error.message); }
-    finally { removing=false; sync(); }
+    finally { removing=false; removalShown[view](); }   // the list may have been built again meanwhile
   }
   function row(key, title) {
     const box=h('input',{type:'checkbox','aria-label':'เลือก '+title,on:{change:()=>{
@@ -1352,8 +1425,9 @@ function removalControls(view) {
     const del=h('button',{type:'button',class:'btn quiet remove-btn','aria-label':'ลบ '+title,on:{click:()=>remove([key])}},'ลบ');
     return {box,del};
   }
-  return {bar,row,show(items){visible=new Map(items);sync();}};
+  return {bar,row,show(items){visible=new Map(items);removalShown[view]=sync;sync();}};
 }
+const needsOwner=d=>d.status==='ready'||!!d.waits_for_review;
 function draftList(drafts) {
   const controls=removalControls('create');
   const title=d=>d.title||d.topic;
@@ -1361,7 +1435,7 @@ function draftList(drafts) {
   S.studioBusy=drafts.some(inProgress);
   return drafts.length ? h('section',{class:'drafts',id:'recent-drafts'}, h('h2',{},'ร่างล่าสุด'),controls.bar,drafts.map(d=>{
     const [cls,txt]=draftState(d), {box,del}=controls.row('d'+d.id,title(d));
-    const open=h('button',{class:'draft',on:{click:()=>openDraft(d.id)}},
+    const open=h('button',{class:'draft','data-key':'open-'+d.id,on:{click:()=>openDraft(d.id)}},
       h('b',{},d.parallax?'Parallax 2.5D · ':d.source_type==='community'?'[Community] ':'',title(d)),h('span',{class:'chip '+cls},inProgress(d)?h('i',{class:'pulse','aria-hidden':'true'}):'',txt),
       h('span',{class:'sub planner-timing'},((inProgress(d)||d.status==='failed')&&plannerTiming(d))||fmtD(d.created_at)+(d.last?' · '+d.last:'')),clipCostShort(d.costs));
     return h('div',{class:'draft-row'},box,open,del);
@@ -1374,11 +1448,13 @@ async function refreshDraftRows(){
   if (seq!==draftRefresh || S.view!=='create') return;
   const rows=document.getElementById('recent-drafts');
   if (!rows) return;
-  const ready=drafts.filter(d=>d.status==='ready').length;
+  const ready=drafts.filter(needsOwner).length;
   S.counts.create=ready||null;
   const badge=document.querySelector('.nav [aria-current="page"] .n');
   if(badge) badge.textContent=ready||'';
+  const focus=document.activeElement;
   rows.replaceWith(draftList(drafts));
+  focusAgain(focus);
 }
 
 // Keep the optional Parallax client out of the Classic and Lemo startup path.
@@ -1499,9 +1575,11 @@ function studio(st, drafts){
     writing:savedBrains?.writing||defaultWriter,drawing:savedBrains?.drawing||{provider:defaultWriter.provider,model:defaultWriter.model}});
   void classicPicker.load();
   // Optional hard cap: the server reserves each request's maximum cost before sending it.
-  const spendCap=h('input',{type:'text',inputmode:'decimal',autocomplete:'off',placeholder:'เช่น 5','aria-label':'เพดานค่าใช้จ่ายของร่างนี้ (USD)','aria-describedby':'spend-cap-help',on:{input:()=>drawSpendCap()}});
+  const spendCap=h('input',{type:'text',inputmode:'decimal',autocomplete:'off',placeholder:'เช่น 5','aria-label':'เพดานค่าใช้จ่ายของร่างนี้ (USD)','aria-describedby':'spend-cap-help',on:{input:()=>{try{sessionStorage.setItem('ms.spend_cap',spendCap.value);}catch{}drawSpendCap();}}});
+  try{spendCap.value=sessionStorage.getItem('ms.spend_cap')||'';}catch{}
   const spendCapThb=h('span',{class:'sub','aria-live':'polite'});
   const drawSpendCap=()=>{const v=Number(spendCap.value.trim());spendCapThb.textContent=spendCap.value.trim()&&Number.isFinite(v)&&v>0?'≈ ฿'+Math.round(v*34).toLocaleString('th-TH'):'';};
+  drawSpendCap();
   const spendPanel=h('section',{class:'spend-cap','aria-label':'เพดานค่าใช้จ่ายของร่างนี้'},
     h('label',{},'เพดานค่าใช้จ่ายของร่างนี้ (USD)',spendCap,spendCapThb),
     h('small',{id:'spend-cap-help'},'ไม่บังคับ · รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ของร่างนี้ · ระบบจองยอดสูงสุดของแต่ละคำขอก่อนส่ง และไม่ส่งคำขอที่อาจทำให้เกินเพดาน · ตั้งได้ตอนสร้างร่างเท่านั้น'));
@@ -1513,7 +1591,7 @@ function studio(st, drafts){
       if(isParallax()&&!parallaxConfig)throw Error('รอตรวจความพร้อมของ Parallax ก่อนเริ่มงาน');
       const parallax=isParallax()?parallaxConfig.value(creative):undefined;
       const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
-      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
+      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); sessionStorage.removeItem('ms.spend_cap'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
     catch(x){ err.textContent=x.message; go.disabled=false; go.textContent=startLabel(); } }}},'เริ่มค้นและเขียน');
   const heroGroup=h('label',{class:'sub'},'ชื่อตัวเอก ',heroName);
   const modeHint=h('div',{class:'sub'});
@@ -1575,8 +1653,7 @@ function studio(st, drafts){
   async function getIdeas(pending){
     if(suggesting)return;suggesting=true;suggestBtn.disabled=true;suggestBtn.textContent='กำลังคิดหัวข้อ…';ideaError.textContent='';ideaStatus.textContent='กำลังใช้ '+pending.model+' แนะนำเรื่อง รอผลคำขอเดิมได้แม้โหลดหน้าใหม่';
     try{
-      let job;
-      try{job=await api('/app/api/studio/topic-suggestions/'+pending.request_id);}catch(e){if(e.status!==404)throw e;job=await api('/app/api/studio/topic-suggestions',{method:'POST',body:JSON.stringify(pending)});}
+      let job=await askThenSend('/app/api/studio/topic-suggestions',pending);
       while(job.status==='queued'||job.status==='running'){
         await new Promise(resolve=>setTimeout(resolve,1500));if(!suggestPanel.isConnected)return;
         job=await api('/app/api/studio/topic-suggestions/'+pending.request_id);
@@ -1625,9 +1702,9 @@ function studio(st, drafts){
     h('div',{class:'hint'},'AI จะยกตัวอย่างสั้น ๆ ด้วยสมองที่เลือก ใช้เฉพาะการเขียนข้อความ ยังไม่ผลิตคลิป ตัวอย่างช่วยเลือกวิธีเล่า ไม่ใช่การยืนยันข้อกล่าวอ้างจากต้นฉบับ'),previewBrain,previewStatus,previewError,previewOutput);
   async function getPreview(pending){
     if(previewing)return;previewing=true;previewBtn.disabled=true;previewBtn.textContent='กำลังเขียนตัวอย่าง…';previewError.textContent='';previewStatus.textContent='กำลังใช้ '+pending.model+' · โหลดหน้าใหม่แล้วรอผลคำขอเดิมต่อได้';
+    let job;
     try{
-      let job;
-      try{job=await api('/app/api/studio/narration-previews/'+pending.request_id);}catch(e){if(e.status!==404)throw e;job=await api('/app/api/studio/narration-previews',{method:'POST',body:JSON.stringify(pending)});}
+      job=await askThenSend('/app/api/studio/narration-previews',pending);
       if(job.status==='paused')job=await api('/app/api/studio/narration-previews/'+pending.request_id+'/resume',{method:'POST',body:'{}'});
       while(job.status==='queued'||job.status==='running'){
         await new Promise(resolve=>setTimeout(resolve,1500));if(!narrationPanel.isConnected)return;
@@ -1639,7 +1716,7 @@ function studio(st, drafts){
       if(job.status!=='done'){if(job.status==='failed')savePreviewStore(previewSlot,null);throw new Error(job.error||'ยังตรวจผลตัวอย่างไม่สำเร็จ กดอีกครั้งเพื่อตรวจคำขอเดิม');}
       savePreviewStore(previewSlot,null);
       previewResult={input:pending,job};savePreviewStore(previewResultSlot,previewResult);previewStatus.textContent='ได้ตัวอย่างแล้ว · เลือกสไตล์ที่ชอบก่อนเริ่มเขียนคลิป';drawPreview();
-    }catch(e){if(e.status===422||e.status===409)savePreviewStore(previewSlot,null);previewError.textContent=e.message;previewStatus.textContent=readPreviewStore(previewSlot)?'ยังเก็บคำขอเดิมไว้ กดอีกครั้งเพื่อตรวจผลต่อโดยไม่สร้างคำขอใหม่':'';}
+    }catch(e){if(e.status===422||e.status===409||e.status===401&&!job)savePreviewStore(previewSlot,null);previewError.textContent=e.message;previewStatus.textContent=readPreviewStore(previewSlot)?'ยังเก็บคำขอเดิมไว้ กดอีกครั้งเพื่อตรวจผลต่อโดยไม่สร้างคำขอใหม่':'';}
     finally{previewing=false;previewBtn.disabled=!previewEnabled;previewBtn.textContent='ดูตัวอย่างการเล่า';}
   }
   [topic,sourceText,note,heroName,narrationCustom].forEach(el=>el.addEventListener('input',drawPreview));
@@ -2265,10 +2342,12 @@ function lemoJobTracker(production,d,close){
   }
   async function mutate(route,body){
     if(posting||needsRead)return;
+    const pressed=logins;
     posting=true;clearTimeout(timer);controls.disabled=true;check.disabled=true;actionError.hidden=true;
     try{
       // Finish any earlier GET before mutating so that its result cannot replace the new state.
       await reading;
+      if(pressed!==logins)throw loginEnded();
       if(needsRead||!production.isConnected)return;
       await api(path+'/'+route,{method:'POST',...(body?{body:JSON.stringify(body)}:{})});
     }catch(e){
@@ -2603,16 +2682,24 @@ function classicReviewPanel(draft, onReady) {
         s.images.map((frame,k)=>image(frame,'ฉาก '+s.seg+' ภาพที่ '+(k+1))),
         s.motion_strip?image(s.motion_strip,'ลำดับการเคลื่อนไหว '+s.seg,true):null));
     }
-    const note=h('textarea',{rows:2,maxlength:1500,class:'field','aria-label':'ผลตรวจการเคลื่อนไหว',placeholder:'ฉากใดเคลื่อนไหวอย่างไร และตรงกับบทพูดหรือไม่'});
+    // The tick says what the server wants in writing (motion_review, 20-1500 characters). A note of one's own is optional.
+    const CHECKED='เจ้าของดูภาพและการเคลื่อนไหวครบทุกฉากแล้ว ตรงกับบทพูด';
+    const checked=h('input',{type:'checkbox',on:{change:()=>enable()}});
+    const note=h('textarea',{rows:2,maxlength:1400,class:'field','aria-label':'บันทึกเพิ่ม (ไม่บังคับ)'});
     const err=h('p',{class:'err',role:'alert'});
     const approve=button('ตรวจครบแล้ว · ส่งไปหน้าตรวจบท', async()=>{
       if(busy)return;
       busy=true; approve.disabled=true;err.textContent='';
-      try{await api(path+'/approve',{method:'POST',body:JSON.stringify({review_id:state.review_id,reviewed:true,motion_review:note.value.trim()})});await onReady();}
-      catch(e){err.textContent=e.message;}finally{busy=false;enable();}
+      try{await api(path+'/approve',{method:'POST',body:JSON.stringify({review_id:state.review_id,reviewed:true,
+        motion_review:state.needs_motion_review?[CHECKED,note.value.trim()].filter(Boolean).join(' · '):''})});await onReady();}
+      catch(e){
+        err.textContent=e.message;
+        if(!err.isConnected){toast(e.message);listAgain();}   // the window was closed before this answer
+      }finally{busy=false;enable();}
     },true);
-    function enable(){approve.disabled=busy||(state.needs_motion_review&&note.value.trim().length<20);}
-    if(state.needs_motion_review){controls.append(h('label',{},'ผลตรวจการเคลื่อนไหว',note));note.addEventListener('input',enable);}
+    function enable(){approve.disabled=busy||(state.needs_motion_review&&!checked.checked);}
+    if(state.needs_motion_review)controls.append(h('label',{class:'check px-consent',style:'margin:12px 0'},checked,h('span',{},'ดูครบทุกฉากแล้ว ภาพและการเคลื่อนไหวตรงกับบทพูด')),
+      h('label',{},'บันทึกเพิ่ม (ไม่บังคับ)',note));
     controls.append(approve,err);enable();
   }
   function failed(e) {
@@ -2636,9 +2723,9 @@ function classicReviewPanel(draft, onReady) {
 
 
 function openDraft(id){
-  let trackingHash='#lemo-job='+id;
+  let trackingHash='#lemo-job='+id, previousStatus;
   drawer(({body, titleEl, close})=>{
-    let timer=null, dirty=false, previousStatus;
+    let timer=null, dirty=false;
     const panel=body.closest('.drawer');
     const stop=()=>{ if(timer){ clearTimeout(timer); timer=null; } };
     const obs = new MutationObserver(()=>{ if(!body.isConnected){ stop(); obs.disconnect(); } }); obs.observe(document.body,{childList:true});
@@ -2717,8 +2804,10 @@ function openDraft(id){
         }}},'ทำร่างเดิมต่อ'):'';
         put(body, head, h('h2',{class:'d-title'}, receipt?'ร่างหยุดระหว่างค้นข้อมูล':draftState(d)[1]),
           d.planning||d.scene_progress?h('p',{class:'sub'},plannerTiming(d)):'',
-          receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):(d.error?h('div',{class:'err'},d.error):''),
-          resumeButton,resumeError, savedArt?classicReviewPanel(d,refresh):'', d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
+          receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):d.waits_for_review?
+            [d.error?h('p',{},d.error):'',h('p',{},'บทและภาพครบทุกฉากแล้ว '+(d.error?'':'AI ทำงานครบเพดานของร่างนี้ก่อนตรวจภาพเสร็จ ')+'คุณตรวจเองได้ข้างล่างนี้ โดยไม่เสียเครดิต AI เพิ่ม')]:
+            (d.error?h('div',{class:'err'},d.error):''),
+          resumeButton,resumeError, savedArt?classicReviewPanel(d,()=>body.isConnected?refresh():listAgain()):'', !d.waits_for_review&&d.problems&&d.problems.length&&d.status==='failed'?h('ul',{class:'probl'},d.problems.map(p=>h('li',{},p))):'',
           logList(d), usage(d),
           d.status==='failed'&&!receipt&&!d.uncertain_planner_charge&&!d.spend?.blocked_reason&&d.creative?.engine==='classic'?
             classicBrainChange(d,pair=>rewrite(d,d.note||'',{classic_brains:pair,confirm_brain_change:true}),warning):'',
@@ -2820,7 +2909,10 @@ function openDraft(id){
     async function discard(d){ try{ await api('/app/api/studio/drafts/'+d.id+'/discard',{method:'POST',body:'{}'}); toast('ทิ้งร่างแล้ว'); close(true); }catch(x){ toast(x.message); } }
     put(body, h('div',{class:'sub'},'กำลังโหลด…'));
     refresh();
-  },true,()=>{if(location.hash===trackingHash)history.replaceState(null,'',location.pathname+location.search);});
+  },true,reload=>{
+    if(location.hash===trackingHash)history.replaceState(null,'',location.pathname+location.search);
+    if(!reload)listAgain();
+  });
 }
 
 /* ---------- working (live) ---------- */
@@ -3076,7 +3168,7 @@ async function start(){
   try{
     const me = await api('/app/api/me');
     if (!me.ui_enabled){ put(root, h('div',{class:'login'}, h('div',{}, h('h1',{},'Motion Studio'), h('p',{},'หน้านี้ยังปิดอยู่ ตั้งค่า MOTION_UI_PASSWORD บน Railway แล้ว deploy ใหม่')))); return; }
-    if (!me.authed) return login();
+    if (!me.authed){ login(); await loginPage; }
     if(location.hash==='#parallax-trial')return (await parallaxUI()).trial(root);
     try{ const v=localStorage.getItem('ms.view'); if (v && VIEWS.some(x=>x[0]===v)) S.view=v; }catch{}
     const incoming=/^#revideo-(ready|used)(?:=([a-f0-9-]{36}))?$/.exec(location.hash);
@@ -3092,13 +3184,13 @@ async function start(){
       const selected=(S.eps||[]).find(ep=>ep.id===incoming[2]);
       if(selected)detail(selected);
     }
-  }catch(x){ if (x.message!=='unauthorized') root.textContent=x.message; }
+  }catch(x){ root.textContent=x.message; }
 }
 start();
-setInterval(()=>{ if (S.view==='working' && !document.querySelector('.drawer') && !document.hidden) load(); }, 2000);
+setInterval(()=>{ if (S.view==='working' && signedIn() && !document.querySelector('.drawer') && !document.hidden) load(false,true); }, 2000);
 setInterval(()=>{ const at=document.activeElement, typing=at && /TEXTAREA|INPUT/.test(at.tagName) && at.type!=='checkbox';
-  if (S.view==='community' && S.commBusy && !document.querySelector('.drawer') && !typing) load(true); }, 5000);
-setInterval(()=>{ if (S.view==='create' && S.studioBusy && !removing && !document.querySelector('.drawer')) refreshDraftRows().catch(x=>toast(x.message)); }, 5000);
+  if (S.view==='community' && S.commBusy && signedIn() && !document.querySelector('.drawer') && !typing) load(true,true); }, 5000);
+setInterval(()=>{ if (S.view==='create' && S.studioBusy && signedIn() && !removing && !document.querySelector('.drawer')) refreshDraftRows().catch(()=>{}); }, 5000);
 </script>
 </body>
 </html>

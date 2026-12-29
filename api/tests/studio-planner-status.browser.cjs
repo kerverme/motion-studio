@@ -14,6 +14,8 @@ async function check(browser, viewport) {
     const draft={id:'30000000-0000-0000-0000-000000000001',topic:'เงาที่หายไปในน้ำ',status:'writing',
       model:'gpt-6.2-sol',log:[],created_at:new Date(start-10_000).toISOString(),scene_progress:{done:2,total:6},
       planning:{phase:'slow',label:'รอคิว OpenAI',notice,provider_status:'queued',started_at:start,checked_at:Date.now()}};
+    // Two more drafts that stopped: one with every picture saved waits for the owner, the other one failed.
+    const stops=[true,false].map((waits_for_review,i)=>({...draft,id:'30000000-0000-0000-0000-00000000000'+(i+2),topic:waits_for_review?'ภาพครบ':'หยุดจริง',status:'failed',planning:null,waits_for_review}));
     const errors=[];
     page.on('pageerror',e=>errors.push(e.message));
     await page.route('**/*',async route=>{
@@ -27,7 +29,7 @@ async function check(browser, viewport) {
         '/app/api/episodes':{episodes:[],counts:{}},
         '/app/api/working':{jobs:[],drafts:[draft],now:new Date().toISOString()},
         '/app/api/studio/status':{llm:true,web_search:true,models:[],reasoning_levels:[],formats:{},daily_limit:20,drafts_today:0},
-        '/app/api/studio/trends/current':{current:null,last_result:null},'/app/api/studio/characters':{characters:[]},'/app/api/studio/drafts':{drafts:[draft]},
+        '/app/api/studio/trends/current':{current:null,last_result:null},'/app/api/studio/characters':{characters:[]},'/app/api/studio/drafts':{drafts:[draft,...stops]},
         ['/app/api/studio/drafts/'+draft.id]:draft,
       };
       if(Object.hasOwn(responses,path))return route.fulfill({json:responses[path]});
@@ -55,6 +57,10 @@ async function check(browser, viewport) {
     const button=page.getByRole('button',{name:new RegExp('^'+draft.topic)});
     await button.getByText('กำลังประมวลผล',{exact:true}).waitFor();
     await button.getByText(/รอมา 31 นาที.*วาดแล้ว 2\/6 ฉาก/).waitFor();
+    const count=page.locator('.nav [aria-current="page"] .n');
+    assert.equal(await count.textContent(),'1','the draft that waits for the owner is counted, the failed one is not');
+    stops[1].waits_for_review=true;
+    await count.getByText('2',{exact:true}).waitFor({state:'attached'});
     await button.click();
     const panel=page.locator('.drawer');
     await panel.getByRole('heading',{name:'กำลังประมวลผล',exact:true}).waitFor();

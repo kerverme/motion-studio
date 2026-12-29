@@ -165,6 +165,28 @@ test('foreground planner saves the response before applying tools and holds an a
   assert.equal(posts,1);
 });
 
+test('an answer that cannot be saved leaves a request that nobody can vouch for',async()=>{
+  const checkpoint=cp(),calls=plannerCalls(checkpoint,async()=>{if(checkpoint.calls.main?.result)throw Error('unsupported Unicode escape sequence');});
+  await assert.rejects(calls.foreground('main',async()=>({content:['answer']})),PlannerRecoveryError);
+  assert.equal(needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint}),true,'as the saved record says');
+  await assert.rejects(calls.foreground('main',async()=>assert.fail('sent twice')),PlannerRecoveryError);
+});
+
+for(const status of ['queued','completed'])test('a request of OpenAI whose ID cannot be saved is one that nobody can vouch for: '+status,async()=>{
+  const checkpoint=cp(),calls=plannerCalls(checkpoint,async()=>{if(checkpoint.calls.main?.response_id)throw Error('canceling statement due to lock timeout');}).openai('main');
+  await assert.rejects(calls({}, {...opts,fetch:async()=>receipt('resp_lost',status)}),PlannerRecoveryError);
+  assert.equal(needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint}),true,'as the saved record says');
+  await assert.rejects(calls({}, {...opts,fetch:async()=>assert.fail('sent twice')}),PlannerRecoveryError);
+});
+
+test('an answer of OpenAI that cannot be saved leaves the accepted request, which can be read again',async()=>{
+  const checkpoint:PlannerCheckpoint={...cp({main:{requested_at:1,response_id:'resp_saved'}}),wait:{key:'main',state:'queued',started_at:1,next_poll_at:2}},before=structuredClone(checkpoint);
+  const calls=plannerCalls(checkpoint,async()=>{if(checkpoint.calls.main?.result)throw Error('unsupported Unicode escape sequence');}).openai('main');
+  await assert.rejects(calls({}, {...opts,fetch:async()=>receipt('resp_saved')}),PlannerRecoveryError);
+  assert.deepEqual(checkpoint,before,'as the saved record says');
+  assert.equal(needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint}),false);
+});
+
 test('what a provider accepted or answered may be saved outside the locked session, the record made before a request may not',async()=>{
   const checkpoint=cp(),saves:[string,boolean][]=[];
   const calls=plannerCalls(checkpoint,async(_event,paid=false)=>{

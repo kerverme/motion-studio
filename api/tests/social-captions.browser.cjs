@@ -63,17 +63,24 @@ const [base, episode] = process.argv.slice(2);
       const editor = await dialog.locator('.caption-editor').boundingBox();
       if (width > 700) assert.ok(preview.x + preview.width <= editor.x);
       else assert.ok(preview.y + preview.height <= editor.y);
+      // The login has ended: nothing was stored. After the password the button can be pressed at once.
+      const write = dialog.getByRole('button', {
+        name: width > 700 ? 'สร้างแคปชัน Instagram' : 'สร้างทั้ง 5 ช่อง',
+        exact: true,
+      });
+      await context.clearCookies();
+      await write.click();
+      await page.getByLabel('รหัสผ่าน').fill('fixture');
+      await page.getByRole('button', { name: 'เข้าสู่ระบบ' }).click();
+      await dialog.getByText('คำสั่งล่าสุดยังไม่ได้ทำ เพราะการเข้าสู่ระบบหมดอายุ กดอีกครั้งได้เลย').waitFor();
+      assert.ok(await write.isEnabled());
+      submissions = 0;
       // A queued request must survive a reload while hand edits remain editable.
       await Promise.all([
         page.waitForResponse(
           (r) => r.url().endsWith('/captions/requests') && r.request().method() === 'POST'
         ),
-        dialog
-          .getByRole('button', {
-            name: width > 700 ? 'สร้างแคปชัน Instagram' : 'สร้างทั้ง 5 ช่อง',
-            exact: true,
-          })
-          .dblclick(),
+        write.dblclick(),
       ]);
       assert.ok(await english.isDisabled());
       if (width > 700) {

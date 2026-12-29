@@ -26,7 +26,10 @@ export const talk = (output_tokens: number) => ({
 export async function communityService() {
   const { registerCommunity } = await import('../src/community.js');
   const { FALLBACK_MODELS } = await import('../src/openai-models.js');
+  const { registerProductTrends } = await import('../src/product-trends.js');
   const { registerStudio } = await import('../src/studio.js');
+  const { registerTextVideo } = await import('../src/text-video.js');
+  const { registerUgc } = await import('../src/ugc.js');
   const { registerUi } = await import('../src/ui.js');
 
   const db = new PGlite();
@@ -34,7 +37,14 @@ export async function communityService() {
     const r = await db.query<any>(sql, args);
     return { rows: r.rows, rowCount: r.affectedRows || r.rows.length };
   };
-  const pool = { query, connect: async () => ({ query, release() {} }) } as unknown as pg.Pool;
+  /** Something that happens once, from another tab, between the read of a story and the writes that follow. */
+  const meanwhile = { once: null as null | (() => Promise<unknown>) };
+  const locked = async (sql: string, args?: any[]) => {
+    const read = await query(sql, args), happens = meanwhile.once;
+    if (happens && sql.startsWith('SELECT w.*')) { meanwhile.once = null; await happens(); }
+    return read;
+  };
+  const pool = { query, connect: async () => ({ query: locked, release() {} }) } as unknown as pg.Pool;
   const dir = new URL('../migrations/', import.meta.url);
   for (const file of readdirSync(dir).filter((f) => f.endsWith('.sql')).sort()) await db.exec(readFileSync(new URL(file, dir), 'utf8'));
 
@@ -67,6 +77,10 @@ export async function communityService() {
       createJob: async () => assert.fail('nothing may be produced')
     });
     registerCommunity(app, pool, { guard: ui.requireUi, newDraft: studio.newCommunityDraft, pump: studio.pump });
+    const tab = { guard: ui.requireUi, models: FALLBACK_MODELS as any };
+    registerTextVideo(app, pool, tab);
+    registerProductTrends(app, pool, tab);
+    registerUgc(app, pool, { ...tab, workerGuard: ui.requireUi, storage: null, references: null });
   } finally {
     globalThis.setTimeout = later;
   }
@@ -89,7 +103,7 @@ export async function communityService() {
   });
 
   return {
-    app, db, query, provider, send, story,
+    app, db, query, provider, send, story, meanwhile,
     /** The website sends the winner of a round. */
     async arrives(round?: string): Promise<string> {
       const answer = await send('/api/community/winners', 'website', story(round));

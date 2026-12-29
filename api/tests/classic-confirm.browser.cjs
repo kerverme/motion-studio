@@ -555,20 +555,22 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   assert.deepEqual(await p.evaluate(()=>resumeWrites),[expected,expected]);
  });
  const reviewBase='/app/api/studio/drafts/'+fixture.id;
- async function savedClassicDraft(page,{exists=true,needsNote=true}={}){
+ async function savedClassicDraft(page,{exists=true,needsNote=true,refuse='',stopped={error:'saved scene review required'}}={}){
   const requests=[];
-  let ready=false,prepared=exists;
+  let ready=false,prepared=exists,refusal=refuse;
   const still='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a78cAAAAASUVORK5CYII=';
   await page.exposeFunction('classicReviewMock',async(path,opts={})=>{
    const method=opts.method||'GET',body=opts.body?JSON.parse(opts.body):undefined;
    requests.push({method,path,body});
-   if(method==='GET'&&path===reviewBase)return ready?fixture:{...fixture,status:'failed',draft:null,error:'saved scene review required',scene_progress:{done:1,total:1}};
+   if(method==='GET'&&path===reviewBase)return ready?fixture:{...fixture,status:'failed',draft:null,scene_progress:{done:1,total:1},...stopped};
    if(path===reviewBase+'/classic-review'){
     if(method==='POST'){prepared=true;return {status:'pending'};}
     if(!prepared)return null;
     return {status:'done',review_id:'saved-review-1',needs_motion_review:needsNote,problems:[],scenes:[{seg:'one',narration:fixture.storyboard.script[0].text,images:[still],motion_strip:still}]};
    }
-   if(method==='POST'&&path===reviewBase+'/classic-review/approve'){ready=true;return {id:fixture.id,status:'ready'};}
+   if(method==='POST'&&path===reviewBase+'/classic-review/approve'){
+    if(refusal){const reason=refusal;refusal='';throw Error(reason);}
+    ready=true;return {id:fixture.id,status:'ready'};}
    if(method==='GET'&&path.endsWith('/estimate'))return quote;
    throw Error('Unexpected request '+method+' '+path);
   });
@@ -589,16 +591,76 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   await review.getByAltText('ลำดับการเคลื่อนไหว one').waitFor();
   await review.getByText(fixture.storyboard.script[0].text,{exact:true}).waitFor();
   assert.deepEqual(requests.map(r=>[r.method,r.path]),Array(2).fill([['GET',reviewBase],['GET',reviewBase+'/classic-review']]).flat());
-  const send=review.getByRole('button',{name:'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท'}),note=review.getByRole('textbox',{name:'ผลตรวจการเคลื่อนไหว'});
+  const send=review.getByRole('button',{name:'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท'}),note=review.getByRole('textbox',{name:'บันทึกเพิ่ม (ไม่บังคับ)'});
+  const tick=review.getByRole('checkbox',{name:'ดูครบทุกฉากแล้ว ภาพและการเคลื่อนไหวตรงกับบทพูด'});
   assert.equal(await send.isDisabled(),true);
-  await note.fill('สั้น');
-  assert.equal(await send.isDisabled(),true);
-  const observation='ตรวจภาพแล้ว มือยกขึ้นในช็อตเปิดตรงกับบทพูดถึงโต๊ะอาหาร';
-  await note.fill(observation);
+  await note.fill('มือยกขึ้นในช็อตเปิดตรงกับบทพูดถึงโต๊ะอาหาร');
+  assert.equal(await send.isDisabled(),true,'a note does not replace the tick');
+  await tick.check();assert.equal(await send.isEnabled(),true);
+  await tick.uncheck();assert.equal(await send.isDisabled(),true);
+  await tick.check();
   await send.evaluate(b=>{b.click();b.click();});
   await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).waitFor();
-  assert.deepEqual(requests.filter(r=>r.method!=='GET'),[{method:'POST',path:reviewBase+'/classic-review/approve',body:{review_id:'saved-review-1',reviewed:true,motion_review:observation}}]);
+  assert.deepEqual(requests.filter(r=>r.method!=='GET'),[{method:'POST',path:reviewBase+'/classic-review/approve',body:{review_id:'saved-review-1',reviewed:true,
+   motion_review:'เจ้าของดูภาพและการเคลื่อนไหวครบทุกฉากแล้ว ตรงกับบทพูด · มือยกขึ้นในช็อตเปิดตรงกับบทพูดถึงโต๊ะอาหาร'}}]);
   assert.deepEqual(requests.slice(-2).map(r=>[r.method,r.path]),[['GET',reviewBase],['GET','/app/api/creative/'+fixture.id+'/estimate']]);
+ });
+ await test('A draft with every picture saved asks the owner to look, and only a real stop is shown as a failure',async p=>{
+  const waits='ภาพครบแล้ว · รอคุณตรวจ';
+  const saved={error:null,waits_for_review:true,problems:['MOTION REVIEW: instructions for the drawing brain'],
+   log:[{at:'2026-12-28T05:09:00Z',msg:'รอคิว OpenAI · OpenAI รับคำขอแล้ว [resp_'+'0a'.repeat(28)+']'}]};
+  const {requests}=await savedClassicDraft(p,{stopped:saved});
+  const drawer=p.getByRole('dialog'),review=drawer.getByRole('region',{name:'ตรวจภาพที่บันทึกไว้'});
+  const send=review.getByRole('button',{name:'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท'});
+  await send.waitFor();
+  assert.equal(await drawer.locator('h2.d-title').innerText(),waits);
+  await drawer.getByText('บทและภาพครบทุกฉากแล้ว AI ทำงานครบเพดานของร่างนี้ก่อนตรวจภาพเสร็จ คุณตรวจเองได้ข้างล่างนี้ โดยไม่เสียเครดิต AI เพิ่ม',{exact:true}).waitFor();
+  assert.equal(await drawer.locator('.err').evaluateAll(all=>all.map(e=>e.textContent).join('')),'','nothing is shown as an error');
+  assert.equal(await drawer.locator('.probl').count(),0,'instructions for a brain are not faults of the draft');
+  for(const [width,height] of [[1200,900],[390,844]]){
+   await p.setViewportSize({width,height});
+   const tick=review.locator('.px-consent');await tick.scrollIntoViewIfNeeded();
+   assert.equal(await p.evaluate(()=>[document.documentElement,...document.querySelectorAll('.drawer,.d-body')].every(e=>e.scrollWidth<=e.clientWidth)),true,'no sideways scrolling at '+width);
+   for(const box of [tick,send]){const b=await box.boundingBox();assert.ok(b.x>=0&&b.x+b.width<=width,'inside the page at '+width);}
+   await shot(p,'classic-waits-'+width+'.png');
+  }
+  await review.getByRole('checkbox').check();
+  await send.click();
+  await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).waitFor();
+  assert.deepEqual(requests.filter(r=>r.method!=='GET').map(r=>r.body),[{review_id:'saved-review-1',reviewed:true,motion_review:'เจ้าของดูภาพและการเคลื่อนไหวครบทุกฉากแล้ว ตรงกับบทพูด'}],'the tick alone is enough');
+  const lists=()=>requests.filter(r=>r.path==='/app/api/studio/drafts').length;
+  assert.equal(lists(),0);
+  await drawer.getByRole('button',{name:'ปิด'}).click();
+  for(let i=0;i<100&&!lists();i++)await p.waitForTimeout(20);
+  assert.equal(lists(),1,'the list behind the window is read again');
+  const list=await p.evaluate(saved=>{
+   const drafts=[{...saved,id:'a',title:'รอเจ้าของ'},{id:'b',title:'หยุดจริง',error:'ครบงบโทเค็น'},{id:'c',title:'พร้อม',status:'ready'}].map(d=>({status:'failed',topic:'',created_at:'2026-12-28T04:50:16Z',creative:{engine:'classic'},...d}));
+   const rows=draftList(drafts);
+   return {chips:[...rows.querySelectorAll('.chip')].map(c=>[c.className,c.textContent]),count:drafts.filter(needsOwner).length};
+  },saved);
+  assert.deepEqual(list,{chips:[['chip go',waits],['chip bad','ไม่สำเร็จ'],['chip go','รอตรวจ']],count:2});
+ });
+ await test('A draft with every picture saved says why the AI stopped, and a refused approval can be sent again',async p=>{
+  const spent='ถึงเพดานค่าใช้จ่ายของงานนี้แล้ว: ใช้และจองไว้ $4.10 (฿139) จากเพดาน $5.00 (฿170)',refuse='ร่างเปลี่ยนแล้ว กรุณาเปิดใหม่';
+  const {requests}=await savedClassicDraft(p,{refuse,needsNote:false,stopped:{error:spent,waits_for_review:true}});
+  const drawer=p.getByRole('dialog'),send=drawer.getByRole('button',{name:'ตรวจครบแล้ว · ส่งไปหน้าตรวจบท'});
+  await drawer.getByText(spent,{exact:true}).waitFor();
+  await drawer.getByText('บทและภาพครบทุกฉากแล้ว คุณตรวจเองได้ข้างล่างนี้ โดยไม่เสียเครดิต AI เพิ่ม',{exact:true}).waitFor();
+  await shot(p,'classic-waits-reason.png');
+  await send.click();
+  await drawer.getByRole('alert').filter({hasText:refuse}).waitFor();
+  assert.equal(await send.isEnabled(),true);
+  await send.click();
+  await p.getByRole('button',{name:'ยืนยันผลิตคลิป',exact:true}).waitFor();
+  const sent={review_id:'saved-review-1',reviewed:true,motion_review:''};
+  assert.deepEqual(requests.filter(r=>r.method!=='GET').map(r=>r.body),[sent,sent],'without motion strips nothing is said about the motion');
+ });
+ await test('A Classic draft that stopped for another reason still shows the reason in red',async p=>{
+  await savedClassicDraft(p,{stopped:{error:'ครบงบโทเค็นของร่างนี้แล้ว',waits_for_review:false,problems:['custom scene one: drawing is slow']}});
+  const drawer=p.getByRole('dialog');
+  await drawer.getByText('ครบงบโทเค็นของร่างนี้แล้ว').waitFor();
+  assert.equal(await drawer.locator('h2.d-title').innerText(),'ไม่สำเร็จ');
+  assert.equal(await drawer.locator('.probl').innerText(),'custom scene one: drawing is slow');
  });
  await test('Preparing saved Classic artwork starts one local preview and enables clean scenes for review',async p=>{
   const {requests}=await savedClassicDraft(p,{exists:false,needsNote:false});
