@@ -270,6 +270,8 @@ test('a rewrite that its cap cannot pay for is refused before it replaces the dr
     ['a stopped draft without pictures becomes a longer clip', {...stopped, storyboard: null}, {target_seconds: 180}, /เหลือ \$0\.50 .*ประมาณ \$1\.00 .*สร้างร่างใหม่/],
     ['one brain for both answers more in every step', drawnBy(writing), {target_seconds: 180}, /เหลือ \$0\.50 .*ประมาณ \$3\.03 .*สร้างร่างใหม่/],
     ['a stopped draft becomes a longer clip, its dear drawer has paid work left', {...drawnBy(drawing), model: cheap.model, creative: {...finished.creative, classic_brains: {version: 1, ...brains({writing: cheap})}}}, {target_seconds: 180}, /เหลือ \$0\.50 .*ประมาณ \$1\.32 .*สร้างร่างใหม่/],
+    // An answer of Claude has 32,000 tokens for a minute and 64,000, the most of its models, for three.
+    ['a clip by Claude becomes longer', {...finished, model: drawing.model, reasoning: drawing.reasoning, creative: {...finished.creative, classic_brains: {version: 1, mode: 'linked', writing: drawing, drawing}}}, {target_seconds: 180}, /เหลือ \$0\.50 .*ประมาณ \$2\.64 .*สร้างร่างใหม่/],
     ['a finished long draft becomes a shorter clip', {...finished, target_seconds: 180}, {target_seconds: 30}, all],
     ['a finished long draft keeps its length', {...finished, target_seconds: 180}, {}, all],
     ['a stopped draft with a cheaper drawer', drawnBy(cheap), {}, null],

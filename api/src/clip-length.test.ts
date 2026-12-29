@@ -6,6 +6,8 @@ import {CreativePlan,CreativePlanToolSchema} from './creative.js';
 import {Storyboard,reviseStoryboard} from './storyboard.js';
 import {Artwork} from './art-batches.js';
 import {OUTPUT_LIMITS} from './planner-providers.js';
+import {storyProblems} from './story-gate.js';
+import {board as storyboard} from '../tests/clip-length-board.js';
 
 process.env.MOTION_LLM_PROVIDER='openai';
 process.env.OPENAI_API_KEY='mock-only';
@@ -62,7 +64,7 @@ test('a script outside the chosen length names the exact number of characters to
   assert.match(scriptFeedback([short]),/working copy.*Nothing is drawn.*add 170–430.*Never pad.*revise_story.*plan_story/s);
   assert.match(scriptFeedback([long]),/remove 270–530.*Drop the weakest point.*revise_story.*plan_story/s);
   assert.doesNotMatch(scriptFeedback([long]),/Never pad/);
-  assert.match(lengthStop(two,[{text:words(600)}]),/^หยุดก่อนวาดภาพ: บทยังยาวราว 55 วินาที ไม่ถึงความยาวที่เลือกไว้ 2 นาที \(จบราว 1:45–2:08 นาที\) · .*ยังไม่เสียค่าวาด · กด “ลองใหม่” .*สั่งเขียนใหม่ด้วยความยาวอื่น$/);
+  assert.match(lengthStop(two,[{text:words(600)}]),/^หยุดก่อนวาดภาพ: บทยังยาวราว 55 วินาที ไม่ถึงความยาวที่เลือกไว้ 2 นาที \(จบราว 1:45–2:08 นาที\) · .*ยังไม่ได้เริ่มวาดภาพ · กด “ลองใหม่” .*สั่งเขียนใหม่ด้วยความยาวอื่น$/);
   assert.match(lengthStop(two,[{text:words(1700)}]),/^หยุดก่อนวาดภาพ: บทยังยาวราว 2 นาที 32 วินาที เกินความยาวที่เลือกไว้ 2 นาที /);
 });
 
@@ -85,7 +87,6 @@ test('the instructions name one length only: the chosen one, or the old one word
       if(direction)assert.ok(text.includes(`target ${l.sounds[0]}–${l.sounds[1]} motivated SFX cues (at most ${l.max_sounds}) in this ${l.aim[0]}–${l.aim[1]} second clip`));
       if(engine==='classic'){assert.ok(text.includes(`${l.scenes[0]}–${l.scenes[1]} concise shots`));if(visual)assert.ok(text.includes(`Plan ${l.scenes[0]}–${l.scenes[1]} shots, with a new visual idea`));}
       assert.equal(/ONE idea/.test(rules),seconds<60);assert.equal(/ONE plan_story call/.test(rules)&&/Never pad/.test(rules),seconds>60);
-      if(seconds>60)assert.match(rules,new RegExp(`about ${({90:4,120:6,180:8} as any)[seconds]} re-hooks\\. Segments of up to 95 characters need one in every second segment`));
     }
   }
   // Parallax never carries a chosen length: its own instruction replaces the generic one.
@@ -167,17 +168,25 @@ test('the last check of a draft uses the chosen length; a draft without one keep
   assert.match(about({...long,target_seconds:120})[0],/^clip length: the narration has 1710 characters.*remove 280–540 characters$/);
   assert.deepEqual(about(draft(7,30)),['narration is too short (210 characters); aim for 450–1000']);
   assert.deepEqual(about(draft(5,60,{target_seconds:30})),[],'A 30-second clip may be shorter than any clip before');
-  // A little outside of the range is a note for the owner, not a reason to stop a finished draft.
-  const near=checkDraft(draft(17,90,{target_seconds:180}),null,[],{bespoke:true});
-  assert.deepEqual(near.problems.filter(p=>/clip length/.test(p)),[]);
-  assert.ok(near.warnings.includes('บทยาวราว 2 นาที 17 วินาที แต่เลือกความยาวคลิปไว้ 3 นาที (จบราว 2:25–2:45 นาที)'));
-  assert.ok(!checkDraft(draft(8,80),null,[],{bespoke:true}).warnings.some(w=>/ความยาวคลิป/.test(w)));
+  // A little outside of the range is no reason to stop a finished draft. Its page says so to the owner (lengthNotice).
+  assert.deepEqual(about(draft(17,90,{target_seconds:180})),[]);
 });
 
-test('the re-hooks that the instructions ask for are the ones that the check accepts',()=>{
-  const gaps=(count:number,chars:number)=>checkDraft(draft(count,chars,{target_seconds:180}),null,[],{bespoke:true}).problems.filter(p=>/no re-hook/.test(p)).length;
-  assert.deepEqual([gaps(11,95),gaps(13,95),gaps(19,95)],[0,0,0]);
-  assert.equal(gaps(19,110),9,'longer segments need more than every second one');
+test('a script with the re-hooks that the instructions ask for passes the check of its engine',()=>{
+  const gaps={classic:(script:any)=>checkDraft({...draft(5,60),script},null,[],{bespoke:true}).problems,lemo:(script:any)=>storyProblems(script).map(p=>p.en)};
+  for(const engine of ['classic','lemo'] as const)for(const seconds of [90,120,180]){
+    const length=clipLength(seconds),name=`${engine} ${seconds}`;
+    const [asked,chars]=/this clip needs about (\d+) re-hooks\. Segments of up to (\d+) characters need one in every second segment, longer ones need more/
+      .exec(fitPrompt('',length,engine))!.slice(1).map(Number);
+    const scripts=(size:number)=>Array.from({length:length.scenes[1]-length.scenes[0]+1},(_,i)=>storyboard(length.scenes[0]+i,size).script);
+    const fitting=scripts(chars).filter(s=>!lengthProblem(length,s,engine));
+    assert.ok(fitting.length,name);
+    for(const s of fitting){
+      assert.deepEqual(gaps[engine](s).filter(p=>/hook/.test(p)),[],name);
+      assert.ok(Math.abs(s.filter(x=>x.beat==='rehook').length-asked)<=1,name);
+    }
+    for(const s of scripts(chars+5))assert.match(gaps[engine](s).join(),/no re-hook/,name+': longer segments need more');
+  }
 });
 
 test('the number of sounds follows the length',()=>{

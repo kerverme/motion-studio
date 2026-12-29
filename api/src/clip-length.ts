@@ -79,6 +79,14 @@ export function lengthProblem(length: ClipLength, script: {text: string}[], engi
     th: `บทยาวราว ${spoken(secs)} แต่เลือกความยาวคลิปไว้ ${length.th} (จบราว ${ends(length)})`};
 }
 
+/** For a finished draft: what the owner reads before the approval when its script misses the chosen length, or null. */
+export function lengthNotice(length: ClipLength, script: {text: string}[], engine: Engine): string | null {
+  const off = lengthProblem(length, script, engine);
+  if (!off) return null;
+  const long = clipSeconds(script, engine) > clipLength(180).hard[1];
+  return `${off.th}${long ? ' · อาจยาวเกิน 3 นาที ซึ่ง YouTube Shorts ไม่รับ' : ''} · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต`;
+}
+
 /** The tool result for a Classic plan that goes back before anything is drawn. It stays the working copy that revise_story repairs. */
 export function scriptFeedback(problems: StoryProblem[]): string {
   const off = problems.find((p): p is LengthProblem => 'short' in p);
@@ -90,10 +98,10 @@ export function scriptFeedback(problems: StoryProblem[]): string {
     'To reword or retag segments call revise_story with only those segments, and keep the words their sounds are anchored to. To add, split or remove segments call plan_story with the complete plan.';
 }
 
-/** The owner reads this when a script misses the chosen length for good. No drawing was paid for. */
+/** The owner reads this when a script misses the chosen length for good. Nothing is drawn by then. */
 export const lengthStop = (length: ClipLength, script: {text: string}[]) =>
   `หยุดก่อนวาดภาพ: บทยังยาวราว ${spoken(clipSeconds(script, 'classic'))} ${clipSeconds(script, 'classic') < length.aim[0] ? 'ไม่ถึง' : 'เกิน'}ความยาวที่เลือกไว้ ${length.th} (จบราว ${ends(length)}) · ` +
-  'บทเก็บไว้แล้วและยังไม่เสียค่าวาด · กด “ลองใหม่” ให้สมองแก้บทนี้ต่อ หรือสั่งเขียนใหม่ด้วยความยาวอื่น';
+  'บทเก็บไว้แล้วและยังไม่ได้เริ่มวาดภาพ · กด “ลองใหม่” ให้สมองแก้บทนี้ต่อ หรือสั่งเขียนใหม่ด้วยความยาวอื่น';
 
 const span = (r: Range) => `${r[0]}–${r[1]}`;
 const characters = (l: ClipLength, e: Engine) => `${clipCharacters(l.aim[0], e)}–${clipCharacters(l.aim[1], e)}`;
@@ -107,6 +115,10 @@ const PHRASES: [string, (l: ClipLength, e: Engine) => string][] = [
   ['target 8–12 motivated SFX cues in a 45–75 second clip', l => `target ${span(l.sounds)} motivated SFX cues (at most ${l.max_sounds}) in this ${span(l.aim)} second clip`],
 ];
 
+// The longest segments of which two fit between one hook or re-hook and the next, with the reading speed that the check of each
+// engine uses. Lemo reads slower, so its clips need about one re-hook more.
+const PAIR_CHARS: Record<Engine, number> = {classic: 95, lemo: 80};
+
 function lengthRules(l: ClipLength, e: Engine): string {
   const rules = [`## Clip length: the owner chose about ${l.seconds} seconds
 - The finished clip has to run ${span(l.aim)} seconds. That is ${characters(l, e)} Thai characters of narration without spaces, in ${span(l.scenes)} segments (never more than ${l.max_scenes}).
@@ -114,7 +126,7 @@ function lengthRules(l: ClipLength, e: Engine): string {
   if (l.seconds < DEFAULT_SECONDS) rules.push(`- A clip this short carries ONE idea: one concrete situation, one surprising fact that explains it, one payoff and one closing question. Leave out every side point, however interesting.`);
   else rules.push(`- A longer clip needs more story, not slower or repeated narration. Build it in acts of 20–30 seconds: each act pays off a part of the central question and opens the next one, the stakes rise, and the main answer comes only in the last act.
 - Every act brings something new: another documented example, a cause, a consequence, a counter-example, what people can do about it. Research enough for all acts before you write. Never pad, repeat or recap to reach the length.
-- The re-hook rule holds to the end: this clip needs about ${Math.round((l.scenes[0] + l.scenes[1]) / 4) - 1} re-hooks. Segments of up to 95 characters need one in every second segment, longer ones need more. Vary settings, framing and layouts from act to act.
+- The re-hook rule holds to the end: this clip needs about ${Math.round((l.scenes[0] + l.scenes[1]) / 4) - (e === 'lemo' ? 0 : 1)} re-hooks. Segments of up to ${PAIR_CHARS[e]} characters need one in every second segment, longer ones need more. Vary settings, framing and layouts from act to act.
 - Send the complete storyboard in ONE plan_story call. Keep every descriptive field (visual, action, camera, continuity, motion_beats, subjects, creative and sound fields) to one short sentence, so that the whole plan fits into one answer.`);
   return rules.join('\n');
 }

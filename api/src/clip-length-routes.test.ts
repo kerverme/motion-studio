@@ -87,6 +87,33 @@ test('the review shows how long the script really runs, with the measured pace o
   }
 });
 
+test('before the approval the owner reads that a script misses the chosen length',async()=>{
+  const missed=(clip:string,chosen:string,tail='')=>`บทยาวราว ${clip} แต่เลือกความยาวคลิปไว้ ${chosen}${tail} · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต`;
+  const half='1 นาทีครึ่ง (จบราว 1:18–1:40 นาที)',three='3 นาที (จบราว 2:25–2:45 นาที)',shorts=' · อาจยาวเกิน 3 นาที ซึ่ง YouTube Shorts ไม่รับ';
+  for(const [engine,seconds,count,chars,expected] of [
+    ['classic',90,10,100,null],['classic',90,10,113,missed('1 นาที 42 วินาที',half)],['classic',60,10,113,null],
+    ['lemo',180,18,95,null],['lemo',180,14,95,missed('2 นาที 7 วินาที',three)],['lemo',180,20,102,missed('3 นาที 14 วินาที',three,shorts)]] as const){
+    const id=await create({target_seconds:seconds,creative:{engine}}),notice=async()=>((await (await app.request(path+'/'+id)).json()) as any).length_notice;
+    await db.query("UPDATE drafts SET status='ready',draft=$2 WHERE id=$1",[id,JSON.stringify({title_th:'แสงบนผิวน้ำ',script:script(count,chars)})]);
+    assert.equal(await notice(),expected,[engine,seconds,count].join(' '));
+    // A clip that is ordered cannot be changed any more, and a stopped draft says itself why it stopped.
+    for(const status of ['submitted','failed']){
+      await db.query('UPDATE drafts SET status=$2 WHERE id=$1',[id,status]);
+      assert.equal(await notice(),null,status);
+    }
+    await db.query("UPDATE drafts SET status='discarded' WHERE id=$1",[id]);
+  }
+});
+
+test('the list of running work has the length of each draft',async()=>{
+  process.env.MOTION_UI_PASSWORD='test-local';
+  const {registerUi}=await import('./ui.js'),ui=new Hono(),id=await create({target_seconds:180});
+  registerUi(ui,{query:(sql:string,args:any[]=[])=>db.query<any>(sql,args)} as any,{API_TOKEN:'owner',retryJob:async()=>({ok:false})});
+  const answer:any=await (await ui.request('/app/api/working',{headers:{authorization:'Bearer owner'}})).json();
+  assert.equal(answer.drafts.find((d:any)=>d.id===id).target_seconds,180);
+  await db.query("UPDATE drafts SET status='discarded' WHERE id=$1",[id]);
+});
+
 test('writing again keeps the length and the saved work; another length starts a new script',async()=>{
   const saved={storyboard:{story_mode:'general',script:script(9,60),shots:[]},artwork:{cast:[],scenes:[{seg:'s1'}],art:'saved'}};
   const failed=async()=>{

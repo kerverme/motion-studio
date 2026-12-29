@@ -296,7 +296,7 @@ export function registerUi(app: Hono, pool: pg.Pool, deps: { API_TOKEN: string; 
          OR (j.status='CANCELLED' AND j.updated_at > now() - interval '2 days'))
       ORDER BY j.created_at DESC LIMIT 30`);
     // drafts an LLM is writing right now (the only place an LLM runs)
-    const dr = await pool.query(`SELECT id, topic, status, model, reasoning, creative ? 'parallax' AS parallax, log, created_at, updated_at, planner_checkpoint->'wait' AS planner_wait, ${DRAFT_SCENE_PROGRESS} FROM drafts d
+    const dr = await pool.query(`SELECT id, topic, status, model, reasoning, target_seconds, creative ? 'parallax' AS parallax, log, created_at, updated_at, planner_checkpoint->'wait' AS planner_wait, ${DRAFT_SCENE_PROGRESS} FROM drafts d
       WHERE status IN ('queued','researching','writing') AND removed_at IS NULL AND ${IS_STUDIO_DRAFT} ORDER BY created_at DESC LIMIT 5`);
     c.header('Cache-Control','no-store');
     const jobs=r.rows.map(({claimed,planned_scenes,tracking_stages,pending_costs,...job})=>job.kind==='lemo'?

@@ -46,7 +46,7 @@ import {parseClassicBrains,draftBrains,sameClassicBrains,sameModel,addStage,draw
 import {OUTPUT_LIMITS,adaptiveThinking,boundThinking,thinksByDefault,claudeToolUses,geminiTools,geminiContents,geminiUsage,geminiRequest,imagePart} from './planner-providers.js';
 import {modelPricing,turnCost,THB_PER_USD} from './clip-costs.js';
 import {readClaudeStream} from './anthropic-stream.js';
-import {MAX_SCENES,MAX_SOUNDS,MAX_LENGTH_RETURNS,DEFAULT_SECONDS,chosenSeconds,clipLength,clipSeconds,fitPrompt,lengthLimits,lengthOptions,lengthProblem,lengthStop,outputLimit,parseClipLength,scriptFeedback} from './clip-length.js';
+import {MAX_SCENES,MAX_SOUNDS,MAX_LENGTH_RETURNS,DEFAULT_SECONDS,chosenSeconds,clipLength,clipSeconds,fitPrompt,lengthLimits,lengthNotice,lengthOptions,lengthProblem,lengthStop,outputLimit,parseClipLength,scriptFeedback} from './clip-length.js';
 
 const env = process.env;
 const ANTHROPIC_URL = (env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '');
@@ -300,6 +300,8 @@ const effortFor = (a: Active, role: Role, effort?: string) => role === 'drawing'
 const stageFor = (a: Active, role: Role): 'writing' | 'drawing' => role === 'single' ? (a.drawing ? 'drawing' : 'writing') : role;
 // A longer plan needs a longer answer. A separate drawing brain sends one scene at a time, however long the clip is.
 const answerLimit = (limit: number, a: Active, role: Role) => role === 'drawing' ? limit : outputLimit(limit, clipLength(a.target_seconds));
+/** A refusal that names what it measured. `fault` is the same for every measurement, so that the third one stops the draft. */
+const refusal = (message: string, fault?: string) => Object.assign(new Error(message), {fault});
 const forcedNote = (force: string) => `Studio requires the ${force} tool for this step. Respond only by calling ${force}.`;
 const focusedNote = (rs: ToolResult[], note?: string) => 'Studio completed a focused step outside this transcript. Its tool results: ' +
   rs.map(r => (r.is_error ? 'ERROR: ' : '') + r.content).join('\n').slice(0, 6000) + (note ? '\n' + note : '');
@@ -932,7 +934,7 @@ export function checkDraft(d: DraftT, seen: Map<string, Seen> | null, recent: Re
     if (chars > 1200) problems.push(`narration is too long (${chars} characters); keep it under 1000 (about 75 seconds)`);
   } else {
     const off = lengthProblem(length, d.script, 'classic');
-    if (off) off.hard ? problems.push(off.en) : warnings.push(off.th);
+    if (off?.hard) problems.push(off.en);   // a little off is a note on the page of the draft (lengthNotice)
   }
   if (d.script.length > length.max_scenes) problems.push(`the draft has ${d.script.length} scenes; a clip of this length takes at most ${length.max_scenes}`);
   if (d.sfx.length > length.max_sounds) problems.push(`the draft has ${d.sfx.length} sound cues; a clip of this length takes at most ${length.max_sounds}`);
@@ -1362,7 +1364,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (!customs.length) return { errors: [], frames: [] };
     const ins = await db.query('INSERT INTO art_checks (draft_id, payload) VALUES ($1,$2) RETURNING id', [id, JSON.stringify(payload)]);
     const cid = ins.rows[0].id;
-    for (let i = 0; i < previewPolls(customs.length); i++) {
+    // The worker draws one preview at a time, so the time of this one starts when no other is being drawn. A worker that was stopped
+    // leaves its preview behind as running: the wait for others is never longer than the longest preview may take.
+    for (let i = 0, behind = previewPolls(MAX_SCENES); i < previewPolls(customs.length); i++) {
       await new Promise((r) => setTimeout(r, 1500));
       const r = (await db.query('SELECT status, result FROM art_checks WHERE id=$1', [cid])).rows[0];
       if (r?.status === 'done' || r?.status === 'error') {
@@ -1380,6 +1384,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         }
         return { errors, frames: (res.scenes || []).filter((sc: any) => sc.frames?.length).map((sc: any) => ({ seg: sc.seg, images: sc.frames, ...(sc.motion?{motion:sc.motion}:{}),...(sc.motion_strip?{motion_strip:sc.motion_strip}:{}) })) };
       }
+      if (r?.status === 'pending' && behind > 0 && (await db.query("SELECT 1 FROM art_checks WHERE status='running' AND id<>$1 AND created_at > now() - interval '15 minutes' LIMIT 1", [cid])).rows.length) { behind--; i--; }
     }
     await db.query("UPDATE art_checks SET status='error' WHERE id=$1 AND status='pending'", [cid]);
     return null;
@@ -1907,7 +1912,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         let approving = false;
         try {
           if (sceneRepairs.length && u.name !== 'draw_scene') throw new Error(sceneRepairPrompt(sceneRepairs));
-          if (!offeredTools.has(u.name)) throw new Error(`Tool unavailable for this step. Choose one of: ${[...offeredTools].join(', ')}`);
+          // One answer may hold a plan and the drawings for it. For a script that goes back nothing is drawn or submitted.
+          if ((unfit || fitting() && results.some(r => r.returned)) && (u.name === 'submit_episode' || ARTWORK_NAMES.has(u.name))) {
+            results.push({type:'tool_result',tool_use_id:u.id,is_error:true,returned:true,content:'Not saved: the script above goes back first. Draw and submit once Studio has accepted it.'});
+            continue;
+          }
+          if (!offeredTools.has(u.name)) throw refusal(`Tool unavailable for this step. Choose one of: ${[...offeredTools].join(', ')}`, fitting() ? 'the script goes first' : undefined);
           if (u.input?.__truncated) {
             await log(id, `คำสั่ง ${u.name} ของโมเดลยาวเกินขีดจำกัดคำตอบจึงถูกตัด · ไม่ได้ใช้ส่วนที่ขาด ขอให้ส่งใหม่แบบกระชับ`);
             throw new Error(`Your ${u.name} call was cut off at the output limit before its arguments were complete, so nothing was saved. Think briefly, keep every text field concise, and send the complete ${u.name} call again.`);
@@ -2015,17 +2025,20 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               Storyboard.parse(withPresentationPolicy(withDepictionPolicy(withDirectionPolicy(withCharacterPolicy({...u.input,...(storyMode === 'general' ? {story_mode:storyMode} : {})}, recurringCharacter),directionVersion,row.note || ''),presenterKind==='context'),visualVersion));
             const referenceProblem = referencePresenterProblem(plan, recurringCharacter, reqChars[0]?.name);
             if (referenceProblem) throw new Error(referenceProblem);
-            if (plan.script.length > length.max_scenes) throw new Error(`clip length: the plan has ${plan.script.length} segments; this clip takes at most ${length.max_scenes}. Merge or drop segments and save the complete plan with plan_story.`);
-            const off = lengthOf(plan.script), drawn: boolean = !active.lemo && !!active.drawing;
-            if (drawn && off?.hard) throw new Error(off.en + '. Studio keeps the saved storyboard and its drawings.');
+            if (plan.script.length > length.max_scenes) throw refusal(`clip length: the plan has ${plan.script.length} segments; this clip takes at most ${length.max_scenes}. Merge or drop segments and save the complete plan with plan_story.`, 'too many segments');
+            // A script that was accepted is only replaced by one that fits too. Until something is drawn for it, that one is checked like the first.
+            const off = lengthOf(plan.script), accepted: boolean = !active.lemo && !!active.drawing;
+            const drawn: boolean = accepted && !!(artwork.scenes.length || artwork.cast.length || artwork.art_saved || artwork.art);
+            if (accepted && off?.hard) throw refusal(`${off.en}. Studio keeps the saved storyboard${drawn ? ' and what is drawn for it' : ''}.`, 'clip length');
             if(row.creative){
               if(!plan.creative)throw new Error('creative: Required. Include the complete creative object in plan_story, as its schema describes.');
               const selection=chooseStyle(plan.creative,row.creative.settings,plan.script);
               // What production would refuse at the end comes back now, while nothing is drawn.
               const sounds=plannedSounds(selection.plan,row.creative.settings);
               const missing=active.lemo?[]:creativePackageProblems({script:plan.script,sfx:sounds},plan,row.note||'');
-              if(chosen&&sounds.length>MAX_SOUNDS)missing.push(`the plan has ${sounds.length} sound cues; this clip takes at most ${length.max_sounds}`);
-              if(missing.length)throw new Error('creative.scenes sound: '+[...missing,...(story&&!drawn?storyChecks(plan.script).map(p=>p.en):[])].join('; ')+'. Save the complete corrected plan with plan_story.');
+              const loud=chosen&&sounds.length>length.max_sounds?[`the plan has ${sounds.length} sound cues; this clip takes at most ${length.max_sounds}`]:[];
+              if(missing.length||loud.length)throw refusal('creative.scenes sound: '+[...missing,...loud,...(story&&!drawn?storyChecks(plan.script).map(p=>p.en):[])].join('; ')+'. Save the complete corrected plan with plan_story.',
+                [...missing,...(loud.length?['too many sounds']:[])].join('; '));
               row.creative={...row.creative,settings:row.creative.settings.locked?{...row.creative.settings,mode:'manual',manual_style:selection.selected.id}:row.creative.settings,selection};
               await db.query('UPDATE drafts SET creative=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify(row.creative)]);
             }
@@ -2231,7 +2244,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           }
           if (/ANTHROPIC_API_KEY|OPENAI_API_KEY|FIRECRAWL_API_KEY/.test(msg)) throw e;
           await log(id, `เครื่องมือ ${u.name} ขัดข้อง: ${msg.slice(0, 320)}`);
-          results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: msg.slice(0, 1000) });
+          results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: msg.slice(0, 1000), fault: (e as any)?.fault });
         }
       }
       await saveUsage();
@@ -2239,13 +2252,13 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       // Check after the whole response: a parallel tool result is not another model repair round.
       for (const [index, result] of results.entries()) {
         const use = uses[index];
-        const target = use.name === 'draw_scene' ? use.input?.scene?.seg :
+        const target = result.fault ? '' : use.name === 'draw_scene' ? use.input?.scene?.seg :
           use.name === 'draw_character' ? use.input?.character?.name :
           use.name === 'read_page' ? use.input?.url : '';
         const key = JSON.stringify([use.name,target]);
         if (!result.is_error || result.returned) { toolFailures.delete(key); continue; }
         // Measurements vary between previews even when the same scenes keep failing.
-        const reason = result.content.replace(/(drawing is slow \()\d+( ms per frame\))/g, '$1…$2');
+        const reason = result.fault ?? result.content.replace(/(drawing is slow \()\d+( ms per frame\))/g, '$1…$2');
         const history = toolFailures.get(key) ?? new Map<string, {turn:number; count:number}>();
         const last = history.get(reason);
         if (last?.turn === turn) continue;
@@ -2333,8 +2346,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       // the smallest request would fit.
       const own = [row.model, row.creative?.classic_brains?.drawing.model ?? row.model], chosen = [model, brains?.drawing.model ?? model];
       const sent = await store.perRequest(lineage), unknown = own.some((m, i) => chosen[i] !== m || !sent[m]);
-      // The answers of a brain that only draws do not grow with the clip (answerLimit).
-      const longer = Math.max(1, clipLength(seconds).output / clipLength(row.target_seconds).output);
+      // How much longer an answer of the writer may be for the new clip. The answers of a brain that only draws do not grow (answerLimit).
+      const limits = OUTPUT_LIMITS[model.startsWith('claude-') ? 'anthropic' : model.startsWith('gemini-') ? 'gemini' : 'openai'];
+      const longest = (secs: unknown) => Math.max(...[limits.writing, ...(own[0] === own[1] ? [limits.drawing] : [])].map(limit => outputLimit(limit, clipLength(secs))));
+      const longer = Math.max(1, longest(seconds) / longest(row.target_seconds));
       const usd = (kind: 'most' | 'least') => own.map((m, i) => sent[m]![kind] * (i && m !== own[0] ? 1 : longer));
       const needs = unknown ? 0 : givesUp ? 1.1 * Math.max(...usd('most')) : Math.min(...usd('least'));
       if (unknown && givesUp) why = 'ร่างนี้มีเพดานค่าใช้จ่าย และยังไม่รู้ว่าสมองที่เลือกต้องใช้เงินเท่าไร';
@@ -2599,13 +2614,15 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (dr) { delete dr.research_seen; if (Array.isArray(dr.cast)) dr.cast = dr.cast.map((x: any) => { const { backdrop, ...rest } = x; return { ...rest, has_backdrop: !!backdrop }; }); }
     // How long the script runs, with the pace measured from finished clips. Parallax estimates its own board.
     const lines = dr?.script ?? r.storyboard?.script;
-    const estimated = r.creative?.parallax || !Array.isArray(lines) || !lines.length ? null : Math.round(clipSeconds(lines.map((s: any) => ({text: String(s.text ?? '')})), r.creative?.engine === 'lemo' ? 'lemo' : 'classic'));
+    const script = !r.creative?.parallax && Array.isArray(lines) ? lines.map((s: any) => ({text: String(s.text ?? '')})) : [], engine = r.creative?.engine === 'lemo' ? 'lemo' : 'classic';
+    const estimated = script.length ? Math.round(clipSeconds(script, engine)) : null;
+    const notice = script.length && r.status === 'ready' ? lengthNotice(clipLength(r.target_seconds), script, engine) : null;
     let costs=r.job_status==='READY_TO_POST'?(await costsByJob(pool,[r.job_id])).get(r.job_id):undefined;
     if(!r.creative&&r.status==='ready'&&r.draft){
       const parsed=Draft.safeParse(r.draft);
       if(parsed.success)costs=legacyQuote(r,buildPackage(r.topic,parsed.data,r.draft.research_seen||[]));
     }
-    return c.json({ ...summary(r),estimated_seconds:estimated,...(r.creative?.parallax?{}:{clip_lengths:lengthOptions(ONE_MINUTE_LIMITS)}),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
+    return c.json({ ...summary(r),estimated_seconds:estimated,length_notice:notice,...(r.creative?.parallax?{}:{clip_lengths:lengthOptions(ONE_MINUTE_LIMITS)}),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       brain_labels: draftBrainLabels(r),
       research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r),
       rewrite_refusal: await refusalView(r), research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });

@@ -197,7 +197,7 @@ Optional "produce immediately" skips the review step for that topic. Nothing is 
 How it is built:
 
 * `api/src/studio.ts` – agent loop over the Anthropic Messages API with three tools: `web_search` / `read_page` (Firecrawl
-  `/v2/search`, `/v2/scrape`) and `submit_episode`. Prompt caching keeps each turn cheap. Limits: `MOTION_LLM_MAX_TURNS` (18),
+  `/v2/search`, `/v2/scrape`) and `submit_episode`. Prompt caching keeps each turn cheap. Limits: `MOTION_LLM_MAX_TURNS` (48),
   a durable 25-credit Firecrawl budget per Research Job, `MOTION_LLM_MAX_INPUT_TOKENS` (1.2M incl. cache reads), `MOTION_MAX_DRAFTS_PER_DAY` (20),
   `MOTION_DRAFT_MAX_CREDITS` (4500 ElevenLabs credits). A clip longer than one minute has higher limits. One draft is generated at a time.
 * Checks on every submission (the model must fix them, up to 4 rounds): sources must be URLs fetched with Firecrawl in that

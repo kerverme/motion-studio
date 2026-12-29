@@ -4,7 +4,7 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {Hono} from 'hono';
 import {PGlite} from '@electric-sql/pglite';
 import {CreativeSettings} from './creative.js';
-import {board,words} from '../tests/clip-length-board.js';
+import {board,directed,words} from '../tests/clip-length-board.js';
 
 // Every provider request is answered by the stub below. The database is the real schema in memory.
 process.env.MOTION_LLM_PROVIDER='openai';
@@ -15,14 +15,17 @@ delete process.env.FIRECRAWL_API_KEY;
 const {registerStudio}=await import('./studio.js');
 
 const db=new PGlite();
-// The worker that draws the previews: `polls` is how often the planner has to look before the pictures are there.
-let polls=0,looks=0;
+// The worker that draws the previews: `polls` is how often the planner has to look before the pictures are there. It draws one
+// preview at a time, and first `ahead` looks long another one; it never comes to this one when `polls` is Infinity.
+let polls=0,looks=0,ahead=0;
 const query=async(sql:string,args:any[]=[])=>{
   if(sql.startsWith('SELECT status, result FROM art_checks')){
     looks++;
-    if(looks<polls)return {rows:[{status:'pending',result:null}],rowCount:1};
+    if(looks===ahead)await db.query("UPDATE art_checks SET status='done' WHERE status='running'");
+    if(looks<ahead+polls)return {rows:[{status:looks<ahead||polls===Infinity?'pending':'running',result:null}],rowCount:1};
     const {payload}=(await db.query<any>('SELECT payload FROM art_checks WHERE id=$1',args)).rows[0];
-    return {rows:[{status:'done',result:{scenes:payload.scenes.map((s:any)=>({seg:s.seg,errors:[],frames:Array(s.seg==='s1'?3:2).fill('ZnJhbWU=')}))}}],rowCount:1};
+    return {rows:[{status:'done',result:{...(payload.presentation_version?{presentation_version:1}:{}),scenes:payload.scenes.map((s:any)=>({seg:s.seg,errors:[],
+      frames:Array(s.seg==='s1'?3:2).fill('ZnJhbWU='),...(payload.motion_review?{motion:{complete:true,samples:3},motion_strip:'ZnJhbWU='}:{})}))}}],rowCount:1};
   }
   const r=await db.query<any>(sql,args);
   return {...r,rowCount:r.affectedRows??r.rows.length};
@@ -42,6 +45,15 @@ const SOURCE='https://example.org/light';
 const metadata={title_th:'แสงที่เปลี่ยนไปบนผิวน้ำ',angle:'เรื่องสมมติของแสง',format:'mystery',
   sources:[{url:SOURCE,publisher:'Example',published:String(new Date().getUTCFullYear()),claim:'แสงสะท้อนบนผิวน้ำ',confidence:'low'}],
   claims:[{text:'เรื่องนี้เป็นเหตุการณ์สมมติ',kind:'assumption',source_ids:[]}],captions:{facebook:'แสง',instagram:'แสง',tiktok:'แสง',youtube:'แสง',twitter:'แสง'}};
+
+// What the page asks for in every new Classic draft: directed movement, the presentation of today and concrete subjects.
+const created={director_version:1,presentation_version:1,presenter_kind:'context'};
+const graphics:Record<string,unknown>={hook:{type:'hook',lines:[{text:'แสง'}]},illustration:{type:'illustration'},
+  list:{type:'list',items:[{text:'แสง',at:'กก'},{text:'น้ำ',at:'กก'}]},outro:{type:'outro',lines:[{text:'แสง',at:'กก'}],icon_at:'กก'}};
+const paint=(shots:{seg:string;layout:string}[]):Call[]=>shots.map(({seg,layout})=>['draw_scene',{scene:{seg,type:'custom',code,motion:{verb:'ripple'},
+  depicted_subjects:['light'],graphic:graphics[layout],...(layout==='hook'||layout==='outro'?{}:{headline:{text:'แสง'}})}}]);
+const reviewed=(script:{id:string}[])=>({...metadata,motion_review:'s1 and s2 show the reflection moving to the left and breaking up in the wind.',
+  sfx:script.map((s,i)=>({sfx:['pop','whoosh','ding'][i%3],seg:s.id,at:'กก',gain:.35,purpose:'A drop hits the water in the picture'}))});
 
 const settings=CreativeSettings.parse({engine:'classic'});
 const classic={engine:'classic',settings,drawing_reasoning:'high'};
@@ -132,6 +144,31 @@ test('a Classic script of the wrong length goes back before anything is drawn an
   assert.ok(!row.lines.some(l=>/ขัดข้อง/.test(l)),'A returned plan is not a broken tool');
 });
 
+test('drawings in the same answer as a script that goes back are not kept, so that trying again begins with the script',async()=>{
+  // A brain may send several calls in one answer.
+  const far=board(10,50),both:Turn=()=>[['plan_story',far],...draw('s1','s2')];
+  const row=await run(await seed(120),[both,body=>{
+    const [list,...drawings]=answered(body);
+    assert.match(list,/^ERROR: Script check/);
+    assert.equal(drawings.length,2);for(const answer of drawings)assert.match(answer,/^ERROR: Not saved: the script above goes back first/);
+    return both(body);
+  },both,both,both]);
+  assert.match(row.error,/^หยุดก่อนวาดภาพ: .*ยังไม่ได้เริ่มวาดภาพ/);assert.deepEqual(row.artwork.scenes,[]);
+  await run(await seed(120,{storyboard:row.storyboard,artwork:row.artwork}),[body=>{
+    assert.match(said(body),/Script check/);assert.ok(!tools(body).includes('draw_scene'));
+    return stop(body);
+  }]);
+  // A clip of 30 seconds with everything in one answer: its script is a little short.
+  const ids=['s1','s2','s3','s4','s5'];
+  await run(await seed(30),[()=>[['plan_story',board(5,50)],...draw(...ids),['submit_episode',metadata]],body=>{
+    assert.equal(body.tool_choice,'auto');assert.equal(answered(body).filter(a=>/^ERROR: Not saved/.test(a)).length,6);
+    return ['plan_story',board(5,60)];
+  },body=>{
+    assert.deepEqual(JSON.parse(answered(body).at(-1)!).missing_scenes,ids);
+    return stop(body);
+  }]);
+});
+
 test('a script a little off goes back twice and is then drawn as written; the owner reads what is left',async()=>{
   const near=board(9,95);   // 800 characters: 60 short of the range, close enough to draw
   const row=await run(await seed(90),[plan(near),plan(near),plan(near),body=>{
@@ -166,7 +203,7 @@ test('a script far from the chosen length is never drawn: the draft stops, and t
   const id=await seed(120);
   const row=await run(id,[plan(far),plan(far),plan(far),plan(far),plan(far)]);
   assert.equal(row.status,'failed');
-  assert.equal(row.error,'หยุดก่อนวาดภาพ: บทยังยาวราว 48 วินาที ไม่ถึงความยาวที่เลือกไว้ 2 นาที (จบราว 1:45–2:08 นาที) · บทเก็บไว้แล้วและยังไม่เสียค่าวาด · กด “ลองใหม่” ให้สมองแก้บทนี้ต่อ หรือสั่งเขียนใหม่ด้วยความยาวอื่น');
+  assert.equal(row.error,'หยุดก่อนวาดภาพ: บทยังยาวราว 48 วินาที ไม่ถึงความยาวที่เลือกไว้ 2 นาที (จบราว 1:45–2:08 นาที) · บทเก็บไว้แล้วและยังไม่ได้เริ่มวาดภาพ · กด “ลองใหม่” ให้สมองแก้บทนี้ต่อ หรือสั่งเขียนใหม่ด้วยความยาวอื่น');
   assert.equal(lengthLines(row.lines).length,4);
   assert.deepEqual(row.artwork.scenes,[]);assert.equal(row.storyboard.script.length,9);
 
@@ -193,11 +230,27 @@ test('a saved storyboard that already has drawings, or one that nearly fits, is 
   }
 });
 
+test('a second plan before the first drawing is checked like the first, and one far from the length does not replace a script that passed',async()=>{
+  const good=board(11,95),flat=board(11,95);
+  for(const s of flat.script)if(s.beat==='rehook')s.beat='info';
+  const row=await run(await seed(90),[plan(good),plan(flat),body=>{
+    assert.match(answered(body)[1],/^ERROR: Script check: .*no re-hook for/s);assert.ok(!tools(body).includes('draw_scene'));
+    return ['plan_story',good];
+  },body=>{
+    assert.equal(JSON.parse(answered(body)[2]).missing_scenes.length,11);
+    return ['plan_story',board(11,40)];
+  },body=>{
+    assert.match(answered(body)[3],/^ERROR: clip length: .*Studio keeps the saved storyboard/);assert.ok(tools(body).includes('draw_scene'));
+    return stop(body);
+  }]);
+  assert.deepEqual(row.storyboard.script,good.script);assert.deepEqual(row.artwork.scenes,[]);
+});
+
 test('once drawing has begun, a change that misses the length does not replace the storyboard',async()=>{
   const row=await run(await seed(90),[plan(board(11,95)),()=>draw('s1','s2'),
     ()=>['revise_story',{segments:segments(11,40)}],
     body=>{
-      assert.match(answered(body).at(-1)!,/^ERROR: clip length: .*Studio keeps the saved storyboard and its drawings/);
+      assert.match(answered(body).at(-1)!,/^ERROR: clip length: .*Studio keeps the saved storyboard and what is drawn for it/);
       return ['revise_story',{segments:[{seg:'s3',text:words(60)}]}];   // 955 characters: still inside
     },
     body=>{
@@ -215,30 +268,48 @@ test('a plan with too many scenes or sounds for its length is not saved',async()
     return stop(body);
   }]);
   assert.equal(row.storyboard,null);
-  // Three cues in each of fourteen scenes: more than a production package may carry.
-  const loud=board(14,75);
-  for(const s of loud.creative.scenes)s.sound={decision:'effects',reason:'The light flashes three times.',
-    cues:[0,1,2].map(i=>({id:'flash_'+i,word:'ก',occurrence:i,offset:0,action:'The light flashes',prompt:'Single gentle wooden click, no voice or music',duration:.5,gain:.15}))} as any;
-  const noisy=await run(await seed(90),[plan(loud),body=>{
-    assert.match(answered(body)[0],/^ERROR: creative\.scenes sound: .*the plan has 42 sound cues; this clip takes at most 20/s);
+  // Three sounds in seven of eleven scenes are one too many for 90 seconds, two in ten scenes are the most.
+  const noisy=await run(await seed(90),[plan(directed(11,95,{loud:7,cues:3})),body=>{
+    assert.match(answered(body)[0],/^ERROR: creative\.scenes sound: the plan has 21 sound cues; this clip takes at most 20\. Save/);
     return stop(body);
   }]);
   assert.equal(noisy.storyboard,null);
+  assert.equal((await run(await seed(90),[plan(directed(11,95,{loud:10,cues:2})),stop])).storyboard.script.length,11);
   // The same maximum as always for one minute, although stored data may hold more by now.
   const minute=await run(await seed(60),[plan(board(15,60)),body=>{assert.match(answered(body)[0],/^ERROR: .*at most 14/);return stop(body);}]);
   assert.equal(minute.storyboard,null);
 });
 
+test('the same fault stops a draft after three rounds, also when it measures another number every time',async()=>{
+  const same=async(seconds:number,fault:RegExp,plans:unknown[],...before:Turn[])=>{
+    const row=await run(await seed(seconds,created),[...before,...plans.map(plan)]);
+    assert.match(row.error,/^พบข้อผิดพลาดเดิม 3 รอบ จึงหยุดเรียกโมเดล: plan_story/);assert.match(row.error,fault);
+    return row;
+  };
+  for(const seconds of [60,90])await same(seconds,/the plan has 17 segments/,[15,16,17].map(n=>directed(n,50)));
+  // Sounds in four scenes instead of six, and a script that is too short, with another number of characters every time.
+  await same(90,/at least 6 distinct.*the narration has 460 characters/s,[40,41,42].map(n=>directed(11,n,{loud:4})));
+  await same(90,/the plan has 33 sound cues/,[2,3,3].map((cues,i)=>directed(11,95-i,{loud:i===1?7:11,cues})));
+  const good=directed(11,95);
+  const row=await same(90,/the narration has 460 characters/,[40,41,42].map(n=>directed(11,n)),plan(good),()=>paint(good.shots.slice(0,1)));
+  assert.deepEqual(row.storyboard.script,good.script);assert.equal(row.artwork.scenes.length,1);
+});
+
 test('repairs that keep failing: a script close to the length is drawn, one far from it stops the draft as usual',async()=>{
   const broken:Turn=()=>['revise_story',{segments:[{seg:'missing',text:words(50)}]}];
-  const near=await run(await seed(90),[plan(board(9,95)),broken,broken,broken,body=>{
-    assert.match(answered(body).at(-1)!,/Studio keeps the last complete plan as written\. Draw its missing assets now/);
-    assert.equal(body.tool_choice,'auto');assert.ok(tools(body).includes('draw_scene'));
-    return stop(body);
-  }]);
-  assert.match(lengthLines(near.lines).at(-1)!,/ใกล้พอให้วาดต่อ/);
-  const far=await run(await seed(90),[plan(board(9,60)),broken,broken,broken]);
-  assert.equal(far.status,'failed');assert.match(far.error,/^พบข้อผิดพลาดเดิม 3 รอบ จึงหยุดเรียกโมเดล: revise_story/);assert.deepEqual(far.artwork.scenes,[]);
+  // Drawing instead of repairing is no better, whichever scene it is.
+  const drawing=['s1','s2','s3'].map((seg):Turn=>()=>draw(seg));
+  for(const [name,repairs] of [['revise_story',[broken,broken,broken]],['draw_scene',drawing]] as const){
+    const near=await run(await seed(90),[plan(board(9,95)),...repairs,body=>{
+      assert.match(answered(body).at(-1)!,/Studio keeps the last complete plan as written\. Draw its missing assets now/);
+      assert.equal(body.tool_choice,'auto');assert.ok(tools(body).includes('draw_scene'));
+      return stop(body);
+    }]);
+    assert.match(lengthLines(near.lines).at(-1)!,/ใกล้พอให้วาดต่อ/);
+    const far=await run(await seed(90),[plan(board(9,60)),...repairs]);
+    assert.equal(far.status,'failed');assert.match(far.error,/^พบข้อผิดพลาดเดิม 3 รอบ จึงหยุดเรียกโมเดล: /);assert.ok(far.error.includes(name));
+    assert.deepEqual(far.artwork.scenes,[]);
+  }
 });
 
 test('late in the budget a script that nearly fits is drawn at once, and one far from it stops before any drawing',async()=>{
@@ -308,10 +379,10 @@ test('with two brains the drawing brain gets nothing before the script has the c
 test('a clip of three minutes goes the whole way to a ready draft, and its preview may take the time that it needs',async()=>{
   polls=150;   // one minute has 80 looks; twenty scenes have 160
   try{
-    const long=board(20,90),ids=long.script.map(s=>s.id);   // 1,750 characters, about 2:37
-    const id=await seed(180);
-    const row=await run(id,[plan(long),()=>draw(...ids),()=>['submit_episode',{...metadata,target_seconds:30}],
-      body=>{assert.match(answered(body).at(-1)!,/VISUAL REVIEW/);return ['submit_episode',metadata];}]);
+    const long=directed(20,90),done=reviewed(long.script);   // 1,750 characters, about 2:37
+    const id=await seed(180,created);
+    const row=await run(id,[plan(long),()=>paint(long.shots),()=>['submit_episode',{...done,target_seconds:30}],
+      body=>{assert.match(answered(body).at(-1)!,/VISUAL REVIEW.*MOTION REVIEW/s);return ['submit_episode',done];}]);
     assert.equal(row.status,'ready',row.error);
     assert.equal(row.draft.target_seconds,180,'The length comes from the draft, not from the model');
     assert.equal(row.draft.script.length,20);assert.equal(row.draft.scenes.length,20);
@@ -323,6 +394,31 @@ test('a clip of three minutes goes the whole way to a ready draft, and its previ
     assert.notEqual((await price(4_600)).status,200);
     await query("UPDATE drafts SET status='discarded' WHERE id=$1",[id]);
   }finally{polls=0;}
+});
+
+test('waiting behind another preview does not use up the time of this one; without a worker the wait ends as soon as before',async()=>{
+  const short=board(8,80),ids=short.script.map(s=>s.id);
+  const drawn=async(before:number,own:number,since='0 seconds')=>{
+    ahead=before;polls=own;
+    await db.query('DELETE FROM art_checks');
+    if(before)await db.query("INSERT INTO art_checks(payload,status,created_at) VALUES('{}','running',now()-$1::interval)",[since]);
+    let result:[number,string]|undefined;
+    await run(await seed(60),[plan(short),()=>draw(...ids),()=>['submit_episode',metadata],body=>{
+      const told=answered(body).at(-1)!;
+      result=[looks,/VISUAL REVIEW/.test(told)?'pictures':/worker ยังไม่ตอบการลองวาด/.test(told)?'no answer':told];
+      return stop(body);
+    }]);
+    return result;
+  };
+  try{
+    // The other preview is one of twenty scenes, which may take four minutes.
+    assert.deepEqual(await drawn(160,70),[230,'pictures']);
+    assert.deepEqual(await drawn(0,Infinity),[80,'no answer']);
+    // A worker that stopped in the middle of the other preview leaves it behind as running. The longest one has 24 scenes.
+    assert.deepEqual(await drawn(Infinity,Infinity),[80+192,'no answer']);
+    // One that was left behind an hour ago is no reason to wait.
+    assert.deepEqual(await drawn(Infinity,Infinity,'1 hour'),[80,'no answer']);
+  }finally{polls=0;ahead=0;await db.query('DELETE FROM art_checks');}
 });
 
 test('a one-minute draft has no length check and stores nothing new in its draft',async()=>{
