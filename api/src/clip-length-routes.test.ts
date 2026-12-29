@@ -105,6 +105,23 @@ test('before the approval the owner reads that a script misses the chosen length
   }
 });
 
+test('the page asks for another script only where the owner still has a way to change it',async()=>{
+  const advice=' · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต',spent='หยุดส่งคำขอของงานนี้ไว้แล้ว: ตรวจยอด';
+  // A Classic script changes only by a new draft. Lemo and Community scripts are edited on the page.
+  for(const [engine,community,able] of [['classic',false,false],['lemo',false,true],['classic',true,true]] as const){
+    const id=await create({target_seconds:90,creative:{engine}}),detail=async()=>(await app.request(path+'/'+id)).json() as any;
+    await db.query("UPDATE drafts SET status='ready',draft=$2 WHERE id=$1",[id,JSON.stringify({title_th:'แสงบนผิวน้ำ',script:script(10,130)})]);
+    if(community)await db.query('UPDATE drafts SET creative=NULL WHERE id=$1',[id]);
+    const before=await detail();
+    assert.equal(before.rewrite_refusal,null);assert.ok(before.length_notice.endsWith(advice),before.length_notice);
+    await db.query('INSERT INTO planner_spend_caps(lineage_id,cap_usd,blocked_reason) VALUES($1,5,$2)',[(await row(id)).research_job_id??id,'ตรวจยอด']);
+    const after=await detail();
+    assert.ok(after.rewrite_refusal.startsWith(spent),after.rewrite_refusal);
+    assert.equal(after.length_notice,able?before.length_notice:before.length_notice.slice(0,-advice.length));
+    await db.query("UPDATE drafts SET status='discarded' WHERE id=$1",[id]);
+  }
+});
+
 test('the list of running work has the length of each draft',async()=>{
   process.env.MOTION_UI_PASSWORD='test-local';
   const {registerUi}=await import('./ui.js'),ui=new Hono(),id=await create({target_seconds:180});

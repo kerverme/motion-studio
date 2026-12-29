@@ -67,24 +67,26 @@ export const clipSeconds = (script: {text: string}[], engine: Engine) => letters
 export const clipCharacters = (secs: number, engine: Engine) => Math.round((secs - PACE[engine].tail) * PACE[engine].rate / 10) * 10;
 
 export type LengthProblem = StoryProblem & {hard: boolean; short: boolean};
-/** What is wrong with the length of a script, or null. The default length has its own limits in checkDraft. */
+/** What is wrong with the length of a script, or null. The default length has its own limits in checkDraft. The clip is measured in
+ *  whole seconds, as the messages name it: up to nine characters outside the numbers of the instructions are no reason for a repair. */
 export function lengthProblem(length: ClipLength, script: {text: string}[], engine: Engine): LengthProblem | null {
   if (length.seconds === DEFAULT_SECONDS) return null;
-  const n = letters(script), [low, high] = length.aim.map(s => clipCharacters(s, engine));
-  if (n >= low && n <= high) return null;
-  const short = n < low, secs = clipSeconds(script, engine);
+  const secs = clipSeconds(script, engine);
+  if (Math.round(secs) >= length.aim[0] && Math.round(secs) <= length.aim[1]) return null;
+  const n = letters(script), [low, high] = length.aim.map(s => clipCharacters(s, engine)), short = n < low;
   const change = short ? `add ${low - n}–${high - n}` : `remove ${n - high}–${n - low}`;
   return {short, hard: engine === 'classic' && (n < clipCharacters(length.hard[0], engine) || n > clipCharacters(length.hard[1], engine)),
     en: `clip length: the narration has ${n} characters without spaces and runs about ${Math.round(secs)} seconds; the owner chose about ${length.seconds} seconds, which is ${low}–${high} characters, so ${change} characters`,
     th: `บทยาวราว ${spoken(secs)} แต่เลือกความยาวคลิปไว้ ${length.th} (จบราว ${ends(length)})`};
 }
 
-/** For a finished draft: what the owner reads before the approval when its script misses the chosen length, or null. */
-export function lengthNotice(length: ClipLength, script: {text: string}[], engine: Engine): string | null {
+/** For a finished draft: what the owner reads before the approval when its script misses the chosen length, or null.
+ *  `open`: its script can still be changed. */
+export function lengthNotice(length: ClipLength, script: {text: string}[], engine: Engine, open = true): string | null {
   const off = lengthProblem(length, script, engine);
   if (!off) return null;
   const long = clipSeconds(script, engine) > clipLength(180).hard[1];
-  return `${off.th}${long ? ' · อาจยาวเกิน 3 นาที ซึ่ง YouTube Shorts ไม่รับ' : ''} · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต`;
+  return `${off.th}${long ? ' · อาจยาวเกิน 3 นาที ซึ่ง YouTube Shorts ไม่รับ' : ''}${open ? ' · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต' : ''}`;
 }
 
 /** The tool result for a Classic plan that goes back before anything is drawn. It stays the working copy that revise_story repairs. */

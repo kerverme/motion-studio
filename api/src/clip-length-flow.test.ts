@@ -169,6 +169,21 @@ test('drawings in the same answer as a script that goes back are not kept, so th
   }]);
 });
 
+test('drawings beside a repair that passes its check are kept: they are paid for',async()=>{
+  const good=board(11,95),ids=good.script.map(s=>s.id);
+  // Behind a plan, and behind a revision that follows a plan that goes back in the same answer.
+  for(const repair of [[['plan_story',good]],[['plan_story',board(11,75)],['revise_story',{segments:segments(11,95)}]]] as Call[][]){
+    const row=await run(await seed(90),[plan(board(9,95)),body=>{
+      assert.ok(!tools(body).includes('draw_scene'));
+      return [...repair,...draw(...ids)];
+    },body=>{
+      assert.deepEqual(answered(body).slice(1+repair.length).filter(a=>/^ERROR/.test(a)),[]);
+      return stop(body);
+    }]);
+    assert.deepEqual(row.artwork.scenes.map((s:any)=>s.seg).sort(),[...ids].sort());
+  }
+});
+
 test('a script a little off goes back twice and is then drawn as written; the owner reads what is left',async()=>{
   const near=board(9,95);   // 800 characters: 60 short of the range, close enough to draw
   const row=await run(await seed(90),[plan(near),plan(near),plan(near),body=>{
@@ -244,6 +259,30 @@ test('a second plan before the first drawing is checked like the first, and one 
     return stop(body);
   }]);
   assert.deepEqual(row.storyboard.script,good.script);assert.deepEqual(row.artwork.scenes,[]);
+
+  // One a little off goes back and stays the working copy, however far off its repairs are.
+  const near=board(11,75);
+  const kept=await run(await seed(90),[plan(good),plan(near),...[40,41,42].map(n=>plan(board(11,n))),body=>{
+    const answers=answered(body).slice(2);
+    for(const answer of answers)assert.match(answer,/^ERROR: clip length: .*Studio keeps the saved storyboard/);
+    assert.match(answers.at(-1)!,/Studio keeps the last complete plan as written\. Draw its missing assets now/);assert.ok(tools(body).includes('draw_scene'));
+    return stop(body);
+  }]);
+  assert.deepEqual(kept.storyboard.script,near.script);
+});
+
+test('a draft that is tried again before its first drawing checks a new plan like a new draft',async()=>{
+  const good=board(11,95),flat=board(11,95);
+  for(const s of flat.script)if(s.beat==='rehook')s.beat='info';
+  const first=await run(await seed(90),[plan(good),stop]),{storyboard,artwork,creative}=first;
+  const row=await run(await seed(90,{storyboard,artwork,creative}),[body=>{
+    assert.match(said(body),/Only draw missing pieces/);
+    return ['plan_story',flat];
+  },body=>{
+    assert.match(answered(body)[0],/^ERROR: Script check: .*no re-hook for/s);
+    return stop(body);
+  }]);
+  assert.deepEqual(row.artwork.scenes,[]);
 });
 
 test('once drawing has begun, a change that misses the length does not replace the storyboard',async()=>{
@@ -293,6 +332,21 @@ test('the same fault stops a draft after three rounds, also when it measures ano
   const good=directed(11,95);
   const row=await same(90,/the narration has 460 characters/,[40,41,42].map(n=>directed(11,n)),plan(good),()=>paint(good.shots.slice(0,1)));
   assert.deepEqual(row.storyboard.script,good.script);assert.equal(row.artwork.scenes.length,1);
+});
+
+test('a fault is counted from the start again when the draft got on in between',async()=>{
+  // A drawing that comes too early, in front of each repair: the scripts get better, and the fourth one has the length.
+  const scripts=[board(10,50),board(10,55),board(10,60),board(11,95)];
+  const early=await run(await seed(90),[plan(scripts[0]),...scripts.slice(1).map((script,i):Turn=>()=>[...draw('s'+(i+1)),['plan_story',script]]),body=>{
+    assert.equal(JSON.parse(answered(body).at(-1)!).status,'saved');assert.ok(tools(body).includes('draw_scene'));
+    return stop(body);
+  }]);
+  assert.deepEqual(early.storyboard.script,scripts[3].script);
+  // Three changes that miss the length, each after another drawing.
+  const good=directed(11,95),shots=good.shots;
+  const spread=await run(await seed(90,created),[plan(good),...[40,41,42].flatMap((n,i):Turn[]=>[()=>paint(shots.slice(i,i+1)),plan(directed(11,n))]),
+    ()=>paint(shots.slice(3,4)),stop]);
+  assert.equal(spread.artwork.scenes.length,4);assert.deepEqual(spread.storyboard.script,good.script);
 });
 
 test('repairs that keep failing: a script close to the length is drawn, one far from it stops the draft as usual',async()=>{

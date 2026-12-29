@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {MAX_SCENES,MAX_SOUNDS,chosenSeconds,clipCharacters,clipLength,clipSeconds,fitPrompt,lengthOptions,lengthProblem,lengthStop,scriptFeedback,outputLimit,parseClipLength,spoken} from './clip-length.js';
+import {MAX_SCENES,MAX_SOUNDS,chosenSeconds,clipCharacters,clipLength,clipSeconds,fitPrompt,lengthNotice,lengthOptions,lengthProblem,lengthStop,scriptFeedback,outputLimit,parseClipLength,spoken} from './clip-length.js';
 import {CreativePlan,CreativePlanToolSchema} from './creative.js';
 import {Storyboard,reviseStoryboard} from './storyboard.js';
 import {Artwork} from './art-batches.js';
@@ -44,6 +44,22 @@ test('a script is measured in characters without spaces, with the pace of its en
   const lines=[{text:words(560)+'  '+words(5)},{text:' '+words(565)}];
   assert.equal(clipSeconds(lines,'classic').toFixed(1),'101.8');assert.equal(clipSeconds(lines,'lemo').toFixed(1),'107.6');
   assert.equal(spoken(101.8),'1 นาที 42 วินาที');assert.equal(spoken(120),'2 นาที');assert.equal(spoken(29.6),'30 วินาที');
+});
+
+test('no message names a length inside the range that it calls missed',()=>{
+  // The limits are counted in tens of characters and named in whole seconds: a script a few characters away has the right length.
+  for(const engine of ['classic','lemo'] as const)for(const length of CHOSEN.map(clipLength)){
+    const missed:number[]=[];
+    for(let n=1;n<2300;n++){
+      const script=[{text:words(n)}],seconds=Math.round(clipSeconds(script,engine)),inside=seconds>=length.aim[0]&&seconds<=length.aim[1];
+      assert.equal(!lengthProblem(length,script,engine),inside,`${engine} ${length.seconds}: ${n} characters, ${seconds} seconds`);
+      assert.equal(!lengthNotice(length,script,engine),inside);
+      if(!inside)missed.push(n);
+    }
+    // The numbers in the message are still the ones of the instructions.
+    const [low,high]=length.aim.map(s=>clipCharacters(s,engine));
+    assert.ok(missed.every(n=>n<low||n>high));
+  }
 });
 
 test('a script outside the chosen length names the exact number of characters to change',()=>{
