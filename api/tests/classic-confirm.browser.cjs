@@ -292,6 +292,30 @@ const shot=(page,name,options)=>process.env.PLANNER_SCREENSHOT_DIR&&page.screens
   assert.equal(await p.evaluate(()=>statusReads),1);
   assert.equal(await p.locator('.drawer').getByRole('button',{name:'ดูความคืบหน้า'}).count(),0);
  });
+ await test('On a phone the state of a draft stands below its title, which keeps the width of the row',async p=>{
+  await p.evaluate(()=>{
+   frame();
+   const make=(id,more)=>({id,topic:'ทำไมน้ำทะเลถึงเค็มทั้งที่แม่น้ำทุกสายที่ไหลลงไปเป็นน้ำจืด แล้วทะเลจะเค็มขึ้นเรื่อย ๆ ไหม',status:'ready',created_at:'2026-12-28T04:50:16Z',creative:{engine:'classic'},...more});
+   mainEl.append(draftList([make('a',{status:'failed',waits_for_review:true,scene_progress:{done:7,total:7}}),make('b',{last:'ร่างพร้อมให้ตรวจ',costs:{usd:.05,estimated_usd:.05}})]));
+  });
+  for(const [width,below] of [[1200,false],[560,true],[390,true],[320,true]]){
+   await p.setViewportSize({width,height:844});
+   const rows=await p.locator('.draft-row').evaluateAll(all=>all.map(row=>{
+    const box=what=>{const {left,right,top,bottom,width}=row.querySelector(what).getBoundingClientRect();return {left,right,top,bottom,width};};
+    return {row:row.getBoundingClientRect().width,title:box('b'),state:box('.chip'),note:box('.sub')};
+   }));
+   assert.equal(rows.length,2);
+   for(const {row,title,state,note} of rows){
+    if(below){
+     assert.ok(title.width>row*0.7,`the title has ${title.width} of ${row} at ${width}`);
+     assert.ok(state.top>=title.bottom&&state.left===title.left,'the state is below the title at '+width);
+    }else assert.ok(state.left>=title.right&&state.top<title.bottom,'the state is beside the title at '+width);
+    assert.ok(note.top>=state.bottom&&note.left===title.left,'the note comes last at '+width);
+   }
+   assert.equal(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'no sideways scrolling at '+width);
+   await shot(p,'draft-rows-'+width+'.png');
+  }
+ });
  await test('Composer keeps voice and engine choices but does not carry Lemo budget/style into Classic',async p=>{
   await p.evaluate(()=>{frame();STYLE_LIST=[];MUSIC_LIST=[];const old=api,levels={'gpt-6.1-sol':['low','medium','high']};api=async(path,opts)=>path.endsWith('/drafts')&&opts?.method==='POST'?(window.created=JSON.parse(opts.body),{id:'created'}):path.startsWith('/app/api/studio/brain-models')?{providers:{openai:{status:'ready',models:['gpt-6.1-sol'],levels,drawing_defaults:{'gpt-6.1-sol':'high'},writing:{status:'ready',levels}}}}:old(path,opts);const st={llm:true,web_search:true,creative:{enabled:true,styles:[{id:'rubber-hose',name:'Rubber Hose'}]},models:[{id:'gpt-6.1-sol',label:'Sol'}],model:'gpt-6.1-sol',reasoning_levels:[],formats:{},daily_limit:20,drafts_today:1,max_credits:4500};studio(st,[]);});
   assert.equal(await p.getByLabel('งบสูงสุด USD',{exact:true}).isVisible(),false);await p.getByLabel('Rendering engine').selectOption('lemo');assert.equal(await p.getByLabel('งบสูงสุด USD',{exact:true}).isVisible(),true);await p.getByLabel('งบสูงสุด USD',{exact:true}).fill('0');await p.getByLabel('การเลือกสไตล์',{exact:true}).selectOption('manual');await p.getByLabel('โมเดลเสียง',{exact:true}).selectOption('eleven_v3');await p.getByLabel('Rendering engine').selectOption('classic');assert.equal(await p.getByLabel('งบสูงสุด USD',{exact:true}).isVisible(),false);await p.getByLabel('หัวข้อเรื่อง',{exact:true}).fill('คนชื่อกร ใครจ่ายบิล');await p.getByRole('button',{name:'เริ่มค้นและเขียน',exact:true}).click();await p.waitForFunction(()=>window.created);assert.deepEqual(await p.evaluate(()=>created.creative),{engine:'classic',tts_model:'eleven_v3',sfx_model:'eleven_text_to_sound_v3',mode:'auto'});
