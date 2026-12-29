@@ -1,5 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {once} from 'node:events';
+import type {AddressInfo} from 'node:net';
 
 // Mock keys only; every provider request below goes to a local function, never the network.
 process.env.MOTION_LLM_PROVIDER = 'openai';
@@ -303,6 +306,24 @@ test('Gemini requests are single POSTs: no automatic resend on 429, 5xx or a tim
   }
   await assert.rejects(geminiRequest({}, 'gemini-3.1-pro-preview', {fetch: (() => { throw Error('must not send'); }) as any}), /GEMINI_API_KEY is not set/);
   await assert.rejects(geminiRequest({}, '../models', {apiKey: 'mock', fetch: (() => { throw Error('must not send'); }) as any}), /invalid/);
+});
+
+test('a Gemini answer may take longer than fetch waits for a first byte, up to the time limit of the request', async () => {
+  // Gemini sends nothing before the whole answer is written, and fetch gives up after five minutes: here after half a second.
+  const key = Symbol.for('undici.globalDispatcher.1'), real = (globalThis as any)[key];
+  const server = createServer((_request, response) => { setTimeout(() => response.end('{"candidates":[]}'), 2500); }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const send = (timeoutMs?: number) => geminiRequest({contents: []}, 'gemini-3.1-pro-preview',
+    {apiKey: 'mock', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, timeoutMs});
+  (globalThis as any)[key] = {dispatch: (options: object, handler: object) => real.dispatch({headersTimeout: 500, bodyTimeout: 500, ...options}, handler)};
+  try {
+    assert.deepEqual(await send(), {candidates: []});
+    await assert.rejects(send(300), {name: 'TimeoutError'});
+  } finally {
+    (globalThis as any)[key] = real;
+    server.closeAllConnections();
+    server.close();
+  }
 });
 
 test('the Classic catalog lists models from each official API and verifies keys per provider', async () => {

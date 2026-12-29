@@ -70,6 +70,11 @@ export function geminiUsage(meta:any){
     cache_read_input_tokens:cached,cache_creation_input_tokens:0};
 }
 
+// fetch gives up after five minutes without a byte, and Gemini sends nothing before the whole answer is written. Google's own library
+// (@google/genai) switches that limit off in the same way. The time limit of the request stays: Google ends one after ten minutes too.
+const patient={dispatch:(options:object,handler:object)=>
+  (globalThis as any)[Symbol.for('undici.globalDispatcher.1')].dispatch({...options,headersTimeout:0,bodyTimeout:0},handler)};
+
 // One POST per call. A 429 or any other failure is returned to the planner, which
 // records it and stops; an unknown outcome is never sent again automatically.
 export async function geminiRequest(body:any,model:string,options:{apiKey?:string;baseUrl?:string;fetch?:typeof fetch;timeoutMs?:number}){
@@ -79,7 +84,7 @@ export async function geminiRequest(body:any,model:string,options:{apiKey?:strin
   const request=options.fetch??fetch;
   const r=await request(`${base}/v1beta/models/${model}:generateContent`,{method:'POST',redirect:'error',
     headers:{'x-goog-api-key':options.apiKey,'content-type':'application/json'},body:JSON.stringify(body),
-    signal:AbortSignal.timeout(options.timeoutMs??600_000)});
+    signal:AbortSignal.timeout(options.timeoutMs??600_000),dispatcher:patient} as RequestInit);
   const j:any=await r.json().catch(()=>({}));
   if(!r.ok)throw new Error(`Gemini ${r.status}: ${String(j.error?.message||'').slice(0,300)}`);
   return j;
