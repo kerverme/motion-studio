@@ -7,9 +7,19 @@ import base64, io, json, os, subprocess, sys, tempfile, threading, time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 FRAMES = (0.3, 0.88)
-# Keep eyes and thin Thai strokes legible to the visual reviewer. At most 29
-# frames for a 14-shot storyboard (opening frame plus two samples per shot).
+# Keep eyes and thin Thai strokes legible to the visual reviewer. At most 45
+# frames for the 22 shots of the longest clip (opening frame plus two samples per shot).
 THUMB = (432, 768)
+
+
+def extra_scenes(payload):
+    """The scenes to draw beyond ten. A clip of one minute has six to eight, one of three minutes about twenty."""
+    return max(0, sum(s.get('type') == 'custom' for s in payload.get('scenes') or []) - 10)
+
+
+def check_seconds(payload):
+    """How long one check may take. The planner waits as long for it (previewPolls in api/src/studio.ts)."""
+    return 120 + 12 * extra_scenes(payload)
 
 
 def check(payload):
@@ -67,8 +77,8 @@ def check(payload):
                 res['errors'].append(f'drawing is slow ({res["ms"]} ms per frame); use fewer shapes or smaller loops')
             out['scenes'].append(res)
         if payload.get('motion_review'):
-            # Finish normal visual checks first; reserve time for encoding within the 120s subprocess limit.
-            motion_deadline = min(check_started + 105.0, time.monotonic() + 60.0)
+            # Finish normal visual checks first; reserve time for encoding within the subprocess limit.
+            motion_deadline = min(check_started + check_seconds(payload) - 15.0, time.monotonic() + 60.0 + 8.0 * extra_scenes(payload))
             for res in out['scenes']:
                 if res['errors'] or res['seg'] not in segs:
                     continue
@@ -96,7 +106,7 @@ def poll_loop(stop):
                 time.sleep(1.5)
                 continue
             try:
-                p = subprocess.run([sys.executable, '-m', 'motion_worker.artcheck'], input=json.dumps(row['payload']), capture_output=True, text=True, timeout=120,
+                p = subprocess.run([sys.executable, '-m', 'motion_worker.artcheck'], input=json.dumps(row['payload']), capture_output=True, text=True, timeout=check_seconds(row['payload']),
                                    cwd=os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
                 res = json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else {'error': (p.stderr or 'no output')[-400:]}
             except subprocess.TimeoutExpired:
