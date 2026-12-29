@@ -399,19 +399,38 @@ test('a change to one scene, answered after the run went back to the database, c
   assert.equal(listed.find(draft=>draft.id===other).waits_for_review,false,'every other stop stays a failure');
 });
 
+// As every new Classic draft: with a creative plan, whose sounds production takes.
+const {creative:exampleCreative}=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/nik.json',import.meta.url),'utf8'));
+const withSounds=(plan:Record<string,unknown>,cues:(seg:string)=>unknown[])=>({...plan,creative:{...exampleCreative,scenes:pondScript.map(({id})=>({...exampleCreative.scenes[0],seg:id,
+  sound:cues(id).length?{decision:'effects',reason:'The leaf is seen on the water',cues:cues(id)}:{decision:'silence',reason:'Only the voice is heard',cues:[]}}))}});
+const planned=(plan:unknown):Step=>['plan',id=>[(written()[0][1](id) as unknown[])[0],use('plan_story',plan)]];
+const classic={creative:JSON.stringify({engine:'classic',settings:CreativeSettings.parse({engine:'classic'})})};
+
 test('the tick of the owner finishes a draft whose sounds are described in a few Thai letters',databaseOptions,async t=>{
-  // As every new Classic draft: with a creative plan, whose sounds production takes. In Thai "ใบลอย" says all that is seen.
-  const {creative}=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/nik.json',import.meta.url),'utf8')),[scene]=creative.scenes;
-  const sound=(seg:string)=>seg==='leaf'?{decision:'effects',reason:'The leaf is seen on the water',cues:[{id:'float',word:'ใบไม้',action:'ใบลอย',prompt:'A leaf brushing over water',duration:1}]}
-    :{decision:'silence',reason:'Only the voice is heard',cues:[]};
-  const plan={...pondPlan(true),creative:{...creative,scenes:pondScript.map(({id})=>({...scene,seg:id,sound:sound(id)}))}};
-  const [[,first],...drawings]=written();
-  const steps:Step[]=[['plan',id=>[(first(id) as unknown[])[0],use('plan_story',plan)]],...drawings,draw('leaf',500,{tokens:1_200_000})];
-  const run=await pond(t,steps,{columns:{creative:JSON.stringify({engine:'classic',settings:CreativeSettings.parse({engine:'classic'})})}});
+  // In Thai "ใบลอย" says all that is seen.
+  const plan=withSounds(pondPlan(true),seg=>seg==='leaf'?[{id:'float',word:'ใบไม้',action:'ใบลอย',prompt:'A leaf brushing over water',duration:1}]:[]);
+  const run=await pond(t,[planned(plan),...written().slice(1),draw('leaf',500,{tokens:1_200_000})],{columns:classic});
   const stopped=await run.stopped();
   assert.equal(stopped.error,lookNotice);
   assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
   assert.equal((await run.quoted()).error,undefined,'and its production can be ordered');
+});
+
+test('a change to a plan that an earlier version saved without sounds asks for the complete plan, and every picture stays',databaseOptions,async t=>{
+  const designed={...pondPlan(true),sound_policy:{mode:'designed'}},heard=['ripple','leaf','bridge'];
+  const plan=withSounds(designed,seg=>heard.includes(seg)?[0,1].map(offset=>({id:'leaf'+offset,word:'ใบไม้',offset,action:'ใบลอย',prompt:'A leaf passes the '+seg,duration:1})):[]);
+  const sent=(more?:Step[2]):Step=>['submit',()=>[use('submit_episode',{...pondTexts,sfx:heard.flatMap((seg,i)=>[0,1].map(offset=>
+    ({sfx:['tick','ding','whoosh'][i],seg,at:'ใบไม้',offset,gain:0.35,purpose:'The leaf passes over the water'})))})],more];
+  const run=await pond(t,[planned(plan),...written().slice(1,-1),sent(),['revise',()=>[use('revise_story',{segments:[{seg:'leaf',camera:'Closer to the leaf'}]})],{queued:true}],
+    ['complete plan',()=>[use('plan_story',plan)]],sent({tokens:1_200_000})],{columns:{...classic,note:''}});
+  const {planner_checkpoint:saved}=await run.parked(),silent={...saved.state.storyboard,creative:withSounds({},()=>[]).creative};
+  await primary.query('UPDATE drafts SET storyboard=$2,planner_checkpoint=$3 WHERE id=$1',[run.id,JSON.stringify(silent),JSON.stringify({...saved,state:{...saved.state,storyboard:silent}})]);
+  const stopped=await run.polled(),told=stopped.log.map((entry:any)=>entry.msg).filter((msg:string)=>/^เครื่องมือ|เก็บภาพเดิม/.test(msg));
+  assert.match(told[1],/^เครื่องมือ revise_story ขัดข้อง: creative\.scenes sound: .*at least 6 distinct/);
+  assert.match(told[2],/^วางบทและสตอรีบอร์ด 6 ฉากแล้ว · เก็บภาพเดิม 6 ฉาก · ต้องวาด 0 ฉาก/);
+  assert.equal(stopped.error,lookNotice);
+  assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
+  assert.equal((await run.quoted()).error,undefined);
 });
 
 const looks=(times:number,directed=true)=>[...written(directed),...Array.from({length:times-1},(_,i)=>[draw(pondScript[i%6].id,600+i),submit()]).flat()];
