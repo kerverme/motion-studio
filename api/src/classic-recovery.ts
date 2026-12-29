@@ -35,6 +35,10 @@ export function checkpointSubmission(row:any) {
   return episodeCall(history);
 }
 
+/** Drawn before scenes had movements. The owner would approve the old look, so the page offers a new preview (drawn by the worker, no
+ * AI request). Approving one that is still open stays possible: that clip is produced as it was seen. */
+const beforeMotion=(check:any)=>check.payload.scenes?.length>0 && check.payload.scenes.every((scene:any)=>!scene.motion);
+
 function localReview(check:any) {
   const p=check.payload, res=check.result || {}, problems:string[]=[], movements=new Map(Object.entries(motionLabels(p.scenes)));
   const response={review_id:check.id,status:check.status,needs_motion_review:!!p.motion_review,problems,scenes:[] as any[]};
@@ -78,7 +82,7 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
     const row=await getRow(c.req.param('id'));
     if(!row || unavailable(row)) return c.json({error:'ไม่พบพรีวิวของร่างนี้'},404);
     const check=(await pool.query(latestCheck,[row.id,row.revision])).rows[0];
-    if(!check) return c.json({error:'ยังไม่ได้เตรียมพรีวิว'},404);
+    if(!check || beforeMotion(check)) return c.json({error:'ยังไม่ได้เตรียมพรีวิว'},404);
     return c.json(localReview(check));
   });
   app.post(path,options.guard,async c=>{
@@ -88,7 +92,7 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
     const body=await c.req.json().catch(()=>null);
     if(!body || typeof body!=='object') return c.json({error:'รูปแบบคำขอไม่ถูกต้อง'},422);
     const previous=(await pool.query(latestCheck,[row.id,row.revision])).rows[0];
-    if(previous && (body.retry!==true || localReview(previous).status!=='error')) return c.json(localReview(previous));
+    if(previous && !beforeMotion(previous) && (body.retry!==true || localReview(previous).status!=='error')) return c.json(localReview(previous));
     let input:Record<string,unknown>, payload:any;
     try {
       let meta=checkpointSubmission(row) || previous?.payload.owner_review.metadata;
@@ -118,7 +122,7 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
         await db.query('ROLLBACK');return c.json({error:'ร่างเปลี่ยนแล้ว กรุณาเปิดใหม่'},409);
       }
       let check=(await db.query(latestCheck,[row.id,row.revision])).rows[0];
-      if(!check || (check.id===previous?.id && body.retry===true && localReview(check).status==='error')) {
+      if(!check || beforeMotion(check) || (check.id===previous?.id && body.retry===true && localReview(check).status==='error')) {
         check=(await db.query('INSERT INTO art_checks(draft_id,payload) VALUES ($1,$2) RETURNING *',[
           row.id,JSON.stringify({...payload,owner_review:{revision:row.revision,metadata:input}})
         ])).rows[0];

@@ -92,10 +92,35 @@ test('the owner approves the movements of the preview, also when they would be c
   const later=await approve(scenes=>{scenes[1].motion={verb:'eat',enter:'splash',text:'wave',items:'swim',camera:'right'};});
   assert.equal(later.status,200);assert.deepEqual(later.scenes,later.shown);
   assert.deepEqual(later.named,['กิน ดื่ม เท'],'the owner reads what the preview does');
-  const before=await approve(scenes=>{for(const s of scenes)delete s.motion;});
-  assert.deepEqual(before.named,[]);
-  assert.equal(before.status,200);assert.deepEqual(before.scenes,drawn,'a preview from before the movements is produced as it was seen');
+  const partly=await approve(scenes=>{delete scenes[1].motion;});
+  assert.deepEqual([partly.status,partly.named],[200,[]],'a preview in which one scene moves is shown and approved like any other');
   assert.equal((await approve(scenes=>{scenes[1].code='another drawing';})).status,409,'any other difference still needs a new preview');
+});
+test('a preview from before the movements is drawn again, without another provider request',async()=>{
+  const drawn=[{seg:'open',type:'custom',code:'one'},{seg:'tin',type:'custom',code:'two'}];
+  const early=async()=>{
+    const all=fixture(drawn), first=await (await all.post({})).json() as any;
+    for(const s of all.checks[0].payload.scenes)delete s.motion;
+    all.finish();
+    return {...all,approval:{review_id:first.review_id,reviewed:true,motion_review:'a specific scene review of the artwork and movement'}};
+  };
+  const {app,path,row,post,checks,reads,finish,approval}=await early();
+  assert.equal((await app.request(path)).status,404,'the page offers a new preview');
+  const second=await (await post({})).json() as any;
+  assert.equal(second.status,'pending');assert.notEqual(second.review_id,approval.review_id);
+  assert.ok(checks[1].payload.scenes.every((s:any)=>s.motion?.enter));
+  assert.deepEqual(reads,[receipt],'the texts of the earlier preview are used');
+  assert.equal((await (await post({})).json() as any).review_id,second.review_id);assert.equal(checks.length,2,'one press, one new preview');
+  finish();
+  const preview=await (await app.request(path)).json() as any;
+  assert.equal(preview.status,'done');assert.ok(preview.scenes.every((s:any)=>s.movement));
+  assert.equal((await post(approval,'/approve')).status,409,'the earlier preview is no longer the latest one');
+  assert.equal((await post({...approval,review_id:second.review_id},'/approve')).status,200);
+  assert.deepEqual(row.draft.scenes,checks[1].payload.scenes);
+
+  // The page may still show the earlier preview while the new version starts: what the owner saw is what gets produced.
+  const open=await early();
+  assert.equal((await open.post(open.approval,'/approve')).status,200);assert.deepEqual(open.row.draft.scenes,drawn);
 });
 test('unrelated receipt IDs, ambiguous submissions and non-Classic drafts cannot open a new worker check',async()=>{
   const {row,post,reads,checks}=fixture();
