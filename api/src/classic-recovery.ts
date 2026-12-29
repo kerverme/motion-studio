@@ -3,9 +3,11 @@ import type pg from 'pg';
 import {isDeepStrictEqual} from 'node:util';
 import {z} from 'zod';
 import {needsFreshPlannerConsent} from './legacy-planner-resume.js';
+import {motionLabels} from './motion-language.js';
 import {IS_STUDIO_DRAFT} from './studio-draft-queries.js';
 
-type Build = (row:any, metadata:Record<string,any>, motionReview?:string) => Promise<{
+/** `shown`: the scenes of the preview that the owner approves. They keep the movements seen there. */
+type Build = (row:any, metadata:Record<string,any>, motionReview?:string, shown?:Record<string,any>[]) => Promise<{
   draft:Record<string,any>; payload:any; estimated:number|null;
 }>;
 const metadataObject = z.record(z.unknown());
@@ -33,8 +35,12 @@ export function checkpointSubmission(row:any) {
   return episodeCall(history);
 }
 
+/** Drawn before scenes had movements. The owner would approve the old look, so the page offers a new preview (drawn by the worker, no
+ * AI request). Approving one that is still open stays possible: that clip is produced as it was seen. */
+const beforeMotion=(check:any)=>check.payload.scenes?.length>0 && check.payload.scenes.every((scene:any)=>!scene.motion);
+
 function localReview(check:any) {
-  const p=check.payload, res=check.result || {}, problems:string[]=[];
+  const p=check.payload, res=check.result || {}, problems:string[]=[], movements=new Map(Object.entries(motionLabels(p.scenes)));
   const response={review_id:check.id,status:check.status,needs_motion_review:!!p.motion_review,problems,scenes:[] as any[]};
   if(['pending','running'].includes(check.status)) {
     if(Date.now()-new Date(check.created_at).getTime()>10*60_000) {
@@ -56,7 +62,7 @@ function localReview(check:any) {
     if(p.motion_review && (!scene.motion?.complete || !(scene.motion.samples>=2) || !scene.motion_strip)) {
       problems.push(segment.id+' · ตรวจภาพเคลื่อนไหวไม่ครบ');
     }
-    response.scenes.push({seg:segment.id,narration:segment.text,images,motion_strip:scene.motion_strip,motion:scene.motion});
+    response.scenes.push({seg:segment.id,narration:segment.text,images,motion_strip:scene.motion_strip,motion:scene.motion,movement:movements.get(segment.id)});
   }
   if(problems.length) response.status='error';
   return response;
@@ -93,7 +99,7 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
     const row=await getRow(c.req.param('id'));
     if(!row || unavailable(row)) return c.json({error:'ไม่พบพรีวิวของร่างนี้'},404);
     const check=(await pool.query(latestCheck,[row.id,row.revision])).rows[0];
-    if(!check) return c.json({error:'ยังไม่ได้เตรียมพรีวิว'},404);
+    if(!check || beforeMotion(check)) return c.json({error:'ยังไม่ได้เตรียมพรีวิว'},404);
     return c.json(localReview(check));
   });
   app.post(path,options.guard,async c=>{
@@ -103,7 +109,7 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
     const body=await c.req.json().catch(()=>null);
     if(!body || typeof body!=='object') return c.json({error:'รูปแบบคำขอไม่ถูกต้อง'},422);
     const previous=(await pool.query(latestCheck,[row.id,row.revision])).rows[0];
-    if(previous && (body.retry!==true || localReview(previous).status!=='error')) return c.json(localReview(previous));
+    if(previous && !beforeMotion(previous) && (body.retry!==true || localReview(previous).status!=='error')) return c.json(localReview(previous));
     let input:Record<string,unknown>, payload:any;
     try {
       let meta=previous?.payload.owner_review.metadata || await savedSubmission(row);
@@ -133,7 +139,7 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
         await db.query('ROLLBACK');return c.json({error:'ร่างเปลี่ยนแล้ว กรุณาเปิดใหม่'},409);
       }
       let check=(await db.query(latestCheck,[row.id,row.revision])).rows[0];
-      if(!check || (check.id===previous?.id && body.retry===true && localReview(check).status==='error')) {
+      if(!check || beforeMotion(check) || (check.id===previous?.id && body.retry===true && localReview(check).status==='error')) {
         check=(await db.query('INSERT INTO art_checks(draft_id,payload) VALUES ($1,$2) RETURNING *',[
           row.id,JSON.stringify({...payload,owner_review:{revision:row.revision,metadata:input}})
         ])).rows[0];
@@ -153,7 +159,7 @@ export function registerClassicRecovery(app:Hono, pool:pg.Pool, options:{
     const note=typeof body.motion_review==='string'?body.motion_review.trim():'';
     if(check.payload.motion_review && (note.length<20 || note.length>1500)) return c.json({error:'กรุณาอธิบายการเคลื่อนไหวที่ตรวจเห็น (20–1500 ตัวอักษร)'},422);
     try {
-      const {draft,estimated,payload}=await options.build(row,check.payload.owner_review.metadata,note);
+      const {draft,estimated,payload}=await options.build(row,check.payload.owner_review.metadata,note,check.payload.scenes);
       const {owner_review,...inspected}=check.payload;
       if(!isDeepStrictEqual(inspected,JSON.parse(JSON.stringify(payload)))) return c.json({error:'ภาพหรือบทเปลี่ยนระหว่างตรวจ กรุณาเตรียมพรีวิวใหม่'},409);
       const msg={at:new Date().toISOString(),msg:'ตรวจภาพจริงของทุกฉากแล้ว ร่างพร้อมตรวจบทและราคาผลิต'};

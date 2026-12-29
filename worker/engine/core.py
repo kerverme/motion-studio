@@ -414,7 +414,8 @@ def series_tag(img, d):
     comp(img, tim, 540 - tim.width / 2, 132)
 
 
-def subtitles(img, t):
+def subtitles(img, t, move=None):
+    """The narration, word by word. `move` (engine/moves.py) is how the words of this scene move: the spoken one follows it."""
     cur = None
     for i, p in enumerate(PHRASES):
         nxt = PHRASES[i + 1]['s'] if i + 1 < len(PHRASES) else END
@@ -441,11 +442,12 @@ def subtitles(img, t):
     lh = 100
     total_h = lh * len(lines)
     s_in = eob((t - cur['s'] + 0.06) / 0.16)
-    lay = Image.new('RGBA', (W, total_h + 80), (0, 0, 0, 0))
+    room = 44 if move else 0        # a word that drops into the line begins above it
+    lay = Image.new('RGBA', (W, total_h + 80 + 2 * room), (0, 0, 0, 0))
     d = ImageDraw.Draw(lay, 'RGBA')
     maxw = max(l for _, l in lines)
-    rrect(d, (540 - maxw / 2 - 34, 10, 540 + maxw / 2 + 34, total_h + 54), 34, (15, 10, 30, 150))
-    y = 22
+    rrect(d, (540 - maxw / 2 - 34, 10 + room, 540 + maxw / 2 + 34, total_h + 54 + room), 34, (15, 10, 30, 150))
+    y, now = 22 + room, []
     for ln, lwid in lines:
         x = 540 - lwid / 2
         for w, wd in ln:
@@ -453,9 +455,18 @@ def subtitles(img, t):
             active = w['s'] <= t <= w['e'] + 0.08
             col = (255, 222, 40) if spoken else (255, 255, 255)
             yy = y - (8 if active else 0)
-            d.text((x, yy), w['w'], font=f, fill=col, stroke_width=7, stroke_fill=(20, 10, 30))
+            if active and move:
+                now.append((w['w'], x, y, t - w['s']))
+            else:
+                d.text((x, yy), w['w'], font=f, fill=col, stroke_width=7, stroke_fill=(20, 10, 30))
             x += wd
         y += lh
+    for word, x, y, since in now:
+        from .moves import place, spoken as moved
+        dx, dy, sc, rot = moved(move, since)
+        im = text_img(word, size, 800, (255, 222, 40), 7, (20, 10, 30))
+        l, tp, _, _ = f.getbbox(word, stroke_width=7)
+        place(lay, im, x + l - 13 + im.width / 2 + dx, y + tp - 13 + im.height / 2 + dy, sc, sc, rot)
     if s_in < 0.999:
         lay = lay.resize((int(W * s_in) or 1, int(lay.height * s_in) or 1), Image.BILINEAR)
     comp(img, lay, 540 - lay.width / 2, SUB_Y - lay.height / 2)

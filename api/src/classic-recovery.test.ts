@@ -3,10 +3,12 @@ import test from 'node:test';
 import {randomUUID} from 'node:crypto';
 import {Hono} from 'hono';
 import {checkpointSubmission,registerClassicRecovery} from './classic-recovery.js';
+import {withMotion} from './motion-language.js';
 
 const metadata={title_th:'ซื้อของขวัญวันพ่อ พ่อขอใบเสร็จ'}, receipt='resp_original_submit';
 const script=['open','tin'].map(id=>({id,text:id+' narration'}));
-function fixture() {
+/** `scenes`: the drawn scenes. Then the draft gets its movements the way studio.ts writes them. */
+function fixture(scenes?:Record<string,any>[]) {
   const app=new Hono(), id=randomUUID(), path='/app/api/studio/drafts/'+id+'/classic-review';
   const row:any={id,status:'failed',revision:'old',storyboard:{script},draft:null,actualArt:'current drawing',
     creative:{engine:'classic'},log:[
@@ -30,9 +32,9 @@ function fixture() {
   registerClassicRecovery(app,db,{guard:async(_,next)=>next(),
     readReceipt:async id=>{reads.push(id);assert.equal(id,receipt);return {id,status:'completed',output:[
       {type:'function_call',name:'submit_episode',arguments:JSON.stringify(metadata)}]};},
-    build:async(row,input)=>{assert.deepEqual(input,metadata);return {
-      draft:{...input,real_art:row.actualArt},estimated:12,
-      payload:{script,cast:[],art:row.actualArt,presentation_version:1,motion_review:true,opening_frame_cover:true}
+    build:async(row,input,_note,shown)=>{assert.deepEqual(input,metadata);const moved=scenes?{scenes:withMotion({script,scenes:scenes as any},shown).scenes}:{};return {
+      draft:{...input,real_art:row.actualArt,...moved},estimated:12,
+      payload:{script,cast:[],art:row.actualArt,...moved,presentation_version:1,motion_review:true,opening_frame_cover:true}
     };}
   });
   const post=async(body:any,suffix='')=>app.request(path+suffix,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
@@ -102,6 +104,52 @@ test('a rewrite of a stopped draft is reviewed with the texts that were accepted
     assert.deepEqual(checks.at(-1).payload.owner_review.metadata,metadata,what);
   }
   assert.deepEqual([checks.length,reads],[6,[]]);
+});
+test('the owner approves the movements of the preview, also when they would be chosen differently today',async()=>{
+  const drawn=[{seg:'open',type:'custom',code:'one'},{seg:'tin',type:'custom',code:'two'}];
+  const approve=async(change:(scenes:any[])=>void)=>{
+    const {app,path,row,post,checks,finish}=fixture(drawn);
+    row.planner_checkpoint={state:{classicSubmit:metadata}};
+    const first=await (await post({})).json() as any;
+    assert.ok(checks[0].payload.scenes.every((s:any)=>s.motion?.enter&&s.motion.camera),'the preview is drawn with its movements');
+    change(checks[0].payload.scenes);finish();
+    const preview=await (await app.request(path)).json() as any;
+    const answer=await post({review_id:first.review_id,reviewed:true,motion_review:'a specific scene review of the artwork and movement'},'/approve');
+    return {status:answer.status,scenes:row.draft?.scenes,shown:checks[0].payload.scenes,
+      named:preview.scenes.filter((s:any)=>s.seg==='tin'&&s.movement).map((s:any)=>s.movement)};
+  };
+  const later=await approve(scenes=>{scenes[1].motion={verb:'eat',enter:'splash',text:'wave',items:'swim',camera:'right'};});
+  assert.equal(later.status,200);assert.deepEqual(later.scenes,later.shown);
+  assert.deepEqual(later.named,['กิน ดื่ม เท'],'the owner reads what the preview does');
+  const partly=await approve(scenes=>{delete scenes[1].motion;});
+  assert.deepEqual([partly.status,partly.named],[200,[]],'a preview in which one scene moves is shown and approved like any other');
+  assert.equal((await approve(scenes=>{scenes[1].code='another drawing';})).status,409,'any other difference still needs a new preview');
+});
+test('a preview from before the movements is drawn again, without another provider request',async()=>{
+  const drawn=[{seg:'open',type:'custom',code:'one'},{seg:'tin',type:'custom',code:'two'}];
+  const early=async()=>{
+    const all=fixture(drawn), first=await (await all.post({})).json() as any;
+    for(const s of all.checks[0].payload.scenes)delete s.motion;
+    all.finish();
+    return {...all,approval:{review_id:first.review_id,reviewed:true,motion_review:'a specific scene review of the artwork and movement'}};
+  };
+  const {app,path,row,post,checks,reads,finish,approval}=await early();
+  assert.equal((await app.request(path)).status,404,'the page offers a new preview');
+  const second=await (await post({})).json() as any;
+  assert.equal(second.status,'pending');assert.notEqual(second.review_id,approval.review_id);
+  assert.ok(checks[1].payload.scenes.every((s:any)=>s.motion?.enter));
+  assert.deepEqual(reads,[receipt],'the texts of the earlier preview are used');
+  assert.equal((await (await post({})).json() as any).review_id,second.review_id);assert.equal(checks.length,2,'one press, one new preview');
+  finish();
+  const preview=await (await app.request(path)).json() as any;
+  assert.equal(preview.status,'done');assert.ok(preview.scenes.every((s:any)=>s.movement));
+  assert.equal((await post(approval,'/approve')).status,409,'the earlier preview is no longer the latest one');
+  assert.equal((await post({...approval,review_id:second.review_id},'/approve')).status,200);
+  assert.deepEqual(row.draft.scenes,checks[1].payload.scenes);
+
+  // The page may still show the earlier preview while the new version starts: what the owner saw is what gets produced.
+  const open=await early();
+  assert.equal((await open.post(open.approval,'/approve')).status,200);assert.deepEqual(open.row.draft.scenes,drawn);
 });
 test('unrelated receipt IDs, ambiguous submissions and non-Classic drafts cannot open a new worker check',async()=>{
   const {row,post,reads,checks}=fixture();

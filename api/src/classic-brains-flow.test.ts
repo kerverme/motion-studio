@@ -1,8 +1,10 @@
-import {readFileSync} from 'node:fs';
+import {readFileSync, readdirSync} from 'node:fs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {PGlite} from '@electric-sql/pglite';
 import {Hono} from 'hono';
 import {CreativeSettings} from './creative.js';
+import {CUTS, VERBS, type VerbName} from './motion-language.js';
 
 // Mock keys only: every provider request in this file is answered by the fetch stub below.
 process.env.MOTION_LLM_PROVIDER = 'openai';
@@ -423,7 +425,8 @@ for (const drawing of [{provider: 'anthropic', model: 'claude-opus-5-5', reasoni
   assert.equal(run.sent.filter(s => s.role === 'writer').length, 3, 'no writer request to resubmit metadata after the repair');
   assert.equal(run.sent.filter(s => s.role === 'drawer').length, 10, 'eight assets, one repair, one approval');
   assert.match(run.draft.scenes[1].code, /460,700,240/);
-  assert.deepEqual(run.draft.scenes.filter((_: any, i: number) => i !== 1), draft.scenes.filter((_, i) => i !== 1), 'completed scenes are preserved');
+  // Every finished scene also carries its movements; the drawing itself is untouched.
+  assert.deepEqual(run.draft.scenes.map(({motion, ...drawn}: any) => drawn).filter((_: any, i: number) => i !== 1), draft.scenes.filter((_, i) => i !== 1), 'completed scenes are preserved');
   const repair = run.usage.stages.find((s: any) => s.stage === 'repair');
   assert.deepEqual([repair.provider, repair.model, repair.reasoning, repair.turns], [drawing.provider, drawing.model, drawing.reasoning, 1]);
 });
@@ -438,6 +441,9 @@ test('directed story (new drafts): only the drawing brain, which saw the motion 
       if (sent.role === 'drawer' && name === 'approve_artwork') {
         assert.ok(sent.text.includes('bW90aW9u'), 'motion strips are shown to the drawing brain');
         assert.match(sent.text, /MOTION REVIEW/);
+        // The strips show the drawing alone, so nothing that the engine adds may lead to a paid repair.
+        assert.match(sent.text, /The engine adds the cut into the scene/);
+        assert.doesNotMatch(sent.body.tools.find((t: any) => t.name === 'approve_artwork').description, /text and transition/);
         return Response.json(reply(sent.provider, name, {motion_review: review}, 'DRAWER-PRIVATE-approve'));
       }
       return undefined;
@@ -447,6 +453,41 @@ test('directed story (new drafts): only the drawing brain, which saw the motion 
   assert.equal(run.draft.motion_review, review);
   assert.equal(JSON.stringify(run.draft).includes('WRITER-UNSEEN'), false, 'a motion review written without the previews is dropped');
   assert.equal(run.draft.storyboard.direction_version, 1);
+});
+
+test('the approved clip moves like the saved preview the owner looked at, and the page names the movements', async t => {
+  const story = STORIES.fathers, {plan, draft, metadata} = material(story);
+  const db = new PGlite();
+  t.after(() => db.close());
+  const dir = new URL('../migrations/', import.meta.url);
+  for (const name of readdirSync(dir).filter(f => f.endsWith('.sql')).sort()) await db.exec(readFileSync(new URL(name, dir), 'utf8'));
+  const {rows: [{id}]} = await db.query<{id: string}>(`INSERT INTO drafts(topic,status,source_type,story_mode,storyboard,artwork,planner_checkpoint,research) VALUES ($1,'failed','studio','general',$2,$3,$4,$5) RETURNING id`,
+    [story.topic, JSON.stringify({...plan, story_mode: 'general'}), JSON.stringify({cast: draft.cast.map((c: any) => ({...c, portrait_description: `${story.hero} with a round face`})), art: draft.art, scenes: draft.scenes}),
+      JSON.stringify({state: {classicSubmit: metadata}}), JSON.stringify([{kind: 'read', url: SOURCE, title: 'Example', published: String(new Date().getUTCFullYear()), at: new Date().toISOString()}])]);
+  const query = async (sql: string, args: any[] = []) => sql.startsWith('WITH candidates AS') ? {rows: [], rowCount: 0} : (r => ({...r, rowCount: r.affectedRows || r.rows.length}))(await db.query<any>(sql, args));
+  const app = new Hono(), timeout = globalThis.setTimeout;
+  const timers = t.mock.method(globalThis, 'setTimeout', (fn: any, ms?: number, ...args: any[]) => ms === 8000 ? undefined : timeout(fn, ms, ...args));
+  try {
+    registerStudio(app, {query, connect: async () => ({query, release() {}})} as any, {guard: async (_c, next) => next(), estimateCredits: () => 1, validate: () => [], researchFreshness: () => [],
+      createJob: async () => { throw Error('unexpected production'); }});
+  } finally { timers.mock.restore(); }
+  const path = `/app/api/studio/drafts/${id}`, post = (suffix: string, body: unknown) => app.request(path + suffix, {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+
+  const first = await (await post('/classic-review', {})).json() as any;
+  assert.equal(first.status, 'pending', JSON.stringify(first));
+  const {payload} = (await db.query<any>('SELECT payload FROM art_checks')).rows[0];
+  assert.ok(payload.scenes.every((s: any) => s.motion?.enter && s.motion.camera), 'the preview is drawn with its movements');
+  // An API of another version could have chosen another cut for the preview: what the owner saw counts.
+  payload.scenes[1].motion.enter = CUTS.find(cut => payload.scenes.every((s: any) => s.motion.enter !== cut));
+  await db.query(`UPDATE art_checks SET status='done', payload=$1, result=$2`, [JSON.stringify(payload), JSON.stringify({presentation_version: 0,
+    scenes: payload.scenes.map((s: any, i: number) => ({seg: s.seg, errors: [], frames: Array(i ? 2 : 3).fill('ZnJhbWU=')}))})]);
+  const approved = await post('/classic-review/approve', {review_id: first.review_id, reviewed: true});
+  assert.equal(approved.status, 200, await approved.clone().text());
+
+  const shown = await (await app.request(path)).json() as any;
+  assert.equal(shown.status, 'ready');
+  assert.deepEqual(shown.draft.scenes, payload.scenes);
+  assert.deepEqual(shown.movements, Object.fromEntries(payload.scenes.map((s: any) => [s.seg, VERBS[s.motion.verb as VerbName].th])));
 });
 
 // ---------------------------------------------------------------- spend cap (smoke-test pair)

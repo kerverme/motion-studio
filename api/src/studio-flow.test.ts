@@ -64,6 +64,7 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
     ...(slow ? {motion_review:'open shows Bell pointing out the glasses, then picking them up. There are no long holds.'} : {}),
   });
   const look = { hairstyle: 'short', hair_color: [20, 25, 30], skin: [200, 150, 120], top: 'shirt', top_color: [5, 70, 160], bottom: 'pants', bottom_color: [10, 10, 10], glasses: 'none', accessories: [], accessory_color: [0, 0, 0] };
+  let shown: any[] = [];
   let status = 'queued', calls = 0, previews = 0, finalAtCall = 0, persistedPlan: unknown, finalDraft: any, verificationCalls = 0;
   let problems: string[] = [], failure = '';
   let roundState: any;
@@ -90,6 +91,7 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
       assert.equal(JSON.stringify(payload).includes('cmVmZXJlbmNl'), false, 'original photos stay out of worker payload');
       assert.ok(payload.cast[0].portrait_code);
       assert.equal(payload.opening_frame_cover,true);
+      shown = payload.scenes;
       return { rows: [{ id: `check-${previews}` }] };
     }
     if (query.startsWith('SELECT status, result FROM art_checks')) {
@@ -264,7 +266,10 @@ for (const scenario of ['preview', 'max', 'source', 'budget-source', 'slow', 'ha
     assert.equal(checkpoints.at(-1).cast[0].portrait_code,submitted.cast[0].portrait_code);
     assert.equal(checkpoints.at(-1).scenes.length,6);
     assert.equal(previews, slow ? 2 : 1);
-    if (slow) assert.deepEqual(finalDraft.scenes.slice(2), submitted.scenes.slice(2));
+    if (slow) assert.deepEqual(finalDraft.scenes.slice(2).map(({motion, ...drawn}: any) => drawn), submitted.scenes.slice(2));
+    assert.deepEqual(finalDraft.scenes, shown, 'the finished clip is drawn and moves exactly like the last preview');
+    for (const part of ['verb','enter','text','items','camera']) assert.ok(finalDraft.scenes.every((s: any) => s.motion?.[part]), `every scene has its ${part}`);
+    for (const part of ['enter','text','items','camera']) assert.ok(finalDraft.scenes.every((s: any, i: number) => !i || s.motion[part] !== finalDraft.scenes[i-1].motion[part]), `neighbours differ in ${part}`);
     const expectedPlan = slow ? {...plan, direction_version:1} : plan;
     assert.deepEqual(persistedPlan, expectedPlan);
     assert.deepEqual(finalDraft.storyboard, expectedPlan);

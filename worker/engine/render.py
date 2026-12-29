@@ -1,6 +1,6 @@
 """Frame composition and scene rendering. Episode code supplies SCENES = {segment_id: (fn, (top_rgb, bottom_rgb))}."""
 import importlib.util, os, subprocess, sys, types
-from . import core, styles
+from . import core, cuts, moves, styles
 from .core import W, H, FPS, gradient, eio, series_tag, subtitles
 from PIL import Image, ImageDraw
 
@@ -11,6 +11,7 @@ def load_episode_module(path, timeline, end=None, series_tag_text=None, style='c
     global STYLE
     STYLE = style if style in styles.STYLES else 'classic'
     _LAST.clear()
+    _HELD.clear()
     core.load_timeline(timeline, end, series_tag_text)
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     if root not in sys.path:
@@ -40,17 +41,36 @@ def scene_frame(mod, sid, t):
     return out
 
 
-def _layers(mod, sid, t):
+_HELD = {}      # scene -> (time, picture) of its last drawing; two scenes, because a cut shows both
+
+
+def _held(mod, k, t):
+    """The picture of scene k, drawn again only when its style shows a new drawing (stop motion holds each one for several frames).
+    The first drawing of a scene is that of its beginning, also when the style would still hold one from before."""
+    sid = core.ORDER[k]
+    if STYLE == 'classic':
+        return scene_frame(mod, sid, t)
+    th = max(styles.hold_time(STYLE, t), core.STARTS[k])
+    if sid not in _HELD or _HELD[sid][0] != th:
+        _HELD.pop(sid, None)
+        _HELD[sid] = th, scene_frame(mod, sid, th)
+        if len(_HELD) > 2:
+            del _HELD[next(iter(_HELD))]
+    return _HELD[sid][1].copy()
+
+
+def _layers(mod, sid, t, engine_motion=True):
+    """(world, characters, words and cards). engine_motion=False leaves out what the engine itself moves: camera, words and cards."""
     from . import templates
     fn, (top, bot) = mod.SCENES[sid]
     img = gradient(top, bot)
     chars = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     ui = Image.new('RGBA', (W, H), (0, 0, 0, 0))
-    templates.UI.update(base=img, layer=ui, chars=chars)
+    templates.UI.update(base=img, layer=ui, chars=chars, still=not engine_motion)
     try:
         fn(img, ImageDraw.Draw(img, 'RGBA'), t)
     finally:
-        templates.UI.update(base=None, layer=None, chars=None)
+        templates.UI.update(base=None, layer=None, chars=None, still=False)
     return img, chars, ui
 
 
@@ -80,10 +100,21 @@ def _styled(mod, k, t, transition):
     return img.copy()
 
 
+def _entered(mod, k, t, cut, seconds):
+    """Scene k with the cut that the story gave it. Both pictures are finished, so every style and every cut fit together."""
+    u = (t - core.STARTS[k]) / seconds
+    if k == 0 or u >= 1:
+        return _held(mod, k, t)
+    return cuts.between(cut, lambda: _held(mod, k - 1, t), lambda: _held(mod, k, t), u, k)
+
+
 def frame(mod, t, transition=0.3):
     k = max(i for i, s in enumerate(core.STARTS) if t >= s)
     sid = core.ORDER[k]
-    if STYLE != 'classic':
+    cut, seconds = moves.enter(mod.SCENES, sid)
+    if cut != 'iris':
+        img = _entered(mod, k, t, cut, seconds)
+    elif STYLE != 'classic':
         img = _styled(mod, k, t, transition)
     else:
         img = scene_frame(mod, sid, t)
@@ -97,7 +128,7 @@ def frame(mod, t, transition=0.3):
             img = Image.composite(img, prev, mask)
     d = ImageDraw.Draw(img, 'RGBA')
     series_tag(img, d)
-    subtitles(img, t)
+    subtitles(img, t, getattr(mod.SCENES, 'motion', {}).get(sid, {}).get('text'))
     d.rectangle((0, H - 10, W * t / core.END, H), fill=(255, 225, 60, 255))
     return img.convert('RGB')
 

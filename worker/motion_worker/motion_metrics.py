@@ -99,7 +99,7 @@ def capture_motion(render, mod, seg, origin, end, deadline):
             error = 'temporal sampling budget exhausted; remaining motion is unreviewed'
             break
         try:
-            world, cast, ui = render._layers(mod, seg, origin + local)
+            world, cast, ui = render._layers(mod, seg, origin + local, engine_motion=False)
             background = world.copy()
             background.alpha_composite(ui)
             composite = world.copy()
@@ -119,7 +119,7 @@ def capture_motion(render, mod, seg, origin, end, deadline):
               'sample_step_seconds': round(wanted[1] - wanted[0], 3),
               'content_crop': list(CONTENT_CROP), 'pixel_delta': PIXEL_DELTA,
               'held_changed_fraction_below': HELD_FRACTION,
-              'excludes': ['subtitles', 'series badge', 'progress footer', 'transitions', 'style effects'],
+              'excludes': ['subtitles', 'series badge', 'progress footer', 'transitions', 'style effects', 'engine camera', 'engine text and card moves'],
               'note': 'Pixel activity is not proof of meaningful animation. Mouth movement, jitter, camera motion or text reveals may produce activity. Low activity may also be an intentional comprehension pause. Inspect the primary action and filmstrip.',
               **_analyse_pixels(pixels, times),
               'without_cast': {**_analyse_pixels(pixels_without_cast, times),
