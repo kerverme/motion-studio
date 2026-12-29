@@ -374,6 +374,7 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .brain-spend{display:grid;gap:4px;margin-top:8px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .brain-spend small{color:var(--ink-2);font-size:12px;line-height:1.55}
 .brain-change>*+*{margin-top:10px}
+.clip-length{display:grid;gap:8px;margin:12px 0}
 .lemo-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .lemo-bar select.field{width:auto;min-width:165px}
 .lemo-brain{display:flex;flex-direction:column;gap:8px;padding:15px;border:1px solid var(--line);border-radius:var(--r-lg);min-width:0;background:var(--raised)}
@@ -1368,6 +1369,48 @@ const NARRATION_PRESETS = [
 ];
 const narrationLabel=id=>(NARRATION_PRESETS.find(x=>x.id===id)||NARRATION_PRESETS[0]).label;
 
+// Classic and Lemo: how long the clip should be. motion-api sends the choices with their maxima. Parallax asks in its own settings.
+const clipName=secs=>secs<60?secs+' วินาที':Math.floor(secs/60)+' นาที'+(secs%60?'ครึ่ง':'');
+const clipChosen=d=>d.target_seconds&&d.target_seconds!==60?clipName(d.target_seconds):'';
+const clipRuns=d=>d.estimated_seconds?' · คลิปยาวราว '+fmtDur(d.estimated_seconds)+(clipChosen(d)?' (เลือกไว้ '+clipChosen(d)+')':''):'';
+function lengthPicker(lengths,seconds){
+  const select=h('select',{class:'field','aria-label':'ความยาวคลิป'},lengths.map(l=>h('option',{value:l.seconds},l.label)));
+  select.value=String(seconds);
+  const hint=h('div',{class:'hint sub','aria-live':'polite'});
+  const chosen=()=>lengths.find(l=>String(l.seconds)===select.value);
+  // The cost and the rendering time are estimates from finished clips of about one minute.
+  const show=lemo=>{
+    const l=chosen();
+    put(hint,!l?'':[h('div',{},'คลิปจบราว '+l.ends+' · '+l.scenes.join('–')+' ฉาก'),l.note?h('div',{},l.note):'',
+      l.cost?h('div',{},'ค่าใช้จ่าย'+l.cost+'ของคลิป 1 นาที (ประมาณการ)'):'',
+      l.cost&&lemo?h('div',{},'Lemo ใช้เวลาเรนเดอร์ราว '+Math.round(l.seconds/12)*5+' นาที (ประมาณการ) และอาจต้องเพิ่มงบผลิตสูงสุด'):'']);
+  };
+  return {select,hint,chosen,show};
+}
+// Another length needs another script, so it is chosen where a draft is written again.
+function lengthChoice(d){
+  const lengths=d.clip_lengths||[],clip=lengthPicker(lengths,d.target_seconds),show=()=>clip.show(d.creative?.engine==='lemo');
+  clip.select.addEventListener('change',show);show();
+  const changed=()=>lengths.length>0&&clip.chosen().seconds!==d.target_seconds;
+  return {node:lengths.length?h('div',{class:'clip-length'},h('label',{class:'sub'},'ความยาวคลิป',clip.select),clip.hint):'',select:clip.select,changed,
+    fields:()=>changed()?{target_seconds:clip.chosen().seconds}:{}};
+}
+function lengthRewrite(d,close){
+  const length=lengthChoice(d),error=h('p',{class:'err',role:'alert'});
+  if(!length.node)return '';
+  const button=h('button',{type:'button',class:'btn',disabled:true,on:{click:async()=>{
+    button.disabled=true;error.textContent='';
+    try{
+      const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{note:d.note||'',...(d.creative?.engine==='lemo'?{creative:d.creative.settings}:{}),...length.fields()});
+      toast('เริ่มเขียนใหม่');close(true);openDraft(r.id);
+    }catch(e){error.textContent=e.message;button.disabled=!length.changed();}
+  }}},'เขียนใหม่ด้วยความยาวนี้');
+  length.select.addEventListener('change',()=>{button.disabled=!length.changed();});
+  return h('details',{class:'length-change'},h('summary',{},'สั่งเขียนใหม่ด้วยความยาวอื่น'),
+    h('p',{class:'sub'},'ความยาวใหม่ต้องเขียนบทและวาดใหม่ทั้งหมด มีค่าใช้จ่าย LLM เพิ่ม และร่างใหม่จะแทนที่ร่างนี้'),
+    rewriteTerms(d),length.node,h('div',{},button),error);
+}
+
 const removalSelections = {create:new Set(), working:new Set()}, removalShown = {};
 let removing = false;
 function removalControls(view) {
@@ -1436,7 +1479,7 @@ function draftList(drafts) {
   return drafts.length ? h('section',{class:'drafts',id:'recent-drafts'}, h('h2',{},'ร่างล่าสุด'),controls.bar,drafts.map(d=>{
     const [cls,txt]=draftState(d), {box,del}=controls.row('d'+d.id,title(d));
     const open=h('button',{class:'draft','data-key':'open-'+d.id,on:{click:()=>openDraft(d.id)}},
-      h('b',{},d.parallax?'Parallax 2.5D · ':d.source_type==='community'?'[Community] ':'',title(d)),h('span',{class:'chip '+cls},inProgress(d)?h('i',{class:'pulse','aria-hidden':'true'}):'',txt),
+      h('b',{},d.parallax?'Parallax 2.5D · ':d.source_type==='community'?'[Community] ':'',clipChosen(d)?'['+clipChosen(d)+'] ':'',title(d)),h('span',{class:'chip '+cls},inProgress(d)?h('i',{class:'pulse','aria-hidden':'true'}):'',txt),
       h('span',{class:'sub planner-timing'},((inProgress(d)||d.status==='failed')&&plannerTiming(d))||fmtD(d.created_at)+(d.last?' · '+d.last:'')),clipCostShort(d.costs));
     return h('div',{class:'draft-row'},box,open,del);
   })) : h('section',{class:'empty',id:'recent-drafts'},h('h2',{},'ยังไม่มีร่าง'),h('p',{},'พิมพ์หัวข้อด้านบน แล้วระบบจะเริ่มค้นข้อมูลให้'));
@@ -1580,6 +1623,18 @@ function studio(st, drafts){
   const spendCapThb=h('span',{class:'sub','aria-live':'polite'});
   const drawSpendCap=()=>{const v=Number(spendCap.value.trim());spendCapThb.textContent=spendCap.value.trim()&&Number.isFinite(v)&&v>0?'≈ ฿'+Math.round(v*34).toLocaleString('th-TH'):'';};
   drawSpendCap();
+  // Kept while the form is filled in, like the cap: the next clip starts at one minute again.
+  const lengths=st.clip_lengths||[],clip=lengthPicker(lengths,60),creditLine=h('span',{class:'sub'});
+  try{const kept=sessionStorage.getItem('ms.target_seconds');if(lengths.some(l=>String(l.seconds)===kept))clip.select.value=kept;}catch{}
+  const lengthPanel=h('div',{class:'chars'},h('h3',{},'ความยาวคลิป'),clip.select,clip.hint);
+  const showLength=()=>{
+    const l=isParallax()?undefined:clip.chosen();
+    lengthPanel.hidden=!l;clip.show(engineSel.value==='lemo');
+    classicPicker.setLimits(l?.limits);
+    creditLine.textContent='วันนี้ใช้ไป '+st.drafts_today+' จาก '+st.daily_limit+' ร่าง · ค่าเสียงไม่เกิน '+fmtN(l?l.limits.max_credits:st.max_credits)+' เครดิต/คลิป';
+  };
+  clip.select.addEventListener('change',()=>{try{sessionStorage.setItem('ms.target_seconds',clip.select.value);}catch{}showLength();});
+  engineSel.addEventListener('change',showLength);showLength();
   const spendPanel=h('section',{class:'spend-cap','aria-label':'เพดานค่าใช้จ่ายของร่างนี้'},
     h('label',{},'เพดานค่าใช้จ่ายของร่างนี้ (USD)',spendCap,spendCapThb),
     h('small',{id:'spend-cap-help'},'ไม่บังคับ · รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ของร่างนี้ · ระบบจองยอดสูงสุดของแต่ละคำขอก่อนส่ง และไม่ส่งคำขอที่อาจทำให้เกินเพดาน · ตั้งได้ตอนสร้างร่างเท่านั้น'));
@@ -1590,8 +1645,8 @@ function studio(st, drafts){
     try{ const creative=creativeInput(),writer=creative.writing_brain,classicBrains=creative.engine==='classic'?classicPicker.value():undefined;
       if(isParallax()&&!parallaxConfig)throw Error('รอตรวจความพร้อมของ Parallax ก่อนเริ่มงาน');
       const parallax=isParallax()?parallaxConfig.value(creative):undefined;
-      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
-      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); sessionStorage.removeItem('ms.spend_cap'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
+      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,target_seconds:isParallax()?undefined:clip.chosen()?.seconds,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
+      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); sessionStorage.removeItem('ms.spend_cap'); sessionStorage.removeItem('ms.target_seconds'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
     catch(x){ err.textContent=x.message; go.disabled=false; go.textContent=startLabel(); } }}},'เริ่มค้นและเขียน');
   const heroGroup=h('label',{class:'sub'},'ชื่อตัวเอก ',heroName);
   const modeHint=h('div',{class:'sub'});
@@ -1733,6 +1788,7 @@ function studio(st, drafts){
     h('details',{}, h('summary',{},'เพิ่มแนวทาง (ไม่บังคับ)'), h('div',{style:'margin-top:10px'},note)),
     narrationPanel,
     creativePanel,
+    lengthPanel,
     recurringPanel,
     classicStylePanel,
     classicMusic,
@@ -1740,7 +1796,7 @@ function studio(st, drafts){
     classicPicker.summary,
     spendPanel,
     h('p',{class:'sub'},'ตรวจรายการและยืนยันก่อนเริ่มผลิต'),
-    h('div',{class:'row'}, h('span',{class:'sub'}, 'วันนี้ใช้ไป '+st.drafts_today+' จาก '+st.daily_limit+' ร่าง · ค่าเสียงไม่เกิน '+fmtN(st.max_credits)+' เครดิต/คลิป'), go),
+    h('div',{class:'row'}, creditLine, go),
     err);
   const list = draftList(drafts);
   put(mainEl, head, composer, list);
@@ -1755,19 +1811,20 @@ async function classicDraftView(body,d,refresh){
     return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),h('p',{},line.text),scene?h('p',{class:'sub'},scene.objective):'',scene?h('p',{class:'sub'},'เสียง: '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])):'',
       Object.hasOwn(d.movements||{},line.id)?h('p',{class:'sub'},'การเคลื่อนไหว: '+d.movements[line.id]):'');
   }));
-  const edit=h('details',{},h('summary',{},'ปรับบทเพิ่มเติม (ไม่บังคับ)'));
+  const edit=h('details',{},h('summary',{},'ปรับบทหรือความยาวคลิป (ไม่บังคับ)'));
   if(d.rewrite_refusal)edit.append(h('p',{class:'sub'},d.rewrite_refusal));
   else if(d.status==='ready'){
     const note=h('textarea',{class:'field',rows:3,maxlength:1000,'aria-label':'สิ่งที่ต้องการปรับในบท',placeholder:'เช่น ย่อบทให้กระชับ หรือแก้มุกตอนจบ'});
+    const length=lengthChoice(d);
     let rewriting=false;
-    edit.append(h('p',{class:'sub'},'การปรับบทจะให้สมองที่บันทึกไว้เขียนใหม่และตรวจภาพให้ตรงกับบท มีค่าใช้จ่าย LLM เพิ่มตามการใช้งาน'),rewriteTerms(d),note,h('button',{class:'btn',on:{click:async function(){
-      if(rewriting)return;if(!note.value.trim()){error.textContent='ระบุสิ่งที่ต้องการปรับก่อน';note.focus();return;}
+    edit.append(...[h('p',{class:'sub'},'การปรับบทจะให้สมองที่บันทึกไว้เขียนใหม่และตรวจภาพให้ตรงกับบท มีค่าใช้จ่าย LLM เพิ่มตามการใช้งาน'),rewriteTerms(d),note,length.node,h('button',{class:'btn',on:{click:async function(){
+      if(rewriting)return;if(!note.value.trim()&&!length.changed()){error.textContent='ระบุสิ่งที่ต้องการปรับ หรือเลือกความยาวใหม่ก่อน';note.focus();return;}
       rewriting=true;this.disabled=true;error.textContent='';
-      try{const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{note:note.value.trim(),auto_produce:false});openDraft(r.id);}catch(e){error.textContent=e.message;}finally{rewriting=false;this.disabled=false;}
-    }}},'ให้ AI ปรับบท'));
+      try{const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{note:note.value.trim()||d.note||'',auto_produce:false,...length.fields()});openDraft(r.id);}catch(e){error.textContent=e.message;}finally{rewriting=false;this.disabled=false;}
+    }}},'ให้ AI ปรับบท')].filter(Boolean));
   }
   const brains=classicDraftBrains(d);
-  put(body,h('h2',{},d.draft.title_th),h('p',{class:'sub'},'Classic Motion Studio · '+script.length+' ฉาก'),
+  put(body,h('h2',{},d.draft.title_th),h('p',{class:'sub'},'Classic Motion Studio · '+script.length+' ฉาก'+clipRuns(d)),
     h('div',{class:'lemo-summary'},
       h('div',{},h('strong',{},'สมองเขียนบท'),brains?brainText(brains.writing):whoWrote(d.model,d.reasoning)),
       h('div',{},h('strong',{},'สมองวาดฉาก'),brains?brainText(brains.drawing):whoWrote(d.model,d.creative.drawing_reasoning??d.reasoning)),
@@ -2081,8 +2138,8 @@ function textReasoning(level){
 }
 // A ceiling, not an estimate: every input token at the dearer input rate (cache writes and
 // long-request tiers included) plus every turn at each brain's output limit and dearest output rate.
-function classicCeiling(c,meta){
-  const limits=meta?.limits,pricing=meta?.pricing||{};
+function classicCeiling(c,meta,limits=meta?.limits){
+  const pricing=meta?.pricing||{};
   if(!limits||!c.writing.model||!c.drawing.model)return null;
   const brains=[c.writing,c.drawing];
   const missing=[...new Set(brains.filter(b=>!pricing[b.model]).map(b=>brainModelName(b.model)))];
@@ -2090,7 +2147,8 @@ function classicCeiling(c,meta){
   const num=x=>{const n=x==null||x===''?NaN:Number(x);return Number.isFinite(n)&&n>=0?n:null;};
   const inputRate=b=>{const p=pricing[b.model],input=num(p.input);return input==null?null:Math.max(input,num(p.cache_write)??0,num(p.above?.input)??0);};
   const outputRate=b=>{const p=pricing[b.model],output=num(p.output);return output==null?null:Math.max(output,num(p.above?.output)??0);};
-  const out=(b,role)=>num(limits.max_output_tokens?.[b.provider]?.[role]);
+  // A longer clip raises the output limit of the brain that writes. A brain that only draws keeps its own.
+  const out=(b,role)=>num((role==='drawing'&&c.mode!=='linked'?meta.limits:limits).max_output_tokens?.[b.provider]?.[role]);
   const turns=num(limits.max_turns),input=num(limits.max_input_tokens),outW=out(c.writing,'writing'),outD=out(c.drawing,'drawing');
   const inW=inputRate(c.writing),inD=inputRate(c.drawing),rateW=outputRate(c.writing),rateD=outputRate(c.drawing);
   if([turns,input,outW,outD,inW,inD,rateW,rateD].some(x=>x==null))return h('p',{},'เพดานค่า LLM: ยังคำนวณไม่ได้ เพราะขีดจำกัดหรือราคาอ้างอิงไม่ครบ');
@@ -2102,7 +2160,7 @@ function classicCeiling(c,meta){
     h('small',{},'ไม่รวมคำขอค้นข้อมูลและตรวจแหล่งที่มาด้วย OpenAI (แสดงแยกในรายการค่าใช้จ่ายของร่าง) ค่าเครื่องมือ Web Search และเครดิต Firecrawl · อัตราคงที่ $1 = ฿34'),
     brains.some(b=>b.provider==='anthropic')?h('small',{},'คิดตามราคามาตรฐาน ไม่หักเครดิตโปรโมชันของ Claude'):null);
 }
-function classicBrainPicker({writing,drawing,mode,persist=false,saved=false}){
+function classicBrainPicker({writing,drawing,mode,persist=false,saved=false,limits}){
   const research=h('small',{class:'brain-note'});
   const status=h('ul',{class:'brain-status','aria-label':'สถานะผู้ให้บริการ'});
   const line=h('p',{class:'brain-line'},'กำลังตรวจรายชื่อโมเดล…'),modeNote=h('small',{}),cap=h('div',{});
@@ -2135,7 +2193,7 @@ function classicBrainPicker({writing,drawing,mode,persist=false,saved=false}){
       }));
     put(line,h('strong',{},'สมองเขียนบท'),' '+brainText(c.writing)+' / ',h('strong',{},'สมองวาดฉาก'),' '+brainText(c.drawing));
     modeNote.textContent=c.mode==='linked'?'ใช้โมเดลเดียวกัน · ระดับการคิดของแต่ละสมองแยกกัน':'เลือกผู้ให้บริการและโมเดลแยกกัน';
-    put(cap,pair.ready()?classicCeiling(c,meta):null);
+    put(cap,pair.ready()?classicCeiling(c,meta,limits):null);
     const text=pair.loading()?'':problem(),message=text?'ยังเริ่มไม่ได้: '+text:'';
     if(blocked.textContent!==message)blocked.textContent=message;
     blocked.hidden=!message;
@@ -2156,7 +2214,7 @@ function classicBrainPicker({writing,drawing,mode,persist=false,saved=false}){
     try{localStorage.setItem(CLASSIC_BRAINS_KEY,JSON.stringify({version:1,mode:c.mode,writing:pickBrain(c.writing),drawing:pickBrain(c.drawing)}));}catch{}
   });
   const node=h('section',{class:'brain-panel','aria-label':'สมอง Classic'},pair.node);
-  return {node,summary,load:pair.load,value,problem,current:pair.current,textBrain,onChange:fn=>listeners.add(fn)};
+  return {node,summary,load:pair.load,value,problem,current:pair.current,textBrain,onChange:fn=>listeners.add(fn),setLimits:next=>{limits=next;draw();}};
 }
 // Older drafts have no classic_brains: show their single model with each saved level.
 function classicDraftBrains(d){
@@ -2206,7 +2264,7 @@ function legacyClassicBrains(d){
 // reviews the old and new pair and confirms with a second click.
 function classicBrainChange(d,send,warning){
   const saved=classicDraftBrains(d)||legacyClassicBrains(d);
-  const picker=classicBrainPicker({mode:saved.mode,writing:{...saved.writing},drawing:{...saved.drawing},saved:true});
+  const picker=classicBrainPicker({mode:saved.mode,writing:{...saved.writing},drawing:{...saved.drawing},saved:true,limits:d.clip_lengths?.find(l=>l.seconds===d.target_seconds)?.limits});
   const review=h('div',{class:'brain-summary',role:'status',hidden:true}),error=h('p',{class:'err',role:'alert'});
   let pending=null,sending=false;
   const confirmButton=h('button',{type:'button',class:'btn primary',hidden:true,on:{click:async function(){
@@ -2450,8 +2508,9 @@ async function creativeDraftView(body,d,refresh,close){
   if(d.creative.engine==='classic')return classicDraftView(body,d,refresh);
   const title=h('h2',{class:'d-title'},d.draft?.title_th||d.topic);
   const production=h('section',{class:'chars','aria-label':d.job_id?'ติดตามงาน Lemo':'ยืนยันการผลิต Lemo'});
+  const runs=h('p',{class:'sub'},'Lemo Creative Motion'+clipRuns(d));
   if(d.job_id){
-    put(body,title,production);lemoJobTracker(production,d,close);
+    put(body,title,runs,production);lemoJobTracker(production,d,close);
     if(!d.creative.selection?.plan||!d.storyboard?.script||!d.draft)return;
   }
   const creative=d.creative,selection=creative.selection,plan=structuredClone(selection.plan),settings=structuredClone(creative.settings),script=structuredClone(d.storyboard.script);
@@ -2469,7 +2528,7 @@ async function creativeDraftView(body,d,refresh,close){
   editor.addEventListener('input',markEdited);
   editor.addEventListener('change',markEdited);
   if(d.job_id)body.append(status,details,err);
-  else put(body,title,production,status,details,err);
+  else put(body,title,runs,production,status,details,editable&&!d.rewrite_refusal?lengthRewrite(d,close):'',err);
   const savedWriter=settings.writing_brain||{provider:d.model?.startsWith('claude-')?'anthropic':'openai',model:d.model,reasoning:d.reasoning||(d.model?.startsWith('claude-')?'auto':'medium')};
   const savedDrawing=settings.scene_brain||{provider:'openai',model:d.model};
   const sceneBrain=lemoBrains({review:true,mode:settings.brain_mode,writing:savedWriter,
@@ -2813,6 +2872,7 @@ function openDraft(id){
           logList(d), usage(d),
           d.status==='failed'&&!receipt&&!d.uncertain_planner_charge&&!d.spend?.blocked_reason&&d.creative?.engine==='classic'?
             classicBrainChange(d,pair=>rewrite(d,d.note||'',{classic_brains:pair,confirm_brain_change:true}),warning):'',
+          d.status==='failed'&&!receipt&&!d.uncertain_planner_charge&&!d.rewrite_refusal?lengthRewrite(d,close):'',
           d.status==='failed'||d.status==='queued' ? h('div',{class:'actions'},
             d.status==='failed'&&!receipt?(d.rewrite_refusal ? h('p',{class:'sub'},d.rewrite_refusal) : d.uncertain_planner_charge
               ? h('div',{},h('p',{class:'sub'},'ยอดค่าใช้จ่ายของคำขอก่อนหน้ายังไม่ยืนยัน หากเริ่มร่างใหม่ อาจเสียเครดิตซ้ำ'),
@@ -2883,15 +2943,16 @@ function openDraft(id){
         catch(x){ err.replaceChildren(x.message, x.body&&x.body.problems?h('ul',{class:'probl'},x.body.problems.map(p=>h('li',{},p))):''); produce.disabled=false; produce.textContent=isComm?'อนุมัติและส่งผลิต':'ผลิตคลิปนี้'; } }}},isComm?'อนุมัติและส่งผลิต':'ผลิตคลิปนี้');
       const noteBox = h('textarea',{class:'field',rows:3,placeholder:'อยากให้แก้อะไร เช่น "ฮุคให้แรงกว่านี้ ตัดเรื่องโลกออก เพิ่มตัวเลขไทยปีล่าสุด"'});
       const useStoryCharacters=h('input',{type:'checkbox','aria-label':'เปลี่ยนเป็นตัวละครตามเนื้อเรื่อง'});
-      const canChangeCharacterPolicy=d.story_mode==='general'&&(d.presenter_kind!=='context'||d.recurring_character);
+      const canChangeCharacterPolicy=d.story_mode==='general'&&(d.presenter_kind!=='context'||d.recurring_character), length=lengthChoice(d);
       const rewriteBox = h('details',{}, h('summary',{},'สั่งเขียนใหม่พร้อมคำแนะนำ'), d.rewrite_refusal ? h('p',{class:'sub'},d.rewrite_refusal) : h('div',{style:'margin-top:10px;display:flex;flex-direction:column;gap:8px'},
         rewriteTerms(d), noteBox,
         canChangeCharacterPolicy?h('label',{class:'check'},useStoryCharacters,h('span',{},'เปลี่ยนเป็นตัวละครตามเนื้อเรื่อง · AI เลือกตัวละครและวาดตัวอย่างใหม่ตาม storyboard')):'',
-        h('div',{}, h('button',{class:'btn',on:{click:()=>rewrite(d, noteBox.value,canChangeCharacterPolicy&&useStoryCharacters.checked?{presenter_kind:'context',recurring_character:false}:{})}},'เขียนใหม่'))));
+        length.node,
+        h('div',{}, h('button',{class:'btn',on:{click:()=>rewrite(d, noteBox.value||(length.changed()?d.note||'':''),{...(canChangeCharacterPolicy&&useStoryCharacters.checked?{presenter_kind:'context',recurring_character:false}:{}),...length.fields()})}},'เขียนใหม่'))));
       put(body, head,
         isComm ? h('div',{class:'note'}, h('b',{},'เรื่องจากผู้ชนะโหวต Community'), ' · ร่างนี้เขียนจากเรื่องที่ผู้ชมส่งมา ตรวจว่าไม่มีข้อมูลส่วนตัวหรือเนื้อหาที่ไม่เหมาะ แล้วกด “อนุมัติและส่งผลิต” (ระบบไม่ผลิตและไม่โพสต์เอง)') : '',
         title,d.status==='submitted'?clipCostPanel(d.costs):null, dr.angle?h('p',{class:'sub',style:'margin:0'}, dr.angle):'',
-        h('dl',{class:'facts'}, h('dt',{},'ความยาว'), h('dd',{},charInfo), h('dt',{},'ค่าเสียงโดยประมาณ'), h('dd',{}, fmtN(d.estimated_credits)+' เครดิต ElevenLabs'),
+        h('dl',{class:'facts'}, h('dt',{},'ความยาว'), h('dd',{},charInfo,clipChosen(d)?' · เลือกไว้ '+clipChosen(d):''), h('dt',{},'ค่าเสียงโดยประมาณ'), h('dd',{}, fmtN(d.estimated_credits)+' เครดิต ElevenLabs'),
           h('dt',{},'รูปแบบเรื่อง'), h('dd',{}, (S.formats&&S.formats[dr.format])||dr.format||'—'),
           h('dt',{},'สไตล์ภาพ'), h('dd',{}, styleSel),
           h('dt',{},'เพลง'), h('dd',{}, musicSel, h('div',{class:'sub',style:'margin-top:4px'}, (dr.music_mode==='ai'?'AI จะแต่ง: ':'ถ้าหาเพลงเริ่มต้นไม่เจอ AI จะแต่ง: ')+[dr.music||'playful', dr.music_brief&&dr.music_brief.tempo_bpm?' · ~'+dr.music_brief.tempo_bpm+' BPM':'', dr.music_brief&&dr.music_brief.instruments?' · '+dr.music_brief.instruments:''].join(''))),

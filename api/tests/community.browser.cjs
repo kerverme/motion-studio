@@ -158,6 +158,16 @@ const { serve } = require('@hono/node-server');
     await dialog.getByText('เพดานเดิม $3.50 ใช้ไปแล้ว $2.25 เหลือ $1.25').waitFor();
     assert.ok(await again.isEnabled());
     await shot('rewrite');
+    // A longer clip has longer answers, which this rest cannot pay for. The service says so, and the draft stays.
+    const length = dialog.getByLabel('ความยาวคลิป', { exact: true });
+    assert.equal(await length.inputValue(), '60');
+    await length.selectOption('180');
+    await dialog.getByText('คลิปจบราว 2:25–2:45 นาที · 17–20 ฉาก').waitFor();
+    await again.scrollIntoViewIfNeeded();
+    await shot('other-length');
+    await again.click();
+    await page.getByRole('status').filter({ hasText: /เหลือ \$1\.25 .*จึงเขียนใหม่ไม่ได้/ }).waitFor();
+    assert.equal(await drafts(), 1);
     await closed();
     for (const status of ['failed', 'ready']) {
       await opened(0.2, status);
@@ -846,6 +856,28 @@ const { serve } = require('@hono/node-server');
     const sent = provider.posts.length;
     await work(3600);
     assert.equal(provider.posts.length, sent);
+
+    // The next winner is written, and then ordered again as a longer clip. The story, its wishes and its maximum stay.
+    const latest = await arrives('3'), c = part(3);
+    await go('used');
+    await go('community');
+    await c.tick.check();
+    await c.go.click();
+    await row(3).getByText('กำลังเขียนร่าง').waitFor();
+    await work();
+    await query("UPDATE planner_spend_requests SET state='settled', actual_usd=0.1");
+    const written = (await query("UPDATE drafts SET status='ready', draft='{}' WHERE community_id=$1 RETURNING id, note, research_job_id", [latest])).rows[0];
+    await page.evaluate((id) => openDraft(id), written.id);
+    await dialog.getByText('สั่งเขียนใหม่พร้อมคำแนะนำ').click();
+    await length.selectOption('120');
+    await again.click();
+    await page.getByRole('status').filter({ hasText: 'เริ่มเขียนใหม่' }).waitFor();
+    const { id: longer, ...kept } = (await query('SELECT id, note, research_job_id, target_seconds FROM drafts WHERE parent_id=$1', [written.id])).rows[0];
+    assert.deepEqual(kept, { note: written.note, research_job_id: written.research_job_id, target_seconds: 120 });
+    assert.equal((await query('SELECT draft_id FROM community_winners WHERE id=$1', [latest])).rows[0].draft_id, longer);
+    await work();
+    assert.match(provider.posts.at(-1).instructions, /vertical video, 105–128 seconds/);
+    assert.match(provider.posts.at(-2).instructions, /vertical video, 45–75 seconds/);
     const messages = await page.evaluate(() => window.messages);
     assert.ok(messages.length > 3, 'they were recorded');
     assert.deepEqual(messages.filter((text) => !/[ก-๙]/.test(text)), [], 'the owner reads Thai');

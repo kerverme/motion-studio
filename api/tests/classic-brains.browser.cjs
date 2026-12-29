@@ -2,6 +2,8 @@
 // no provider, production or paid request is made. CLASSIC_BRAINS_OUTPUT=<dir> also saves screenshots.
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {chromium}=require('playwright-core');
+require('tsx/cjs');
+const {lengthOptions}=require('../src/clip-length.ts');
 const read=name=>fs.readFileSync(path.resolve(__dirname,'../src',name),'utf8');
 const origin='https://studio.test',draftId='00000000-0000-4000-8000-0000000000c1';
 const output=process.env.CLASSIC_BRAINS_OUTPUT;
@@ -32,6 +34,8 @@ function catalog(){
    limits:{max_input_tokens:1200000,max_turns:48,max_output_tokens:{openai:{writing:24000,drawing:16000},anthropic:{writing:20000,drawing:20000},gemini:{writing:24000,drawing:32000}}},
    usd_to_thb:34,research:{provider:'openai',web_search:true,firecrawl_credit_limit:25}};
 }
+// What motion-api answers for the maxima above.
+const clipLengths=lengthOptions({...catalog().limits,max_credits:status.max_credits});
 const sceneModels={openai:{status:'ready',levels:{'gpt-6.3-astra':full},drawing_defaults:{'gpt-6.3-astra':'xhigh'},writing:{status:'ready',levels:{'gpt-6.3-astra':full}}}};
 const savedDraft={id:draftId,status:'ready',topic:'คนชื่อกร ใครจ่ายบิล?',model:'claude-opus-5-5',reasoning:'high',note:'',
   draft:{title_th:'คนชื่อกร ใครจ่ายบิล?'},storyboard:{script:[{id:'one',text:'คนชื่อกร กินข้าวด้วยกัน'}]},
@@ -534,7 +538,7 @@ test('A capped Classic draft says beside the button what a rewrite can still use
     await page.reload();await ready(page);
     await page.evaluate(id=>openDraft(id),draftId);
   };
-  const edit=drawer.locator('details').filter({hasText:'ปรับบทเพิ่มเติม (ไม่บังคับ)'});
+  const edit=drawer.locator('details').filter({hasText:'ปรับบทหรือความยาวคลิป (ไม่บังคับ)'});
   await show({rewrite_refusal:null});
   await edit.locator('summary').click();
   await button('ให้ AI ปรับบท').waitFor();
@@ -574,6 +578,148 @@ test('A stopped draft that can be approved by hand says before the press what a 
     assert.equal(await warnings(change.locator('.brain-summary[role=status]')),expected,'a change of brains');
     await noOverflow(page);
     if(output)await drawer.locator('.actions').screenshot({path:path.join(output,'mobile-stopped-'+done+'.png'),animations:'disabled'});
+  }
+});
+
+test('A Classic or Lemo clip has a length to choose, with its end, scenes, cost and maxima; the next clip starts at one minute again',async({browser})=>{
+  for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
+    const state=newState({status:{...status,clip_lengths:clipLengths}});
+    const {page,context}=await open(browser,{width,height,state});
+    const c=await ready(page),composer=page.locator('.composer'),length=composer.getByLabel('ความยาวคลิป',{exact:true});
+    const panel=composer.locator('.chars').filter({has:page.getByLabel('ความยาวคลิป',{exact:true})}),hint=async()=>(await panel.locator('.hint').innerText()).split('\n');
+    assert.deepEqual(await texts(length),['30 วินาที','1 นาที','1 นาทีครึ่ง','2 นาที','3 นาที']);
+    assert.equal(await length.inputValue(),'60');
+    assert.deepEqual(await hint(),['คลิปจบราว 45–75 วินาที · 6–8 ฉาก']);
+    assert.match(await c.summary.innerText(),/ตามงบโทเค็นของร่างนี้ \$31\.80 /);
+    assert.match(await composer.innerText(),/ค่าเสียงไม่เกิน 4,500 เครดิต\/คลิป/);
+    await length.selectOption('180');
+    const long=['คลิปจบราว 2:25–2:45 นาที · 17–20 ฉาก','จบก่อน 3 นาทีเล็กน้อย เพราะ YouTube Shorts รับคลิปยาวไม่เกิน 3 นาที','ค่าใช้จ่ายราว 3–4 เท่าของคลิป 1 นาที (ประมาณการ)'];
+    assert.deepEqual(await hint(),long);
+    // The owner sees the higher maxima before the press.
+    assert.match(await c.summary.innerText(),/ตามงบโทเค็นของร่างนี้ \$153\.00 [\s\S]*อินพุตรวม 3,600,000 โทเค็น/);
+    assert.match(await composer.innerText(),/ค่าเสียงไม่เกิน 6,000 เครดิต\/คลิป/);
+    await noOverflow(page);
+    if(output)await composer.screenshot({path:path.join(output,name+'-clip-length.png'),animations:'disabled'});
+    // A brain of its own for the drawing sends one scene per answer, so its answers have the same limit for every length.
+    await c.mode.selectOption('separate');
+    assert.match(await c.summary.innerText(),/เขียนบท 96 รอบ × 60,000 โทเค็น[^+]*\+ วาดฉาก 96 รอบ × 16,000 โทเค็น/);
+    await c.mode.selectOption('linked');
+    const engine=page.getByLabel('Rendering engine',{exact:true});
+    await engine.selectOption('lemo');
+    assert.deepEqual(await hint(),[...long,'Lemo ใช้เวลาเรนเดอร์ราว 75 นาที (ประมาณการ) และอาจต้องเพิ่มงบผลิตสูงสุด']);
+    await noOverflow(page);
+    if(output)await panel.screenshot({path:path.join(output,name+'-clip-length-lemo.png'),animations:'disabled'});
+    await engine.selectOption('classic');
+    // The tab is drawn anew when the owner comes back to it. The choice stays, like the topic.
+    await page.evaluate(()=>{document.querySelector('.composer').dataset.before='yes';return load();});
+    await page.locator('.composer:not([data-before])').waitFor();
+    await ready(page);
+    assert.equal(await length.inputValue(),'180');
+    assert.deepEqual(await hint(),long);
+    assert.equal((await start(page,state)).target_seconds,180);
+    assert.equal(await length.inputValue(),'60','a longer clip costs more, so it is chosen for one clip at a time');
+    assert.deepEqual(state.errors,[]);
+    await context.close();
+  }
+});
+
+test('Another length is chosen where a draft is written again: the note stays, and the pages name the length',async({browser,state})=>{
+  const {page}=await open(browser,{width:390,height:844,state});
+  const drawer=page.locator('.drawer'),press=name=>drawer.getByRole('button',{name,exact:true}).click();
+  const rewrites=()=>state.requests.filter(r=>r.path.endsWith('/rewrite')).map(r=>r.body);
+  const show=async draft=>{
+    state.requests=[];
+    state.draft={...savedDraft,note:'เล่าแบบตลก',clip_lengths:clipLengths,target_seconds:60,estimated_seconds:62,...draft};
+    await page.reload();await ready(page);
+    await page.evaluate(id=>openDraft(id),draftId);
+  };
+  const sent=async body=>{await until(()=>rewrites().length,'rewrite request');assert.deepEqual(rewrites(),[body]);};
+  const edit=drawer.locator('details').filter({hasText:'ปรับบทหรือความยาวคลิป (ไม่บังคับ)'}),length=drawer.getByLabel('ความยาวคลิป',{exact:true});
+  // A finished Classic draft.
+  await show({});
+  await drawer.getByText('Classic Motion Studio · 1 ฉาก · คลิปยาวราว 1 นาที 2 วินาที',{exact:true}).waitFor();
+  await edit.locator('summary').click();
+  await press('ให้ AI ปรับบท');
+  await drawer.getByText('ระบุสิ่งที่ต้องการปรับ หรือเลือกความยาวใหม่ก่อน',{exact:true}).waitFor();
+  assert.deepEqual(rewrites(),[]);
+  await length.selectOption('120');
+  await edit.getByText('คลิปจบราว 1:45–2:08 นาที · 12–15 ฉาก',{exact:true}).waitFor();
+  await noOverflow(page);
+  assert.ok(await drawer.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  if(output)await edit.screenshot({path:path.join(output,'mobile-clip-length-rewrite.png'),animations:'disabled'});
+  await press('ให้ AI ปรับบท');
+  await sent({note:'เล่าแบบตลก',auto_produce:false,target_seconds:120});
+  await show({target_seconds:120,estimated_seconds:118});
+  await drawer.getByText('Classic Motion Studio · 1 ฉาก · คลิปยาวราว 1 นาที 58 วินาที (เลือกไว้ 2 นาที)',{exact:true}).waitFor();
+  await edit.locator('summary').click();
+  assert.equal(await length.inputValue(),'120');
+  await edit.getByLabel('สิ่งที่ต้องการปรับในบท',{exact:true}).fill('ย่อบท');
+  await press('ให้ AI ปรับบท');
+  await sent({note:'ย่อบท',auto_produce:false});
+  // A draft that stopped, for example because its script missed the length. Trying again keeps the length.
+  const change=drawer.locator('details.length-change'),other=change.getByRole('button',{name:'เขียนใหม่ด้วยความยาวนี้',exact:true});
+  const failed={status:'failed',job_id:null,target_seconds:120,estimated_seconds:null};
+  await show(failed);
+  await press('ลองใหม่');
+  await sent({note:'เล่าแบบตลก'});
+  await show(failed);
+  await change.locator('summary').click();
+  assert.equal(await length.inputValue(),'120');
+  assert.equal(await off(other),true);
+  await length.selectOption('90');assert.equal(await off(other),false);
+  await length.selectOption('120');assert.equal(await off(other),true,'nothing to change');
+  await length.selectOption('90');
+  await noOverflow(page);
+  assert.ok(await drawer.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  if(output)await drawer.screenshot({path:path.join(output,'mobile-clip-length-stopped.png'),animations:'disabled'});
+  await other.click();
+  await sent({note:'เล่าแบบตลก',target_seconds:90});
+  await until(()=>state.requests.filter(r=>r.path.endsWith('/drafts/'+draftId)).length>1,'the new draft');
+  assert.equal(await drawer.count(),1,'the window of the old draft is closed');
+  // No offer that the server would refuse, and none without the choices.
+  for(const none of [{rewrite_refusal:'เงินไม่พอ'},{uncertain_planner_charge:true},{clip_lengths:undefined}]){
+    await show({...failed,...none});
+    await drawer.getByRole('button',{name:'ทิ้ง',exact:true}).waitFor();
+    assert.equal(await change.count(),0,Object.keys(none)[0]);
+  }
+  await show({clip_lengths:undefined});
+  await edit.locator('summary').click();
+  await edit.getByLabel('สิ่งที่ต้องการปรับในบท',{exact:true}).waitFor();
+  assert.equal(await length.count(),0);
+});
+
+test('A Lemo draft names its length and starts again with another one',async({browser,state})=>{
+  const dream=require('../../lemo-worker/tests/fixtures/dream.json'),[selected,...alternatives]=dream.creative.candidates.map(c=>({...c,score:.8}));
+  const settings={version:1,engine:'lemo',mode:'auto',locked:false,tts_model:'eleven_v4',sfx_model:'eleven_text_to_sound_v3',max_usd:10};
+  state.draft={id:draftId,status:'ready',topic:'ความฝัน',note:'เล่าแบบตลก',model:'gpt-6.3-astra',reasoning:'high',usage:{},draft:{title_th:'ความฝัน',script:dream.script},
+    storyboard:{script:dream.script,creative:dream.creative},creative:{engine:'lemo',settings,selection:{selected,alternatives,plan:dream.creative,low_confidence:false}},
+    clip_lengths:clipLengths,target_seconds:90,estimated_seconds:88};
+  const {page}=await open(browser,{width:390,height:844,state});
+  await ready(page);
+  await page.evaluate(id=>openDraft(id),draftId);
+  const drawer=page.locator('.drawer'),change=drawer.locator('details.length-change');
+  await drawer.getByText('Lemo Creative Motion · คลิปยาวราว 1 นาที 28 วินาที (เลือกไว้ 1 นาทีครึ่ง)',{exact:true}).waitFor();
+  await change.locator('summary').click();
+  await change.getByLabel('ความยาวคลิป',{exact:true}).selectOption('120');
+  await change.getByText('Lemo ใช้เวลาเรนเดอร์ราว 50 นาที (ประมาณการ) และอาจต้องเพิ่มงบผลิตสูงสุด',{exact:true}).waitFor();
+  await noOverflow(page);
+  assert.ok(await drawer.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  if(output)await change.screenshot({path:path.join(output,'mobile-clip-length-lemo-draft.png'),animations:'disabled'});
+  await change.getByRole('button',{name:'เขียนใหม่ด้วยความยาวนี้',exact:true}).click();
+  await until(()=>state.requests.some(r=>r.path.endsWith('/rewrite')),'rewrite request');
+  assert.deepEqual(state.requests.filter(r=>r.path.endsWith('/rewrite')).map(r=>r.body),[{note:'เล่าแบบตลก',creative:settings,target_seconds:120}]);
+});
+
+test('The list of drafts names a length that is not one minute',async({browser})=>{
+  for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
+    const row=(id,topic,target_seconds)=>({id,topic,target_seconds,status:'ready',created_at:'2026-12-29T03:00:00Z'});
+    const state=newState({answer:(method,p)=>method==='GET'&&p==='/app/api/studio/drafts'?[{drafts:[row('d1','แสงบนผิวน้ำ',120),row('d2','เงาในน้ำ',60),row('d3','ร่างเดิม',undefined)]}]:undefined});
+    const {page,context}=await open(browser,{width,height,state});
+    await ready(page);
+    assert.deepEqual(await page.locator('.draft b').allInnerTexts(),['[2 นาที] แสงบนผิวน้ำ','เงาในน้ำ','ร่างเดิม']);
+    await noOverflow(page);
+    assert.deepEqual(state.errors,[]);
+    await context.close();
   }
 });
 
