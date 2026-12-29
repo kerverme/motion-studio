@@ -355,6 +355,7 @@ const pond=async(t:TestContext,steps:Step[],{directed=true,faults=()=>[],broken=
   const polled=async()=>{const resumed=poll(),draft=await stopped();await resumed;return draft;};
   return {id,posts,previews:()=>previews,until,stopped,parked,poll,polled,
     opened:()=>read(service,id),
+    quoted:async()=>(await service.app.request('/app/api/creative/'+id+'/estimate')).json(),
     listed:async()=>(await (await service.app.request('/app/api/studio/drafts')).json()).drafts as any[],
     // The process ended after it had saved its last round, or the given one, and before it saved the stop. Another one takes the draft up.
     restart:async(checkpoint?:unknown)=>{
@@ -395,6 +396,21 @@ test('a change to one scene, answered after the run went back to the database, c
   assert.equal(opened.waits_for_review,true);assert.deepEqual(opened.scene_progress,{done:6,total:6});
   assert.equal(listed.find(draft=>draft.id===run.id).waits_for_review,true);
   assert.equal(listed.find(draft=>draft.id===other).waits_for_review,false,'every other stop stays a failure');
+});
+
+test('the tick of the owner finishes a draft whose sounds are described in a few Thai letters',databaseOptions,async t=>{
+  // As every new Classic draft: with a creative plan, whose sounds production takes. In Thai "ใบลอย" says all that is seen.
+  const {creative}=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/nik.json',import.meta.url),'utf8')),[scene]=creative.scenes;
+  const sound=(seg:string)=>seg==='leaf'?{decision:'effects',reason:'The leaf is seen on the water',cues:[{id:'float',word:'ใบไม้',action:'ใบลอย',prompt:'A leaf brushing over water',duration:1}]}
+    :{decision:'silence',reason:'Only the voice is heard',cues:[]};
+  const plan={...pondPlan(true),creative:{...creative,scenes:pondScript.map(({id})=>({...scene,seg:id,sound:sound(id)}))}};
+  const [[,first],...drawings]=written();
+  const steps:Step[]=[['plan',id=>[(first(id) as unknown[])[0],use('plan_story',plan)]],...drawings,draw('leaf',500,{tokens:1_200_000})];
+  const run=await pond(t,steps,{columns:{creative:JSON.stringify({engine:'classic',settings:CreativeSettings.parse({engine:'classic'})})}});
+  const stopped=await run.stopped();
+  assert.equal(stopped.error,lookNotice);
+  assert.deepEqual(await run.ownerLooks(),{status:'ready',id:run.id});
+  assert.equal((await run.quoted()).error,undefined,'and its production can be ordered');
 });
 
 const looks=(times:number,directed=true)=>[...written(directed),...Array.from({length:times-1},(_,i)=>[draw(pondScript[i%6].id,600+i),submit()]).flat()];

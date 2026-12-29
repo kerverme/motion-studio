@@ -576,6 +576,32 @@ test('a request the provider rejects before processing (HTTP 400) releases its r
   assert.deepEqual([rows[0].state, rows[0].actual_usd], ['settled', 0]);
 });
 
+test('a plan with fewer sounds than production needs comes back before anything is drawn', async () => {
+  const writing: Brain = {provider: 'anthropic', model: 'claude-opus-5-5', reasoning: 'medium'};
+  const drawing: Brain = {provider: 'anthropic', model: 'claude-sonnet-5-5', reasoning: 'high'};
+  // The sounds sent with the episode texts are enough. Production does not use them: it takes those of the plan.
+  const heard = ['market', 'glasses', 'monkey'];
+  const sfx = heard.flatMap((seg, i) => [0, 1].map(offset => ({sfx: ['tick', 'ding', 'whoosh'][i], seg, at: 'ตลาด', offset, gain: 0.35, purpose: 'The receipt lands on the counter'})));
+  const withSounds = (creative: any) => ({...creative, scenes: creative.scenes.map((scene: any) => !heard.includes(scene.seg) ? scene :
+    {...scene, sound: {decision: 'effects', reason: 'The receipt is seen', cues: [0, 1].map(offset => ({id: 'bill' + offset, word: 'ตลาด', offset, action: 'บิลตก', prompt: `A receipt lands near the ${scene.seg}`, duration: 1}))}})});
+  let plans = 0;
+  const run = await runDraft({story: STORIES.fathers, writing, drawing, directed: true, row: {note: ''}, respond: (sent, decide) => {
+    const [name, args]: any = decide();
+    if (name === 'submit_episode') return Response.json(reply(sent.provider, name, {...args, sfx}, 'WRITER-PRIVATE-texts'));
+    if (name === 'approve_artwork') return Response.json(reply(sent.provider, name, {motion_review: 'open: พ่อ points toward the clue; market: พ่อ picks it up, short hold on the receipt.'}, 'DRAWER-PRIVATE-review'));
+    if (name !== 'plan_story') return undefined;
+    // The first plan asks for designed sounds and has none.
+    const creative = ++plans > 1 ? withSounds(args.creative) : args.creative;
+    return Response.json(reply(sent.provider, name, {...args, creative, sound_policy: {mode: 'designed'}}, 'WRITER-PRIVATE-plan'));
+  }});
+  assert.equal(run.failure, '');
+  assert.equal(run.status, 'ready');
+  assert.equal(plans, 2, 'the silent plan is not accepted');
+  const told = run.sent.findIndex(s => /needs at least 6 distinct motivated cues in the production plan/.test(s.text));
+  assert.equal(run.sent[told]?.role, 'writer', 'the writing brain reads what is missing');
+  assert.ok(run.sent.slice(0, told).every(s => s.role !== 'drawer'), 'no picture was paid for before that');
+});
+
 test('a plan_story cut off at the output limit, or sent without creative, gets a clear correction and the draft still finishes', async () => {
   const writing: Brain = {provider: 'anthropic', model: 'claude-opus-5-5', reasoning: 'medium'};
   const drawing: Brain = {provider: 'anthropic', model: 'claude-sonnet-5-5', reasoning: 'high'};

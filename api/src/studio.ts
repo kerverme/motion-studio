@@ -5,7 +5,7 @@ import { DEFAULT_OPENAI_MODEL, DEFAULT_REASONING as REASONING, REASONING_LEVELS,
 import {registerClassicRecovery} from './classic-recovery.js';
 import {savedLemoDraft} from './lemo-recovery.js';
 import {needsFreshPlannerConsent,legacyPlannerReceipt, registerLegacyPlannerResume} from './legacy-planner-resume.js';
-import {CreativeSettings,CreativePlanToolSchema,creativeSourceEvidence,chooseStyle,creativePrompt,releaseGates,lemoStyles} from './creative.js';
+import {CreativeSettings,type CreativeSettingsT,type CreativePlanT,CreativePlanToolSchema,creativeSourceEvidence,chooseStyle,creativePrompt,releaseGates,lemoStyles} from './creative.js';
 import {registerCreative} from './creative-routes.js';
 import {selectedContext,trendPrompt} from './trends/store.js';
 import {trendSettings} from './trends/routes.js';
@@ -1079,7 +1079,10 @@ export function buildPackage(topic: string, d: DraftT, research: Seen[]) {
   };
 }
 
-/** Validate the sounds that will actually be produced, after Creative replaces the legacy cues. */
+/** The sounds of a creative plan, as production receives them. */
+const plannedSounds=(plan:CreativePlanT,settings:CreativeSettingsT)=>plan.scenes.flatMap(scene=>scene.sound.cues.map(c=>({id:scene.seg+'_'+c.id,prompt:c.prompt,duration:c.duration,model_id:settings.sfx_model,cues:[{seg:scene.seg,word:c.word,n:c.occurrence,offset:c.offset,gain:c.gain}],purpose:c.action})));
+/** Validate the sounds that will actually be produced, after Creative replaces the legacy cues. The plan step uses the same rules: at
+ * the end nobody can change a plan any more. How a sound is described is left to the schema of the plan, since "น้ำหก" says it all. */
 export function creativePackageProblems(pkg:any, board:StoryboardT, ownerNote=''):string[] {
   const errors:string[]=[], actual:{seg:string;key:string;effect:string}[]=[];
   const scripts=new Map<string,string>(pkg.script.map((s:any)=>[s.id,s.text]));
@@ -1090,7 +1093,6 @@ export function creativePackageProblems(pkg:any, board:StoryboardT, ownerNote=''
     if(found<0)errors.push(`Creative sound ${fx.id}: spoken anchor/occurrence is missing in ${cue.seg}`);
     const effect=String(fx.prompt||'').trim().toLowerCase().replace(/\s+/g,' ');
     actual.push({seg:cue.seg,effect,key:JSON.stringify([effect,cue.seg,word,cue.n||0,cue.offset||0])});
-    if(board.direction_version===1 && String(fx.purpose||'').trim().length<8)errors.push(`Creative sound ${fx.id}: describe the visible event it makes audible`);
   }
   if(board.direction_version===1){
     let policy;
@@ -1281,7 +1283,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       }
     }
     pkg.voice={...pkg.voice,voice_id:settings.voice_id||pkg.voice.voice_id,model_id:settings.tts_model,language_code:'th'};
-    pkg.sfx=selection.plan.scenes.flatMap(scene=>scene.sound.cues.map(c=>({id:scene.seg+'_'+c.id,prompt:c.prompt,duration:c.duration,model_id:settings.sfx_model,cues:[{seg:scene.seg,word:c.word,n:c.occurrence,offset:c.offset,gain:c.gain}],purpose:c.action})));
+    pkg.sfx=plannedSounds(selection.plan,settings);
     // No unquoted music generation when a default track is unavailable.
     if(row.creative.engine==='lemo')pkg.music={source:row.music_mode==='ai'?'generate':'default',prompt:'Instrumental soundtrack, no vocals. '+selection.plan.analysis.tone,model_id:'music_v1',volume:.2};
     pkg.storyboard=board.shots;
@@ -1952,6 +1954,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             if(row.creative){
               if(!plan.creative)throw new Error('creative: Required. Include the complete creative object in plan_story, as its schema describes.');
               const selection=chooseStyle(plan.creative,row.creative.settings,plan.script);
+              // What production would refuse at the end comes back now, while nothing is drawn.
+              const missing=active.lemo?[]:creativePackageProblems({script:plan.script,sfx:plannedSounds(selection.plan,row.creative.settings)},plan,row.note||'');
+              if(missing.length)throw new Error('creative.scenes sound: '+missing.join('; ')+'. Save the complete corrected plan with plan_story.');
               row.creative={...row.creative,settings:row.creative.settings.locked?{...row.creative.settings,mode:'manual',manual_style:selection.selected.id}:row.creative.settings,selection};
               await db.query('UPDATE drafts SET creative=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify(row.creative)]);
             }
