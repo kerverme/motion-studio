@@ -9,10 +9,12 @@ require('tsx/cjs');
 const {sampleRow}=require('./parallax-sample.ts');
 const {quoteCosts,completedCosts}=require('../src/clip-costs.ts');
 const {Board,makeBoard,ParallaxSettings,styles,cameras,transitions,effects}=require('../src/parallax-board.ts');
+const {lengthOptions}=require('../src/clip-length.ts');
 const caps={enabled:true,production:true,styles,cameras,transitions,effects,fps60:false};
 const levels={'gpt-6.3-astra':['low','medium','high','xhigh','max']};
 const status={llm:true,web_search:true,provider:'openai',model:'gpt-6.3-astra',models:[{id:'gpt-6.3-astra',label:'Astra',drawing_default:'xhigh',drawing_levels:levels['gpt-6.3-astra']}],
-  reasoning:'medium',reasoning_levels:['low','medium','high'],daily_limit:20,drafts_today:0,max_credits:4500,creative:{enabled:true,styles:[]}};
+  reasoning:'medium',reasoning_levels:['low','medium','high'],daily_limit:20,drafts_today:0,max_credits:4500,creative:{enabled:true,styles:[]},
+  clip_lengths:lengthOptions({max_input_tokens:1200000,max_turns:48,max_credits:4500,max_output_tokens:{}})};
 const sample=sampleRow();
 const {topic}=sample;
 const draft={id,title:topic,topic,draft:sample.draft,creative:{engine:'lemo'},parallax:true,status:'ready',created_at:'2026-12-11T12:00:00Z'};
@@ -109,7 +111,9 @@ async function test(browser,mobile){
     if(mobile)await page.setViewportSize(size);
     await engine.selectOption('lemo');
     assert.equal(await by('สไตล์ภาพ Parallax').isVisible(),false);
+    await by('ความยาวคลิป').selectOption('180');
     await engine.selectOption('parallax_25d');
+    assert.equal(await by('ความยาวคลิป').isVisible(),false,'Parallax has its own target length');
     await by('ความยาวเป้าหมาย').selectOption('30');
     assert.deepEqual(await by('จำนวนฉาก').locator('option').evaluateAll(nodes=>nodes.map(n=>n.value)),['auto','5','6','7','8']);
     await by('จำนวนฉาก').selectOption('6');await by('จำนวนเลเยอร์ต่อฉาก').selectOption('4');
@@ -129,7 +133,7 @@ async function test(browser,mobile){
     await click('เริ่มค้นและวางสตอรีบอร์ด');
     await by('บทพากย์ s01').waitFor();
     const creation=events.find(e=>e.p.endsWith('/studio/drafts')).data;
-    assert.equal(creation.parallax_planning_approved,true);assert.equal(creation.auto_produce,false);
+    assert.equal(creation.parallax_planning_approved,true);assert.equal(creation.auto_produce,false);assert.equal('target_seconds' in creation,false);
     assert.equal(creation.parallax.scene_brain.reasoning,'max');assert.equal(creation.parallax.writing_brain.reasoning,'medium');
     assert.equal(creation.parallax.reference,'a'.repeat(64));assert.equal(creation.parallax.scene_count,6);
     assert.equal(creation.parallax.resolution,'2K');

@@ -5,7 +5,7 @@ import { DEFAULT_OPENAI_MODEL, DEFAULT_REASONING as REASONING, REASONING_LEVELS,
 import {registerClassicRecovery} from './classic-recovery.js';
 import {savedLemoDraft} from './lemo-recovery.js';
 import {needsFreshPlannerConsent,legacyPlannerReceipt, registerLegacyPlannerResume} from './legacy-planner-resume.js';
-import {CreativeSettings,type CreativeSettingsT,type CreativePlanT,CreativePlanToolSchema,creativeSourceEvidence,chooseStyle,creativePrompt,releaseGates,lemoStyles} from './creative.js';
+import {CreativeSettings,type CreativeSettingsT,type CreativePlanT,creativePlanTool,creativeSourceEvidence,chooseStyle,creativePrompt,releaseGates,lemoStyles} from './creative.js';
 import {registerCreative} from './creative-routes.js';
 import {selectedContext,trendPrompt} from './trends/store.js';
 import {trendSettings} from './trends/routes.js';
@@ -18,6 +18,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { communityBlock, CommunityRefusal } from './community.js';
 import { randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,6 +47,7 @@ import {parseClassicBrains,draftBrains,sameClassicBrains,sameModel,addStage,draw
 import {OUTPUT_LIMITS,adaptiveThinking,boundThinking,thinksByDefault,claudeToolUses,geminiTools,geminiContents,geminiUsage,geminiRequest,imagePart} from './planner-providers.js';
 import {modelPricing,turnCost,THB_PER_USD} from './clip-costs.js';
 import {readClaudeStream} from './anthropic-stream.js';
+import {MAX_SCENES,MAX_SOUNDS,MAX_LENGTH_RETURNS,DEFAULT_SECONDS,chosenSeconds,clipLength,clipSeconds,fitPrompt,lengthLimits,lengthNotice,lengthOptions,lengthProblem,lengthStop,outputLimit,parseClipLength,scriptFeedback} from './clip-length.js';
 
 const env = process.env;
 const ANTHROPIC_URL = (env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com').replace(/\/$/, '');
@@ -214,7 +216,7 @@ async function claude(body: any) {
       headers: { 'x-api-key': env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01', 'content-type': 'application/json',
         ...(body.thinking?.block_binding ? { 'anthropic-beta': 'thinking-binding-controls-2026-08-01' } : {}) },
       body: JSON.stringify({...body, stream: true}),
-      signal: AbortSignal.timeout(600_000),
+      signal: AbortSignal.timeout(Math.max(1, Math.ceil((body.max_tokens || 0) / 32_000)) * 600_000), // ten minutes, and as long again for a longer answer
     });
     if (r.ok && (r.headers.get('content-type') || '').includes('text/event-stream')) return readClaudeStream(r.body);
     const j: any = await r.json().catch(() => ({}));
@@ -257,9 +259,12 @@ function sceneRepairPrompt(repairs: { seg: string; problem: string }[]) {
 // which research tools are usable right now (changes during a draft when Firecrawl runs out of credits or the web search budget is spent)
 // brains: the draft stores its own Classic brain pair (creative.classic_brains). Only those drafts use the
 // role-aware request shape below; older drafts and the Lemo writer keep the base requests unchanged.
-type Active = { planner?:BrainProvider; brains?: boolean; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean; parallax?: boolean };
+// target_seconds: the clip length that the owner chose, unless it is the default. It is part of the run, so a restart keeps it.
+type Active = { planner?:BrainProvider; brains?: boolean; target_seconds?: number; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean; parallax?: boolean };
 const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' || (a.planner??PROVIDER) !== 'openai').filter(t => ['submit_episode','plan_story','revise_story',...ARTWORK_TOOLS.map(x=>x.name)].includes(t.name) || (t.name === 'read_source_material' ? !!a.source : t.name === 'read_page' ? !!env.OPENAI_API_KEY : t.name === 'openai_search' && !a.drawing && a.ws)).filter(t=>!a.lemo||!ARTWORK_TOOLS.some(x=>x.name===t.name)).map(t => {
-  if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...t.input_schema.properties,creative:CreativePlanToolSchema},required:[...(t.input_schema.required||[]),'creative']}};
+  const {max_scenes}=clipLength(a.target_seconds);
+  if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...t.input_schema.properties,creative:creativePlanTool(max_scenes)},required:[...(t.input_schema.required||[]),'creative']}};
+  if(t.name==='revise_story'){const {segments}=(t.input_schema as any).properties;return {...t,input_schema:{...t.input_schema,properties:{segments:{...segments,maxItems:max_scenes}}}};}
   if (t.name !== 'submit_episode') return t;
   const schema:any = t.input_schema;
   if (a.lemo) {
@@ -294,6 +299,14 @@ function toolsFor(a: Active, role: Role) {
 }
 const effortFor = (a: Active, role: Role, effort?: string) => role === 'drawing' ? a.drawingEffort ?? effort : role === 'writing' ? effort : a.drawing ? a.drawingEffort ?? effort : effort;
 const stageFor = (a: Active, role: Role): 'writing' | 'drawing' => role === 'single' ? (a.drawing ? 'drawing' : 'writing') : role;
+// A longer plan needs a longer answer. A separate drawing brain sends one scene at a time, however long the clip is.
+const answerLimit = (limit: number, a: Active, role: Role) => role === 'drawing' ? limit : outputLimit(limit, clipLength(a.target_seconds));
+/** A refusal that names what it measured. `fault` is the same for every measurement, so that the third one stops the draft. */
+const refusal = (message: string, fault?: string) => Object.assign(new Error(message), {fault});
+/** Faults of a draft of a chosen length: a call that comes before the script is ready, a script too far off to replace the saved
+ *  one, and a plan with too many scenes or sounds. They are counted over all tools, until the draft gets on. */
+const TOO_EARLY = 'the script goes first', TOO_FAR_OFF = 'clip length', TOO_MANY_SCENES = 'too many segments', TOO_MANY_SOUNDS = 'too many sounds';
+const LENGTH_FAULTS = [TOO_EARLY, TOO_FAR_OFF, TOO_MANY_SCENES, TOO_MANY_SOUNDS];
 const forcedNote = (force: string) => `Studio requires the ${force} tool for this step. Respond only by calling ${force}.`;
 const focusedNote = (rs: ToolResult[], note?: string) => 'Studio completed a focused step outside this transcript. Its tool results: ' +
   rs.map(r => (r.is_error ? 'ERROR: ' : '') + r.content).join('\n').slice(0, 6000) + (note ? '\n' + note : '');
@@ -330,7 +343,7 @@ function anthropicConversation(system: string, messages: any[], model: string, a
         last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
         const level=active.drawing ? active.drawingEffort ?? effort : effort;
         const resp = await request({ model, ...(thinks && boundThinking(model) ? { thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } } } : {}),
-          ...(level&&level!=='auto'?{output_config:{effort:level}}:{}), max_tokens: thinks ? OUTPUT_LIMITS.anthropic[stageFor(active, role)] : 16000, system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
+          ...(level&&level!=='auto'?{output_config:{effort:level}}:{}), max_tokens: answerLimit(thinks ? OUTPUT_LIMITS.anthropic[stageFor(active, role)] : 16000, active, role), system: sys, tools: activeTools(active).filter(t=>!allowed || allowed.has(t.name)), messages: msgs,
           ...(force && !thinks ? { tool_choice: { type: 'tool', name: force } } : {}) });
         messages.push({ role: 'assistant', content: resp.content });
         const u = resp.usage || {};
@@ -356,7 +369,7 @@ function anthropicConversation(system: string, messages: any[], model: string, a
       if (typeof last.content === 'string') last.content = [{ type: 'text', text: last.content }];
       last.content[last.content.length - 1].cache_control = { type: 'ephemeral' };
       const resp = await request({ model, ...(adaptiveThinking(model) ? { thinking: { type: 'adaptive', ...(boundThinking(model) ? { block_binding: { prefix_mismatch_behavior: 'drop_block' } } : {}) } } : {}),
-        ...(level && level !== 'auto' ? { output_config: { effort: level } } : {}), max_tokens: OUTPUT_LIMITS.anthropic[stageFor(active, role)], system: sys, tools, messages: msgs });
+        ...(level && level !== 'auto' ? { output_config: { effort: level } } : {}), max_tokens: answerLimit(OUTPUT_LIMITS.anthropic[stageFor(active, role)], active, role), system: sys, tools, messages: msgs });
       const uses: ToolUse[] = claudeToolUses(resp);
       side = !!focused && uses.length > 0;
       if (!focused) messages.push({ role: 'assistant', content: resp.content });
@@ -412,7 +425,7 @@ function geminiConversation(system: string, contents: any[], model: string, acti
       if (note && focused && tail?.role === 'user') tail.parts.push({ text: note });
       const resp = await request({ systemInstruction: { parts: [{ text: system }] }, contents: request_contents,
         ...(declarations ? { tools: declarations, toolConfig: { functionCallingConfig: forced ? { mode: 'ANY', allowedFunctionNames: [force] } : { mode: 'AUTO' } } } : {}),
-        generationConfig: { maxOutputTokens: OUTPUT_LIMITS.gemini[stageFor(active, role)], ...(level && level !== 'auto' ? { thinkingConfig: { thinkingLevel: level.toUpperCase() } } : {}) } });
+        generationConfig: { maxOutputTokens: answerLimit(OUTPUT_LIMITS.gemini[stageFor(active, role)], active, role), ...(level && level !== 'auto' ? { thinkingConfig: { thinkingLevel: level.toUpperCase() } } : {}) } });
       const candidate = resp.candidates?.[0];
       const parts: any[] = Array.isArray(candidate?.content?.parts) ? candidate.content.parts : [];
       calls = parts.filter(p => p.functionCall?.name).map((p, i) => ({ id: typeof p.functionCall.id === 'string' && p.functionCall.id ? p.functionCall.id : `gemini-${contents.length}-${i}`, name: p.functionCall.name, native: !!p.functionCall.id }));
@@ -455,7 +468,7 @@ function openaiConversation(system: string, input: any[], model: string, effort:
       const research = role !== 'drawing' && active.ws && !active.drawing;
       if (research) tools.push({ type: 'web_search', search_context_size: WEB_SEARCH_CONTEXT, user_location: { type: 'approximate', country: 'TH', city: 'Bangkok', region: 'Bangkok', timezone: 'Asia/Bangkok' } });
       const resp = await openai({ model, instructions: system, input: focused ?? input, tools, reasoning: { effort: effortFor(active, role, effort) ?? effort }, ...(research ? { include: ['web_search_call.action.sources'] } : {}),
-        max_output_tokens: role === 'writing' ? OUTPUT_LIMITS.openai.writing : OUTPUT_LIMITS.openai[stageFor(active, role)],
+        max_output_tokens: answerLimit(role === 'writing' ? OUTPUT_LIMITS.openai.writing : OUTPUT_LIMITS.openai[stageFor(active, role)], active, role),
         parallel_tool_calls: false, max_tool_calls: Math.max(1, Math.min(3, MAX_WEB_SEARCH - (active.searches || 0))),
         tool_choice: force ? { type: 'function', name: force } : 'auto' }, onProgress, request);
       const out: any[] = resp.output || [];
@@ -490,7 +503,10 @@ function openaiConversation(system: string, input: any[], model: string, effort:
 // Exported for wire-level tests of every provider and reasoning level; not used by routes.
 export const plannerAdapters = { openai: openaiConversation, anthropic: anthropicConversation, gemini: geminiConversation };
 
-export function systemPrompt(a: Active, mode: 'name_story' | 'general' = 'name_story', directionVersion:0|1=0, visualVersion:0|1=0) {
+/** The instructions of a one-minute clip, fitted to the length that the owner chose. */
+export const systemPrompt = (a: Active, mode: 'name_story' | 'general' = 'name_story', directionVersion:0|1=0, visualVersion:0|1=0) =>
+  fitPrompt(oneMinuteInstructions(a, mode, directionVersion, visualVersion), clipLength(a.target_seconds), a.lemo ? 'lemo' : 'classic');
+function oneMinuteInstructions(a: Active, mode: 'name_story' | 'general', directionVersion:0|1, visualVersion:0|1) {
   const d = nowBkk();
   const ce = d.getUTCFullYear(), be = ce + 543;
   const research = `## Research rule (the owner's standing instruction — non-negotiable)
@@ -800,10 +816,11 @@ export const Draft = z.object({
   story_mode: z.enum(['name_story','general']).optional(),
   storyboard: Storyboard.optional(),
   motion_review:z.string().trim().min(20).max(1500).optional(),
+  target_seconds: z.number().int().positive().optional(),   // the clip length that the owner chose, set by the server; none = the default
   title_th: z.string().min(4).max(90),
   angle: z.string().default(''),
   format: z.string().default(''),
-  script: z.array(z.object({ id: z.string().regex(/^[a-z0-9_]{1,24}$/), text: z.string().min(3).max(500), beat: z.enum(BEATS).default('info') })).min(4).max(14),
+  script: z.array(z.object({ id: z.string().regex(/^[a-z0-9_]{1,24}$/), text: z.string().min(3).max(500), beat: z.enum(BEATS).default('info') })).min(4).max(MAX_SCENES),
   scenes: z.array(z.object({ seg: z.string(), type: z.enum(TEMPLATES), code: z.string().max(6000).optional() }).passthrough()).min(1),
   art: z.string().max(9000).default(''),   // shared drawing helpers for this story's "custom" scenes (engine/artkit.py)
   sources: z.array(z.object({
@@ -813,7 +830,7 @@ export const Draft = z.object({
   claims: z.array(z.object({ text: z.string(), source_ids: z.array(z.number().int().min(0)).default([]), kind: z.enum(['fact', 'assumption', 'opinion', 'community']).default('fact') })).min(1),
   captions: z.object({ facebook: z.string(), instagram: z.string(), tiktok: z.string(), youtube: z.string(), twitter: z.string() }),
   sfx: z.array(z.object({ sfx: z.string(), seg: z.string(), at: z.string(), gain: z.number().min(0).max(1.2).default(0.5),
-    prompt: z.string().max(140).optional(), duration: z.number().min(0.5).max(4).optional(),purpose:z.string().trim().max(240).optional(),n:z.number().int().min(0).optional(),offset:z.number().min(-0.5).max(2).optional() })).max(14).default([]),
+    prompt: z.string().max(140).optional(), duration: z.number().min(0.5).max(4).optional(),purpose:z.string().trim().max(240).optional(),n:z.number().int().min(0).optional(),offset:z.number().min(-0.5).max(2).optional() })).max(MAX_SOUNDS).default([]),
   music: z.string().default('playful'),
   music_brief: z.object({ tempo_bpm: z.number().min(60).max(150).optional(), instruments: z.string().max(160).optional(), feel: z.string().max(200).optional() }).optional(),
   style: z.string().optional(),
@@ -855,7 +872,7 @@ function iconRefs(node: any, out: string[] = []) {
 // After the owner edits narration, a timing word that is gone only moves that animation to its approximate position.
 const SOFT = /timing word|sfx .*word/;
 // The owner's own edits are never blocked by storytelling rules; they are shown as warnings instead.
-const OWNER_SOFT = /timing word|sfx .*word|hook|re-hook|beat "cta"|both use|is used \d+ times|format|scene sequence|action|main character big|must be seen big|opening question|claim about how many/;
+const OWNER_SOFT = /clip length|timing word|sfx .*word|hook|re-hook|beat "cta"|both use|is used \d+ times|format|scene sequence|action|main character big|must be seen big|opening question|claim about how many/;
 const isOwnerSoft = (problem:string) => !/^(?:presentation |direction |storyboard |recurring (?:reference )?character )/.test(problem) && OWNER_SOFT.test(problem);
 
 // problems: must be fixed. warnings: shown to the owner, do not block.
@@ -865,6 +882,28 @@ export type Recent = { format: string; types: string[]; title: string; style?: s
 export function timing(script: { text: string }[]) {
   let t = 0;
   return script.map((s) => { const start = t; const dur = s.text.replace(/\s+/g, '').length / CPS; t += dur + 0.35; return { start, dur, end: start + dur }; });
+}
+
+/** The hook, re-hook and closing rules of a Classic script. They need nothing drawn, so a plan can be checked with them. */
+function retentionProblems(script: { id: string; text: string; beat: string }[]): StoryProblem[] {
+  const problems: StoryProblem[] = [];
+  const add = (en: string, th: string) => { problems.push({ en, th }); };
+  const tm = timing(script), first = script[0], last = script[script.length - 1];
+  if (first.beat !== 'hook') add(`segment 1 (${first.id}) must have beat "hook"`, `ฉากแรก (${first.id}) ยังไม่ใช่ช่วงฮุค`);
+  if (tm[0].dur > HOOK_SECS + 0.2) add(`the hook "${first.id}" takes about ${tm[0].dur.toFixed(1)} s; it must land within ${HOOK_SECS} s (≤ ${HOOK_SECS * CPS} characters)`,
+    `ฮุค (${first.id}) ยาวราว ${tm[0].dur.toFixed(1)} วินาที เกิน ${HOOK_SECS} วินาที`);
+  if (last.beat !== 'cta') add(`the last segment (${last.id}) must have beat "cta" and ask viewers something to answer in the comments`,
+    `ฉากสุดท้าย (${last.id}) ยังไม่ชวนคนดูคอมเมนต์`);
+  const hooks = script.map((s, i) => ({ s, i })).filter((x) => x.s.beat === 'hook' || x.s.beat === 'rehook').map((x) => x.i);
+  const marks = [...new Set([0, ...hooks.map((i) => tm[i].start), tm[tm.length - 1].start])].sort((x, y) => x - y);
+  for (let k = 1; k < marks.length; k++) {
+    const gap = marks[k] - marks[k - 1];
+    if (gap <= REHOOK_SECS + 0.5) continue;
+    const from = script.find((_, i) => Math.abs(tm[i].start - marks[k - 1]) < 1e-6)?.id ?? 'the start';
+    add(`no re-hook for ${gap.toFixed(1)} s after "${from}" (about ${marks[k - 1].toFixed(0)}–${marks[k].toFixed(0)} s); add a "rehook" segment so there is one at least every ${REHOOK_SECS} s`,
+      `หลังฉาก ${from} ไม่มีช่วงดึงกลับนาน ${gap.toFixed(1)} วินาที (ไม่ควรเกิน ${REHOOK_SECS})`);
+  }
+  return problems;
 }
 
 export function checkDraft(d: DraftT, seen: Map<string, Seen> | null, recent: Recent[] = [], opts: { requiredNames?: string[]; bespoke?: boolean; ownerNote?:string; allowPendingMotionReview?:boolean } = {}) {
@@ -894,9 +933,16 @@ export function checkDraft(d: DraftT, seen: Map<string, Seen> | null, recent: Re
     if (/[A-Za-z]{3,}/.test(s.text)) warnings.push(`script ${s.id}: English letters will be read by the Thai voice; Thai transliteration sounds better`);
     for (const ph of s.text.split(/\s+/)) if (ph.length > 40) warnings.push(`script ${s.id}: long phrase without spaces (subtitle will be long): "${ph.slice(0, 30)}…"`);
   }
-  const chars = d.script.reduce((n, s) => n + s.text.length, 0);
-  if (chars < 350) problems.push(`narration is too short (${chars} characters); aim for 450–1000`);
-  if (chars > 1200) problems.push(`narration is too long (${chars} characters); keep it under 1000 (about 75 seconds)`);
+  const length = clipLength(d.target_seconds), chars = d.script.reduce((n, s) => n + s.text.length, 0);
+  if (length.seconds === DEFAULT_SECONDS) {
+    if (chars < 350) problems.push(`narration is too short (${chars} characters); aim for 450–1000`);
+    if (chars > 1200) problems.push(`narration is too long (${chars} characters); keep it under 1000 (about 75 seconds)`);
+  } else {
+    const off = lengthProblem(length, d.script, 'classic');
+    if (off?.hard) problems.push(off.en);   // a little off is a note on the page of the draft (lengthNotice)
+  }
+  if (d.script.length > length.max_scenes) problems.push(`the draft has ${d.script.length} scenes; a clip of this length takes at most ${length.max_scenes}`);
+  if (d.sfx.length > length.max_sounds) problems.push(`the draft has ${d.sfx.length} sound cues; a clip of this length takes at most ${length.max_sounds}`);
   const scenesBySeg = new Map(d.scenes.map((s) => [s.seg, s]));
   for (const id of ids) if (!scenesBySeg.has(id)) problems.push(`no scene for segment ${id}`);
   for (const sc of d.scenes) {
@@ -959,20 +1005,7 @@ export function checkDraft(d: DraftT, seen: Map<string, Seen> | null, recent: Re
     if (who && !names.has(who)) problems.push(`scene ${sc.seg}: ${k}.who "${who}" is not in cast`);
   }
   // ---- retention rules
-  const tm = timing(d.script);
-  const first = d.script[0], last = d.script[d.script.length - 1];
-  if (first.beat !== 'hook') problems.push(`segment 1 (${first.id}) must have beat "hook"`);
-  if (tm[0].dur > HOOK_SECS + 0.2) problems.push(`the hook "${first.id}" takes about ${tm[0].dur.toFixed(1)} s; it must land within ${HOOK_SECS} s (≤ ${HOOK_SECS * CPS} characters)`);
-  if (last.beat !== 'cta') problems.push(`the last segment (${last.id}) must have beat "cta" and ask viewers something to answer in the comments`);
-  const hooks = d.script.map((s, i) => ({ s, i })).filter((x) => x.s.beat === 'hook' || x.s.beat === 'rehook').map((x) => x.i);
-  const marks = [...new Set([0, ...hooks.map((i) => tm[i].start), tm[tm.length - 1].start])].sort((x, y) => x - y);
-  for (let k = 1; k < marks.length; k++) {
-    const gap = marks[k] - marks[k - 1];
-    if (gap > REHOOK_SECS + 0.5) {
-      const from = d.script.find((_, i) => Math.abs(tm[i].start - marks[k - 1]) < 1e-6)?.id ?? 'the start';
-      problems.push(`no re-hook for ${gap.toFixed(1)} s after "${from}" (about ${marks[k - 1].toFixed(0)}–${marks[k].toFixed(0)} s); add a "rehook" segment so there is one at least every ${REHOOK_SECS} s`);
-    }
-  }
+  problems.push(...retentionProblems(d.script).map(p => p.en));
   // a hook or re-hook must change the picture the moment it starts: its first visual has to fire early in the segment
   for (const sg of d.script) {
     if (sg.beat !== 'hook' && sg.beat !== 'rehook') continue;
@@ -1035,6 +1068,10 @@ export function checkDraft(d: DraftT, seen: Map<string, Seen> | null, recent: Re
 }
 
 // ---------------------------------------------------------------- draft -> episode package
+// The maxima of a one-minute draft. Those of the other lengths follow from them (clip-length.ts).
+const ONE_MINUTE_LIMITS = { max_input_tokens: MAX_INPUT_TOKENS, max_turns: MAX_TURNS, max_credits: DRAFT_MAX_CREDITS, max_output_tokens: OUTPUT_LIMITS };
+/** The most voice, music and sound credits that a draft may use. */
+const draftCredits = (d: { target_seconds?: number }) => lengthLimits(clipLength(d.target_seconds), ONE_MINUTE_LIMITS).max_credits;
 export function sceneCode(d: DraftT) {
   const spec = { presentation_version:d.storyboard?.presentation_version || 0, opening_frame_cover: d.cover_mode === 'opening_frame', strict_art: !!d.storyboard, scenes: d.scenes, text: Object.fromEntries(d.script.map((s) => [s.id, s.text])), cast: d.cast, art: d.art || '' };
   return `"""Generated episode: scenes are data rendered by engine.templates (code-drawn templates, no images)."""\nimport json\nfrom engine.templates import build_scenes\n\nSPEC = json.loads(${JSON.stringify(JSON.stringify(spec))})\nSCENES = build_scenes(SPEC)\n`;
@@ -1083,7 +1120,7 @@ export function buildPackage(topic: string, d: DraftT, research: Seen[]) {
       ? { mode: 'opening_frame' as const, seg: d.script[0].id, offset: 0, title: d.thumbnail?.title || d.title_th.slice(0, 40) }
       : { seg: thumbSeg, offset: 1.5, title: d.thumbnail?.title || d.title_th.slice(0, 40) },
     ...(d.cover_mode !== 'opening_frame' && d.story_mode !== 'general' && d.cast.length ? { cover: { who: d.cast[0].name, name: (d.cover?.name || d.cast[0].name).slice(0, 20), line: (d.cover?.line || d.thumbnail?.title || d.title_th).slice(0, 40) } } : {}),
-    budget: { max_credits: DRAFT_MAX_CREDITS },
+    budget: { max_credits: draftCredits(d) },
   };
 }
 
@@ -1113,6 +1150,10 @@ export function creativePackageProblems(pkg:any, board:StoryboardT, ownerNote=''
   }
   return errors;
 }
+
+/** How often the planner looks for a preview, every 1.5 seconds: two minutes, and longer for more scenes than a one-minute clip
+ * has. The worker gives a check the same time (worker/motion_worker/artcheck.py, check_seconds). */
+export const previewPolls = (scenes: number) => 80 + 8 * Math.max(0, scenes - 10);
 
 // ---------------------------------------------------------------- the generator
 type Deps = {
@@ -1299,7 +1340,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     pkg.storyboard=board.shots;
     if(settings.engine==='classic'){
       const problems=[...creativePackageProblems(pkg,board,row.note||''),...deps.validate(pkg)];
-      if(!problems.length && deps.estimateCredits(pkg)>DRAFT_MAX_CREDITS)problems.push(`Creative production audio exceeds the ${DRAFT_MAX_CREDITS} credit limit`);
+      const credits=pkg.budget.max_credits;
+      if(!problems.length && deps.estimateCredits(pkg)>credits)problems.push(`Creative production audio exceeds the ${credits} credit limit`);
       if(problems.length)throw Error(problems.join('; '));
     }
     return pkg;
@@ -1312,7 +1354,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const errs = [...deps.validate(pkg)];
     if (!errs.length) errs.push(...deps.researchFreshness(pkg));
     const est = errs.length ? null : deps.estimateCredits(pkg);
-    if (est != null && est > DRAFT_MAX_CREDITS) errs.push(`estimated ElevenLabs cost ${est} credits is over the ${DRAFT_MAX_CREDITS} limit: shorten the narration`);
+    if (est != null && est > draftCredits(d)) errs.push(`estimated ElevenLabs cost ${est} credits is over the ${draftCredits(d)} limit: shorten the narration`);
     return { pkg, errs, est };
   }
 
@@ -1327,7 +1369,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (!customs.length) return { errors: [], frames: [] };
     const ins = await db.query('INSERT INTO art_checks (draft_id, payload) VALUES ($1,$2) RETURNING id', [id, JSON.stringify(payload)]);
     const cid = ins.rows[0].id;
-    for (let i = 0; i < 80; i++) {   // up to ~2 minutes
+    // The worker draws one preview at a time, so the time of this one starts when no other is being drawn. A worker that was stopped
+    // leaves its preview behind as running: the wait for others is never longer than the longest preview may take.
+    for (let i = 0, behind = previewPolls(MAX_SCENES); i < previewPolls(customs.length); i++) {
       await new Promise((r) => setTimeout(r, 1500));
       const r = (await db.query('SELECT status, result FROM art_checks WHERE id=$1', [cid])).rows[0];
       if (r?.status === 'done' || r?.status === 'error') {
@@ -1345,6 +1389,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         }
         return { errors, frames: (res.scenes || []).filter((sc: any) => sc.frames?.length).map((sc: any) => ({ seg: sc.seg, images: sc.frames, ...(sc.motion?{motion:sc.motion}:{}),...(sc.motion_strip?{motion_strip:sc.motion_strip}:{}) })) };
       }
+      if (r?.status === 'pending' && behind > 0 && (await db.query("SELECT 1 FROM art_checks WHERE status='running' AND id<>$1 AND created_at > now() - interval '15 minutes' LIMIT 1", [cid])).rows.length) { behind--; i--; }
     }
     await db.query("UPDATE art_checks SET status='error' WHERE id=$1 AND status='pending'", [cid]);
     return null;
@@ -1367,6 +1412,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     const drawer: Brain | null = brains?.drawing ?? null;
     const separate = !!brains?.separate;
+    // A longer clip has more scenes to write and draw, so its draft may use more rounds and tokens.
+    const length = clipLength(row.target_seconds), chosen = chosenSeconds(row.target_seconds);
+    const { max_turns: maxTurns, max_input_tokens: maxInputTokens } = lengthLimits(length, ONE_MINUTE_LIMITS);
     // Missing keys stop the draft before any request leaves the process (not ambiguous spend).
     for (const brain of brains ? [brains.writing, brains.drawing] : []) {
       const key = PROVIDER_KEYS[brain.provider];
@@ -1461,7 +1509,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       checkEffort(brains.writing,'writing','classic');
       checkEffort(brains.drawing,'drawing','classic');
     } else if(drawingEffort)checkEffort({provider:planner,model:row.model,reasoning:drawingEffort},'drawing');
-    const active: Active = { planner, ...(brains ? {brains: true} : {}), drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo',...(row.creative?.parallax?{parallax:true}:{}) };
+    const active: Active = { planner, ...(brains ? {brains: true} : {}), ...(chosen ? {target_seconds: chosen} : {}), drawingEffort, fc: cfg0.firecrawl, ws: cfg0.web_search, source: !!sourceText,creative:!!row.creative,lemo:row.creative?.engine==='lemo',...(row.creative?.parallax?{parallax:true}:{}) };
     const researchJob = row.research_job_id || row.id;
     // When PostgreSQL begins to stop, this session goes on while new connections are refused, and the ledger needs one.
     const fcStore = new PgResearchBudget(patient(pool,'studio planner'));
@@ -1552,9 +1600,17 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (storyboard) { const problem = referencePresenterProblem(storyboard, recurringCharacter, reqChars[0]?.name); if (problem) throw new Error(problem); }
     let artwork: ArtworkState = saved?.artwork ?? row.artwork ?? emptyArtwork();
     let sceneRepairs: ReturnType<typeof sceneRenderRepairs> = saved?.sceneRepairs ?? sceneRenderRepairs(row.problems, artwork);
-    active.drawing = !!storyboard;
-    if (storyboard && !saved) compactSource();
-    if (storyboard && !saved) conv.say((active.lemo?'Resume the saved Lemo storyboard. Submit metadata only; drawing happens after production approval. Fiction with only assumptions/opinions needs no external citation.':separate?'Resume the saved storyboard and artwork. The drawing brain draws any missing pieces; submit the episode metadata when Studio asks.':'Resume the saved storyboard and artwork. Only draw missing pieces.')+' Previously retrieved source metadata (open exact pages with read_page if you need the figures): ' + JSON.stringify([...seen.values()]) + '\nSaved plan: ' + JSON.stringify(storyboard) + '\nSaved artwork: ' + JSON.stringify(artwork));
+    const lengthOf = (script: StoryboardT['script']) => lengthProblem(length, script, active.lemo ? 'lemo' : 'classic');
+    const storyChecks = (script: StoryboardT['script']): StoryProblem[] => {
+      const off = lengthOf(script);
+      return [...(off ? [off] : []), ...(active.lemo ? storyProblems(script) : retentionProblems(script))];
+    };
+    // The run before this one stopped because of the length and drew nothing: this one begins with the repair of that script.
+    const unfitted = !saved && !active.lemo && !!storyboard && !artwork.scenes.length && !!lengthOf(storyboard.script)?.hard;
+    const refit = unfitted ? scriptFeedback(storyChecks(storyboard!.script)) : null;
+    active.drawing = !!storyboard && !refit;
+    if (storyboard && !saved && !refit) compactSource();
+    if (storyboard && !saved) conv.say((refit??(active.lemo?'Resume the saved Lemo storyboard. Submit metadata only; drawing happens after production approval. Fiction with only assumptions/opinions needs no external citation.':separate?'Resume the saved storyboard and artwork. The drawing brain draws any missing pieces; submit the episode metadata when Studio asks.':'Resume the saved storyboard and artwork. Only draw missing pieces.'))+' Previously retrieved source metadata (open exact pages with read_page if you need the figures): ' + JSON.stringify([...seen.values()]) + '\nSaved plan: ' + JSON.stringify(storyboard) + '\nSaved artwork: ' + JSON.stringify(artwork));
     // A separate drawing brain receives repairs as focused requests built from the saved state.
     if (sceneRepairs.length && !saved && !separate) conv.say(sceneRepairPrompt(sceneRepairs));
     const persistArtwork = (problems?: string[]) => db.query('UPDATE drafts SET artwork=$2, problems=COALESCE($3::jsonb,problems), updated_at=now() WHERE id=$1 AND removed_at IS NULL', [id, JSON.stringify(artwork), problems ? JSON.stringify(problems) : null]);
@@ -1576,11 +1632,15 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let rejectedLemoSubmits = 0;
     // Why no request may follow, while the pictures that the last answer changed are drawn once more.
     let stopped: string | null = saved?.stopped ?? null;
-    // Story check for a Lemo script written in this run. A saved storyboard, Parallax and a checkpoint
-    // from before the check have no count, so they are never sent back.
+    // Story check for a Lemo script written in this run, and script check for a Classic script of a chosen clip length. A saved Lemo
+    // storyboard, Parallax and a checkpoint from before the check have no count, so they are never sent back.
     let story: {returns: number; pending: boolean} | null = saved ? saved.story ?? null :
-      active.lemo && !parallax && !storyboard ? {returns: 0, pending: false} : null;
+      (active.lemo ? !storyboard && !parallax : !!chosen) ? {returns: 0, pending: !!refit} : null;
+    // A Classic script that has to pass its check first. Nothing is drawn and nothing submitted meanwhile.
+    const fitting = () => !active.lemo && !!story?.pending;
     const toolFailures = new Map<string, Map<string, { turn: number; count: number }>>();
+    // Another script is saved, its repair is over, or an asset is drawn that was missing: what failed before is no longer repeated in vain.
+    const gotOn = () => { for (const fault of LENGTH_FAULTS) toolFailures.delete(fault); };
     let pendingImages: { text: string; images: string[] } | null = null;
     let lastPreview: { key: string; result: NonNullable<Awaited<ReturnType<typeof artCheck>>> } | undefined;
 
@@ -1615,7 +1675,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       Array.isArray(m?.parts) && typeof m.parts[0]?.text === 'string' ? m.parts[0].text : undefined;
     const references = (list: any[]) => list.filter(m => m.role === 'user' && firstText(m).startsWith('Reference for '));
     const isPreview = (m: any) => m.role === 'user' && firstText(m).startsWith('Preview frames');
-    const roleNow = (): Role => !separate ? 'single' : !storyboard ? 'writing' :
+    const roleNow = (): Role => !separate ? 'single' : !storyboard || fitting() ? 'writing' :
       sceneRepairs.length || visualReview || !artworkComplete(artwork, storyboard) ? 'drawing' : 'writing';
     const savedAssets = () => ({characters: artwork.cast.map(c => c.name), shared_helpers: !!(artwork.art_saved || artwork.art),
       scenes: artwork.scenes.map(s => s.seg), missing_scenes: storyboard ? storyboard.shots.filter(s => !artwork.scenes.some(a => a.seg === s.seg)).map(s => s.seg) : []});
@@ -1673,13 +1733,13 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if (pendingReview) { reviewedArt = pendingReview; pendingReview = ''; }
       await persistArtwork([]);
       // No round is left after this one: a process that ends before the stop is saved must not send another request.
-      await beginRound(MAX_TURNS);
+      await beginRound(maxTurns);
       throw new PlannerRecoveryError(stopped ? withReviewNotice(stopped) : REVIEW_NOTICE);
     };
     const inputTokens = () => usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
     const budgetNotice = () => readyForOwner() ? REVIEW_NOTICE : 'ครบงบโทเค็นของร่างนี้แล้ว เก็บบทและภาพที่วาดสำเร็จไว้ สามารถลองใหม่เพื่อทำต่อได้';
     const researchOptions=(key:string)=>{
-      if (inputTokens() >= MAX_INPUT_TOKENS && !Object.hasOwn(checkpoint.calls,key)) throw new PlannerRecoveryError(budgetNotice());
+      if (inputTokens() >= maxInputTokens && !Object.hasOwn(checkpoint.calls,key)) throw new PlannerRecoveryError(budgetNotice());
       return {apiKey:env.OPENAI_API_KEY!,baseUrl:OPENAI_URL,
       model:planner==='openai'?model:DEFAULT_OPENAI_MODEL,onProgress:(message:string)=>log(id,message),request:plannerRequest(key)};
     };
@@ -1724,13 +1784,13 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     for (let turn = Math.max(0,previous?.turn ?? 0); ; turn++) {
       // Pictures changed by the last answer before a stop are drawn once more, which is free: the stop then says whether they have a fault.
       const undrawn = !lastPreviewUsed && picturesSaved() && !reviewedArt;
-      if (turn >= MAX_TURNS && !undrawn && !stopped) break;
+      if (turn >= maxTurns && !undrawn && !stopped) break;
       // The drawing brain's handoff is part of the transcript checkpointed for its first round.
       if (separate && roleNow() === 'drawing') await drawing();
       await beginRound(turn);
-      usage.turns = Math.min(turn + 1, MAX_TURNS);
+      usage.turns = Math.min(turn + 1, maxTurns);
       const totalIn = inputTokens();
-      if (stopped || turn >= MAX_TURNS || totalIn >= MAX_INPUT_TOKENS) {
+      if (stopped || turn >= maxTurns || totalIn >= maxInputTokens) {
         if (!undrawn) throw new Error(!stopped ? budgetNotice() : readyForOwner() ? withReviewNotice(stopped) : stopped);
         lastPreviewUsed = recheckMetadata = true;
       }
@@ -1744,18 +1804,20 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       const turnBrain: Brain = role === 'drawing' ? drawer! : {provider: planner, model, reasoning: active.drawing && !active.lemo && !separate ? drawingEffort ?? writerLevel : writerLevel};
       const inspecting = separate ? role === 'drawing' && visualReview && !mustRepair : !mustRepair && !!reviewedArt && !!partText(history.at(-1))?.startsWith('Preview frames');
       const mustSubmit = role !== 'drawing' && !mustRepair && !inspecting && !!storyboard && (active.lemo || artworkComplete(artwork, storyboard)) &&
-        (needsFirstSubmit || turn >= MAX_TURNS - 2 || totalIn > MAX_INPUT_TOKENS * 0.8);
+        (needsFirstSubmit || turn >= maxTurns - 2 || totalIn > maxInputTokens * 0.8);
       const forcedTool = mustRepair ? 'draw_scene' : mustSubmit ? 'submit_episode' : undefined;
       if (!localSubmit && !Object.hasOwn(checkpoint.calls,callKey)) {
         const repairNote = mustRepair ? `ซ่อมฉากที่วาดไม่ผ่าน: ${sceneRepairs.map(repair => repair.seg).join(', ')}` : '';
-        const step = repairNote || (role === 'drawing' && inspecting ? 'สมองวาดฉากตรวจภาพตัวอย่าง' : role === 'writing' && storyboard ? 'สมองเขียนบทส่งข้อมูลประกอบตอน' :
+        const step = repairNote || (fitting() ? 'แก้บทให้ตรงความยาวที่เลือกก่อนวาดภาพ' : role === 'drawing' && inspecting ? 'สมองวาดฉากตรวจภาพตัวอย่าง' : role === 'writing' && storyboard ? 'สมองเขียนบทส่งข้อมูลประกอบตอน' :
           storyboard ? active.lemo ? story?.pending ? 'แก้โครงเรื่องตามจุดที่ตรวจพบ' : 'ตรวจบทและสไตล์ Lemo ก่อนอนุมัติผลิต' : `วาดทีละส่วน (${artwork.cast.length} ตัวละคร · ${artwork.scenes.length}/${storyboard.shots.length} ฉาก · reasoning ${role === 'drawing' ? drawer!.reasoning : drawingEffort ?? useEffort ?? 'auto'})` : 'ค้นข้อมูล/วางบท');
         await log(id, `รอบที่ ${turn + 1}: ${step} (${separate ? (role === 'drawing' ? 'สมองวาดฉาก ' : 'สมองเขียนบท ') + brainSummary(turnBrain) : model})`);
       }
       lastRole = role;
       const roleTools = role === 'single' ? activeTools(active) : toolsFor(active, role);
-      const offeredTools = new Set(roleTools
+      // Asked again for every call of the answer: drawings that come along with a repair are paid for, and are kept if it passes.
+      const offeredTools = () => new Set(roleTools
         .filter(tool => tool.name !== 'approve_artwork' || inspecting)
+        .filter(tool => !fitting() || tool.name !== 'submit_episode' && !ARTWORK_NAMES.has(tool.name))
         .filter(tool => mustRepair ? tool.name === 'draw_scene' : active.lemo || (!mustSubmit && !inspecting) ||
           !['read_page','read_source_material','openai_search'].includes(tool.name))
         .map(tool => tool.name));
@@ -1783,7 +1845,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       spendStage = role === 'drawing' || (role === 'single' && active.drawing && !active.lemo) ? (mustRepair ? 'repair' : 'drawing') : 'writing';
       const answer = localSubmit
         ? {uses:[{id:'local-preview-'+turn,name:'submit_episode',input:classicSubmit}],usage:{input_tokens:0,output_tokens:0,cache_read_input_tokens:0,cache_creation_input_tokens:0},web:undefined,receipt:undefined,stop:undefined}
-        : await brainConv.turn(forcedTool, focused, offeredTools).catch(e => {
+        : await brainConv.turn(forcedTool, focused, offeredTools()).catch(e => {
           // The request was not sent, or was turned down for certain. An uncertain one stays a stop that the owner has to decide on.
           const certain = e instanceof PlannerRecoveryError && !needsFreshPlannerConsent({status:'failed',planner_checkpoint:checkpoint});
           if (certain && readyForOwner()) throw new PlannerRecoveryError(withReviewNotice(e.message),{cause:e});
@@ -1824,7 +1886,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           if (emptyRepairTurns >= 3) throw new Error('โมเดลยังไม่ส่งโค้ดซ่อมฉากหลังลอง 3 รอบ เก็บบทและภาพเดิมไว้แล้ว');
           toolFailures.set('empty-scene-repair', new Map([['no tool', {turn, count:emptyRepairTurns}]]));
         }
-        brainConv.say(mustRepair ? sceneRepairPrompt(sceneRepairs) : role !== 'drawing' ? 'Continue: research with the tools if needed, then call submit_episode.' :
+        brainConv.say(mustRepair ? sceneRepairPrompt(sceneRepairs) : fitting() ? 'Continue: fix the points of the script check with revise_story or plan_story.' : role !== 'drawing' ? 'Continue: research with the tools if needed, then call submit_episode.' :
           inspecting ? 'Inspect the preview frames, then repair one specific scene or portrait, or call approve_artwork.' : 'Continue: draw the next missing asset with draw_character, save_art or draw_scene. Missing: ' + JSON.stringify(savedAssets()));
         await routeNext();
         continue;
@@ -1834,15 +1896,22 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       // Parallel calls in one answer use up one return. Late in the turn or token budget the story is taken
       // as written, because a forced submit follows and the metadata may need repairs of its own.
       const storyReturns = story?.returns ?? MAX_STORY_RETURNS;
-      const canReturnStory = storyReturns < MAX_STORY_RETURNS && turn < MAX_TURNS - 10 && inputTokens() < MAX_INPUT_TOKENS * 0.6;
+      const timeToRewrite = turn < maxTurns - 10 && inputTokens() < maxInputTokens * 0.6;
+      const canReturnStory = storyReturns < MAX_STORY_RETURNS && timeToRewrite;
+      // Set when a Classic script cannot reach the chosen length: the draft stops before its first drawing is paid for.
+      let unfit: string | null = null;
       const returnStory = async (toolUseId: string, problems: StoryProblem[]) => {
         story = {returns: storyReturns + 1, pending: true};
-        await log(id, `ตรวจโครงเรื่อง Lemo พบ ${problems.length} จุดที่ต้องแก้ · ส่งกลับให้สมองเขียนบทแก้ครั้งที่ ${story.returns} จาก ${MAX_STORY_RETURNS}: ${storyNotes(problems)}`);
-        results.push({type:'tool_result',tool_use_id:toolUseId,is_error:true,returned:true,content:storyFeedback(problems)});
+        if (active.lemo) await log(id, `ตรวจโครงเรื่อง Lemo พบ ${problems.length} จุดที่ต้องแก้ · ส่งกลับให้สมองเขียนบทแก้ครั้งที่ ${story.returns} จาก ${MAX_STORY_RETURNS}: ${storyNotes(problems)}`);
+        else await log(id, `ตรวจบทก่อนวาดภาพ พบ ${problems.length} จุดที่ต้องแก้ · ส่งกลับให้สมองเขียนบทแก้ครั้งที่ ${story.returns}: ${storyNotes(problems)}`);
+        results.push({type:'tool_result',tool_use_id:toolUseId,is_error:true,returned:true,content:active.lemo ? storyFeedback(problems) : scriptFeedback(problems)});
       };
       const acceptStory = async (problems: StoryProblem[]) => {
+        if (story!.pending) gotOn();
         story = {...story!, pending: false};
-        if (problems.length) await log(id, `โครงเรื่อง Lemo ยังเหลือ ${problems.length} จุดที่ควรตรวจก่อนอนุมัติผลิต: ${storyNotes(problems)}`);
+        active.drawing = true;
+        compactSource();
+        if (problems.length) await log(id, !active.lemo ? `บทยังเหลือ ${problems.length} จุดที่ไม่พอดี แต่ใกล้พอให้วาดต่อ: ${storyNotes(problems)}` : `โครงเรื่อง Lemo ยังเหลือ ${problems.length} จุดที่ควรตรวจก่อนอนุมัติผลิต: ${storyNotes(problems)}`);
       };
       // Separate brains: notes for the brain that did not make this turn's call.
       const writerNotes: string[] = [], drawerNotes: string[] = [];
@@ -1852,7 +1921,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         let approving = false;
         try {
           if (sceneRepairs.length && u.name !== 'draw_scene') throw new Error(sceneRepairPrompt(sceneRepairs));
-          if (!offeredTools.has(u.name)) throw new Error(`Tool unavailable for this step. Choose one of: ${[...offeredTools].join(', ')}`);
+          // One answer may hold a plan and the drawings for it. For a script that goes back nothing is drawn or submitted.
+          if ((unfit || fitting() && results.some(r => r.returned)) && (u.name === 'submit_episode' || ARTWORK_NAMES.has(u.name))) {
+            results.push({type:'tool_result',tool_use_id:u.id,is_error:true,returned:true,content:'Not saved: the script above goes back first. Draw and submit once Studio has accepted it.'});
+            continue;
+          }
+          if (!offeredTools().has(u.name)) throw refusal(`Tool unavailable for this step. Choose one of: ${[...offeredTools()].join(', ')}`, fitting() ? TOO_EARLY : undefined);
           if (u.input?.__truncated) {
             await log(id, `คำสั่ง ${u.name} ของโมเดลยาวเกินขีดจำกัดคำตอบจึงถูกตัด · ไม่ได้ใช้ส่วนที่ขาด ขอให้ส่งใหม่แบบกระชับ`);
             throw new Error(`Your ${u.name} call was cut off at the output limit before its arguments were complete, so nothing was saved. Think briefly, keep every text field concise, and send the complete ${u.name} call again.`);
@@ -1884,6 +1958,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               throw new Error(`Change the drawing code for ${repairSeg} before requesting another preview.`);
             }
             if (!artworkComplete(artwork,storyboard) && artworkComplete(next,storyboard)) needsFirstSubmit = true;
+            const assets = (a: ArtworkState) => a.scenes.length + a.cast.length + Number(!!(a.art_saved || a.art));
+            if (assets(next) > assets(artwork)) gotOn();
             artwork = next;
             if (repairSeg) {
               sceneRepairs = sceneRepairs.filter(repair => repair.seg !== repairSeg);
@@ -1960,29 +2036,43 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               Storyboard.parse(withPresentationPolicy(withDepictionPolicy(withDirectionPolicy(withCharacterPolicy({...u.input,...(storyMode === 'general' ? {story_mode:storyMode} : {})}, recurringCharacter),directionVersion,row.note || ''),presenterKind==='context'),visualVersion));
             const referenceProblem = referencePresenterProblem(plan, recurringCharacter, reqChars[0]?.name);
             if (referenceProblem) throw new Error(referenceProblem);
+            if (plan.script.length > length.max_scenes) throw refusal(`clip length: the plan has ${plan.script.length} segments; this clip takes at most ${length.max_scenes}. Merge or drop segments and save the complete plan with plan_story.`, TOO_MANY_SCENES);
+            // A script that is close enough to be drawn is not replaced by one that is not. Until something is drawn for it, another plan is checked like the first.
+            const off = lengthOf(plan.script), drawable: boolean = !active.lemo && !!storyboard && !lengthOf(storyboard.script)?.hard;
+            const drawn: boolean = !active.lemo && !!active.drawing && !!(artwork.scenes.length || artwork.cast.length || artwork.art_saved || artwork.art);
+            if (drawable && off?.hard) throw refusal(`${off.en}. Studio keeps the saved storyboard${drawn ? ' and what is drawn for it' : fitting() ? ': repair that one' : ''}.`, TOO_FAR_OFF);
             if(row.creative){
               if(!plan.creative)throw new Error('creative: Required. Include the complete creative object in plan_story, as its schema describes.');
               const selection=chooseStyle(plan.creative,row.creative.settings,plan.script);
               // What production would refuse at the end comes back now, while nothing is drawn.
-              const missing=active.lemo?[]:creativePackageProblems({script:plan.script,sfx:plannedSounds(selection.plan,row.creative.settings)},plan,row.note||'');
-              if(missing.length)throw new Error('creative.scenes sound: '+missing.join('; ')+'. Save the complete corrected plan with plan_story.');
+              const sounds=plannedSounds(selection.plan,row.creative.settings);
+              const missing=active.lemo?[]:creativePackageProblems({script:plan.script,sfx:sounds},plan,row.note||'');
+              const loud=chosen&&sounds.length>length.max_sounds?[`the plan has ${sounds.length} sound cues; this clip takes at most ${length.max_sounds}`]:[];
+              if(missing.length||loud.length)throw refusal('creative.scenes sound: '+[...missing,...loud,...(story&&!drawn?storyChecks(plan.script).map(p=>p.en):[])].join('; ')+'. Save the complete corrected plan with plan_story.',
+                [...missing,...(loud.length?[TOO_MANY_SOUNDS]:[])].join('; '));
               row.creative={...row.creative,settings:row.creative.settings.locked?{...row.creative.settings,mode:'manual',manual_style:selection.selected.id}:row.creative.settings,selection};
               await db.query('UPDATE drafts SET creative=$2 WHERE id=$1 AND removed_at IS NULL',[id,JSON.stringify(row.creative)]);
             }
+            // A script that fails its check goes back while nothing is drawn: a little off as often as a story problem, far off until
+            // it fits. A Lemo script is drawn after the owner's approval, so it is never stopped for its length.
+            const problems: StoryProblem[] = story && !drawn ? storyChecks(plan.script) : [], far: boolean = !active.lemo && !!off?.hard && problems.length > 0;
+            const goesBack: boolean = problems.length > 0 && (canReturnStory || far && storyReturns < MAX_LENGTH_RETURNS && timeToRewrite);
+            unfit = far && !goesBack ? lengthStop(length, plan.script) : null;
             artwork = reconcileArtwork(storyboard, plan, artwork);
+            if (!isDeepStrictEqual(storyboard?.script, plan.script)) gotOn();
             storyboard = plan;
             classicSubmit = null; recheckMetadata = false; needsFirstSubmit = false;
             visualReview = false; drawingReview = null;
-            active.drawing = true;
+            active.drawing = !unfit && !(goesBack && (off || !active.lemo)); // more research and the original source stay available for a longer script
             await persistArtwork();
             reviewedArt = '';
             pendingReview = '';
             pendingImages = null;
             await db.query("UPDATE drafts SET storyboard=$2, status='writing', updated_at=now() WHERE id=$1 AND removed_at IS NULL", [id, JSON.stringify(storyboard)]);
-            compactSource();
+            if (active.drawing) compactSource();
+            if (goesBack) { await returnStory(u.id, problems); continue; }
+            if (unfit) { results.push({type:'tool_result',tool_use_id:u.id,is_error:true,returned:true,content:unfit}); continue; }
             if (active.lemo) {
-              const problems = story ? storyProblems(storyboard.script) : [];
-              if (problems.length && canReturnStory) { await returnStory(u.id, problems); continue; }
               await log(id, `บันทึกบทและแผนภาพ Lemo ${storyboard.shots.length} ฉากแล้ว · พร้อมตรวจข้อมูลประกอบบท`);
               if (story) await acceptStory(problems);
               results.push({type:'tool_result',tool_use_id:u.id,content:JSON.stringify({
@@ -1995,6 +2085,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
               const savedCharacters = artwork.cast.map(character => character.name);
               await log(id, `${u.name === 'revise_story' ? 'แก้บทเฉพาะฉากแล้ว' : `วางบทและสตอรีบอร์ด ${storyboard.shots.length} ฉากแล้ว`} · เก็บภาพเดิม ${savedScenes.length} ฉาก · ต้องวาด ${missingScenes.length} ฉาก`);
               const missingCharacters = requiredNames.filter(name=>!savedCharacters.includes(name));
+              if (story && !drawn) await acceptStory(problems);
               if (separate && drawConv) drawConv.say('STORYBOARD UPDATE from the writing brain. Keep saved assets that still match; draw only what is missing or changed. ' +
                 JSON.stringify({storyboard,missing_scenes:missingScenes,missing_characters:missingCharacters,saved_scenes:savedScenes,saved_characters:savedCharacters}));
               // Advice only, and only while it is free to follow: a changed beat discards that scene's drawing, and a
@@ -2010,7 +2101,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             if (!storyboard) { results.push({type:'tool_result',tool_use_id:u.id,is_error:true,content:'First call plan_story with the complete narration and shots. Do not draw before planning.'}); continue; }
             if(row.creative?.engine==='lemo'){
               if(story?.pending){
-                const problems=storyProblems(storyboard.script);
+                const problems=storyChecks(storyboard.script);
                 if(canReturnStory){await returnStory(u.id,problems);continue;}
                 await acceptStory(problems);
               }
@@ -2028,7 +2119,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
             const roundsLeft = lastPreviewUsed || submits < 7;
             await db.query("UPDATE drafts SET status='writing', updated_at=now() WHERE id=$1 AND removed_at IS NULL", [id]);
             await log(id, submits === 1 ? 'เขียนสคริปต์และวางฉากเสร็จ กำลังตรวจกฎ' : `แก้ตามที่ตรวจพบ (รอบ ${submits})`);
-            const parsed = Draft.safeParse(draftWithCharacterPolicy({ ...mergeArtwork({script:storyboard.script,...u.input}, artwork), storyboard, ...(storyMode === 'general' ? {story_mode:storyMode} : {}) }, recurringCharacter, presenterKind, directionVersion, row.note || '', visualVersion));
+            const parsed = Draft.safeParse(draftWithCharacterPolicy({ ...mergeArtwork({script:storyboard.script,...u.input}, artwork), storyboard, target_seconds: chosen, ...(storyMode === 'general' ? {story_mode:storyMode} : {}) }, recurringCharacter, presenterKind, directionVersion, row.note || '', visualVersion));
             if (!parsed.success) {
               const issues = parsed.error.issues.slice(0, 15).map((i) => `${i.path.join('.')}: ${i.message}`);
               await db.query('UPDATE drafts SET problems=$2 WHERE id=$1 AND removed_at IS NULL', [id,JSON.stringify(issues)]);
@@ -2165,20 +2256,21 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           }
           if (/ANTHROPIC_API_KEY|OPENAI_API_KEY|FIRECRAWL_API_KEY/.test(msg)) throw e;
           await log(id, `เครื่องมือ ${u.name} ขัดข้อง: ${msg.slice(0, 320)}`);
-          results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: msg.slice(0, 1000) });
+          results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: msg.slice(0, 1000), fault: (e as any)?.fault });
         }
       }
       await saveUsage();
+      if (unfit) throw new Error(unfit);
       // Check after the whole response: a parallel tool result is not another model repair round.
       for (const [index, result] of results.entries()) {
         const use = uses[index];
-        const target = use.name === 'draw_scene' ? use.input?.scene?.seg :
+        const target = result.fault ? '' : use.name === 'draw_scene' ? use.input?.scene?.seg :
           use.name === 'draw_character' ? use.input?.character?.name :
           use.name === 'read_page' ? use.input?.url : '';
-        const key = JSON.stringify([use.name,target]);
+        const key = chosen && LENGTH_FAULTS.includes(result.fault) ? result.fault : JSON.stringify([use.name,target]);
         if (!result.is_error || result.returned) { toolFailures.delete(key); continue; }
         // Measurements vary between previews even when the same scenes keep failing.
-        const reason = result.content.replace(/(drawing is slow \()\d+( ms per frame\))/g, '$1…$2');
+        const reason = result.fault ?? result.content.replace(/(drawing is slow \()\d+( ms per frame\))/g, '$1…$2');
         const history = toolFailures.get(key) ?? new Map<string, {turn:number; count:number}>();
         const last = history.get(reason);
         if (last?.turn === turn) continue;
@@ -2188,11 +2280,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         if (active.lemo && use.name === 'submit_episode') rejectedLemoSubmits++;
         if (count >= 3 || rejectedLemoSubmits >= 7) {
           // Failed repairs of a returned story must not cost the draft a plan that is already valid: take that one.
-          if (story?.pending && use.name !== 'submit_episode') {
+          if (story?.pending && (use.name !== 'submit_episode' || result.fault) && (active.lemo || !lengthOf(storyboard!.script)?.hard)) {
             story = {...story, returns: MAX_STORY_RETURNS};
-            await acceptStory(storyProblems(storyboard!.script));
-            needsFirstSubmit = true; toolFailures.delete(key);
-            result.content += ' Studio keeps the last complete plan as written. Submit its episode metadata now.';
+            await acceptStory(storyChecks(storyboard!.script));
+            needsFirstSubmit = !!active.lemo; toolFailures.delete(key);
+            result.content += ' Studio keeps the last complete plan as written. ' + (active.lemo ? 'Submit its episode metadata now.' :
+              separate ? 'The drawing brain draws it next; Studio asks you for the episode metadata afterwards.' : 'Draw its missing assets now, one at a time.');
             continue;
           }
           // The third look at pictures that were drawn without a fault is no failure of the draft.
@@ -2203,7 +2296,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
           throw new Error(`${stop} จึงหยุดเรียกโมเดล: ${detail}`);
         }
       }
-      const budgetNote = role !== 'drawing' && !forcedTool && !active.ws && (!active.fc || fcBudget?.remaining === 0) ? 'Research budget reached: write and submit now.' : undefined;
+      const budgetNote = role !== 'drawing' && !forcedTool && !active.ws && (!active.fc || fcBudget?.remaining === 0) ? `Research budget reached: ${fitting() ? 'reach the clip length with the evidence you have' : 'write and submit now'}.` : undefined;
       if (separate) {
         const checked = 'Studio checked the revised artwork with the saved episode metadata. ';
         if (!localSubmit) brainConv.results(results.map((r: any) => ({ id: r.tool_use_id, content: r.content, is_error: r.is_error })), budgetNote);
@@ -2224,7 +2317,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if (pendingImages) { conv.show(pendingImages.text, pendingImages.images); pendingImages = null; reviewedArt = pendingReview; pendingReview = ''; }
     }
     // Save the last completed assets and their metadata even when the final allowed turn was a repair.
-    await beginRound(MAX_TURNS);
+    await beginRound(maxTurns);
     await db.query("UPDATE drafts SET status='failed', error=$2, usage=$3, research=$4, updated_at=now() WHERE id=$1 AND removed_at IS NULL",
       [id, readyForOwner() ? REVIEW_NOTICE : 'เขียนไม่เสร็จภายในจำนวนรอบที่กำหนด', JSON.stringify(usage), JSON.stringify(research)]);
   }
@@ -2249,8 +2342,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   }
 
   /** Why this model, or this pair of brains, cannot write this draft again, or null. A stored rewrite replaces the draft
-   *  at once, so the owner hears it before that. `givesUp`: finished work of the draft is not taken over. */
-  async function rewriteRefusal(row: any, givesUp: boolean, model: string, brains?: ClassicBrainsT | null): Promise<string | null> {
+   *  at once, so the owner hears it before that. `givesUp`: finished work of the draft is not taken over. `seconds`: the
+   *  length of the new clip. A longer one may answer more in one request, so more has to be reserved for it. */
+  async function rewriteRefusal(row: any, givesUp: boolean, model: string, brains?: ClassicBrainsT | null, seconds = row.target_seconds): Promise<string | null> {
     const community = row.source_type === 'community', outdated = await communityOutdated(row);
     if (outdated) return outdated + ' จึงเขียนใหม่ไม่ได้';
     const store = spendStore(pool), lineage = spendLineageOf(row), spend = await store.status(lineage);
@@ -2264,7 +2358,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       // the smallest request would fit.
       const own = [row.model, row.creative?.classic_brains?.drawing.model ?? row.model], chosen = [model, brains?.drawing.model ?? model];
       const sent = await store.perRequest(lineage), unknown = own.some((m, i) => chosen[i] !== m || !sent[m]);
-      const needs = unknown ? 0 : givesUp ? 1.1 * Math.max(...own.map(m => sent[m]!.most)) : Math.min(...own.map(m => sent[m]!.least));
+      // How much longer an answer of the writer may be for the new clip. The answers of a brain that only draws do not grow (answerLimit).
+      const limits = OUTPUT_LIMITS[model.startsWith('claude-') ? 'anthropic' : model.startsWith('gemini-') ? 'gemini' : 'openai'];
+      const longest = (secs: unknown) => Math.max(...[limits.writing, ...(own[0] === own[1] ? [limits.drawing] : [])].map(limit => outputLimit(limit, clipLength(secs))));
+      const longer = Math.max(1, longest(seconds) / longest(row.target_seconds));
+      const usd = (kind: 'most' | 'least') => own.map((m, i) => sent[m]![kind] * (i && m !== own[0] ? 1 : longer));
+      const needs = unknown ? 0 : givesUp ? 1.1 * Math.max(...usd('most')) : Math.min(...usd('least'));
       if (unknown && givesUp) why = 'ร่างนี้มีเพดานค่าใช้จ่าย และยังไม่รู้ว่าสมองที่เลือกต้องใช้เงินเท่าไร';
       else if (spend.committed_usd + needs > spend.cap_usd + 1e-9)
         why = `เพดานค่าใช้จ่ายของร่างนี้เหลือ ${spendMoney(Math.max(0, spend.cap_usd - spend.committed_usd))} แต่การเขียนใหม่ต้องมีเงินให้จองประมาณ ${spendMoney(needs)} ต่อหนึ่งคำขอ`;
@@ -2355,7 +2454,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     planning:plannerStatus(r.status,r.planner_wait??r.planner_checkpoint?.wait,deps.plannerNow?.()), scene_progress:r.scene_progress??null, waits_for_review:waitsForReview(r),
     director_version:directorVersion(r.director_version), presentation_version:presentationVersion(r.presentation_version),
     recurring_character: r.recurring_character === true, presenter_kind:parsePresenterKind(r.presenter_kind, 'legacy'), has_character_reference:r.has_character_reference ?? (Array.isArray(r.characters) && r.characters.length > 0),
-    narration_style: r.narration_style || 'standard', narration_custom: r.narration_custom || '', source_text_characters: String(r.source_text || '').length,
+    target_seconds: clipLength(r.target_seconds).seconds, narration_style: r.narration_style || 'standard', narration_custom: r.narration_custom || '', source_text_characters: String(r.source_text || '').length,
     updated_at: r.updated_at, estimated_credits: r.estimated_credits, job_id: r.job_id, job_status: r.job_status ?? null, job_progress: r.job_progress ?? null,
     episode_number: r.episode_number ?? null, last: r.last ?? (r.log || []).slice(-1)[0]?.msg ?? null, error: shownError(r.status, waitsForReview(r), r.error), auto_produce: r.auto_produce, source_type: r.source_type ?? 'studio', community_id: r.community_id ?? null,
   });
@@ -2389,7 +2488,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const openAI = PROVIDER === 'openai' || trends.enabled ? await openAIBrainOptions() : null;
     const brainOptions = PROVIDER === 'openai' ? openAI : {models:ANTHROPIC_MODELS.map(m=>({...m,...drawingOptions('anthropic',m.id)})), model_catalog:null};
     return c.json({ ...configured(), classic_brains:true, parallax:parallaxEnabled(), creative:{...releaseGates(),styles:lemoStyles()}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
-      ...brainOptions, reasoning: PROVIDER === 'openai' ? REASONING : null, reasoning_levels: PROVIDER === 'openai' ? REASONING_LEVELS : [], ai_suggestions:!!env.OPENAI_API_KEY, trend_research:{...trends,...openAI}, narration_previews:!!env.OPENAI_API_KEY, narration_styles:NARRATION_STYLES.map(({prompt,...style})=>style), source_text_limit:SOURCE_TEXT_LIMIT, drafts_today: n, daily_limit: DAILY_LIMIT, busy, max_credits: DRAFT_MAX_CREDITS });
+      ...brainOptions, reasoning: PROVIDER === 'openai' ? REASONING : null, reasoning_levels: PROVIDER === 'openai' ? REASONING_LEVELS : [], ai_suggestions:!!env.OPENAI_API_KEY, trend_research:{...trends,...openAI}, narration_previews:!!env.OPENAI_API_KEY, narration_styles:NARRATION_STYLES.map(({prompt,...style})=>style), source_text_limit:SOURCE_TEXT_LIMIT, drafts_today: n, daily_limit: DAILY_LIMIT, busy, max_credits: DRAFT_MAX_CREDITS,
+      clip_lengths: lengthOptions(ONE_MINUTE_LIMITS) });
   });
 
   // ---- characters made from photos
@@ -2475,7 +2575,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   app.get('/app/api/studio/drafts', g, async (c) => {
     // This polled list must not load private planner transcripts or reference images.
     const r = await pool.query(`SELECT d.id, d.creative ? 'parallax' AS is_parallax, d.topic, d.note, d.status, d.trend_context, d.created_at, d.updated_at,
-      d.director_version, d.presentation_version, d.recurring_character, d.presenter_kind, d.narration_style,
+      d.director_version, d.presentation_version, d.recurring_character, d.presenter_kind, d.target_seconds, d.narration_style,
       d.narration_custom, d.source_text, d.estimated_credits, d.job_id, d.error, d.problems, d.auto_produce, d.source_type, d.community_id,
       jsonb_build_object('title_th', d.draft->'title_th', 'angle', d.draft->'angle') AS draft,
       (d.log->-1)->>'msg' AS last,
@@ -2524,15 +2624,22 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (!r) return c.json({ error: 'not found' }, 404);
     const dr = r.draft ? { ...r.draft } : null;
     if (dr) { delete dr.research_seen; if (Array.isArray(dr.cast)) dr.cast = dr.cast.map((x: any) => { const { backdrop, ...rest } = x; return { ...rest, has_backdrop: !!backdrop }; }); }
+    // How long the script runs, with the pace measured from finished clips. Parallax estimates its own board.
+    const lines = dr?.script ?? r.storyboard?.script;
+    const script = !r.creative?.parallax && Array.isArray(lines) ? lines.map((s: any) => ({text: String(s.text ?? '')})) : [], engine = r.creative?.engine === 'lemo' ? 'lemo' : 'classic';
+    const estimated = script.length ? Math.round(clipSeconds(script, engine)) : null;
+    // A script with pictures of its own changes only by a new draft, which may be refused. The others are edited on the page.
+    const refusal = await refusalView(r), open = !refusal || engine === 'lemo' || !r.creative && !dr?.storyboard;
+    const notice = script.length && r.status === 'ready' ? lengthNotice(clipLength(r.target_seconds), script, engine, open) : null;
     let costs=r.job_status==='READY_TO_POST'?(await costsByJob(pool,[r.job_id])).get(r.job_id):undefined;
     if(!r.creative&&r.status==='ready'&&r.draft){
       const parsed=Draft.safeParse(r.draft);
       if(parsed.success)costs=legacyQuote(r,buildPackage(r.topic,parsed.data,r.draft.research_seen||[]));
     }
-    return c.json({ ...summary(r),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
+    return c.json({ ...summary(r),estimated_seconds:estimated,length_notice:notice,...(r.creative?.parallax?{}:{clip_lengths:lengthOptions(ONE_MINUTE_LIMITS)}),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       brain_labels: draftBrainLabels(r),
       research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r),
-      rewrite_refusal: await refusalView(r), research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
+      rewrite_refusal: refusal, research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
   });
 
   app.post('/app/api/studio/drafts/:id/research-budget',g,async(c)=>{
@@ -2573,7 +2680,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         story_mode:row.story_mode || 'name_story',motion_review:motionReview || undefined
       },recurring,kind,directorVersion(row.director_version),row.note || '',presentationVersion(row.presentation_version));
       const cast=applyCast(Draft.parse(canonical),characters);
-      const d=withMotion({...cast,...parseNarration(row),cover_mode:'opening_frame' as const,
+      const d=withMotion({...cast,...parseNarration(row),target_seconds:chosenSeconds(row.target_seconds),cover_mode:'opening_frame' as const,
         style:row.style && STYLES[row.style]?row.style:recurring?'classic':cast.style,music_mode:row.music_mode==='ai'?'ai' as const:'default' as const},shown);
       const evidence=savedResearchEvidence(row.research || []);
       const seen=new Map(evidence.map(s=>[normUrl(s.url),s]));
@@ -2720,8 +2827,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       creative.parallax={settings:p};
     }
     const storyMode = b.story_mode === 'general' ? 'general' : 'name_story';
-    let sourceText: string, narration: ReturnType<typeof parseNarration>, recurringCharacter: boolean, presenterKind: PresenterKind;
-    try { sourceText = storyMode === 'general' ? parseSourceText(b.source_text) : ''; narration = parseNarration(b); recurringCharacter = parseRecurringCharacter(b.recurring_character); presenterKind = parsePresenterKind(b.presenter_kind); }
+    let sourceText: string, narration: ReturnType<typeof parseNarration>, recurringCharacter: boolean, presenterKind: PresenterKind, targetSeconds: number;
+    try { sourceText = storyMode === 'general' ? parseSourceText(b.source_text) : ''; narration = parseNarration(b); recurringCharacter = parseRecurringCharacter(b.recurring_character); presenterKind = parsePresenterKind(b.presenter_kind);
+      targetSeconds = creative?.parallax ? DEFAULT_SECONDS : parseClipLength(b.target_seconds); } // Parallax has its own target length
     catch (e) { return c.json({error:e instanceof Error ? e.message : 'invalid narration or source text'},422); }
     const topic = String(b.topic || sourceText.slice(0,120)).trim().slice(0, 400);
     if (topic.length < 4) return c.json({ error: 'พิมพ์หัวข้ออย่างน้อย 4 ตัวอักษร' }, 422);
@@ -2751,8 +2859,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const musicMode = b.music_mode === 'ai' ? 'ai' : 'default';
     let trendContext;
     try{trendContext=await selectedContext(pool,b.topic_selection,topic,storyMode==='name_story');}catch(e){return c.json({error:e instanceof Error?e.message:'invalid topic selection'},422);}
-    const r = await pool.query('INSERT INTO drafts (topic, note, auto_produce, model, reasoning, characters, style, music_mode, story_mode, source_text, request_key, request_hash, narration_style, narration_custom, recurring_character, presenter_kind, director_version, presentation_version, creative, trend_context, research_job_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,COALESCE($21::uuid,gen_random_uuid())) ON CONFLICT (request_key) DO NOTHING RETURNING id',
-      [topic, String(b.note || '').trim().slice(0, 1000) || null, creative?false:!!b.auto_produce, model, writing||PROVIDER === 'openai' ? reasoning : null, JSON.stringify(chars), style, musicMode, storyMode, sourceText || null, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, 1, creative?.engine==='lemo'?0:1, creative?JSON.stringify(creative):null,trendContext?JSON.stringify(trendContext):null,trendContext?.research_job_id||null]);
+    const r = await pool.query('INSERT INTO drafts (topic, note, auto_produce, model, reasoning, characters, style, music_mode, story_mode, source_text, request_key, request_hash, narration_style, narration_custom, recurring_character, presenter_kind, director_version, presentation_version, creative, trend_context, research_job_id, target_seconds) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,COALESCE($21::uuid,gen_random_uuid()),$22) ON CONFLICT (request_key) DO NOTHING RETURNING id',
+      [topic, String(b.note || '').trim().slice(0, 1000) || null, creative?false:!!b.auto_produce, model, writing||PROVIDER === 'openai' ? reasoning : null, JSON.stringify(chars), style, musicMode, storyMode, sourceText || null, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, 1, creative?.engine==='lemo'?0:1, creative?JSON.stringify(creative):null,trendContext?JSON.stringify(trendContext):null,trendContext?.research_job_id||null,targetSeconds]);
     if (!r.rows.length) {
       const old = (await pool.query('SELECT id, request_hash FROM drafts WHERE request_key=$1',[request.key])).rows[0];
       return old?.request_hash === request.hash ? c.json({id:old.id},201) : c.json({error:'idempotency-key already used for different input'},409);
@@ -2779,6 +2887,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (b.presenter_kind !== undefined) {
       try { if (parsePresenterKind(b.presenter_kind) !== parsePresenterKind(row.presenter_kind, 'legacy')) return c.json({error:'ใช้เขียนใหม่เพื่อเปลี่ยนรูปแบบผู้เล่า ให้ตัวละครและภาพทุกฉากสอดคล้องกัน'},422); }
       catch(e) { return c.json({error:e instanceof Error ? e.message : 'invalid presenter kind'},422); }
+    }
+    if (b.target_seconds !== undefined) {
+      try { if (parseClipLength(b.target_seconds) !== clipLength(row.target_seconds).seconds) return c.json({error:'ใช้เขียนใหม่เพื่อเปลี่ยนความยาวคลิป ให้บทและภาพทุกฉากสอดคล้องกัน'},422); }
+      catch(e) { return c.json({error:e instanceof Error ? e.message : 'invalid clip length'},422); }
     }
     let d:Record<string,any>;
     try {d=draftWithCharacterPolicy(row.draft, row.recurring_character === true, parsePresenterKind(row.presenter_kind, 'legacy'),directorVersion(row.director_version),row.note || '',presentationVersion(row.presentation_version));}
@@ -2873,8 +2985,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // a rewrite keeps the owner's style and music choice (the review may have changed them on the draft itself)
     const keepStyle = row.draft?.style && STYLES[row.draft.style] && row.style !== 'auto' ? row.draft.style : row.style || 'auto';
     const keepMusic = row.draft?.music_mode || row.music_mode || 'default';
-    let narration: ReturnType<typeof parseNarration>, recurringCharacter: boolean, presenterKind: PresenterKind;
-    try { narration = parseNarration({narration_style:b.narration_style ?? row.narration_style, narration_custom:b.narration_custom ?? row.narration_custom}); recurringCharacter = b.recurring_character === undefined ? row.recurring_character === true : parseRecurringCharacter(b.recurring_character); presenterKind = parsePresenterKind(b.presenter_kind, recurringCharacter && row.recurring_character !== true ? 'context' : parsePresenterKind(row.presenter_kind, 'legacy')); }
+    let narration: ReturnType<typeof parseNarration>, recurringCharacter: boolean, presenterKind: PresenterKind, targetSeconds: number;
+    try { narration = parseNarration({narration_style:b.narration_style ?? row.narration_style, narration_custom:b.narration_custom ?? row.narration_custom}); recurringCharacter = b.recurring_character === undefined ? row.recurring_character === true : parseRecurringCharacter(b.recurring_character); presenterKind = parsePresenterKind(b.presenter_kind, recurringCharacter && row.recurring_character !== true ? 'context' : parsePresenterKind(row.presenter_kind, 'legacy'));
+      targetSeconds = row.creative?.parallax ? DEFAULT_SECONDS : parseClipLength(b.target_seconds ?? clipLength(row.target_seconds).seconds); }
     catch (e) { return c.json({error:e instanceof Error ? e.message : 'invalid narration'},422); }
     const writing=rewriteCreative?.settings?.writing_brain;
     if(writing){
@@ -2901,9 +3014,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const sameNarration = narration.narration_style === previousNarration.narration_style && narration.narration_custom === previousNarration.narration_custom;
     const reuseCheckpoints = !!(row.status === 'failed' && row.storyboard &&
       (row.creative?.engine!=='lemo'||model===row.model&&(writing?.reasoning??b.reasoning??row.reasoning)===row.reasoning&&
-        JSON.stringify(rewriteCreative.settings)===JSON.stringify(row.creative.settings)) && sameNarration && recurringCharacter === (row.recurring_character === true) && presenterKind === parsePresenterKind(row.presenter_kind, 'legacy') && (b.note === undefined || String(b.note).trim() === String(row.note || '').trim()));
+        JSON.stringify(rewriteCreative.settings)===JSON.stringify(row.creative.settings)) && sameNarration && recurringCharacter === (row.recurring_character === true) && presenterKind === parsePresenterKind(row.presenter_kind, 'legacy') && targetSeconds === clipLength(row.target_seconds).seconds && (b.note === undefined || String(b.note).trim() === String(row.note || '').trim()));
     // The story and the draft are checked again where the rewrite is stored.
-    const refusal = await rewriteRefusal(row, row.status === 'ready' || !!row.storyboard && !reuseCheckpoints, model, classicBrains);
+    const refusal = await rewriteRefusal(row, row.status === 'ready' || !!row.storyboard && !reuseCheckpoints, model, classicBrains, targetSeconds);
     if (refusal) return c.json({error: refusal}, 409);
     if(rewriteCreative?.engine==='classic'&&!classicBrains){
       const saved=model===row.model?row.creative.drawing_reasoning:undefined;
@@ -2920,8 +3033,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     ), child AS (
       INSERT INTO drafts (topic,note,parent_id,auto_produce,model,reasoning,characters,source_type,community_id,style,music_mode,
         story_mode,source_text,research_job_id,request_key,request_hash,narration_style,narration_custom,recurring_character,
-        presenter_kind,director_version,presentation_version,creative,trend_context,storyboard,artwork,research,log,problems)
-      SELECT $1,$2,id,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$29,$30
+        presenter_kind,director_version,presentation_version,creative,trend_context,storyboard,artwork,research,log,problems,target_seconds)
+      SELECT $1,$2,id,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$29,$30,$31::int
       FROM rewrite_source ON CONFLICT (request_key) DO NOTHING RETURNING id
     ), retired AS (
       UPDATE drafts SET status='discarded',updated_at=now() WHERE id=$3 AND status IN ('ready','failed') AND EXISTS(SELECT 1 FROM child)
@@ -2935,7 +3048,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
         reuseCheckpoints ? JSON.stringify(row.artwork || emptyArtwork()) : null,
         JSON.stringify(reuseCheckpoints ? row.research || [] : []), row.status,
         JSON.stringify([{at:new Date().toISOString(), msg:row.draft ? 'เขียนใหม่จากร่างเดิม รอคิว' : 'ลองใหม่ รอคิว'}]),
-        JSON.stringify(reuseCheckpoints ? sceneRenderRepairs(row.problems, row.artwork || emptyArtwork()).map(repair => repair.problem) : [])]);
+        JSON.stringify(reuseCheckpoints ? sceneRenderRepairs(row.problems, row.artwork || emptyArtwork()).map(repair => repair.problem) : []), targetSeconds]);
     if (!r.rows.length) {
       const old = request.key && (await pool.query('SELECT id, request_hash FROM drafts WHERE request_key=$1',[request.key])).rows[0];
       if (old) return old.request_hash===request.hash ? c.json({id:old.id},201) : c.json({error:'idempotency-key already used for different input'},409);

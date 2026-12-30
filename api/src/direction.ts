@@ -1,4 +1,5 @@
 import {SoundPolicy, type StoryboardT} from './storyboard.js';
+import {clipLength} from './clip-length.js';
 
 export const DIRECTOR_VERSION = 1;
 export const directorVersion = (value: unknown): 0 | 1 => value === 1 ? 1 : 0;
@@ -25,7 +26,7 @@ export function withDirectionPolicy<T extends Record<string, any>>(plan:T, versi
 }
 
 type SoundCue={sfx:string;seg:string;at:string;gain?:number;purpose?:string;n?:number;offset?:number;prompt?:string};
-export function directionProblems(draft:{storyboard?:StoryboardT;script:{id:string;text:string}[];sfx:SoundCue[];motion_review?:string}, ownerNote='', allowPendingMotionReview=false):string[] {
+export function directionProblems(draft:{target_seconds?:number;storyboard?:StoryboardT;script:{id:string;text:string}[];sfx:SoundCue[];motion_review?:string}, ownerNote='', allowPendingMotionReview=false):string[] {
   const plan=draft.storyboard;
   if (plan?.direction_version!==1) return [];
   const errors:string[]=[];
@@ -42,7 +43,7 @@ export function directionProblems(draft:{storyboard?:StoryboardT;script:{id:stri
   }
   if(policy.mode==='designed'){
     const cues=[...unique.values()];
-    if(cues.length<6)errors.push('directed sound design needs at least 6 distinct motivated cues; aim for 8–12 across the story');
+    if(cues.length<6)errors.push(`directed sound design needs at least 6 distinct motivated cues; aim for ${clipLength(draft.target_seconds).sounds.join('–')} across the story`);
     if(new Set(cues.map(cue=>cue.sfx)).size<3)errors.push('directed sound design needs at least 3 distinct effect types');
     if(new Set(cues.map(cue=>cue.seg)).size<Math.ceil(plan.shots.length/2))errors.push('directed sound design must cover at least half of the storyboard shots');
   }

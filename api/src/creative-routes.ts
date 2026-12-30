@@ -11,6 +11,7 @@ import {lemoTracking} from './lemo-tracking.js';
 import {retryCreativeJob} from './creative-retry.js';
 import {approveVoice,voiceQuote} from './voice-retry.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
+import {MAX_SCENES,clipLength} from './clip-length.js';
 
 // `redraw:false` takes a request back while the new version is not approved yet.
 const SceneRequest=z.object({seg:z.string().min(1).max(100),note:z.string().trim().max(500).optional()}).strict();
@@ -63,7 +64,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       if(settings.locked){settings.mode='manual';settings.manual_style=b.settings?.manual_style||r.creative.selection.selected.id;}
       if(r.creative.settings.locked&&b.settings?.manual_style&&b.settings.manual_style!==r.creative.settings.manual_style)throw Error('Unlock the style first');
       const board=structuredClone(r.storyboard);
-      if(b.script){if(r.creative.engine!=='lemo')throw Error('Use Classic rewrite to keep its artwork synchronized');board.script=z.array(z.object({id:z.string(),text:z.string().min(3).max(500),beat:z.enum(['hook','rehook','info','payoff','cta'])}).strict()).min(1).max(14).parse(b.script);}
+      if(b.script){if(r.creative.engine!=='lemo')throw Error('Use Classic rewrite to keep its artwork synchronized');board.script=z.array(z.object({id:z.string(),text:z.string().min(3).max(500),beat:z.enum(['hook','rehook','info','payoff','cta'])}).strict()).min(1).max(clipLength(r.target_seconds).max_scenes).parse(b.script);}
       const plan=CreativePlan.parse(b.plan||board.creative);
       if(r.creative.settings.locked&&hash(plan.identity)!==hash(r.storyboard.creative.identity))throw Error('Unlock the film identity before editing it');
       const selection=chooseStyle(plan,settings,board.script);
@@ -185,8 +186,8 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
         await cl.query('COMMIT');return c.json({id:r.id,requires_approval:true});
       }
       // Immutable old job/package; a new reviewable draft reuses audio and every unchanged scene.
-      const copy=(await cl.query(`INSERT INTO drafts(topic,note,status,parent_id,model,reasoning,story_mode,source_text,characters,storyboard,draft,research,research_job_id,creative,narration_style,narration_custom,presenter_kind,director_version,presentation_version,usage)
-        VALUES($1,$2,'ready',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) RETURNING id`,[r.topic,r.note,r.id,r.model,r.reasoning,r.story_mode,r.source_text,JSON.stringify(r.characters||[]),JSON.stringify(r.storyboard),JSON.stringify(r.draft),JSON.stringify(r.research||[]),r.research_job_id||r.id,JSON.stringify(creative),r.narration_style,r.narration_custom,r.presenter_kind,r.director_version,r.presentation_version,JSON.stringify(r.usage||{})])).rows[0];
+      const copy=(await cl.query(`INSERT INTO drafts(topic,note,status,parent_id,model,reasoning,story_mode,source_text,characters,storyboard,draft,research,research_job_id,creative,narration_style,narration_custom,presenter_kind,director_version,presentation_version,usage,target_seconds)
+        VALUES($1,$2,'ready',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20) RETURNING id`,[r.topic,r.note,r.id,r.model,r.reasoning,r.story_mode,r.source_text,JSON.stringify(r.characters||[]),JSON.stringify(r.storyboard),JSON.stringify(r.draft),JSON.stringify(r.research||[]),r.research_job_id||r.id,JSON.stringify(creative),r.narration_style,r.narration_custom,r.presenter_kind,r.director_version,r.presentation_version,JSON.stringify(r.usage||{}),clipLength(r.target_seconds).seconds])).rows[0];
       await cl.query('COMMIT');return c.json({id:copy.id,requires_approval:true},201);
     }catch(e){await cl.query('ROLLBACK');throw e;}finally{cl.release();}
   });
@@ -225,7 +226,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     return c.json(result,result.ok?200:409);
   });
   app.post('/app/api/creative/jobs/:id/repair-quote',g,async c=>{
-    const input=z.object({revision:z.string().regex(/^[a-f0-9]{64}$/),rewrite:z.array(z.string()).max(14),scene_brain:SceneBrain}).strict().safeParse(await c.req.json().catch(()=>null));
+    const input=z.object({revision:z.string().regex(/^[a-f0-9]{64}$/),rewrite:z.array(z.string()).max(MAX_SCENES),scene_brain:SceneBrain}).strict().safeParse(await c.req.json().catch(()=>null));
     if(!input.success)return c.json({error:'ข้อมูลใบราคาซ่อมไม่ครบ'},422);
     try{return c.json(await reviseRepairQuote(pool,c.req.param('id'),input.data.revision,input.data.rewrite,input.data.scene_brain));}
     catch(e){return c.json({error:e instanceof Error?e.message:String(e)},409);}

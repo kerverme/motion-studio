@@ -1,4 +1,5 @@
 import {CreativePlan} from './creative.js';
+import {MAX_SCENES} from './clip-length.js';
 import { z } from 'zod';
 import {Layout,presentationSceneProblems} from './presentation.js';
 
@@ -28,7 +29,7 @@ export const Storyboard = z.object({
   script: z.array(z.object({
     id: Id, text: z.string().min(3).max(500),
     beat: z.enum(['hook', 'rehook', 'info', 'payoff', 'cta']),
-  }).strict()).min(4).max(14),
+  }).strict()).min(4).max(MAX_SCENES),
   shots: z.array(z.object({
     seg: Id,
     visual: z.string().trim().min(10).max(1200),
@@ -39,7 +40,7 @@ export const Storyboard = z.object({
     continuity:ShotContinuity.optional(),
     motion_beats:z.array(MotionBeat).min(2).max(5).optional(),
     subjects:z.array(VisualSubject).min(1).max(8).optional(),
-  }).strict()).min(4).max(14),
+  }).strict()).min(4).max(MAX_SCENES),
   character_notes: z.string().trim().min(10).max(3000),
 }).strict().superRefine((plan, ctx) => {
   const ids = plan.script.map(s => s.id);
@@ -111,7 +112,7 @@ const SegmentRevision = z.object({
   motion_beats:z.array(MotionBeat).min(2).max(5).optional(),
   subjects:z.array(VisualSubject).min(1).max(8).optional(),
 }).strict().refine(change => Object.keys(change).length > 1, 'include at least one changed narration or shot field');
-const StoryRevision = z.object({segments:z.array(SegmentRevision).min(1).max(14)}).strict();
+const StoryRevision = z.object({segments:z.array(SegmentRevision).min(1).max(MAX_SCENES)}).strict();
 
 /** Partial repairs retain the canonical text and shot details for every omitted segment.
  * Full plan_story remains necessary for adding, removing or reordering segments.

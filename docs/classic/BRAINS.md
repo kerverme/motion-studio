@@ -148,7 +148,8 @@ unchanged from that table.
 - Web Search, Firecrawl (25 credits per research job), narration, SFX, music and render lines are
   unchanged.
 - The UI shows a token-budget ceiling for the chosen pair ("เพดานค่า LLM ของสมองเขียนบทและสมองวาดฉาก
-  ตามงบโทเค็นของร่างนี้"), computed from `MAX_TURNS`, `MAX_INPUT_TOKENS` and the output ceilings. It is a
+  ตามงบโทเค็นของร่างนี้"), computed from `MAX_TURNS`, `MAX_INPUT_TOKENS` and the output ceilings, with
+  higher limits for a clip longer than one minute (`LENGTHS` in `api/src/clip-length.ts`). It is a
   bound for the two brains, not a reservation; the input budget is checked before each request, so the
   last request can exceed it by at most one request. OpenAI research and source-check requests, Web
   Search and Firecrawl are outside it and are shown as their own lines on the draft's cost card.
