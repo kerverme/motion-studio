@@ -388,17 +388,21 @@
   }).filter(light => light.r > 1 && light.power > .01);
   // How far each actor really reaches, in its own units. Looked at once per scene, so that nobody has to declare a size.
   const PROBE = 200, REACH = 1000;
-  function measure(survey) {
-    const c = canvas(PROBE, PROBE), g = c.getContext('2d', {willReadFrequently: true}), n = survey ? 1 : Math.ceil(data.duration * 4) + 1, u = PROBE / 2 / REACH;
-    for (let i = 0; i < n; i++) for (const item of cast(state(survey ? 0 : data.duration * i / (n - 1), survey), survey)) {
-      const actor = world.actors[item.who]; if (!actor.draw) continue;
-      g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, PROBE, PROBE); g.setTransform(u, 0, 0, u, PROBE / 2, PROBE * .7);
-      brain(`Actor "${item.who}"`, 11, g, () => actor.draw(g, item.pose ?? {}, item.own));
-      const px = g.getImageData(0, 0, PROBE, PROBE).data, e = extents[item.who] ??= [1e9, 1e9, -1e9, -1e9];
-      for (let y = 0; y < PROBE; y++) for (let x = 0; x < PROBE; x++) if (px[(y * PROBE + x) * 4 + 3]) { e[0] = Math.min(e[0], x); e[1] = Math.min(e[1], y); e[2] = Math.max(e[2], x + 1); e[3] = Math.max(e[3], y + 1); }
-    }
+  let probe;
+  function feel(who, pose, own, e = [1e9, 1e9, -1e9, -1e9]) { // e grows by what this drawing covers
+    const g = probe ??= canvas(PROBE, PROBE).getContext('2d', {willReadFrequently: true}), u = PROBE / 2 / REACH;
+    g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, PROBE, PROBE); g.setTransform(u, 0, 0, u, PROBE / 2, PROBE * .7);
+    brain(`Actor "${who}"`, 11, g, () => world.actors[who].draw(g, pose, own));
+    const px = g.getImageData(0, 0, PROBE, PROBE).data;
+    for (let y = 0; y < PROBE; y++) for (let x = 0; x < PROBE; x++) if (px[(y * PROBE + x) * 4 + 3]) { e[0] = Math.min(e[0], x); e[1] = Math.min(e[1], y); e[2] = Math.max(e[2], x + 1); e[3] = Math.max(e[3], y + 1); }
+    return e;
   }
-  const reach = who => { const e = extents[who], u = 2 * REACH / PROBE; return e && e[2] > e[0] ? [(e[0] - 1 - PROBE / 2) * u, (e[1] - 1 - PROBE * .7) * u, (e[2] + 1 - PROBE / 2) * u, (e[3] + 1 - PROBE * .7) * u] : null; };
+  function measure(survey) {
+    const n = survey ? 1 : Math.ceil(data.duration * 4) + 1;
+    for (let i = 0; i < n; i++) for (const item of cast(state(survey ? 0 : data.duration * i / (n - 1), survey), survey))
+      if (world.actors[item.who].draw) extents[item.who] = feel(item.who, item.pose ?? {}, item.own, extents[item.who]);
+  }
+  const reach = e => { const u = 2 * REACH / PROBE; return e && e[2] > e[0] ? [(e[0] - 1 - PROBE / 2) * u, (e[1] - 1 - PROBE * .7) * u, (e[2] + 1 - PROBE / 2) * u, (e[3] + 1 - PROBE * .7) * u] : null; };
 
   // ---- one frame
   let page, main; // the canvas of the page, once there is a page
@@ -414,7 +418,7 @@
   }
   // The answer says where the person is in the picture and puts it on another canvas: a window behind it has to know what hides it.
   function person(item, slot, s, cam, lights) {
-    const actor = world.actors[item.who], e = reach(item.who); if (!actor.draw || !e) return;
+    const actor = world.actors[item.who], e = reach(extents[item.who]); if (!actor.draw || !e) return;
     const q = cam.z * item.size, X = W / 2 + (item.x - cam.x) * cam.z, Y = H / 2 + (item.y - cam.y) * cam.z, f = item.flip ? -1 : 1, alpha = clamp(item.alpha ?? 1);
     const [l, r] = f > 0 ? [e[0], e[2]] : [-e[2], -e[0]], span = Math.max(r - l, e[3] - e[1]) * .08;
     if (actor.flat && alpha === 1 && !(item.mirror > 0)) { // no light side and no shadow: straight into the picture
@@ -562,7 +566,11 @@
     pile(main, near, H);
     const lights = lightsAt(s, survey), items = cast(s, survey), own = survey ? null : scene;
     const drawn = (label, seed, work) => { const put = c => { stand(c); brain(label, seed, c, () => work(c, s)); flat(c); }; put(main); return {put}; };
-    const people = front => items.flatMap((item, i) => !item.front === !front && person(item, i, s, cam, lights) || []);
+    const standing = new Map(), people = front => items.flatMap((item, i) => {
+      const there = !item.front === !front && person(item, i, s, cam, lights); if (!there) return [];
+      if (!world.actors[item.who].flat) standing.set(item, there);
+      return there;
+    });
     const behindOver = [...(own?.under ? [drawn('under', 12, (c, s) => scene.under(c, s))] : []), ...people(false)];
     for (const layer of over) stamp(main, layer, layer.held, H);
     const beforeOver = [...people(true), ...(own?.draw ? [drawn('draw', 13, (c, s) => scene.draw(c, s))] : [])];
@@ -578,7 +586,8 @@
       }
       main.globalCompositeOperation = 'source-atop'; main.drawImage(shade, 0, 0, W, H); main.globalCompositeOperation = 'source-over';
     }
-    lamps(main, near, H, [...behindOver, ...over.map(layer => ({put: c => stamp(c, layer, layer.held, H), box: [layer.left, layer.up + layer.held.top * layer.q, layer.left + layer.held.w * layer.q, layer.up + layer.held.end * layer.q]})), ...beforeOver], [spareCtx, farCtx]);
+    const railing = over.map(layer => ({put: c => stamp(c, layer, layer.held, H), box: [layer.left, layer.up + layer.held.top * layer.q, layer.left + layer.held.w * layer.q, layer.up + layer.held.end * layer.q]}));
+    lamps(main, near, H, [...behindOver, ...railing, ...beforeOver], [spareCtx, farCtx]);
     lamps(main, over, H, beforeOver, [spareCtx, farCtx]);
     // Scenery behind the story, then the sky behind that.
     const open = Math.min(H, Math.max(0, Math.ceil(Math.min(H, ...near.map(layer => layer.opaque)))));
@@ -597,11 +606,22 @@
         main.save(); main.globalCompositeOperation = 'screen'; main.globalAlpha = clamp(light.power * (.14 + .8 * dark) * (1 - u) * (.35 + .65 * noise(s.T * 3.1 + i * 9))); main.drawImage(dot(light.color), x - wide + Math.sin(s.T * 1.7 + i) * 5 * cam.z, v - tall, 2 * wide, 2 * tall); main.restore();
       }
     }
-    for (const item of items) {
-      const actor = world.actors[item.who]; if (!actor.shine) continue;
+    // Light on the floor or a wall falls behind everybody who stands in front of it: they are put aside as they are now, and back on
+    // top of the light. Light in the air, from a lantern or a fire, lies over everything.
+    const aside = hiding => {
+      const edge = (i, limit) => Math.min(limit, Math.max(0, Math.round(Math[i < 2 ? 'min' : 'max'](...hiding.map(({box}) => box[i]))))), x = edge(0, W), y = edge(1, H), w = edge(2, W) - x, h = edge(3, H) - y, g = spareCtx;
+      if (w < 1 || h < 1) return () => {};
+      flat(g); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.clearRect(x, y, w, h); for (const {put} of hiding) put(g);
+      g.globalCompositeOperation = 'source-in'; g.drawImage(page, x, y, w, h, x, y, w, h); g.restore();
+      return () => main.drawImage(spare, x, y, w, h, x, y, w, h);
+    };
+    items.forEach((item, i) => {
+      const actor = world.actors[item.who]; if (!actor.shine) return;
+      const hiding = actor.flat ? [...items.flatMap((other, k) => standing.has(other) && (!other.front === !item.front ? k > i : other.front) ? [standing.get(other)] : []), ...(item.front ? [] : railing)] : [];
+      const back = hiding.length ? aside(hiding) : null;
       main.setTransform((item.flip ? -1 : 1) * cam.z * item.size, 0, 0, cam.z * item.size, W / 2 + (item.x - cam.x) * cam.z, H / 2 + (item.y - cam.y) * cam.z); main.globalAlpha = 1;
-      brain(`Actor "${item.who}" shine`, 14, main, () => actor.shine(main, item.pose ?? {}, item.own)); flat(main);
-    }
+      brain(`Actor "${item.who}" shine`, 14, main, () => actor.shine(main, item.pose ?? {}, item.own)); flat(main); main.globalAlpha = 1; main.globalCompositeOperation = 'source-over'; back?.();
+    });
     if (own) {
       if (scene.shine) { stand(main); brain('shine', 15, main, () => scene.shine(main, s)); flat(main); }
       brain('air', 16, main, () => air(s, cam));
@@ -647,6 +667,27 @@
     const view = data.survey[n % data.survey.length] ?? {}, z = (view.zoom ?? 1) * 1.045, p = view.spot ? spot(view.spot) : {x: view.x ?? WW / 2, y: view.y ?? WH / 2};
     return {mood: view.mood ?? Object.keys(moods)[0], level: view.level ?? .5, set: view.set ?? 1, cam: {z, x: clamp(p.x, W / 2 / z, WW - W / 2 / z), y: clamp(p.y + .075 * H / z, H / 2 / z, WH - H / 2 / z), run: null}};
   }
+  // All actors side by side in the order of the code, each as large as its place allows, in daylight and without a pose. Later scenes
+  // need them and cannot repaint them, so the check of the opening scene is the only look at those that it does not use itself.
+  function actors() {
+    const names = Object.keys(world.actors).filter(who => world.actors[who].draw), day = Object.keys(moods).sort((a, b) => moods[a].dark - moods[b].dark)[0], s = state(0, {mood: day, level: 1, set: 1});
+    const columns = Math.max(1, Math.round(Math.sqrt(names.length * W / H))), w = W / columns, h = H / Math.ceil(Math.max(1, names.length) / columns);
+    while ((depth.get(main) ?? 0) > 0) main.restore();
+    main.setTransform(1, 0, 0, 1, 0, 0); main.globalAlpha = 1; main.globalCompositeOperation = 'source-over'; main.setLineDash([]);
+    main.fillStyle = '#a4a9b0'; main.fillRect(0, 0, W, H); main.strokeStyle = '#e6e9ee'; main.lineWidth = 6; main.strokeRect(3, 3, W - 6, H - 6);
+    names.forEach((who, i) => {
+      const x = i % columns * w, y = Math.floor(i / columns) * h, own = Object.assign(Object.create(s), {seed: i * 2.7});
+      main.save(); main.beginPath(); main.rect(x, y, w, h); main.clip();
+      try {
+        const e = reach(feel(who, {}, own)) ?? [-50, -50, 50, 50], q = Math.min((w - 30) / (e[2] - e[0]), (h - 30) / (e[3] - e[1]), 12);
+        main.setTransform(q, 0, 0, q, x + w / 2 - (e[0] + e[2]) / 2 * q, y + h / 2 - (e[1] + e[3]) / 2 * q);
+        brain(`Actor "${who}"`, 11, main, () => world.actors[who].draw(main, {}, own));
+      } catch { // it fails without a pose: a cross
+        main.setTransform(1, 0, 0, 1, 0, 0); main.beginPath(); main.moveTo(x, y); main.lineTo(x + w, y + h); main.moveTo(x + w, y); main.lineTo(x, y + h); main.stroke();
+      }
+      main.restore(); main.strokeRect(x, y, w, h);
+    });
+  }
   const begin = () => {
     page = document.querySelector('canvas') ?? document.body.appendChild(canvas(W, H));
     page.width = W; page.height = H; page.style.cssText = 'display:block;width:100vw;height:100vh';
@@ -658,6 +699,7 @@
       if (!world) throw Error('The world is missing: Stage.world was not called');
       if (!scene && t >= 0) throw Error('The scene is missing: Stage.scene was not called');
       if (t <= -99) return bill();
+      if (t <= -50) return actors();
       if (t < 0) return draw(0, survey(Math.round(-t) - 1));
       if (ended) spent.between.push(performance.now() - ended);
       draw(t);

@@ -24,6 +24,8 @@ SURVEYED = 4
 WORDS = (.61, .73)
 # The last picture of a check is a bill: its white bar says how long the full render will take.
 COST = -99
+# And the time at which it shows every actor of the world side by side.
+ACTORS = -50
 # What the plan says about words, sound and cuts. Studio makes those itself, so no picture depends on them.
 SILENT = ('sound', 'lettering', 'hush', 'rest', 'transition')
 

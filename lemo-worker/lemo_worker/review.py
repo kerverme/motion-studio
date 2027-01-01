@@ -76,7 +76,7 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
         # The scene that paints the world also shows how later scenes will see it. The stage draws those views at negative times.
         plan = ctx.pkg['creative']['selection']['plan']
         views = stage.views(plan, next(shot for shot in plan['scenes'] if shot['seg'] == seg))
-        times = times + [-1 - i for i in range(len(views))]
+        times = times + [-1 - i for i in range(len(views))] + [stage.ACTORS]
     asked = {**written, 'attempt': 1, 'review': {'version': VERSION, 'source_key': source['source_key'], 'times': times}}
     key = cache_key('coding', brain['model'], asked)
     answer = earlier(ctx, 'coding', brain['model'], asked)
@@ -270,7 +270,7 @@ def question(text, source, before, times, duration, segment, start, views=(), re
         return parts + ['Studio could not render this scene: ' + before['error'] + '\n' + repair['error']]
     for i, (moment, path) in enumerate(zip(times, before['frames'])):
         if moment < 0:
-            parts += [world.view(views[-1 - moment]), picture(path)]
+            parts += [world.LINE_UP if moment == stage.ACTORS else world.view(views[-1 - moment]), picture(path)]
             continue
         spoken = next((phrase['text'] for phrase in segment.get('phrases') or [] if phrase['s'] <= start + moment < phrase['e']), None)
         parts += [f'Frame {i + 1} of {len(times)} at {moment:.1f} s of {duration:.1f} s. Narration now: {spoken or "none"}',

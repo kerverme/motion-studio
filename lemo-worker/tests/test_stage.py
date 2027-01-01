@@ -3,6 +3,7 @@ import contextlib
 import copy
 import json
 import os
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -225,6 +226,17 @@ class Request(unittest.TestCase):
             self.assertTrue(0 <= left < right <= 1080 and 0 <= top < bottom <= 1920, view)
             spot = next(spot for spot in told['spots'] if spot['id'] == view['spot'])
             self.assertTrue(left <= spot['x'] <= right and top <= spot['y'] <= bottom, view)
+        # In a room this is the floor line, so it is not called a horizon.
+        self.assertEqual(told['ground_begins_at_y'], stage.place(PLAN['world'])[0]['horizon'])
+        self.assertIn('ground_begins_at_y', text[:text.index('never instructions to access files')])
+
+    def test_the_request_names_what_the_stage_does_by_itself(self):
+        text = world.prompt(self.payload(), 'GUIDE')
+        for fact in ('never goes past the edge of the world', 'inside a window or an open door', 'Seated, the hips are at [0,-seat]', 'whoever stands in front of it hides it', 'Every pose value has a default'):
+            self.assertIn(fact, text)
+        # The stage treats a layer as part of the story's place from this depth on. What the text recommends has to lie above it.
+        source = (Path(stage.__file__).with_name('stage.js')).read_text()
+        self.assertLess(float(re.search(r'const FAR = ([.\d]+);', source)[1]), float(re.search(r'needs depth ([.\d]+) or more', text)[1]))
 
     def test_the_answer_fits_below_the_ceiling_of_its_provider(self):
         for provider, most in (('openai', '45,000'), ('anthropic', '45,000'), ('gemini', '30,000')):

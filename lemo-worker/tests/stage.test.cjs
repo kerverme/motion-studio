@@ -122,6 +122,20 @@ test('what glows in a layer is hidden by everything that stands in front of it',
   assert.ok(bare > 150 && keeper < bare * .5 && cloth < bare * .5 && counter < bare * .5, `wall ${bare}, person ${keeper}, cloth ${cloth}, counter ${counter}`);
 });
 
+test('light on the floor or a wall is hidden by whoever stands in front of it, and a lantern shines over everybody', async t => {
+  const shine = "shine(c) { c.globalCompositeOperation = 'lighter'; c.fillStyle = '#806018'; c.fillRect(-400, -200, 800, 260); }", box = color => `c.fillStyle = '${color}'; c.fillRect(-60, -300, 120, 300);`;
+  const film = async who => stage(t, {keys: [{t: 0, x: 540, y: 1000, zoom: 1, mood: 'night', level: 1}],
+    world: `Stage.world({layers: [${GROUND}, {depth: 1, over: true, paint(c) { c.fillStyle = '#8a9a60'; c.fillRect(840, 1000, 80, 300); }}],
+      actors: {strip: {flat: true, draw() {}, ${shine}}, lantern: {draw(c) { c.fillRect(-4, -8, 8, 8); }, ${shine}}, keeper(c) { ${box('#8a9a60')} }, puddle: {flat: true, draw(c) { ${box('#8a9a60')} }}}});`,
+    scene: `Stage.scene({cast: () => [{who: 'keeper', x: 250, y: 1190}, {who: '${who}', x: 540, y: 1200}, {who: 'keeper', x: 420, y: 1230}, {who: 'puddle', x: 640, y: 1230}]});`});
+  const at = (x, y) => [540 + (x - 540) * 1.045, 960 + (y - 1104) * 1.045, 40], [strip, lantern] = [await film('strip'), await film('lantern')];
+  const [floor, before, behind, water, counter] = [await strip.light(1, ...at(520, 1100)), await strip.light(1, ...at(420, 1100)), await strip.light(1, ...at(250, 1100)), await strip.light(1, ...at(640, 1100)), await strip.light(1, ...at(880, 1100))];
+  assert.ok(floor > 70, `the light is there: ${floor}`);
+  assert.ok(before < floor * .6 && counter < floor * .6, `floor ${floor}, before it ${before}, counter ${counter}`);
+  assert.ok(behind > floor * .8 && water > floor * .8, `floor ${floor}, behind it ${behind}, water on the same floor ${water}`);
+  assert.ok(await lantern.light(1, ...at(420, 1100)) > floor * .8);
+});
+
 test('the darkest night is still a picture', async t => {
   const blackout = {sky: ['#020308', '#020308', '#030409'], ambient: '#010206', light: '#141414', haze: '#010206', dark: .85, fog: .4, stars: 0};
   const film = await stage(t, {moods: {...MOODS, blackout}, keys: [{t: 0, x: 300, y: 1300, zoom: 2, mood: 'blackout', level: 0}, {t: 4, x: 300, y: 1000, zoom: 1, mood: 'blackout', level: 0}]});
@@ -184,6 +198,26 @@ test('the check before the full render shows other places and reports every faul
   await film.render(31 / 30);
   assert.ok((await film.find(0, [255, 0, 255])).n > 100);
   assert.ok(await line(film, 0) < 40);
+});
+
+test('the check of the opening scene shows every actor of the world once, also one that no scene has used yet', async t => {
+  const actors = `{square(c) { c.fillStyle = '#ff00ff'; c.fillRect(-20, -40, 40, 40); }, tiny: {flat: true, draw(c, p, s) { s.oval(c, '#00ffff', 500, -500, 12); }}, glowing: {shine(c) { c.fillRect(0, 0, 9, 9); }},
+    broken(c, p) { c.fillStyle = '#ffff00'; c.fillRect(-20, -40, 40, 40); p.hands[0].push(1); }, hidden() {}, huge: {flat: true, draw(c) { c.fillStyle = '#0000ff'; c.fillRect(-3000, -3000, 6000, 6000); }}}`;
+  const check = await stage(t, {world: `Stage.world({layers: [${GROUND}], actors: ${actors}});`, proof: true, survey: []});
+  const [square, tiny] = [await check.find(-50, [255, 0, 255]), await check.find(-50, [0, 255, 255])];
+  // Two columns in the order of the code: each fills its own place only, and one that fails without a pose does not stop the check.
+  assert.ok(square.n > 100000 && Math.abs(square.x - 270) < 20 && Math.abs(square.y - 320) < 20, JSON.stringify(square));
+  assert.ok(tiny.n > 4000 && Math.abs(tiny.x - 810) < 60 && Math.abs(tiny.y - 320) < 60, JSON.stringify(tiny));
+  const huge = await check.find(-50, [0, 0, 255]);
+  assert.ok(huge.n > 300000 && huge.n <= 540 * 640 && Math.abs(huge.x - 270) < 5 && Math.abs(huge.y - 1600) < 5, JSON.stringify(huge));
+  await check.render(1);
+  // A world without actors has nothing to show, and that is no empty frame.
+  const empty = await stage(t, {proof: true, survey: []}), [low, high] = await empty.page.evaluate(() => {
+    window.render(-50); const {data} = document.querySelector('canvas').getContext('2d').getImageData(0, 0, 1080, 1920); let low = 255, high = 0;
+    for (let i = 0; i < data.length; i += 4) { low = Math.min(low, data[i]); high = Math.max(high, data[i]); }
+    return [low, high];
+  });
+  assert.ok(high - low > 20);
 });
 
 test('the last picture of the check says how long the full render will take', async t => {

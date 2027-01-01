@@ -170,7 +170,9 @@ class OneWorld(Versions):
         views = [text for text in asked if text.startswith('The world as a later scene sees it')]
         self.assertEqual(len(views), len(stage.views({**STORY['creative'], 'scenes': STORY['creative']['scenes'][:3]}, STORY['creative']['scenes'][0])))
         self.assertGreater(len(views), 1)
-        self.assertEqual(asked.count('image'), len([text for text in asked if text.startswith('Frame ')]) + len(views))
+        # And every person and thing of the world, because nobody can repaint them later.
+        self.assertEqual(len([text for text in asked if text.startswith('Every actor of your world')]), 1)
+        self.assertEqual(asked.count('image'), len([text for text in asked if text.startswith('Frame ')]) + len(views) + 1)
         # An answer with only the world keeps the scene, and every later scene stands in the corrected world.
         self.assertEqual(self.source('s1'), {'world': MENDED, 'scene': code('S1')})
         self.assertIn(MENDED, self.prompt(2))
@@ -179,7 +181,7 @@ class OneWorld(Versions):
         question = next(text for text in self.asked(5) if 'CHECK YOUR OWN PICTURE' in text)
         self.assertIn('The world itself stays as it is', question)
         self.assertNotIn(MENDED, question)
-        self.assertFalse([text for text in self.asked(5) if text.startswith('The world as a later scene sees it')])
+        self.assertFalse([text for text in self.asked(5) if text.startswith(('The world as a later scene sees it', 'Every actor of your world'))])
         self.assertEqual(self.source('s3'), {'world': MENDED, 'scene': code('S3B')})
         self.assertEqual([self.limit(i) for i in range(6)], [92000, 92000, 40000, 40000, 40000, 40000])
 
@@ -190,7 +192,7 @@ class OneWorld(Versions):
         self.assertEqual(len(proofs), 3)
         opening, times = proofs[0]
         self.assertTrue(opening['proof'])
-        self.assertEqual([time for time in times if time < 0], [*[-1 - i for i in range(len(opening['survey']))], stage.COST])
+        self.assertEqual([time for time in times if time < 0], [*[-1 - i for i in range(len(opening['survey']))], stage.ACTORS, stage.COST])
         self.assertEqual([[time for time in later if time < 0] for _, later in proofs[1:]], [[stage.COST]] * 2)
 
     def test_a_scene_that_renders_too_slowly_is_returned_with_the_reason(self):
