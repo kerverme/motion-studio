@@ -112,9 +112,10 @@
   });
 
   // ---- what the brain hands over
-  let world, scene, failure, missed = 0;
+  let world, scene, failure, current = 0;
+  const missed = new Set(), lists = {};
   addEventListener('error', event => { failure ??= event.message; });
-  const list = (value, name) => { if (value == null) return []; if (!Array.isArray(value)) throw Error(`${name} must return an array`); return value.filter(Boolean); };
+  const list = value => { if (value == null) return []; if (!Array.isArray(value)) throw Error('this has to be an array'); return value.filter(Boolean); };
   const Stage = window.Stage = Object.freeze({
     kit,
     world(given) {
@@ -163,12 +164,15 @@
       return work();
     } catch (error) {
       // The check before the full render reports every fault. Afterwards a fault in a few frames costs one thing in them, not the clip.
-      if (data.proof || ++missed > 12) throw Error(`${label}: ${error.message}`);
+      if (data.proof || missed.add(current).size > 12) throw Error(`${label}: ${error.message}`);
     } finally {
       Math.random = dice;
       if (c) while ((depth.get(c) ?? 0) > level) c.restore();
     }
   }
+  // A list that cannot be made for a frame stays as it was, so that nobody blinks away. Of a list that can, only what is wrong is left out.
+  const listOf = (label, seed, give) => lists[label] = brain(label, seed, null, () => list(give())) ?? lists[label] ?? [];
+  const eachOf = (label, items, make) => items.flatMap((item, i) => brain(label, 10, null, () => [make(item, i)]) ?? []);
 
   // ---- camera, time of day and the one thing that changes, all from the approved plan
   const runs = [];
@@ -228,10 +232,15 @@
     return {sky: p.sky.map((c, i) => mix(c, q.sky[i], u)), ambient: colour('ambient'), light: colour('light'), haze: colour('haze'), dark: number('dark'), fog: number('fog'), stars: number('stars'),
       orbs: [...(p.orb ? [[p.orb, 1 - u]] : []), ...(q.orb ? [[q.orb, u]] : [])]};
   }
+  // How full the measure of the story is. Studio knows from the plan and the voice when it moves: see levels() in stage.py.
+  function levelAt(t) {
+    const i = Math.max(0, data.levels.findLastIndex(([at]) => at <= t + 1e-6)), [begin, a] = data.levels[i], [end, b] = data.levels[i + 1] ?? [begin, a];
+    return end > begin ? lerp(a, b, smooth((t - begin) / (end - begin))) : a;
+  }
   function state(t, fixed) {
     const m = moment(t), T = data.start + t, now = fixed ? mood(fixed.mood, fixed.mood, 0) : mood(m.a.mood, m.b.mood, m.u);
     const s = {
-      ...kit, t, T, p: clamp(t / data.duration), dur: data.duration, level: fixed?.level ?? lerp(m.a.level, m.b.level, m.u), set: fixed?.set ?? data.set, mood: now, night: now.dark,
+      ...kit, t, T, p: clamp(t / data.duration), dur: data.duration, level: fixed?.level ?? levelAt(t), set: fixed?.set ?? data.set, mood: now, night: now.dark,
       step: 0, speed: 0, seed: 0,
       // 0 to 1 within `seconds` after event i of this scene.
       event: (i, seconds = .7) => smooth((t - (data.events[i] ?? 1e9)) / Math.max(.03, seconds)),
@@ -379,31 +388,70 @@
   // ---- who is where
   const extents = {}, pool = [];
   const place = (item, name) => {
-    const p = item.at ? spot(item.at) : null, x = p ? p.x + (item.dx ?? 0) : item.x, y = p ? p.y + (item.dy ?? 0) : item.y, size = item.size ?? 1;
-    if (![x, y, size].every(Number.isFinite)) throw Error(`"${name}" needs a spot (at) or numbers for x and y`);
-    return {...item, x, y, size};
+    const from = item.at ? spot(item.at) : item, x = from.x + (item.dx ?? 0), y = from.y + (item.dy ?? 0), size = item.size ?? 1, lift = item.lift ?? 0;
+    if (![x, y, size, lift].every(Number.isFinite)) throw Error(`"${name}" needs a spot (at) or numbers for x and y. dx, dy, lift and size are numbers too`);
+    return {...item, x, y, size, lift};
   };
   function listed(s, survey) {
-    const [always, own] = [list(brain('always', 5, null, () => world.always?.(s)), 'always'), survey ? [] : list(brain('cast', 6, null, () => scene.cast?.(s)), 'cast')].map(items => items.map(item => {
+    const standing = item => {
       if (!Object.hasOwn(world.actors, item.who)) throw Error(`Unknown actor "${item.who}". Actors: ${Object.keys(world.actors).join(', ')}`);
       return place(item, item.who);
-    }));
+    };
+    const always = eachOf('always', listOf('always', 5, () => world.always?.(s)), standing), own = survey ? [] : eachOf('cast', listOf('cast', 6, () => scene.cast?.(s)), standing);
     // A scene changes something that is always there by naming it again at the same place.
     return [...always.filter(item => !own.some(other => other.who === item.who && Math.hypot(other.x - item.x, other.y - item.y) < 2)), ...own];
   }
+  // An actor is found again a moment later by its name, because somebody else may come or go in between.
+  const named = items => { const n = {}; return items.map(({who}) => `${n[who] = (n[who] ?? 0) + 1} ${who}`); };
+  // Everybody looks where they go, and still does when they stop; a flat thing, such as a sliding door, never turns by itself. Swaying, or a step of less than STEP, is no way to go, and who stands
+  // elsewhere from one frame to the next did not walk there. Turning round makes somebody narrow and wide again within TURN frames
+  // before and after, like a paper figure. 1 looks to the right, -1 to the left.
+  const STEP = 30, JUMP = 140, TURN = 3;
+  let sides;
+  function looks(name, t) {
+    if (!sides) {
+      const rows = Array.from({length: frames}, (_, f) => { const items = listed(state(f / FPS)); return {run: moment(f / FPS).run, items: new Map(named(items).map((name, i) => [name, items[i]]))}; });
+      sides = new Map([...new Set(rows.flatMap(({items}) => [...items.keys()]))].map(name => {
+        const path = rows.map(({items}) => items.get(name)), side = path.map(() => 1);
+        let way = 0, low = 0, high = 0; // where it has been farthest to the left and to the right on this way
+        path.forEach((item, f) => {
+          if (!item) return;
+          if (!path[f - 1] || Math.abs(item.x - path[f - 1].x) > JUMP * item.size) { way = 0; low = high = f; }
+          if (item.x <= path[low].x) low = f;
+          if (item.x >= path[high].x) high = f;
+          const left = way >= 0 && path[high].x - item.x > STEP * item.size, right = way <= 0 && item.x - path[low].x > STEP * item.size;
+          if (left || right) {
+            const from = path[left ? high : low].x; let since = f; while (Math.abs(path[since].x - from) > STEP / 5 * item.size) since--;
+            way = left ? -1 : 1; side.fill(way, since, f); low = high = f;
+          }
+          side[f] = way || 1;
+        });
+        path.forEach((item, f) => { if (item?.flip != null || world.actors[item?.who]?.flat) side[f] = item.flip ? -1 : 1; });
+        return [name, side.map((_, f) => {
+          const near = side.slice(Math.max(0, f - TURN), f + TURN + 1).filter((_, i) => { const g = Math.max(0, f - TURN) + i; return path[g] && rows[g].run === rows[f].run; });
+          return near.reduce((sum, v) => sum + v, 0) / near.length;
+        })];
+      }));
+    }
+    return sides.get(name)?.[clamp(Math.round(t * FPS), 0, frames - 1)];
+  }
   function cast(s, survey) {
-    const now = listed(s, survey), h = s.t + .05 > data.duration ? -.05 : .05, next = survey ? now : listed(state(s.t + h), false);
-    // The same actor a moment later. It is found by its name, because somebody else may come or go in between.
-    const named = items => { const n = {}; return items.map(({who}) => `${n[who] = (n[who] ?? 0) + 1} ${who}`); }, soon = new Map(named(next).map((name, i) => [name, next[i]])), names = named(now);
+    const back = survey || s.t + .05 > data.duration || moment(s.t + .05).run !== moment(s.t).run, h = back ? -.05 : .05; // the next moment of the same shot
+    const now = listed(s, survey), next = survey ? now : listed(state(s.t + h), false), soon = new Map(named(next).map((name, i) => [name, next[i]])), names = named(now);
     return now.map((item, i) => {
-      const twin = soon.get(names[i]) ?? item, vx = (twin.x - item.x) / h / item.size, flip = item.flip ?? vx < -4;
-      return {...item, flip, own: actorOf(s, {speed: Math.hypot(vx, (twin.y - item.y) / h / item.size) * (flip ? -1 : 1) * (Math.sign(vx) || 1), step: item.x / item.size * (flip ? -1 : 1), seed: i * 2.7})};
+      const twin = soon.get(names[i]) ?? item, far = (twin.x - item.x) / item.size, up = (twin.y - twin.lift - item.y + item.lift) / item.size, way = Math.hypot(far, up);
+      const side = survey ? NaN : looks(names[i], s.t), turn = Number.isFinite(side) ? side : item.flip ? -1 : 1, left = turn < 0;
+      return {...item, turn: Math.max(.12, Math.abs(turn)) * (left ? -1 : 1), own: actorOf(s, {speed: way > 2 * JUMP ? 0 : way / .05 * (left ? -1 : 1) * (Math.sign(far / h) || 1), step: item.x / item.size * (left ? -1 : 1), seed: i * 2.7})};
     }).sort((a, b) => a.y - b.y);
   }
-  const lightsAt = (s, survey) => [...list(brain('lights', 7, null, () => world.lights?.(s)), 'lights'), ...(survey ? [] : list(brain('scene lights', 8, null, () => scene.lights?.(s)), 'lights'))].map((given, i) => {
-    const light = place({...given, size: 1}, 'light'), flicker = given.flicker ? 1 + given.flicker * (.5 * (noise(s.T * 8 + i * 9) - .5) + .12 * Math.sin(s.T * 23 + i)) : 1;
-    return {x: light.x, y: light.y, r: Math.max(0, +given.r || 0) * flicker, power: clamp(given.power ?? 1), color: given.color ?? s.mood.light, mirror: given.mirror};
-  }).filter(light => light.r > 1 && light.power > .01);
+  function lightsAt(s, survey) {
+    const lamps = listOf('lights', 7, () => world.lights?.(s)), lit = first => (given, i) => {
+      const light = place({...given, size: 1}, 'light'), color = given.color ?? s.mood.light, n = first + i, flicker = given.flicker ? 1 + given.flicker * (.5 * (noise(s.T * 8 + n * 9) - .5) + .12 * Math.sin(s.T * 23 + n)) : 1;
+      rgb(color); // the fault of this lamp, not of the picture
+      return {x: light.x, y: light.y, r: Math.max(0, +given.r || 0) * flicker, power: clamp(given.power ?? 1), color, mirror: given.mirror};
+    };
+    return [...eachOf('lights', lamps, lit(0)), ...(survey ? [] : eachOf('scene lights', listOf('scene lights', 8, () => scene.lights?.(s)), lit(lamps.length)))].filter(light => light.r > 1 && light.power > .01);
+  }
   // How far each actor really reaches, in its own units. Looked at once per scene, so that nobody has to declare a size.
   const PROBE = 200, REACH = 1000;
   let probe;
@@ -417,8 +465,22 @@
   }
   function measure(survey) {
     const n = survey ? 1 : Math.ceil(data.duration * 4) + 1;
-    for (let i = 0; i < n; i++) for (const item of cast(state(survey ? 0 : data.duration * i / (n - 1), survey), survey))
-      if (world.actors[item.who].draw) extents[item.who] = feel(item.who, item.pose ?? {}, item.own, extents[item.who]);
+    for (let i = n; i--;) { // backwards: the lists of the first moment are the last ones, and a fault in the first frame falls back on them
+      const s = state(survey ? 0 : data.duration * i / (n - 1), survey);
+      for (const item of cast(s, survey)) {
+        const actor = world.actors[item.who], pose = item.pose ?? {};
+        if (actor.draw) extents[item.who] = feel(item.who, pose, item.own, extents[item.who]);
+        if (actor.shine && data.proof && !survey) brain(`Actor "${item.who}" shine`, 14, probe ??= canvas(PROBE, PROBE).getContext('2d', {willReadFrequently: true}), () => actor.shine(probe, pose, item.own));
+      }
+      if (data.proof && !survey) rehearse(s);
+    }
+  }
+  // The pictures of a check are about a second apart. What the scene only does in between is tried as well, or a slip in it would
+  // come out in the full render and stop it.
+  function rehearse(s) {
+    lightsAt(s);
+    for (const [name, seed] of [['under', 12], ['draw', 13], ['shine', 15]]) if (scene[name]) brain(name, seed, main, () => scene[name](main, s));
+    brain('air', 16, main, () => air(s, camera(s.t)));
   }
   const reach = e => {
     if (!e || e[2] <= e[0]) return null;
@@ -428,7 +490,7 @@
 
   // ---- one frame
   let page, main; // the canvas of the page, once there is a page
-  const shade = canvas(W / 4, H / 4), shadeCtx = shade.getContext('2d'), far = canvas(W, H), farCtx = far.getContext('2d'), spare = canvas(W, H), spareCtx = spare.getContext('2d');
+  const shade = canvas(W / 4, H / 4), shadeCtx = shade.getContext('2d'), rays = canvas(W / 4, H / 4), raysCtx = rays.getContext('2d'), far = canvas(W, H), farCtx = far.getContext('2d'), spare = canvas(W, H), spareCtx = spare.getContext('2d');
   let glass;
   function lens() { // edges of the lens, and the surface on which the picture is made
     if (glass) return glass;
@@ -441,7 +503,7 @@
   // The answer says where the person is in the picture and puts it on another canvas: a window behind it has to know what hides it.
   function person(item, slot, s, cam, lights) {
     const actor = world.actors[item.who], e = reach(extents[item.who]); if (!actor.draw || !e) return;
-    const q = cam.z * item.size, X = W / 2 + (item.x - cam.x) * cam.z, Y = H / 2 + (item.y - cam.y) * cam.z, f = item.flip ? -1 : 1, alpha = clamp(item.alpha ?? 1);
+    const q = cam.z * item.size, X = W / 2 + (item.x - cam.x) * cam.z, low = H / 2 + (item.y - cam.y) * cam.z, Y = low - item.lift * cam.z, f = item.turn, alpha = clamp(item.alpha ?? 1);
     const [l, r] = f > 0 ? [e[0], e[2]] : [-e[2], -e[0]], span = Math.max(r - l, e[3] - e[1]) * .08, on = f > 0 ? e.on : [e.on[2], e.on[1], e.on[0], e.on[3]];
     const limits = more => [X + (l - more) * q, Y + (e[1] - more) * q, X + (r + more) * q, Y + (e[3] + more) * q].map((v, i) => on[i] ? (i < 2 ? -1e6 : 1e6) : v);
     if (actor.flat && alpha === 1 && !(item.mirror > 0)) { // no light side and no shadow: straight into the picture
@@ -451,13 +513,13 @@
     const edges = limits(span), x0 = Math.max(0, Math.floor(edges[0])), y0 = Math.max(0, Math.floor(edges[1])), x1 = Math.min(W, Math.ceil(edges[2])), y1 = Math.min(H, Math.ceil(edges[3]));
     const w = x1 - x0, h = y1 - y0; if (w < 2 || h < 2) return;
     // The strongest light decides which side is warm and where the shadow falls. By day that is the sun.
-    let best = null; const mid = {x: item.x, y: item.y + (e[1] + e[3]) / 2 * item.size};
+    let best = null; const mid = {x: item.x, y: item.y - item.lift + (e[1] + e[3]) / 2 * item.size};
     for (const light of lights) { const d = Math.hypot(light.x - mid.x, light.y - mid.y), v = light.power * clamp(1.15 - d / (light.r * 1.2)); if (d > 6 && v > (best?.v ?? .04)) best = {v, x: (light.x - mid.x) / d, y: (light.y - mid.y) / d, color: light.color}; }
     const sun = s.mood.orbs[0]?.[0], day = 1 - s.mood.dark;
     if (!best || best.v < day * .4) best = {v: .3 + .35 * day, x: sun ? clamp((sun.x - .5) * 2.4, -1, 1) : -.7, y: -.7, color: s.mood.light};
     if (item.shadow !== false && !actor.flat) {
       const a = (r - l) * q * .62, b = a * .24;
-      main.save(); main.globalCompositeOperation = 'source-atop'; main.globalAlpha = .42; main.drawImage(dot('#0a0614'), X + (l + r) / 2 * q - a - best.x * a * .35, Y - b * .9, 2 * a, 2 * b); main.restore();
+      main.save(); main.globalCompositeOperation = 'source-atop'; main.globalAlpha = .42 * clamp(1 - item.lift / ((e[3] - e[1]) * item.size * 4)); main.drawImage(dot('#0a0614'), X + (l + r) / 2 * q - a - best.x * a * .35, low - b * .9, 2 * a, 2 * b); main.restore();
     }
     const c = pool[slot] ??= canvas(1, 1); if (c.width < w || c.height < h) { c.width = Math.max(c.width, Math.ceil(w / 64) * 64); c.height = Math.max(c.height, Math.ceil(h / 64) * 64); }
     const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, w, h); g.setTransform(f * q, 0, 0, q, X - x0, Y - y0);
@@ -466,15 +528,15 @@
     if (!actor.flat) {
       if (world.finish.texture.length) texture(g, q, -(X - x0) / q, -(Y - y0) / q, w, h, .8);
       const R = Math.max(r - l, e[3] - e[1]) * q * .5, cx = X + (l + r) / 2 * q - x0, cy = Y + (e[1] + e[3]) / 2 * q - y0, k = g.createLinearGradient(cx + best.x * R, cy + best.y * R, cx - best.x * R, cy - best.y * R);
-      k.addColorStop(0, rgba(mix(best.color, '#ffffff', .25), .46 * best.v)); k.addColorStop(.5, rgba(best.color, 0)); k.addColorStop(.5, rgba(s.mood.ambient, 0)); k.addColorStop(1, rgba(mix(s.mood.ambient, '#140a20', .4), .52 * clamp(best.v + .15)));
+      k.addColorStop(0, rgba(mix(best.color, '#ffffff', .25), .16 * best.v)); k.addColorStop(.5, rgba(best.color, 0)); k.addColorStop(.5, rgba(s.mood.ambient, 0)); k.addColorStop(1, rgba(mix(s.mood.ambient, '#140a20', .4), .52 * clamp(best.v + .15)));
       g.globalCompositeOperation = 'source-atop'; g.fillStyle = k; g.fillRect(0, 0, w, h); g.globalCompositeOperation = 'source-over';
     }
     const put = to => {
       if (item.mirror > 0) { // standing at the edge of water or on it
-        const strip = Math.max(4, Math.round(5 * cam.z)), low = Math.min(h, Math.ceil(Y - y0));
-        for (let y = low; y > 0; y -= strip) {
-          const n = Math.min(strip, y), away = (low - y) / strip, fade = clamp(item.mirror) * (1 - .6 * away * strip / Math.max(1, low)); if (fade <= 0) break;
-          to.save(); to.globalAlpha = alpha * fade; to.setTransform(1, 0, 0, -1, Math.sin(s.T * 2.6 + away * .8) * (1 + away * .16) * cam.z, 2 * Y); to.drawImage(c, 0, y - n, w, n, x0, y0 + y - n, w, n); to.restore();
+        const strip = Math.max(4, Math.round(5 * cam.z)), foot = Math.min(h, Math.ceil(low - y0));
+        for (let y = foot; y > 0; y -= strip) {
+          const n = Math.min(strip, y), away = (foot - y) / strip, fade = clamp(item.mirror) * (1 - .6 * away * strip / Math.max(1, foot)); if (fade <= 0) break;
+          to.save(); to.globalAlpha = alpha * fade; to.setTransform(1, 0, 0, -1, Math.sin(s.T * 2.6 + away * .8) * (1 + away * .16) * cam.z, 2 * low); to.drawImage(c, 0, y - n, w, n, x0, y0 + y - n, w, n); to.restore();
         }
       }
       to.globalAlpha = alpha; to.drawImage(c, 0, 0, w, h, x0, y0, w, h); to.globalAlpha = 1;
@@ -499,7 +561,7 @@
     bubbles: {n: 18, life: 3.6, ring: true, color: '#d9f4ff', at: (u, i) => [(hash(i * 5) - .5) * 190 + Math.sin(u * 9 + i) * 12, -u * (260 + 300 * hash(i * 9)), 4 + 11 * hash(i * 2), .75 * Math.sin(Math.min(1, u * 1.1) * Math.PI)]},
   };
   function air(s, cam) {
-    for (const item of list(typeof scene.air === 'function' ? scene.air(s) : scene.air, 'air')) {
+    for (const item of list(typeof scene.air === 'function' ? scene.air(s) : scene.air)) {
       const amount = clamp(item.amount ?? .6), free = AIR[item.kind], up = RISING[item.kind];
       if (!free && !up) throw Error(`Unknown air "${item.kind}". Choose from ${[...Object.keys(AIR), ...Object.keys(RISING)].join(', ')}`);
       main.save(); if ((free ?? up).glow) main.globalCompositeOperation = 'lighter';
@@ -600,11 +662,11 @@
     // Darkness takes the colour away, light gives it back. Only what was drawn gets dark: the sky has its own colours.
     if (dark > .02) {
       const g = shadeCtx, k = .25; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'copy'; g.fillStyle = rgba(ambient, dark); g.fillRect(0, 0, W * k, H * k);
-      for (const pass of ['destination-out', 'source-over']) for (const light of lights) {
+      g.globalCompositeOperation = 'destination-out';
+      for (const light of lights) {
         const x = (W / 2 + (light.x - cam.x) * cam.z) * k, y = (H / 2 + (light.y - cam.y) * cam.z) * k, r = light.r * cam.z * k; if (x + r < 0 || y + r < 0 || x - r > W * k || y - r > H * k) continue;
-        const e = g.createRadialGradient(x, y, 0, x, y, r), a = light.power; g.globalCompositeOperation = pass;
-        if (pass === 'destination-out') for (const [at, v] of [[0, 1], [.16, .95], [.34, .78], [.52, .5], [.7, .24], [.86, .07], [1, 0]]) e.addColorStop(at, `rgba(0,0,0,${v * a})`);
-        else for (const [at, v] of [[0, .26], [.5, .13], [1, 0]]) e.addColorStop(at, rgba(light.color, v * a * dark));
+        const e = g.createRadialGradient(x, y, 0, x, y, r);
+        for (const [at, v] of [[0, 1], [.16, .95], [.34, .78], [.52, .5], [.7, .24], [.86, .07], [1, 0]]) e.addColorStop(at, `rgba(0,0,0,${v * light.power})`);
         g.fillStyle = e; g.fillRect(x - r, y - r, 2 * r, 2 * r);
       }
       main.globalCompositeOperation = 'source-atop'; main.drawImage(shade, 0, 0, W, H); main.globalCompositeOperation = 'source-over';
@@ -621,16 +683,28 @@
       main.globalCompositeOperation = 'destination-over'; main.drawImage(far, 0, 0, W, open, 0, 0, W, open); main.globalCompositeOperation = 'source-over';
     }
     sky(s, cam, Math.min(H, ...back.map(layer => layer.opaque)));
+    // The colour of the lamps. Laid over what is painted it makes light things lighter and leaves dark ones dark, as light does: black
+    // hair stays black. Only a little of it hangs in the air as a glow. One small map of all lamps, however many there are.
+    const g = raysCtx, area = [W, H, 0, 0]; g.globalAlpha = 1; g.clearRect(0, 0, W, H);
     for (const light of lights) {
-      const r = light.r * cam.z * .8, x = W / 2 + (light.x - cam.x) * cam.z, y = H / 2 + (light.y - cam.y) * cam.z;
-      if (x + r > 0 && x - r < W && y + r > 0 && y - r < H) glow(main, x, y, r, light.color, light.power * (.06 + .4 * dark));
-      if (Number.isFinite(light.mirror)) for (let i = 0; i < 22; i++) { // its path on the water
+      const r = light.r * cam.z * .8, x = W / 2 + (light.x - cam.x) * cam.z, y = H / 2 + (light.y - cam.y) * cam.z; if (x + r <= 0 || x - r >= W || y + r <= 0 || y - r >= H) continue;
+      g.globalAlpha = light.power; g.drawImage(dot(light.color), (x - r) / 4, (y - r) / 4, r / 2, r / 2);
+      area.splice(0, 4, Math.min(area[0], Math.max(0, Math.floor((x - r) / 4) * 4)), Math.min(area[1], Math.max(0, Math.floor((y - r) / 4) * 4)), Math.max(area[2], Math.min(W, x + r)), Math.max(area[3], Math.min(H, y + r)));
+    }
+    const wide = area[2] - area[0], tall = area[3] - area[1];
+    if (wide > 0 && tall > 0) for (const [pass, a] of [['overlay', dark], ['screen', .06 + .2 * dark]]) if (a > .02) {
+      main.globalCompositeOperation = pass; main.globalAlpha = a; main.drawImage(rays, area[0] / 4, area[1] / 4, wide / 4, tall / 4, area[0], area[1], wide, tall);
+    }
+    main.globalAlpha = 1; main.globalCompositeOperation = 'source-over';
+    for (const light of lights) if (Number.isFinite(light.mirror)) { // its path on the water
+      const x = W / 2 + (light.x - cam.x) * cam.z;
+      for (let i = 0; i < 22; i++) {
         const u = i / 22, v = H / 2 + (light.mirror + u * light.r * .9 - cam.y) * cam.z, wide = (34 + light.r * .24 * u) * (.5 + noise(s.T * 2.2 + i * 5)) * cam.z, tall = (15 + 20 * u) * cam.z;
         main.save(); main.globalCompositeOperation = 'screen'; main.globalAlpha = clamp(light.power * (.14 + .8 * dark) * (1 - u) * (.35 + .65 * noise(s.T * 3.1 + i * 9))); main.drawImage(dot(light.color), x - wide + Math.sin(s.T * 1.7 + i) * 5 * cam.z, v - tall, 2 * wide, 2 * tall); main.restore();
       }
     }
-    // Light on the floor or a wall falls behind everybody who stands in front of it: they are put aside as they are now, and back on
-    // top of the light. Light in the air, from a lantern or a fire, lies over everything.
+    // The light of an actor falls behind everybody who stands in front of it: they are put aside as they are now, and back on top of
+    // the light. Who stands before a fire is a dark shape in front of its glow.
     const aside = hiding => {
       const edge = (i, limit) => Math.min(limit, Math.max(0, Math.round(Math[i < 2 ? 'min' : 'max'](...hiding.map(({box}) => box[i]))))), x = edge(0, W), y = edge(1, H), w = edge(2, W) - x, h = edge(3, H) - y, g = spareCtx;
       if (w < 1 || h < 1) return () => {};
@@ -639,11 +713,14 @@
       return () => main.drawImage(spare, x, y, w, h, x, y, w, h);
     };
     items.forEach((item, i) => {
-      const actor = world.actors[item.who]; if (!actor.shine) return;
-      const hiding = actor.flat ? [...items.flatMap((other, k) => standing.has(other) && (!other.front === !item.front ? k > i : other.front) ? [standing.get(other)] : []), ...(item.front ? [] : railing)] : [];
-      const back = hiding.length ? aside(hiding) : null;
-      main.setTransform((item.flip ? -1 : 1) * cam.z * item.size, 0, 0, cam.z * item.size, W / 2 + (item.x - cam.x) * cam.z, H / 2 + (item.y - cam.y) * cam.z); main.globalAlpha = 1;
-      brain(`Actor "${item.who}" shine`, 14, main, () => actor.shine(main, item.pose ?? {}, item.own)); flat(main); main.globalAlpha = 1; main.globalCompositeOperation = 'source-over'; back?.();
+      const actor = world.actors[item.who], alpha = clamp(item.alpha ?? 1); if (!actor.shine || !(alpha > 0)) return;
+      const hiding = [...items.flatMap((other, k) => standing.has(other) && (!other.front === !item.front ? k > i : other.front) ? [standing.get(other)] : []), ...(item.front ? [] : railing)];
+      const back = hiding.length ? aside(hiding) : null, c = alpha < 1 ? farCtx : main; // somebody who fades takes their light along
+      if (c !== main) { flat(c); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over'; c.clearRect(0, 0, W, H); }
+      c.setTransform(item.turn * cam.z * item.size, 0, 0, cam.z * item.size, W / 2 + (item.x - cam.x) * cam.z, H / 2 + (item.y - item.lift - cam.y) * cam.z); c.globalAlpha = 1;
+      brain(`Actor "${item.who}" shine`, 14, c, () => actor.shine(c, item.pose ?? {}, item.own)); flat(c); c.globalAlpha = 1; c.globalCompositeOperation = 'source-over';
+      if (c !== main) { main.globalCompositeOperation = 'screen'; main.globalAlpha = alpha; main.drawImage(far, 0, 0); main.globalAlpha = 1; main.globalCompositeOperation = 'source-over'; }
+      back?.();
     });
     if (own) {
       if (scene.shine) { stand(main); brain('shine', 15, main, () => scene.shine(main, s)); flat(main); }
@@ -651,6 +728,7 @@
     }
     // A camera that goes close passes by what stands in front.
     for (const layer of front) { main.globalAlpha = clamp(1.5 - .35 * layer.k); if (main.globalAlpha > .02) stamp(main, layer, layer.held, H); main.globalAlpha = 1; }
+    if (judged) spent.empty ||= nothing();
     main.globalAlpha = lerp(.5, 1, smooth(dark * 1.6)); main.drawImage(lens(), 0, 0); main.globalAlpha = 1;
     const {block} = world.finish;
     if (block) {
@@ -661,18 +739,38 @@
 
   // A check also finds out how long the full render will take on this machine: every picture of a layer once, and for each frame
   // its drawing and what the renderer does between two frames. The frames of a check are all that leaves the renderer, so the last
-  // one tells it: the white bar reaches across the picture at ten minutes.
-  const spent = {layers: [], frames: [], between: []};
-  let ended;
+  // one tells it: the white bar reaches across the picture at ten minutes. Nobody can make the world lighter later, so the scene that
+  // paints it answers for the longest one. A white field below says that a frame showed nothing at all.
+  const spent = {layers: [], frames: [], between: [], empty: false}, small = canvas(54, 96).getContext('2d', {willReadFrequently: true});
+  let ended, judged = false;
+  function nothing() {
+    small.drawImage(page, 0, 0, 54, 96); const {data: p} = small.getImageData(0, 0, 54, 96); let low = 255, high = 0;
+    for (let i = 0; i < p.length; i += 4) { const v = .3 * p[i] + .59 * p[i + 1] + .11 * p[i + 2]; low = Math.min(low, v); high = Math.max(high, v); }
+    return high - low < 8;
+  }
   function weigh(t) {
     const time = () => { const from = performance.now(); draw(t); main.getImageData(0, 0, 1, 1); return performance.now() - from; };
     spent.frames.push(Math.min(time(), time()));
   }
   function bill() {
     const mean = list => list.reduce((sum, v) => sum + v, 0) / Math.max(1, list.length), pictures = world.layers.reduce((sum, layer) => sum + (layer.chunks?.length ?? 0), 0);
-    const seconds = (pictures * mean(spent.layers) + frames * (mean(spent.frames) + mean(spent.between))) / 1000;
+    const counted = Math.max(frames, Math.ceil((data.longest ?? 0) * FPS)), seconds = (pictures * mean(spent.layers) + counted * (mean(spent.frames) + mean(spent.between))) / 1000;
     main.setTransform(1, 0, 0, 1, 0, 0); main.globalAlpha = 1; main.globalCompositeOperation = 'source-over';
     main.fillStyle = '#000000'; main.fillRect(0, 0, W, H); main.fillStyle = '#ffffff'; main.fillRect(0, H * .4, Math.min(1, seconds / 600) * W, H * .2);
+    if (spent.empty) main.fillRect(0, H * .8, W, H * .1);
+  }
+  // The sandbox stops a scene after 300 s, and everything that was paid for it is lost. A scene on its way there holds every picture
+  // for two frames from then on, like a film drawn on twos. A check never does: each of its frames is another moment.
+  const LIMIT = 270000, pace = [];
+  let asked = 0, twos = false;
+  function held(t) {
+    if (data.proof) return false;
+    const now = performance.now(), i = Math.round(t * FPS);
+    if (asked) pace.push(now - asked);
+    asked = now;
+    // The usual frame, because the first ones also paint the pictures of the layers.
+    if (!twos && i >= FPS && i % 10 === 0) twos = now + (frames - i) * pace.slice(-FPS).sort((a, b) => a - b)[FPS / 2] > LIMIT;
+    return twos && i % 2 === 1;
   }
   // Where Studio will put the words, for the eyes of the brain.
   function band() {
@@ -717,6 +815,7 @@
     document.documentElement.style.cssText = document.body.style.cssText = 'margin:0;background:#000;overflow:hidden';
     main = page.getContext('2d');
     window.render = t => {
+      current = t;
       // A page that never gets ready loses its reason. So it always gets ready, and the first frame says what is wrong.
       if (failure) throw Error(failure);
       if (!world) throw Error('The world is missing: Stage.world was not called');
@@ -724,8 +823,9 @@
       if (t <= -99) return bill();
       if (t <= -50) return actors();
       if (t < 0) return draw(0, survey(Math.round(-t) - 1));
+      if (held(t)) return;
       if (ended) spent.between.push(performance.now() - ended);
-      draw(t);
+      judged = data.proof; draw(t); judged = false;
       if (data.proof) { weigh(t); band(); ended = performance.now(); }
     };
     window.READY = true;

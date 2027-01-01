@@ -102,6 +102,14 @@ test('the story itself: a refrain that returns, a measure that moves, light that
   assert.ok(worldProblems(copy().creative,[]).every(p=>p.th.length>10&&!/[a-z]{6}/i.test(p.th.replace(/s\d/g,''))),'The owner reads every point in Thai');
 });
 
+test('an act that begins when its scene is nearly over is named, because nobody would see it',()=>{
+  const late=(change:(scene:any)=>void)=>found(s=>change(s.creative.scenes[4])).filter(p=>/last act/.test(p));
+  assert.deepEqual(late(()=>{}),[]);
+  assert.match(late(scene=>{scene.events[2].word='ด้วยกัน';})[0],/^creative\.scenes s5 events: the last act begins 0\.7 s before the scene ends/);
+  assert.match(late(scene=>{scene.events[2]={at:.96,action:'สองมือขยับไม้นิตพร้อมกัน'};})[0],/s5 events: the last act begins 0\.3 s/,'Without a word its part of the scene counts');
+  assert.deepEqual(late(scene=>{scene.events[2].word='ด้วยกัน';scene.rest=.8;}),[],'A picture that goes on after the line shows it');
+});
+
 test('a scene of this form is shorter, and there is one message with one limit',()=>{
   const line='ก'.repeat(WORLD_SCENE_CHARS+1),script=story.script.map((l:any)=>l.id==='s2'?{...l,text:line}:l);
   assert.deepEqual(storyProblems(script),[],'Other Lemo clips keep their limit');
@@ -234,6 +242,7 @@ test('the writer reads the form, the limits and the length that the owner chose'
   assert.match(text(180),/145–165 seconds/);assert.match(text(180),/long for one place/);
   assert.deepEqual([30,60,90,120,180].map(s=>worldScenes(clipLength(s))),[[4,5],[7,11],[11,14],[15,16],[20,22]]);
   const plan=creativePrompt(settings);
+  assert.match(plan,/begins at least a second before its scene ends/);assert.match(plan,/the measure moves with the first event between them/);
   for(const field of ['world.place','world.spots','world.moods','world.measure','world.beds','scenes[].keys','scenes[].lettering','scenes[].hush'])assert.ok(plan.includes(field),field);
   assert.doesNotMatch(plan,/LEMO OVERRIDE/);assert.match(plan,/"story_form":"one_world"/);
   const many=(words:string)=>{const [,low,high]=words.match(/(\w+) to (\w+) spots/)!;return [low,high].map(n=>['zero','one','two','three','four','five','six','seven','eight','nine','ten'].indexOf(n));};

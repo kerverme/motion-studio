@@ -61,7 +61,11 @@ class Mixed(unittest.TestCase):
         x *= np.interp(np.arange(len(x)) / SR, [0, 1.5, 4, 6.5, 8], [0, .6, 1, .6, 0])[:, None].astype(np.float32)
         _, stems = self.mixed(seconds=24, words=((1, 2),), bed=x)
         levels = [loud(stems['place'], t, t + .5) for t in np.arange(3, 21, .5)]
-        self.assertLess(max(levels) - min(levels), 5)
+        self.assertLess(max(levels) - min(levels), 2.5)
+
+    def test_the_place_steps_back_a_little_while_somebody_speaks(self):
+        _, stems = self.mixed(words=((1, 4), (7, 10)))
+        self.assertGreater(loud(stems['place'], 5, 6), loud(stems['place'], 2, 3) + 2.5)
 
     def test_an_empty_recording_is_silence_and_not_an_error(self):
         out, stems = self.mixed(bed=np.zeros((SR * 3, 2), np.float32))
@@ -197,6 +201,14 @@ class Ordered(unittest.TestCase):
         self.assertEqual([(b['start'], b['end']) for b in beds], [(0, second['s']), (third['s'], T['end']), (second['s'], third['s'])])
         self.assertEqual(beds[0]['path'], beds[1]['path'])
         self.assertEqual(len([a for a in self.asked if a[0] == 'a yard']), 1, 'it is ordered once')
+
+    def test_a_silence_finds_the_right_one_of_two_equal_words(self):
+        self.pkg['script'][1]['text'] = 'แดด ร่ม แดด'
+        self.pkg['hushes'] = [{'seg': 's2', 'word': 'แดด', 'n': n, 'seconds': .5} for n in (0, 1)]
+        T = self.stages()
+        words = [word for phrase in T['timeline'][1]['phrases'] for word in phrase['words'] if word['w'] == 'แดด']
+        self.assertEqual(len(words), 2)
+        self.assertEqual([start for start, _ in pipeline.place_sounds(self.ctx, T)['hushes']], [word['s'] for word in words])
 
     def test_a_silence_whose_word_is_not_spoken_is_left_out(self):
         # The second one comes from a line that the owner has edited: only a part of the word is still spoken.

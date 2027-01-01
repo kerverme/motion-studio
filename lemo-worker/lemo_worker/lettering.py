@@ -23,6 +23,7 @@ CENTER, ENGLISH_CENTER = 1246, 1366
 THAI, LATIN = Path(FD) / 'Kanit-800.ttf', Path(FD) / 'Kanit-700.ttf'
 SIZES = {'say': 84, 'key': 88, 'punch': 94, 'name': 116}
 ENGLISH_SIZE, BADGE_SIZE = 37, 40
+ENGLISH_ROW = 26  # Below this size the English line is broken instead of made smaller.
 SMALLEST = .8   # Below this part of its size a line is broken instead of made smaller.
 PADDING = 34    # Plate beside its word.
 LEAD = 2        # Frames that a line comes before its first sound.
@@ -146,6 +147,14 @@ def lines(plan, timing):
             else:
                 # The first words of a scene come with its picture, the others a moment before the voice.
                 rows.append({'pieces': [piece], 'from': cuts[i] if len(rows) == first else begin})
+    # A short word right before the next line would only flash by. It comes a little earlier then, or the next line a little later. What
+    # comes with a new picture stays with it.
+    spoken_later = [i for i in range(1, len(rows)) if rows[i]['from'] not in cuts]
+    for i in reversed(spoken_later):
+        following = rows[i + 1]['from'] if i + 1 < len(rows) else last
+        rows[i]['from'] = min(rows[i]['from'], max(rows[i - 1]['from'] + GLANCE, following - GLANCE))
+    for i in spoken_later:
+        rows[i]['from'] = max(rows[i]['from'], rows[i - 1]['from'] + GLANCE)
     out = []
     for i, row in enumerate(rows):
         following = rows[i + 1]['from'] if i + 1 < len(rows) else last
@@ -154,13 +163,15 @@ def lines(plan, timing):
             continue
         scale = fitted(row['pieces'])
         left = (1080 - extent(row['pieces'], scale)) / 2
-        placed = []
+        placed, gap = [], .3 * min(size(piece, scale) for piece in row['pieces'])
         for piece in row['pieces']:
             em = size(piece, scale)
             wide, beside = measure(piece['text'], em), PADDING if piece['level'] == 'punch' else 0
             left += em * .3 if placed else 0
             begin = row['from'] if not placed or not out else max(row['from'], frame(piece['s']) - LEAD)
             placed.append({**piece, 'size': em, 'left': left + beside, 'width': wide, 'from': begin, 'until': until,
+                           # How large it may grow: never as far as the piece beside it.
+                           'most': 2 if len(row['pieces']) == 1 else 1 + .6 * gap / (wide + 2 * beside),
                            # The very first picture is also the cover, so its words already stand.
                            'stands': not out})
             left += wide + 2 * beside
@@ -220,9 +231,8 @@ def pose(piece, f, i=0, n=1):
         at.update(y=74 * (1 - out(since / 10)), scale=1, alpha=min(1, max(0, since / 5)))
     elif trick in ('shrink', 'grow'):
         a, b = (1.14, .8) if trick == 'shrink' else (.8, 1.12)
-        # A wide line has no room to grow, so it starts smaller.
-        most = min(max(a, b), 1040 / (piece['width'] + 1))
-        at['scale'] = (a + (b - a) * smooth(f / said)) * most / max(a, b)
+        # Without the room to grow it starts smaller.
+        at['scale'] = (a + (b - a) * smooth(f / said)) * min(1, piece['most'] / max(a, b))
     elif trick == 'wave':
         at['y'] = 10 * math.sin(2 * math.pi * (f / FPS * 1.1 - i * .11)) * out(f / 8)
     elif trick == 'fade':
@@ -365,16 +375,24 @@ def box(left, top, right, bottom):
     return f'm {a} {b} l {c} {b} l {c} {d} l {a} {d}'
 
 
+def broken(text):
+    """English in one row, or in two where one would need letters that nobody can read, with the largest size at which it fits."""
+    wide = lambda rows, em: max(measure(row, em, LATIN) for row in rows)
+    words = text.split(' ')
+    halves = min(([' '.join(words[:i]), ' '.join(words[i:])] for i in range(1, len(words))), key=lambda rows: wide(rows, ENGLISH_ROW), default=[text])
+    return next((rows, em) for rows, sizes in (([text], range(ENGLISH_SIZE, ENGLISH_ROW - 1, -1)), (halves, range(ENGLISH_ROW, 0, -1))) for em in sizes if wide(rows, em) <= WIDTH - 48)
+
+
 def translate(script, line):
     """The small English line below."""
-    text = literal(line['en'])
-    em = ENGLISH_SIZE
-    while measure(text, em, LATIN) > WIDTH - 48 and em > 20:
-        em -= 1
-    wide, total = measure(text, em, LATIN), line['until'] - line['from']
+    rows, em = broken(literal(line['en']))
+    step, total = round(em * 1.2), line['until'] - line['from']
+    wide, tall = max(measure(row, em, LATIN) for row in rows), 58 if len(rows) == 1 else 2 * step + 8
     alphas = [1 - smooth((f - total + 6) / 6) if line['leaves'] else 1 for f in range(total)]
-    script.track(3, 'Latin', line['from'], [put(540, ENGLISH_CENTER, REST, rounded_box(0, 0, round(wide + 44), 58, 16), f'\\1c{tint(NIGHT)}\\alpha{veil(alpha * .7)}\\p1') for alpha in alphas])
-    script.track(4, 'Latin', line['from'], [put(540, ENGLISH_CENTER, REST, text, f'\\fs{sum(face(LATIN, em).getmetrics())}\\1c{tint("#EAF0FF")}\\alpha{veil(alpha)}') for alpha in alphas])
+    script.track(3, 'Latin', line['from'], [put(540, ENGLISH_CENTER, REST, rounded_box(0, 0, round(wide + 44), tall, 16), f'\\1c{tint(NIGHT)}\\alpha{veil(alpha * .7)}\\p1') for alpha in alphas])
+    for i, text in enumerate(rows):
+        y = ENGLISH_CENTER + (i - (len(rows) - 1) / 2) * step
+        script.track(4, 'Latin', line['from'], [put(540, y, REST, text, f'\\fs{sum(face(LATIN, em).getmetrics())}\\1c{tint("#EAF0FF")}\\alpha{veil(alpha)}') for alpha in alphas])
 
 
 def count(script, plan, timing, key):
@@ -385,7 +403,7 @@ def count(script, plan, timing, key):
     for i in range(len(plan['scenes'])):
         data = stage.directed(plan, timing, i)
         for n in range(cuts[i], cuts[i + 1]):
-            level = stage.level_at(data['keys'], (n - cuts[i]) / FPS)
+            level = stage.level_at(data['levels'], (n - cuts[i]) / FPS)
             value = told['empty'] + (told['full'] - told['empty']) * level
             numbers.append(f'{value:,.1f}' if near else f'{math.floor(value + .5):,}')
     name, unit = literal(told['name']), literal(told['unit'])

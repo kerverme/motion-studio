@@ -38,10 +38,16 @@ def part(name, script):
     return f'<script data-part="{name}">\n{script}\n</script>'
 
 
-def answer(scene=None, world=None, description='วาดฉาก'):
+def billed(events, tokens):
+    """The same reply at the price of this many tokens."""
+    events[-2]['usage']['output_tokens'] = tokens
+    return stream(*events)
+
+
+def answer(scene=None, world=None, description='วาดฉาก', tokens=900):
     """One reply of the drawing brain with the scripts it returns."""
     html = (part('world', world) if world else '') + (part('scene', code(scene)) if scene else '')
-    return stream(*claude(json.dumps({'html': html, 'description': description}, ensure_ascii=False)))
+    return billed(claude(json.dumps({'html': html, 'description': description}, ensure_ascii=False)), tokens)
 
 
 class OneWorld(Versions):
@@ -50,6 +56,8 @@ class OneWorld(Versions):
         self.pace = .03  # Seconds for each character of the voice.
         self.broken = set()  # Drawings whose code stops.
         self.slow = {}  # Seconds of rendering that the check of a drawing foretells.
+        self.empty = set()  # Drawings that show nothing at some moment.
+        self.stops = {}  # What the renderer says when it draws the whole scene, for drawings that only pass their check.
 
     def narrate(self, package):
         """A voice that speaks evenly. The worker's own functions turn it into words with times."""
@@ -124,10 +132,11 @@ class OneWorld(Versions):
         opening, *later = [self.prompt(i) for i in range(3)]
         self.assertIn('html holds exactly two scripts', opening)
         self.assertNotIn('The world of this film', opening)
-        for prompt, name in zip(later, ('S1', 'S2')):
+        for prompt in later:
             self.assertIn('html holds exactly one script', prompt)
             self.assertEqual(prompt.count(WORLD), 1)
-            self.assertNotIn(code(name), prompt)
+            # One finished scene shows how this world is used. All later scenes get the same one, so that their requests begin alike.
+            self.assertEqual([prompt.count(code(name)) for name in ('S1', 'S2')], [1, 0])
         # The opening request pays for two scripts, so it may write more. Every other request keeps its limit.
         self.assertEqual([self.limit(i) for i in range(3)], [92000, 40000, 40000])
         self.assertEqual(self.rendered(), ['S1', 'S2', 'S3'])
@@ -147,6 +156,16 @@ class OneWorld(Versions):
         # The camera reaches the basket when the voice says so, not at the half of the scene that the plan guessed.
         self.assertAlmostEqual(self.told(0)['keys'][1]['t'], words['ก้อน'], delta=.001)
         self.assertAlmostEqual(self.told(1)['start'], self.timing['timeline'][1]['s'], delta=.001)
+
+    def test_the_painter_knows_when_its_acts_really_happen(self):
+        self.clip()
+        for i, scene in enumerate(STORY['creative']['scenes'][:3]):
+            own, told = self.prompt(i).split('THE SCENE THAT YOU DRAW NOW', 1)[1], self.told(i)
+            given = json.JSONDecoder().raw_decode(own[own.index('{'):])[0]['this_scene']
+            self.assertEqual([event['second'] for event in given['events']], told['events'])
+            self.assertEqual([key['second'] for key in given['keys']], [key['t'] for key in told['keys']])
+            self.assertEqual(given['level_over_time'], told['levels'])
+            self.assertEqual([event['action'] for event in given['events']], [event['action'] for event in scene['events']])
 
     def test_a_later_scene_cannot_repaint_the_world(self):
         self.clip(answer('S1', WORLD), answer('S2', WORLD.replace('granny', 'stranger')), answer('S3'))
@@ -172,16 +191,25 @@ class OneWorld(Versions):
         self.assertGreater(len(views), 1)
         # And every person and thing of the world, because nobody can repaint them later.
         self.assertEqual(len([text for text in asked if text.startswith('Every actor of your world')]), 1)
+        # A picture says which act it shows.
+        self.assertRegex('\n'.join(asked), r'(?m)^Frame \d of \d+ at \d\.\d s of \d\.\d s, 0\.\d s after s\.event\(1\) began\. Narration now: ')
         self.assertEqual(asked.count('image'), len([text for text in asked if text.startswith('Frame ')]) + len(views) + 1)
         # An answer with only the world keeps the scene, and every later scene stands in the corrected world.
         self.assertEqual(self.source('s1'), {'world': MENDED, 'scene': code('S1')})
         self.assertIn(MENDED, self.prompt(2))
+        # It also sees how the finished scene uses this world.
+        self.assertIn('Scene s1 of this film, finished in that world', self.prompt(2))
+        self.assertIn(code('S1'), self.prompt(2))
         self.assertEqual(self.source('s2'), {'world': MENDED, 'scene': code('S2')})
         # A later scene is judged alone. Its world is approved and stays.
         question = next(text for text in self.asked(5) if 'CHECK YOUR OWN PICTURE' in text)
         self.assertIn('The world itself stays as it is', question)
         self.assertNotIn(MENDED, question)
         self.assertFalse([text for text in self.asked(5) if text.startswith(('The world as a later scene sees it', 'Every actor of your world'))])
+        # Its pictures are taken when its acts have been done, which is another moment in every scene.
+        told = self.told(-1)
+        self.assertEqual([re.search(r' at ([\d.]+) s of', text)[1] for text in self.asked(5) if text.startswith('Frame ')],
+                         [f'{moment:.1f}' for moment in stage.looks(told['events'], told['duration'])])
         self.assertEqual(self.source('s3'), {'world': MENDED, 'scene': code('S3B')})
         self.assertEqual([self.limit(i) for i in range(6)], [92000, 92000, 40000, 40000, 40000, 40000])
 
@@ -195,13 +223,21 @@ class OneWorld(Versions):
         self.assertEqual([time for time in times if time < 0], [*[-1 - i for i in range(len(opening['survey']))], stage.ACTORS, stage.COST])
         self.assertEqual([[time for time in later if time < 0] for _, later in proofs[1:]], [[stage.COST]] * 2)
 
+    def test_the_check_of_the_world_counts_for_the_longest_scene_of_the_film(self):
+        # Nobody can repaint the world for a later scene, however short the scene is that paints it.
+        self.clip(answer('S1', WORLD), answer(), answer('S2'), answer(), answer('S3'), answer(), scene_review=REVIEW, drawing_rates=RATES)
+        opening, *later = [self.told(i) for i, call in enumerate(self.renderer.call_args_list) if 'const times = [' in call.args[0]['html']]
+        longest = max(told['duration'] for told in (opening, *later))
+        self.assertLess(opening['duration'], longest)
+        self.assertEqual([told.get('longest') for told in (opening, *later)], [longest, None, None])
+
     def test_a_scene_that_renders_too_slowly_is_returned_with_the_reason(self):
         self.slow = {'S1': 290, 'S2': 290}
         self.clip(answer('S1', WORLD), answer('S1B', MENDED), answer('S2'), answer('S2B'), answer('S3'), answer(), scene_review=REVIEW, drawing_rates=RATES)
         told = [[text for text in self.asked(i) if 'to render and Studio stops' in text] for i in (1, 3, 5)]
         self.assertEqual([len(texts) for texts in told], [1, 1, 0])
-        self.assertRegex(told[0][0], r'would take about 29\d s .* move what never changes into a layer, and draw the actors with fewer')
-        self.assertRegex(told[1][0], r'That is a defect too: draw the actors with fewer')  # This scene cannot change a layer.
+        self.assertRegex(told[0][0], r'The longest scene of this film would take about 29\d s .* move what never changes into a layer, and draw the actors with fewer')
+        self.assertRegex(told[1][0], r'^This scene would take about 29\d s .* That is a defect too: draw the actors with fewer')  # It cannot change a layer.
         self.assertEqual(self.source('s1'), {'world': MENDED, 'scene': code('S1B')})
         # Nobody but Studio reads the picture with the time.
         self.assertEqual(self.asked(3).count('image'), len([text for text in self.asked(3) if text.startswith('Frame ')]))
@@ -218,15 +254,90 @@ class OneWorld(Versions):
         """Every check ends with a picture whose white bar says how many seconds the full render would take."""
         if self.name(spec) in self.broken:
             raise render.SceneFailed('Sandbox render failed', 'granny is not defined')
-        super().movie(spec, path)
         times = re.search(r'const times = (\[[^\]]*\])', spec['html'])
+        if not times and self.name(spec) in self.stops:
+            raise render.SceneFailed('Sandbox render failed', self.stops[self.name(spec)])
+        super().movie(spec, path)
         if not times:
             return
         bar = f"enable='gte(n,{len(json.loads(times[1])) - 1})':t=fill"
         seconds, film = self.slow.get(self.name(spec), 30), Path(path) / 'video.mp4'
-        subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-i', film, '-vf', f'drawbox=c=black:{bar},drawbox=y=768:h=384:w={seconds * 1080 // 600}:c=white:{bar}',
+        empty = f',drawbox=y=1536:h=192:c=white:{bar}' if self.name(spec) in self.empty else ''
+        subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-i', film, '-vf', f'drawbox=c=black:{bar},drawbox=y=768:h=384:w={seconds * 1080 // 600}:c=white:{bar}{empty}',
                         '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', film.with_name('billed.mp4')], check=True)
         film.with_name('billed.mp4').replace(film)
+
+    def verdicts(self):
+        return {seg: entry['verdict'] for seg, entry in self.detail()['stage_results']['LEMO_REVIEW'].items()}
+
+    def test_a_correction_that_shows_nothing_at_some_moment_is_not_used(self):
+        self.empty = {'S2B'}
+        self.clip(answer('S1', WORLD), answer(), answer('S2'), answer('S2B'), answer('S3'), answer(), scene_review=REVIEW, drawing_rates=RATES)
+        self.assertEqual(self.verdicts(), {'s1': 'kept', 's2': 'rejected', 's3': 'kept'})
+        self.assertEqual(self.source('s2')['scene'], code('S2'))
+
+    # What an answer costs at $20 for a million tokens. The clips of these tests may cost $3.
+    PRICE = {'input': 0, 'output': 20}
+
+    def test_looking_at_the_world_is_worth_more_than_its_price_for_every_scene(self):
+        # Painting the world costs $0.64 and correcting it as much again. Each scene inside it costs $0.10.
+        self.clip(answer('S1', WORLD, tokens=32000), answer(world=MENDED, tokens=32000), answer('S2', tokens=5000), answer(tokens=5000),
+                  answer('S3', tokens=5000), answer(tokens=5000), scene_review=REVIEW, drawing_rates=self.PRICE)
+        self.assertEqual(self.verdicts(), {'s1': 'repaired', 's2': 'kept', 's3': 'kept'})
+
+    def test_a_dear_world_does_not_end_the_film_before_its_second_scene(self):
+        # The world costs $1.40. A second request at this price would be too much, but a scene costs a fraction of it.
+        self.clip(answer('S1', WORLD, tokens=70000), answer('S2', tokens=5000), answer('S3', tokens=5000), drawing_rates=self.PRICE)
+
+    def test_a_lost_answer_about_the_world_is_no_price_of_a_scene(self):
+        # $1.00 for an answer that was cut off and $0.80 for the world. A scene as dear as the lost answer would be too much.
+        self.clip(billed(claude('{', 'max_tokens'), 50000), answer('S1', WORLD, tokens=40000), answer('S2', tokens=5000), answer('S3', tokens=5000),
+                  drawing_rates=self.PRICE)
+
+    def test_dear_scenes_still_stop_the_film_and_one_approval_finishes_it(self):
+        self.begin(drawing_rates=self.PRICE)
+        self.brain.side_effect = [answer('S1', WORLD, tokens=70000), answer('S2', tokens=35000), answer('S3', tokens=35000)]
+        failed = self.work()
+        self.assertEqual((failed['status'], self.brain.call_count), ('FAILED', 2))
+        self.assertRegex(failed['error'], r'วงเงินที่อนุมัติ \$3\.00.*\$2\.10.*\$0\.70')
+        # The new approval asks for the price of a scene and not for that of the world, also after the owner has it calculated again.
+        report = self.inspect()
+        self.assertEqual((report['quote']['reused'], report['quote']['write']), (['s1', 's2'], ['s3']))
+        self.assertAlmostEqual(report['quote']['allocations']['coding'], .7 / .9, places=3)
+        report = self.recalculate(report)
+        self.assertAlmostEqual(report['quote']['allocations']['coding'], .7 / .9, places=3)
+        self.approve(report)
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+
+    def test_an_approval_that_paints_the_world_again_allows_for_its_price(self):
+        self.begin(drawing_rates=self.PRICE, max_usd=10)
+        self.brain.side_effect = [billed(claude('{', 'max_tokens'), 50000) for _ in range(2)]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        report = self.inspect()
+        for quote in (report['quote'], self.recalculate(report)['quote']):
+            self.assertEqual(quote['write'], ['s1', 's2', 's3'])
+            self.assertAlmostEqual(quote['coding_cap_per_scene'], 1 / .9, places=3)
+
+    def test_a_scene_that_is_written_again_is_told_why_it_stopped(self):
+        for reason, told in (('Unknown actor "boy". Actors: granny', 'Unknown actor "boy". Actors: granny\n'),
+                             ('rendering took longer than 300 seconds', 'rendering took longer than 300 seconds. To be faster, draw the actors with fewer')):
+            with self.subTest(reason):
+                self.stops = {'S2': reason}
+                self.begin()
+                self.brain.reset_mock()
+                self.renderer.reset_mock()
+                self.brain.side_effect = [answer('S1', WORLD), answer('S2'), answer('S2B'), answer('S3')]
+                self.assertEqual(self.work()['status'], 'FAILED')
+                self.stop_second()
+                report = self.recalculate(self.inspect(), rewrite=['s2'])
+                # Another failure of the same job must not change the request that the owner approves now.
+                self.approve(report)
+                self.db.q("UPDATE jobs SET stage_results=stage_results||'{\"LEMO_SCENE_FAILURE\":{\"error\":\"something else\"}}' WHERE id=%s", (self.job,))
+                row = self.work()
+                self.assertEqual(row['status'], 'READY_TO_POST', row['error'])
+                self.assertIn('Studio could not render the previous version: ' + told, self.prompt(2))
+                self.assertIn(code('S2'), self.prompt(2))
+                self.assertEqual(self.source('s2')['scene'], code('S2B'))
 
     def test_a_new_first_scene_keeps_the_world_of_the_others(self):
         self.finished()

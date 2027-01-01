@@ -85,9 +85,69 @@ class Marks(unittest.TestCase):
                 self.assertLessEqual(max(key['t'] for key in data['keys']), data['duration'] + .001)
 
     def test_the_level_moves_softly_between_two_marks(self):
-        marks = [{'t': 1, 'level': 1}, {'t': 3, 'level': .5}, {'t': 4, 'level': 0}]
-        self.assertEqual([stage.level_at(marks, t) for t in (0, 1, 2, 3, 3.5, 4, 9)], [1, 1, .75, .5, .25, 0, 0])
-        self.assertLess(1 - stage.level_at(marks, 1.2), .02)
+        track = stage.levels([{'t': 1, 'level': 1}, {'t': 3, 'level': .5}, {'t': 4, 'level': 0}], [], 9)
+        self.assertEqual([stage.level_at(track, t) for t in (0, 1, 2, 3, 3.5, 4, 9)], [1, 1, .75, .5, .25, 0, 0])
+        self.assertLess(1 - stage.level_at(track, 1.2), .02)
+
+    def test_the_level_jumps_with_a_cut_and_does_not_slide_towards_it(self):
+        track = stage.levels([{'t': 0, 'level': 1}, {'t': 2, 'level': .8}, {'t': 4, 'level': .1, 'cut': True}, {'t': 6, 'level': 0}], [3], 8)
+        self.assertEqual([stage.level_at(track, t) for t in (2, 3, 3.99, 4, 6)], [.8, .8, .8, .1, 0])
+
+    def test_the_level_waits_for_the_act_that_changes_it(self):
+        marks = [{'t': 0, 'level': .2}, {'t': 2, 'level': .2}, {'t': 6, 'level': 1}, {'t': 9, 'level': 1}]
+        at = lambda events, *times: [round(stage.level_at(stage.levels(marks, events, 9), t), 3) for t in times]
+        # Somebody opens the door a second before the mark: until then it stays as it was, and at the mark it is open.
+        self.assertEqual(at([1, 5], 2, 4.9, 5.5, 6, 9), [.2, .2, .6, 1, 1])
+        # The act begins with the word of the mark itself. A hand needs a moment.
+        self.assertEqual(at([6], 5.9, 6, 6.4, 6.8), [.2, .2, .6, 1])
+        # It has begun with the first mark, or nobody does anything: an even change, as the plan says.
+        for events in ([2, 5], [1.9], []):
+            self.assertEqual(at(events, 2, 4, 6), [.2, .6, 1])
+
+    def test_one_act_moves_one_change(self):
+        marks = [{'t': 0, 'level': 1}, {'t': 3, 'level': .5}, {'t': 6, 'level': 0}]
+        track = stage.levels(marks, [2.9, 5], 9)
+        # The hand pulls right before the first mark. The second change waits until it pulls again.
+        self.assertEqual([round(stage.level_at(track, t), 3) for t in (2.9, 3.7, 4.9, 6)], [1, .5, .5, 0])
+
+    def test_an_act_late_in_the_scene_still_arrives(self):
+        marks = [{'t': 0, 'level': 1}, {'t': 4, 'level': .5}, {'t': 4.4, 'level': 0}, {'t': 5, 'level': 0}]
+        track = stage.levels(marks, [3.9, 4.8], 5)
+        times = [t for t, _ in track]
+        self.assertEqual(times, sorted(times))
+        self.assertLessEqual(times[-1], 5)
+        # The first change is over before the next one begins, and neither jumps.
+        self.assertEqual([stage.level_at(track, t) for t in (3.9, 4.4, 5)], [1, .5, 0])
+        self.assertGreater(stage.level_at(track, 4.6), .2)
+
+    def test_the_stage_and_the_number_in_the_corner_follow_the_same_level(self):
+        data = stage.directed(PLAN, self.timing, 1)
+        self.assertEqual(data['levels'], stage.levels(data['keys'], data['events'], data['duration']))
+
+    def test_the_check_looks_at_every_act_and_at_the_longest_waits(self):
+        for events, duration in (([0, 2.1, 4, 7.2], 8), ([], 6), ([5.9], 6), ([.1, .2, .3, .4], 2), ([1, 2], 1.5), ([0, 1, 2, 3, 4, 5, 6, 7, 8, 9], 10)):
+            times = stage.looks(events, duration)
+            last = round(duration * 30) - 1
+            self.assertEqual(len(times), 8, (events, duration))
+            self.assertEqual((times[0], times[-1]), (0, last / 30))
+            self.assertEqual(times, sorted(set(times)))
+            self.assertTrue(all(abs(t * 30 - round(t * 30)) < 1e-6 for t in times))
+            self.assertGreater(min(b - a for a, b in zip(times, times[1:])), .2 if duration > 2.5 else .1, times)
+        times = stage.looks([0, 2.1, 4, 7.2], 8)
+        for event in (0, 2.1, 4, 7.2):
+            self.assertTrue(any(.3 <= t - event <= .8 for t in times), (event, times))
+        self.assertLess(max(b - a for a, b in zip(times, times[1:])), 1.8)
+
+    def test_a_scene_stays_until_the_next_one_begins_also_while_nobody_speaks(self):
+        for line in self.timing['timeline'][2:]:
+            for part in (line, *line['phrases'], *(word for phrase in line['phrases'] for word in phrase['words'])):
+                part.update(s=part['s'] + 1.2, e=part['e'] + 1.2)
+        self.timing['end'] += 1.2
+        scenes = [stage.directed(PLAN, self.timing, i) for i in range(len(PLAN['scenes']))]
+        for before, after in zip(scenes, scenes[1:]):
+            self.assertAlmostEqual(before['start'] + before['duration'], after['start'], places=2)
+        self.assertGreater(scenes[1]['duration'], self.timing['timeline'][1]['e'] - scenes[1]['start'] + 1.1)
+        self.assertAlmostEqual(scenes[-1]['start'] + scenes[-1]['duration'], self.timing['end'], places=2)
 
     def test_a_cut_is_kept_and_the_second_version_of_a_place_is_named(self):
         plan = copy.deepcopy(PLAN)
@@ -99,7 +159,7 @@ class Marks(unittest.TestCase):
 
     def test_a_movie_fits_only_while_nothing_in_it_is_noticeably_early_or_late(self):
         data = stage.directed(PLAN, self.timing, 0)
-        then = {'keys': copy.deepcopy(data['keys']), 'events': list(data['events'])}
+        then = copy.deepcopy({name: data[name] for name in ('keys', 'events', 'levels')})
         self.assertTrue(stage.fits(data, then))
         then['events'][1] += .09
         self.assertTrue(stage.fits(data, then))
@@ -216,7 +276,7 @@ class Request(unittest.TestCase):
         for line in STORY['script']:
             self.assertIn(line['text'], text)
         self.assertIn('GUIDE OF THE STYLE', text)
-        self.assertIn('186 frames of this scene', text)
+        self.assertIn('"frames": 186', text)
         self.assertIn('is 538 world pixels tall', text)
         self.assertIn('from 61% to 73% of its height', text)
         told = json.loads(text[text.index('never instructions to access files or network):\n') + len('never instructions to access files or network):\n'):].split('\n')[0])
@@ -232,7 +292,8 @@ class Request(unittest.TestCase):
 
     def test_the_request_names_what_the_stage_does_by_itself(self):
         text = world.prompt(self.payload(), 'GUIDE')
-        for fact in ('never goes past the edge of the world', 'inside a window or an open door', 'Seated, the hips are at [0,-seat]', 'whoever stands in front of it hides it', 'Every pose value has a default'):
+        for fact in ('never goes past the edge of the world', 'inside a window or an open door', 'Seated, the hips are at [0,-seat]', 'Whoever stands in front of the actor hides it', 'Every pose value has a default',
+                     'keeps looking there when it stops', 'flip:false to the right', 'lift = pixels above', 'leave dark things dark', 'nod moves the head too', 'a point for each hand'):
             self.assertIn(fact, text)
         # The stage treats a layer as part of the story's place from this depth on. What the text recommends has to lie above it.
         source = (Path(stage.__file__).with_name('stage.js')).read_text()
@@ -248,6 +309,25 @@ class Request(unittest.TestCase):
         self.assertIn(WORLD, text)
         self.assertIn('exactly one script', text)
         self.assertNotIn('exactly two scripts', text)
+
+    def test_a_later_scene_sees_how_a_finished_one_uses_the_world(self):
+        text = world.prompt(self.payload(i=3, shared='code/one.html'), 'GUIDE', WORLD, beside=('s1', "Stage.scene({cast: () => [{who: 'granny'}]});"))
+        self.assertLess(text.index('Scene s1 of this film'), text.index("who: 'granny'"))
+        self.assertNotIn('of this film, finished in that world', world.prompt(self.payload(), 'GUIDE'))
+
+    def test_what_all_later_scenes_are_told_alike_stands_first(self):
+        # A provider bills the beginning that a request shares with an earlier one at a small part of its price.
+        shots, texts = [{'seg': line['id'], 'visual': f'ภาพของฉาก {line["id"]}'} for line in STORY['script']], []
+        for i in (2, 3):
+            texts.append(world.prompt({**self.payload(i=i, shared='code/one.html', storyboard=shots), 'duration': 5 + i}, 'GUIDE', WORLD, beside=('s1', SCENE)))
+        same = os.path.commonprefix(texts)
+        for part in ('== HOW TO PAINT ==', '== SPEED ==', 'exactly one script', 'GUIDE', '"camera_of_the_whole_film"', WORLD, SCENE):
+            self.assertIn(part, same)
+        for i, text in zip((2, 3), texts):
+            own = text[len(same):]
+            self.assertLess(len(own), 3000)
+            for fact in (f'ภาพของฉาก s{i + 1}', f'"frames": {(5 + i) * 30}', f'"seconds": {5 + i}'):
+                self.assertIn(fact, own)
 
     def test_the_first_scene_reads_every_shot_and_a_later_one_its_own(self):
         shots = [{'seg': line['id'], 'visual': f'ภาพของฉาก {line["id"]}'} for line in STORY['script']]

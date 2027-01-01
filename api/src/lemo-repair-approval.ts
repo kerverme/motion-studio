@@ -29,13 +29,17 @@ function hasRepairQuote(job:any,revision:string){
   return reviewable&&report?.state==='awaiting_approval'&&report.revision===revision;
 }
 
-/** The dearest request that this job has paid for with this brain. */
-async function dearestDrawing(db:pg.PoolClient,id:string,creative:any,brain:SceneBrainT){
+/** What one drawing request of this repair can cost: as much as the dearest that this job has paid for with this brain. The request that
+ * painted the world of a story costs several times as much as a scene inside it (`Costs` in lemo-worker/lemo_worker/coding.py), so it
+ * counts only when the repair paints the world again, and with half of its price as long as no scene has come back. */
+async function dearestDrawing(db:pg.PoolClient,id:string,creative:any,brain:SceneBrainT,paints:boolean){
   const rates=reserveRates(brain.model),first=creative.scene_brain||creative.settings?.scene_brain||{provider:'openai',model:creative.model};
   if(!rates)return 0;
   const {rows}=await db.query(`SELECT c.actual_usd,c.usage FROM creative_calls c LEFT JOIN lemo_repair_approvals a ON a.id=c.repair_id
     WHERE c.job_id=$1 AND c.category='coding' AND c.status IN ('complete','reconciled') AND coalesce(a.quote->'brain',$2)=$3`,[id,first,brain]);
-  return Math.max(0,...rows.map(call=>call.actual_usd==null?reservedCost(rates,call.usage||{}):Number(call.actual_usd)));
+  const costs=rows.map(call=>({world:!!call.usage?.painted_world,usd:call.actual_usd==null?reservedCost(rates,call.usage||{}):Number(call.actual_usd)}));
+  const dearest=Math.max(0,...costs.map(call=>call.usd)),scenes=costs.filter(call=>!call.world).map(call=>call.usd);
+  return paints?dearest:scenes.length?Math.max(...scenes):dearest/2;
 }
 
 export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,rewrite:string[],brain:SceneBrainT){
@@ -62,7 +66,9 @@ export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,r
     const maximum=Number(job.package.creative.max_usd),requests=quote.write.length*(quote.scene_review?2:1);
     // The worker expects the next request to cost as much as the dearest one so far and stops at 90% of the approval (drawing_costs in
     // lemo-worker/lemo_worker/coding.py). The requests share the maximum of the draft, however many scenes are added.
-    if(requests)quote.coding_cap_per_scene=Math.min(Math.max(quote.coding_cap_per_scene,await dearestDrawing(cl,id,job.package.creative,brain)/.9),
+    const paints=!!job.package.creative.stage_version&&!job.stage_results.LEMO_RENDER?.scenes?.length
+      &&quote.write.includes(job.package.creative.selection.plan.scenes[0].seg);
+    if(requests)quote.coding_cap_per_scene=Math.min(Math.max(quote.coding_cap_per_scene,await dearestDrawing(cl,id,job.package.creative,brain,paints)/.9),
       (maximum-quote.allocations.compute)/requests);
     quote.allocations.coding=quote.coding_cap_per_scene*requests;
     quote.max_usd=Math.min(maximum,quote.allocations.coding+quote.allocations.compute);

@@ -17,7 +17,7 @@ from motion_worker.creative_ledger import AmbiguousCall, RefusedCall, UnusableRe
 from motion_worker.db import ClaimLost
 from . import stage, typography, world
 from .activity import record_activity
-from .coding import approval, attempt_cap, attempts, complete, drawing_costs, response, room, save_source, scene_prompt, scene_request
+from .coding import SCENE_SHARE, approval, attempt_cap, attempts, complete, drawing_costs, response, room, save_source, scene_prompt, scene_request
 from .previous import redraw_request
 from .render import ExecutorTemporarilyUnavailable, SceneFailed, executor_tls, render_request
 from .scene_providers import ProviderBusy, parse_review, usable
@@ -70,8 +70,9 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
     if source.get('last_attempt') or attempts(ctx) < 2:
         return source
     brain, references, spec, written = scene_request(ctx, scene, duration)
-    times, views = moments(duration), []
     staged, opening = stage.active(ctx.pkg['creative']), bool(room(written))
+    events = stage.timed(ctx, seg)['events'] if staged else []
+    times, views = stage.looks(events, duration) if staged else moments(duration), []
     if opening:
         # The scene that paints the world also shows how later scenes will see it. The stage draws those views at negative times.
         plan = ctx.pkg['creative']['selection']['plan']
@@ -87,12 +88,12 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
     html, repair = read_source(ctx, source['source_key']), written['repair'] or {}
     note = repair.get('note')
     text = world.question(opening, note) if staged else QUESTION + (REQUESTED if note else '') + ANSWER
-    look = partial(proof, ctx, seg, times=times, duration=duration, render=render)
+    look = partial(proof, ctx, seg, times=times, duration=duration, render=render, opening=opening)
 
     def generate(reservation):
         reply, usage, receipt = response(ctx, reservation, partial(scene_prompt, ctx, spec, written),
                                          [*references, *redraw, *question(text, world.scripts(html, opening) if staged else html,
-                                                                         before, times, duration, segment, start, views, world.repair(opening) if staged else REPAIR)], parse_review, room(written))
+                                                                         before, times, duration, segment, start, views, world.repair(opening) if staged else REPAIR, events)], parse_review, room(written))
         result = {'source_key': source['source_key'], 'description': reply['description'].strip()[:600], 'usage': usage,
                   'provider_id': receipt, 'asset_keys': [], 'before': {k: before[k] for k in ('error', 'slow', 'blank')}}
         if reply['html'].strip() in ('', html.strip()):
@@ -105,7 +106,7 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
 
     try:
         if not answer:
-            if not affordable(ctx):
+            if not affordable(ctx, opening):
                 raise ValueError('ค่าวาดฉากจริงใกล้ถึงวงเงินที่อนุมัติแล้ว')
             before = look(html)
             redraw = redraw_request(ctx, repair)
@@ -166,21 +167,26 @@ def readable(error):
     return str(error)[:300] if own else type(error).__name__
 
 
-def affordable(ctx):
-    """Reviews stop before the real token cost of drawing can come near the maximum the owner approved."""
+def affordable(ctx, opening=False):
+    """Reviews stop before the real token cost of drawing can come near the maximum the owner approved.
+    `opening`: this one is about the scene that paints the world of the film."""
     priced = drawing_costs(ctx)
     if priced is None:
         return True
-    costs, _ = priced
+    costs = priced.worlds + priced.scenes
+    typical = sum(costs) / max(1, len(costs))
+    # The world of a film costs several times as much as a scene inside it, and looking at it again as much as painting it.
+    scene = sum(priced.scenes) / len(priced.scenes) if priced.scenes else typical * (SCENE_SHARE if priced.worlds else 1)
+    more = 1.5 * max(0, typical - scene) if opening else 0
     # This review can cost more than a drawing, and every scene after it still needs its first one.
     approved = approval(ctx)
     drawn = {scene['seg'] for scene in (ctx.r.get('LEMO_RENDER') or {}).get('scenes', [])}
     planned = approved['write'] if ctx.r.get('LEMO_REPAIR') else [scene['seg'] for scene in approved['selection']['plan']['scenes']]
     waiting = len(set(planned) - drawn)
-    return sum(costs) + sum(costs) / max(1, len(costs)) * (waiting + .5) <= .8 * float(approved['max_usd'])
+    return sum(costs) + scene * (waiting + .5) + more <= .8 * float(approved['max_usd'])
 
 
-def proof(ctx, seg, html, times, duration, render):
+def proof(ctx, seg, html, times, duration, render, opening=False):
     """Draw only these moments, in the same sandbox as the full render. A broken scene gives its error instead."""
     record_activity(ctx, 'proofing', seg)
     version, staged = ctx.pkg['creative'].get('typography_version', typography.LEGACY_VERSION), stage.active(ctx.pkg['creative'])
@@ -189,7 +195,7 @@ def proof(ctx, seg, html, times, duration, render):
     name = digest([html, times])
     folder = Path(ctx.path('proofs', name, 'video.mp4')).parent
     try:
-        render({'html': typography.proof_source(stage.prepare(ctx, seg, html, version, proof=True), times),
+        render({'html': typography.proof_source(stage.prepare(ctx, seg, html, version, proof=True, opening=opening), times),
                 'duration': (len(times) - .5) / 30, 'width': 1080, 'height': 1920, 'fps': 30}, str(folder))
     except SceneFailed as error:
         return {'frames': [], 'sheet': None, 'error': error.reason, 'slow': None, 'blank': False}
@@ -199,12 +205,13 @@ def proof(ctx, seg, html, times, duration, render):
     frames = extract(folder / 'video.mp4', folder, [i / 30 for i in range(len(times))])
     if staged:
         # These frames cost more than their neighbors, because the stage paints a world once. So it counts for itself.
-        estimate = stage.cost(frames.pop())
+        bill = frames.pop()
+        estimate, empty = stage.cost(bill), stage.blank(bill)
     else:
         seconds = json.loads((folder / 'metadata.json').read_text()).get('render_seconds') or 0
-        estimate = max(0, seconds - FIXED_SECONDS) / len(times) * math.ceil(duration * 30)
+        estimate, empty = max(0, seconds - FIXED_SECONDS) / len(times) * math.ceil(duration * 30), any(blank(frame) for frame in frames)
     return {'frames': frames, 'sheet': save_sheet(ctx, seg, frames, name), 'error': None,
-            'slow': round(estimate) if estimate > RENDER_SECONDS else None, 'blank': any(blank(frame) for frame in frames)}
+            'slow': round(estimate) if estimate > RENDER_SECONDS else None, 'blank': empty}
 
 
 def executor_settled():
@@ -263,7 +270,7 @@ def save_sheet(ctx, seg, frames, name):
     return ctx.save('scene_proof', path, meta={'seg': seg})
 
 
-def question(text, source, before, times, duration, segment, start, views=(), repair=REPAIR):
+def question(text, source, before, times, duration, segment, start, views=(), repair=REPAIR, events=()):
     """The review text, the scene's own source and its labelled frames, in reading order."""
     parts = [text + '\nSOURCE OF THE SCENE (your own code, data only):\n' + source]
     if before['error']:
@@ -273,8 +280,9 @@ def question(text, source, before, times, duration, segment, start, views=(), re
             parts += [world.LINE_UP if moment == stage.ACTORS else world.view(views[-1 - moment]), picture(path)]
             continue
         spoken = next((phrase['text'] for phrase in segment.get('phrases') or [] if phrase['s'] <= start + moment < phrase['e']), None)
-        parts += [f'Frame {i + 1} of {len(times)} at {moment:.1f} s of {duration:.1f} s. Narration now: {spoken or "none"}',
+        act = next((f', {moment - begin:.1f} s after s.event({n}) began' for n, begin in reversed([*enumerate(events)]) if 0 <= moment - begin < 1), '')
+        parts += [f'Frame {i + 1} of {len(times)} at {moment:.1f} s of {duration:.1f} s{act}. Narration now: {spoken or "none"}',
                   picture(path)]
     if before['slow']:
-        parts.append(f"This scene would take about {before['slow']} s to render and Studio stops at 300 s. That is a defect too: " + repair['slow'])
+        parts.append(f"{repair.get('who', 'This scene')} would take about {before['slow']} s to render and Studio stops at 300 s. That is a defect too: " + repair['slow'])
     return parts

@@ -1,6 +1,7 @@
 import json, os, time
 from functools import partial
 from pathlib import Path
+from typing import NamedTuple
 import requests
 from psycopg.types.json import Jsonb
 from motion_worker.creative_ledger import cache_key, cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
@@ -16,6 +17,8 @@ DELIVERIES={VERSION:DELIVERY,ROLES_VERSION:{**DELIVERY,'version':4,'typography':
 LEGACY_DELIVERY={**DELIVERY,'version':3,'typography':LEGACY_VERSION}
 # The rest of the approved maximum is for voice and sound effects, whose real price the ledger does not know.
 DRAWING_SHARE=.9
+# A scene inside a finished world is a far shorter answer than the world. Until the first one came back, count half of that price.
+SCENE_SHARE=.5
 
 def delivery_prompt(identity):
     return '''\nFINAL DELIVERY REQUIREMENTS — these override example formats and defaults in the style document:
@@ -39,8 +42,17 @@ def read_response(url,headers):
 
 
 def response(ctx, reservation, prompt, references=(), parse=parse_scene, room=0):
+    """One answer of the approved brain with its usage. `room`: it also writes the world of a film, and its usage says so for good."""
+    try:answer,usage,receipt=ask(ctx,reservation,prompt,references,parse,room)
+    except UnusableReply as error:
+        if room:error.usage={**error.usage,'painted_world':True}
+        raise
+    return answer,{**usage,'painted_world':True} if room else usage,receipt
+
+
+def ask(ctx, reservation, prompt, references, parse, room):
     brain=getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote',{}).get('brain') or scene_brain(ctx.pkg['creative'])
-    if brain['provider']!='openai':return structured_response(ctx,reservation,brain,new_request(ctx,reservation,prompt),references,parse,room)
+    if brain['provider']!='openai':return structured_response(ctx,reservation,brain,new_request(ctx,reservation,prompt,room),references,parse,room)
     key=os.environ.get('OPENAI_API_KEY')
     if not key:raise RuntimeError('Coding worker has no OpenAI key')
     base=os.environ.get('OPENAI_BASE_URL','https://api.openai.com').rstrip('/')+'/v1/responses'
@@ -50,7 +62,7 @@ def response(ctx, reservation, prompt, references=(), parse=parse_scene, room=0)
     if response_id:
         data=read_response(base+'/'+response_id,headers)
     else:
-        prompt=new_request(ctx,reservation,prompt)
+        prompt=new_request(ctx,reservation,prompt,room)
         effort=brain.get('reasoning') or ctx.pkg['creative'].get('reasoning') or 'medium'
         result=requests.post(base,headers=headers,json={'model':brain['model'],'background':True,'store':True,'max_output_tokens':output_limit('openai',effort,room),
             'reasoning':{'effort':effort},'input':[{'role':'user','content':[{'type':'input_text','text':part} if isinstance(part,str) else {'type':'input_image','image_url':part['reference_image']} for part in (prompt,*references)]}],
@@ -88,9 +100,16 @@ def attempts(ctx):
     return 2 if repair is None or repair.get('scene_review') else 1
 
 
+class Costs(NamedTuple):
+    """Real token costs in USD of the drawing requests of one job."""
+    worlds: list    # of each request under this approval that also wrote the world of a film
+    scenes: list    # of each other request under this approval
+    dearest: float  # of the dearest request this job ever got from its brain
+    scene: float    # of the dearest one that wrote only a scene
+
+
 def drawing_costs(ctx, besides=None):
-    """Real token cost in USD of each drawing request under this approval, and of the dearest one this job ever got from its brain.
-    None: the brain has no token price."""
+    """What the drawing requests of this job really cost. None: the brain has no token price."""
     given=approval(ctx);rates=given.get('drawing_rates')
     if not rates:return None
     first=scene_brain(ctx.pkg['creative']);brain=given.get('brain') or first
@@ -100,9 +119,12 @@ def drawing_costs(ctx, besides=None):
         FROM creative_calls c LEFT JOIN lemo_repair_approvals a ON a.id=c.repair_id WHERE c.job_id=%s AND coalesce(a.quote->'brain',%s)=%s
         AND c.id IS DISTINCT FROM %s AND c.category='coding' AND c.actual_usd IS DISTINCT FROM 0""",
         (repair_id,ctx.job['id'],Jsonb(first),Jsonb(brain),besides))]
+    world=lambda call:bool((call['usage'] or {}).get('painted_world'))
     dearest=max((cost for _,cost in calls if cost is not None),default=0)
     # A request whose answer was lost may have been billed in full. Count it like the dearest one.
-    return [max(dearest,float(call['reserved_usd'])) if cost is None else cost for call,cost in calls if call['now']],dearest
+    now=[(world(call),max(dearest,float(call['reserved_usd'])) if cost is None else cost) for call,cost in calls if call['now']]
+    return Costs([cost for painted,cost in now if painted],[cost for painted,cost in now if not painted],dearest,
+                 max((cost for call,cost in calls if cost is not None and not world(call)),default=dearest*SCENE_SHARE))
 
 
 def request_cost(call, rates):
@@ -115,23 +137,24 @@ def request_cost(call, rates):
     return (read*rates['input']+written*rates['output'])/1e6 if call['status']=='complete' and read+written else None
 
 
-def within_approval(ctx, reservation):
+def within_approval(ctx, reservation, room=0):
     """The ledger reserves a fixed amount per request. Send nothing when the real token cost could pass the approved maximum."""
     priced=drawing_costs(ctx,reservation)
     if not priced:return
-    costs,dearest=priced
+    costs=priced.worlds+priced.scenes
     maximum=float(approval(ctx)['max_usd'])
-    # Nobody knows what an answer costs before it arrives. Expect the next one to be as dear as the dearest so far.
-    spent,expected=sum(costs),max([dearest,*costs])
+    # Nobody knows what an answer costs before it arrives. Expect the next one to be as dear as the dearest so far,
+    # and a scene inside a finished world as dear as the dearest scene.
+    spent,expected=sum(costs),priced.scene if stage.active(ctx.pkg['creative']) and not room else max([priced.dearest,*costs])
     if spent+expected>maximum*DRAWING_SHARE:
         raise RefusedCall(f'หยุดวาดก่อนเกินวงเงินที่อนุมัติ ${maximum:.2f} · ค่าวาดตามโทเค็นจริงราว ${spent:.2f} และคำขอถัดไปอาจใช้อีก ${expected:.2f}'
                           +('' if costs else ' · วงเงินนี้ไม่พอสำหรับหนึ่งฉาก เลือกสมองหรือระดับคิดที่ถูกกว่าตอนซ่อม หรือสั่งวาดฉากในเวอร์ชันใหม่แล้วเพิ่มวงเงิน'))
 
 
-def new_request(ctx, reservation, prompt):
+def new_request(ctx, reservation, prompt, room=0):
     """The prompt of a request that is about to be sent. `prompt` can be a function that still has to read files.
     Whatever stops the request here costs nothing, so its ledger row must not look like a possible charge."""
-    within_approval(ctx,reservation)
+    within_approval(ctx,reservation,room)
     if isinstance(prompt,str):return prompt
     try:return prompt()
     except Exception as error:
@@ -170,7 +193,7 @@ def scene_request(ctx, scene, duration, attempt=0, error=None, spent=None):
     if rewrite:
         problem=(('ลดงานวาดของโลกให้ทุกชั้นวาดเสร็จภายใน 15 วินาที' if stage.active(creative)
                   else 'แก้การเริ่มฉากให้ window.render เรียกได้และ window.READY เป็น true หลัง MotionText.ready ก่อนเริ่มเรนเดอร์')
-                 if rewrite.get('failed_prepared_sha256') else 'ลดงานวาดต่อเฟรมให้เรนเดอร์ฉากนี้ทันภายในเวลาที่กำหนด')
+                 if rewrite.get('failed_prepared_sha256') else rewrite.get('stopped') or 'ลดงานวาดต่อเฟรมให้เรนเดอร์ฉากนี้ทันภายในเวลาที่กำหนด')
         note=(payload['repair'] or {}).get('note')
         payload['repair']={'source_key':rewrite['source_key'],'sha256':rewrite['sha256'],'error':problem,**({'note':note} if note else {})}
         payload['nonce']=repair_quote['replaces'][scene['seg']]
@@ -208,7 +231,9 @@ def scene_prompt(ctx, spec, payload):
             ctx.store.get_file(repair['source_key'],local)
             if sha256_file(local)!=repair['sha256']:raise ValueError('source ที่อนุมัติให้แก้เปลี่ยน กรุณาตรวจอีกครั้ง')
         previous=Path(ctx.fetch(repair['source_key'],local)).read_text()[:600000]
-    if payload.get('stage_version'):return world.prompt(payload,spec,shared_world(ctx,payload),previous)
+    if payload.get('stage_version'):
+        shared=shared_scene(ctx,payload)
+        return world.prompt(payload,spec,shared and shared['world'],previous,shared and (shared['seg'],shared['scene']),stage.timed(ctx,payload['scene']['seg']))
     canonical_code=''
     canonical=payload['canonical_source']
     if canonical:
@@ -238,10 +263,18 @@ beside its neighbors. Lines break at spaces first: put a space between the phras
     return prompt
 
 
+def shared_scene(ctx, payload):
+    """The finished scene whose world this one shares, as {seg, world, scene}. None: this scene paints the world."""
+    key=payload.get('stage_version') and payload['canonical_source']
+    if not key:return None
+    seg=next(done['seg'] for done in ctx.r['LEMO_RENDER']['scenes'] if done['source_key']==key)
+    return {'seg':seg,**stage.parts(Path(ctx.fetch(key,ctx.path('source','canonical-'+digest(key)+'.html'))).read_text())}
+
+
 def shared_world(ctx, payload):
     """The code of the world which this scene shares with the finished ones. None: this scene paints it."""
-    key=payload.get('stage_version') and payload['canonical_source']
-    return stage.parts(Path(ctx.fetch(key,ctx.path('source','canonical-'+digest(key)+'.html'))).read_text())['world'] if key else None
+    shared=shared_scene(ctx,payload)
+    return shared and shared['world']
 
 
 def room(payload):

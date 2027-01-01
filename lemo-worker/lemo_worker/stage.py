@@ -2,6 +2,7 @@
 
 `stage.js` draws with this. The code of the drawing brain only paints the world and says who is where."""
 import json
+import math
 import re
 from pathlib import Path
 
@@ -17,6 +18,10 @@ SIZES = {'frame': (1080, 1920), 'wide': (2160, 1920), 'tall': (1080, 3840)}
 MARKER = 'motion-trusted-stage'
 # Two camera marks closer than this are one: the plan said so by mistake, and no eye could follow it.
 APART = .25
+# What changes the measure of the story takes at least so many seconds.
+ACT = .8
+# The painter looks at its scene at this many moments, and at an act this long after it began.
+LOOKS, LANDED = 8, .6
 # A finished movie stays in use while nothing in it happens earlier or later than this.
 NOTICED = .1
 SURVEYED = 4
@@ -24,6 +29,8 @@ SURVEYED = 4
 WORDS = (.61, .73)
 # The last picture of a check is a bill: its white bar says how long the full render will take.
 COST = -99
+# A white field further down says that some frame of the check showed nothing at all.
+EMPTY = (.82, .88)
 # And the time at which it shows every actor of the world side by side.
 ACTORS = -50
 # What the plan says about words, sound and cuts. Studio makes those itself, so no picture depends on them.
@@ -89,14 +96,47 @@ def camera(scene, spots, segment, start, duration):
     return marks
 
 
-def level_at(marks, t):
-    """How full the measure of the story is at this time, exactly as the stage draws it."""
-    i = max((i for i, mark in enumerate(marks) if mark['t'] <= t + 1e-6), default=0)
-    a, b = marks[i], marks[i + 1] if i + 1 < len(marks) else marks[i]
-    if b['t'] <= a['t']:
-        return a['level']
-    u = min(1, max(0, (t - a['t']) / (b['t'] - a['t'])))
-    return a['level'] + (b['level'] - a['level']) * u * u * (3 - 2 * u)
+def levels(marks, events, duration):
+    """How full the measure of the story is over the scene, as points of second and level. It moves softly from point to point; two
+    points at one second are a cut.
+
+    A door does not move before a hand is there: between two marks the change begins with the first act after the earlier one and is
+    done at the later one. Only where nobody acts it takes the whole time."""
+    points, free = [(marks[0]['t'], marks[0]['level'])], sorted(events)
+    for i, (a, b) in enumerate(zip(marks, marks[1:])):
+        last, now = points[-1]
+        if b.get('cut'):
+            points += [(b['t'], now), (b['t'], b['level'])]
+        elif b['level'] != now:
+            act = next((event for event in free if a['t'] - APART < event <= b['t'] + .001), a['t'])
+            free = [event for event in free if event > act]
+            begin, limit = max(a['t'], act, last), marks[i + 2]['t'] if i + 2 < len(marks) else duration
+            points += [(begin, now), (max(b['t'], min(begin + ACT, limit)) if begin > a['t'] else b['t'], b['level'])]
+    return [[round(t, 3), level] for t, level in points]
+
+
+def level_at(points, t):
+    """The level at this time, exactly as the stage draws it."""
+    i = max((i for i, (at, _) in enumerate(points) if at <= t + 1e-6), default=0)
+    (begin, a), (end, b) = points[i], points[min(i + 1, len(points) - 1)]
+    u = min(1, max(0, (t - begin) / (end - begin))) if end > begin else 0
+    return a + (b - a) * u * u * (3 - 2 * u)
+
+
+def looks(events, duration):
+    """Times of real frames at which the painter looks at its scene again: the first and the last one, every act once it has been
+    done, and the middle of the longest waits between them."""
+    last = math.ceil(duration * 30) - 1
+    frames, apart = [0, last], min(7.5, last / LOOKS)
+    for event in sorted(events):
+        frame = min(last, round((event + LANDED) * 30))
+        if len(frames) < LOOKS and all(abs(frame - other) >= apart for other in frames):
+            frames.append(frame)
+    while len(frames) < min(LOOKS, last + 1):
+        frames.sort()
+        gap, before = max((b - a, a) for a, b in zip(frames, frames[1:]))
+        frames.append(before + gap // 2)
+    return [frame / 30 for frame in sorted(frames)]
 
 
 def views(plan, opening):
@@ -119,6 +159,7 @@ def scene_data(plan, scene, segment, start, duration, proof=False):
             'moods': {mood['id']: {key: value for key, value in mood.items() if key not in ('id', 'name') and value is not None} for mood in world['moods']},
             'keys': camera(scene, spots, segment, start, duration),
             'events': [round(moment(event, segment, start, duration), 3) for event in scene['events']]}
+    data['levels'] = levels(data['keys'], data['events'], data['duration'])
     if proof:
         data.update(survey=views(plan, scene), words=WORDS)
     return data
@@ -129,6 +170,13 @@ def cost(picture):
     with Image.open(picture) as image:
         bar = image.convert('L').resize((600, 1), box=(0, image.height * .45, image.width, image.height * .55))
         return sum(value > 127 for value in bar.tobytes())
+
+
+def blank(picture):
+    """Whether a frame of this check showed nothing. The stage says so itself: the edges of its lens and the lines of the check lie over every frame."""
+    with Image.open(picture) as image:
+        field = image.convert('L').resize((1, 1), box=(image.width * .25, image.height * EMPTY[0], image.width * .75, image.height * EMPTY[1]))
+        return field.tobytes()[0] > 127
 
 
 def install(prepared, data):
@@ -145,14 +193,17 @@ def install(prepared, data):
     return result
 
 
-def directed(plan, timing, i, proof=False):
-    """The same for scene number i of a narrated clip. It is on screen from its first word to the first word of the next scene."""
+def directed(plan, timing, i, proof=False, opening=False):
+    """What `stage.js` gets for scene number i of a narrated film. It is on screen from its first word to the first word of the next
+    scene. `opening`: this check is for the scene that paints the world of all."""
     scenes = timing['timeline']
-    start, end = 0 if i == 0 else scenes[i]['s'], scenes[i + 1]['s'] if i + 1 < len(scenes) else timing['end']
-    return scene_data(plan, plan['scenes'][i], scenes[i], start, end - start, proof)
+    cuts = [0, *(scene['s'] for scene in scenes[1:]), timing['end']]
+    data = scene_data(plan, plan['scenes'][i], scenes[i], cuts[i], cuts[i + 1] - cuts[i], proof)
+    # Nobody can make the world lighter later, so its check counts for the scene that needs it longest.
+    return {**data, 'longest': round(max(end - start for start, end in zip(cuts, cuts[1:])), 3)} if opening else data
 
 
-def timed(ctx, seg, proof=False):
+def timed(ctx, seg, proof=False, opening=False):
     """What the stage knows about this scene of the job, or None for a clip without a stage."""
     creative = ctx.pkg['creative']
     if not active(creative):
@@ -160,13 +211,13 @@ def timed(ctx, seg, proof=False):
     check(creative)
     plan = creative['selection']['plan']
     i = next(i for i, scene in enumerate(plan['scenes']) if scene['seg'] == seg)
-    return directed(plan, pipeline.load_timeline(ctx), i, proof)
+    return directed(plan, pipeline.load_timeline(ctx), i, proof, opening)
 
 
 def kept(ctx, seg):
     """What a finished movie of this scene remembers, so that a later version can tell whether it still fits."""
     data = timed(ctx, seg)
-    return {'stage': {'keys': data['keys'], 'events': data['events']}} if data else {}
+    return {'stage': {name: data[name] for name in ('keys', 'events', 'levels')}} if data else {}
 
 
 def fits(now, then):
@@ -174,13 +225,13 @@ def fits(now, then):
     the plan of both is the same."""
     if not now or not then:
         return not now and not then
-    new, old = ([*(mark['t'] for mark in data['keys']), *data['events']] for data in (now, then))
+    new, old = ([*(mark['t'] for mark in data['keys']), *data['events'], *(t for t, _ in data['levels'])] for data in (now, then))
     return len(new) == len(old) and all(abs(a - b) <= NOTICED for a, b in zip(new, old))
 
 
-def prepare(ctx, seg, html, text_version, proof=False):
+def prepare(ctx, seg, html, text_version, proof=False, opening=False):
     """The code of a scene as the renderer gets it. A clip without a stage gets exactly what it always got."""
-    prepared, data = typography.prepare_source(html, text_version), timed(ctx, seg, proof)
+    prepared, data = typography.prepare_source(html, text_version), timed(ctx, seg, proof, opening)
     return install(prepared, data) if data else prepared
 
 

@@ -254,13 +254,15 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
                                      'archive':ctx.store.signed_put(prefix+'archive.tar'),'stopped':ctx.store.signed_put(prefix+'stopped.json')}
                 try:
                     render(spec,folder)
-                except SceneStartupTimeout:
-                    # Startup evidence identifies the input. Only a separately verified
-                    # stop receipt or an existing artifact can settle this reservation.
-                    ctx.db.save_stage(ctx.job,'LEMO_SCENE_FAILURE',{
-                        'reason':'scene_ready_timeout','seg':seg_id,'call_id':str(reservation),
-                        'request_hash':digest(payload),'prepared_sha256':prepared_hash,
-                    })
+                except SceneFailed as error:
+                    late=isinstance(error,SceneStartupTimeout)
+                    if late or stage.active(creative):
+                        # Startup evidence identifies the input. Only a separately verified
+                        # stop receipt or an existing artifact can settle this reservation.
+                        ctx.db.save_stage(ctx.job,'LEMO_SCENE_FAILURE',{
+                            'reason':'scene_ready_timeout' if late else 'scene_stopped','seg':seg_id,'call_id':str(reservation),
+                            'request_hash':digest(payload),'prepared_sha256':prepared_hash,**({} if late else {'error':error.reason}),
+                        })
                     raise
                 artifacts={}
                 prefix=artifact_prefix(ctx.job['id'],identity,reservation,payload)

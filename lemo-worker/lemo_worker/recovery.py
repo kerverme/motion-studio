@@ -18,12 +18,13 @@ from motion_worker import pipeline
 from motion_worker.creative_ledger import AmbiguousCall, CallInProgress, UnusableReply, cache_key, digest, inspect_cache
 from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
+from . import world
 from .coding import DRAWING_SHARE, attempts, drawing_costs, generate_scene, in_progress
 from .previous import in_plan_order, take_over
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .review import final_source
 from .scene_providers import scene_brain
-from .stage import kept, prepare
+from .stage import active, kept, prepare
 from .typography import LEGACY_VERSION
 
 FILES = {'video.mp4': 'scene_video', **{f'preview-{i}.png': 'preview' for i in range(3)}, 'metadata.json': 'render_metadata'}
@@ -321,9 +322,13 @@ def inspect_job(ctx):
             if call:
                 owner=ctx.db.one("SELECT stage_results->'LEMO_SCENE_FAILURE' AS failure FROM jobs WHERE id=%s",(call['job_id'],))
                 failure=(owner or {}).get('failure') or {}
-                if (failure.get('reason')=='scene_ready_timeout' and failure.get('seg')==seg
-                        and failure.get('call_id')==str(call['id']) and failure.get('request_hash')==call['request_hash']
-                        and failure.get('prepared_sha256')==prepared_hash):
+                known=(failure.get('seg')==seg and failure.get('call_id')==str(call['id'])
+                       and failure.get('request_hash')==call['request_hash'] and failure.get('prepared_sha256')==prepared_hash)
+                if known and failure.get('error'):
+                    # Should the owner have this scene written again, its painter is told what the renderer saw. The quote keeps it,
+                    # because the next failure of this job takes the place of this one.
+                    quote['sources'][seg]['stopped']=world.stopped(failure['error'],not done)
+                if known and failure.get('reason')=='scene_ready_timeout':
                     failed_source=quote['sources'].pop(seg)
                     quote.setdefault('rewrite_sources',{})[seg]={**failed_source,'failed_prepared_sha256':prepared_hash}
                     quote['write'].append(seg)
@@ -387,7 +392,10 @@ def inspect_job(ctx):
         # Drawing stops before its real cost passes the approved maximum. When a request really costs more than its ceiling,
         # an approval of the ceilings would stop again after one scene. Ask for all that is left, within the draft's maximum.
         share = (creative['max_usd'] - compute) / max(drawings, 1)
-        quote['coding_cap_per_scene'] = max(quote['coding_cap_per_scene'], min(share, drawing_costs(ctx)[1]/DRAWING_SHARE))
+        priced = drawing_costs(ctx)
+        # Only the first scene of a film without a finished one costs as much as its world. That one counts for all of them.
+        paints = active(creative) and not done and specs[0][1]['seg'] in quote['write']
+        quote['coding_cap_per_scene'] = max(quote['coding_cap_per_scene'], min(share, (priced.dearest if paints else priced.scene)/DRAWING_SHARE))
     quote['allocations'] = {'coding': drawings * quote['coding_cap_per_scene'], 'compute': compute}
     quote['max_usd'] = sum(quote['allocations'].values())
     if rates:
