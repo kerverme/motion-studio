@@ -5,7 +5,7 @@ import requests
 from psycopg.types.json import Jsonb
 from motion_worker.creative_ledger import cache_key, cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
 from .previous import redraw_request
-from .scene_providers import SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
+from .scene_providers import LONG_SECONDS, SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
 from .typography import LEGACY_VERSION, ROLES_VERSION, VERSION
 from . import stage, world
@@ -58,7 +58,7 @@ def response(ctx, reservation, prompt, references=(), parse=parse_scene, room=0)
         check_accepted(result,'openai');data=result.json();response_id=data.get('id')
         if not response_id:raise RuntimeError('Provider did not return a response id; reconcile before retry')
         ctx.db.q('UPDATE creative_calls SET provider_id=%s WHERE id=%s',(response_id,reservation))
-    deadline=time.monotonic()+(1800 if room else 1200)
+    deadline=time.monotonic()+(LONG_SECONDS if room else 1200)
     while data.get('status') in ('queued','in_progress'):
         state=ctx.db.one('SELECT status FROM jobs WHERE id=%s',(ctx.job['id'],))
         if state['status']=='CANCELLED':raise CallInProgress('OpenAI ยังเขียนฉากนี้ไม่เสร็จ คำตอบถูกเก็บไว้ ตรวจอีกครั้งภายหลังได้')

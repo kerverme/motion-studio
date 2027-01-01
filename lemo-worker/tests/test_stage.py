@@ -1,14 +1,18 @@
 """What the stage of a story in one world gets from the approved plan and the real voice, and what the drawing brain is asked."""
+import contextlib
 import copy
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from PIL import Image
 
 from test_scene_providers import SOURCE
-from lemo_worker import previous, scene_providers, stage, typography, world
+from lemo_worker import coding, previous, scene_providers, stage, typography, world
 from motion_worker.timeline import build_timeline
 
 STORY = json.loads((Path(__file__).parent / 'fixtures' / 'one-world.json').read_text())
@@ -264,8 +268,34 @@ class Limits(unittest.TestCase):
         limit = scene_providers.output_limit
         for provider in ('openai', 'anthropic'):
             self.assertEqual([limit(provider, effort) for effort in (None, 'medium', 'xhigh', 'max')], [12000, 12000, 40000, 64000])
-            self.assertEqual([limit(provider, effort, world.ROOM) for effort in (None, 'medium', 'xhigh', 'max')], [40000, 40000, 64000, 64000])
+            self.assertEqual([limit(provider, effort, world.ROOM) for effort in (None, 'medium', 'xhigh', 'max')], [64000, 64000, 92000, 96000])
         self.assertEqual((limit('gemini', 'medium'), limit('gemini', 'medium', world.ROOM)), (12000, 32000))
+
+    def test_the_answer_that_paints_a_world_may_take_longer(self):
+        """An answer that Studio stops waiting for is paid for and lost."""
+        now = [0]
+        def minute(*_):
+            now[0] += 60
+        class Endless(contextlib.nullcontext):
+            status_code, raise_for_status = 200, staticmethod(lambda: None)
+            json = staticmethod(lambda: {'id': 'resp', 'status': 'in_progress'})
+            def __enter__(self):
+                return self
+            def iter_lines(self):
+                while True:
+                    minute()
+                    yield b': still writing'
+        def waited(provider, room):
+            now[0] = 0
+            db = SimpleNamespace(one=lambda *_: {'provider_id': None, 'status': 'GENERATING_VISUALS'}, q=lambda *_: None)
+            ctx = SimpleNamespace(db=db, job={'id': 'job'}, r={}, pkg={'creative': {'scene_brain': {'provider': provider, 'model': 'a-model', 'reasoning': 'high'}}})
+            with patch.dict(os.environ, {'OPENAI_API_KEY': 'mock-only', 'ANTHROPIC_API_KEY': 'mock-only', 'GEMINI_API_KEY': 'mock-only'}), \
+                    patch.object(coding.requests, 'post', lambda *_, **__: Endless()), patch.object(coding, 'read_response', lambda *_: Endless.json()), \
+                    patch.object(coding.time, 'sleep', minute), patch.object(coding.time, 'monotonic', lambda: now[0]), self.assertRaises(TimeoutError):
+                coding.response(ctx, 'reservation', 'paint', room=room)
+            return now[0] - 60
+        self.assertEqual([waited(provider, 0) for provider in ('openai', 'anthropic', 'gemini')], [1200, 1800, 1800])
+        self.assertEqual([waited(provider, world.ROOM) for provider in ('openai', 'anthropic', 'gemini')], [2700, 2700, 2700])
 
 
 class Comparison(unittest.TestCase):

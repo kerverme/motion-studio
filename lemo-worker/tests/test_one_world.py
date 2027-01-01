@@ -129,7 +129,7 @@ class OneWorld(Versions):
             self.assertEqual(prompt.count(WORLD), 1)
             self.assertNotIn(code(name), prompt)
         # The opening request pays for two scripts, so it may write more. Every other request keeps its limit.
-        self.assertEqual([self.limit(i) for i in range(3)], [64000, 40000, 40000])
+        self.assertEqual([self.limit(i) for i in range(3)], [92000, 40000, 40000])
         self.assertEqual(self.rendered(), ['S1', 'S2', 'S3'])
         for seg, name in (('s1', 'S1'), ('s2', 'S2'), ('s3', 'S3')):
             self.assertEqual(self.source(seg), {'world': WORLD, 'scene': code(name)})
@@ -181,7 +181,7 @@ class OneWorld(Versions):
         self.assertNotIn(MENDED, question)
         self.assertFalse([text for text in self.asked(5) if text.startswith('The world as a later scene sees it')])
         self.assertEqual(self.source('s3'), {'world': MENDED, 'scene': code('S3B')})
-        self.assertEqual([self.limit(i) for i in range(6)], [64000, 64000, 40000, 40000, 40000, 40000])
+        self.assertEqual([self.limit(i) for i in range(6)], [92000, 92000, 40000, 40000, 40000, 40000])
 
     def test_a_check_page_shows_the_places_of_later_scenes(self):
         self.clip(answer('S1', WORLD), answer(), answer('S2'), answer(), answer('S3'), answer(), scene_review=REVIEW, drawing_rates=RATES)

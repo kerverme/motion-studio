@@ -24,6 +24,8 @@ ADAPTIVE = {'claude-fable-5-2', 'claude-mythos-5-2', 'claude-fable-5-1', 'claude
 # so the deepest levels get room for both.
 DEEP_OUTPUT = {'xhigh': 40000, 'max': 64000}
 STREAM_SECONDS = 1800
+# The request that paints the world of a whole film writes for longer. Whoever stops waiting pays for nothing.
+LONG_SECONDS = 2700
 
 
 def check_accepted(reply, provider):
@@ -50,7 +52,7 @@ def output_limit(provider, effort, room=0):
         # The model catalog only guarantees 32,000 output tokens for a Gemini model.
         return 32000 if room or effort in DEEP_OUTPUT else limit
     limit = max(limit, DEEP_OUTPUT.get(effort, 0))
-    return min(64000, limit + room) if room else limit
+    return min(96000, limit + room) if room else limit
 
 
 def scene_brain(creative):
@@ -159,7 +161,7 @@ def structured_response(ctx, reservation, brain, prompt, references, parse=parse
     # and records the receipt before the scene is finished.
     with requests.post(url, headers=headers, json=body, timeout=(10, 300), allow_redirects=False, stream=True) as reply:
         check_accepted(reply, provider)
-        text, reason, detail, usage, receipt = (claude_reply if claude else gemini_reply)(reply, save)
+        text, reason, detail, usage, receipt = (claude_reply if claude else gemini_reply)(reply, save, LONG_SECONDS if room else STREAM_SECONDS)
     name = NAMES[provider]
     if not reason:
         raise RuntimeError(f'{name} ส่งฉากมาไม่ครบก่อนการเชื่อมต่อจบ ตรวจคำขอเดิมก่อนเขียนใหม่')
@@ -170,12 +172,12 @@ def structured_response(ctx, reservation, brain, prompt, references, parse=parse
     return usable(provider, parse, text, usage, receipt), usage, receipt
 
 
-def events(reply, name):
+def events(reply, name, seconds):
     """The JSON payloads of a server-sent event stream."""
-    deadline, data = time.monotonic() + STREAM_SECONDS, []
+    deadline, data = time.monotonic() + seconds, []
     for line in reply.iter_lines():
         if time.monotonic() > deadline:
-            raise TimeoutError(f'{name} เขียนฉากไม่จบภายใน {STREAM_SECONDS // 60} นาที ตรวจคำขอเดิมก่อนเขียนใหม่')
+            raise TimeoutError(f'{name} เขียนฉากไม่จบภายใน {seconds // 60} นาที ตรวจคำขอเดิมก่อนเขียนใหม่')
         if line.startswith(b'data:'):
             data.append(line[5:].strip())
         elif not line and data:
@@ -185,9 +187,9 @@ def events(reply, name):
         yield json.loads(b'\n'.join(data))
 
 
-def claude_reply(reply, save):
+def claude_reply(reply, save, seconds):
     text, reason, detail, usage, receipt = '', None, None, {}, None
-    for event in events(reply, 'Claude'):
+    for event in events(reply, 'Claude', seconds):
         kind = event.get('type')
         if kind == 'message_start':
             receipt, usage = event['message'].get('id'), event['message'].get('usage') or {}
@@ -204,9 +206,9 @@ def claude_reply(reply, save):
     return text, reason, detail, usage, receipt
 
 
-def gemini_reply(reply, save):
+def gemini_reply(reply, save, seconds):
     text, reason, usage, receipt = '', None, {}, None
-    for event in events(reply, 'Gemini'):
+    for event in events(reply, 'Gemini', seconds):
         if event.get('error'):
             raise RuntimeError('Gemini หยุดระหว่างเขียนฉาก (' + str(event['error'].get('status'))[:80] + ') ตรวจคำขอเดิมก่อนเขียนใหม่')
         first, receipt, usage = receipt is None, event.get('responseId') or receipt, event.get('usageMetadata') or usage

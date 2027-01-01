@@ -9,8 +9,9 @@ from . import stage
 
 EXAMPLE = Path(__file__).with_name('stage_example.js')
 BAND = '{:.0%} to {:.0%}'.format(*stage.WORDS)
-# Output tokens of the opening request on top of what one scene may take: the world is about twice as much code.
-ROOM = 28000
+# Output tokens of the opening request on top of what one scene may take. The world is about twice as much code, and a brain thinks
+# longer about it. Only what it uses is billed, but an answer that is cut off is billed and lost.
+ROOM = 52000
 
 RULES = '''You are the painter of a short animated film for a Thai audience on a phone. The whole story happens in ONE painted world. The camera travels through it while light, weather and time change, and one visible thing in it grows or shrinks with the story. Studio's stage already does the camera, the parallax, day and night, lamps and shadows, weather, lens, grain and every written word. You paint the world and say who is where and what happens.
 
