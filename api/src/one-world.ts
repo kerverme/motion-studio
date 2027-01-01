@@ -157,6 +157,15 @@ export function worldProblems(plan: Plan, script: Line[]): StoryProblem[] {
   return problems;
 }
 
+/** Why such a clip cannot be produced. The renderer gives up on a scene after five minutes, which is about this many seconds of a
+ *  painted world with room for a slower voice, and by then its drawing is paid. */
+const RENDER_SECS = 11.5;
+export function worldTooLong(plan: Plan, script: Line[]): string | undefined {
+  const after = (i: number) => i === script.length - 1 ? TAIL_SECS : plan.scenes[i]?.rest ?? 0;
+  const at = script.findIndex((line, i) => letters(line.text) > Math.floor((RENDER_SECS - after(i)) * LEMO_CPS));
+  if (at >= 0) return `ฉาก ${at + 1} มีบทพูดยาวเกินกว่าที่จะวาดได้ทัน กรุณาตัดให้เหลือไม่เกิน ${Math.floor((WORLD_SCENE_SECS - after(at)) * LEMO_CPS)} ตัวอักษร (ไม่นับช่องว่าง) แล้วบันทึกก่อนยืนยันผลิต`;
+}
+
 /** Seconds of the film in which nobody speaks, besides its last picture. */
 export const worldRests = (plan: Plan | null | undefined) => plan?.world ? plan.scenes.slice(0, -1).reduce((sum, scene) => sum + (scene.rest ?? 0), 0) : 0;
 

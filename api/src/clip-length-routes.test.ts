@@ -213,6 +213,14 @@ test('the job of a story in one world names its place, its silences and its rest
     const shown:any=await (await app.request('/app/api/studio/drafts/'+id)).json(),silent:any=await (await app.request('/app/api/studio/drafts/'+await ready({story_form:'one_world'}))).json();
     assert.equal(shown.estimated_seconds,silent.estimated_seconds+1,'The clip is longer by its moments without a voice');
     assert.equal(pkg.creative.stage_version,STAGE_VERSION);assert.ok(pkg.music.volume<.2,'The music makes room for the place');
+    // The owner may write a longer line than the writer. What cannot be drawn in time is not sold.
+    const long=await ready({story_form:'one_world'}),lines=structuredClone(story.script);lines[2].text='ก'.repeat(130);
+    const saved_=await send('/app/api/creative/'+long,{script:lines},'PATCH');assert.equal(saved_.status,200,await saved_.clone().text());
+    const refused:any=await (await app.request('/app/api/creative/'+long+'/estimate')).json();
+    assert.equal(refused.lemo_approval.available,false);assert.match(refused.lemo_approval.reason,/^ฉาก 3 มีบทพูดยาวเกินกว่าที่จะวาดได้ทัน/);
+    const order=await send('/app/api/creative/'+long+'/approve',{revision:refused.revision,quote_hash:refused.quote_hash,confirm:true});
+    assert.equal(order.status,409);assert.match(((await order.json()) as any).error,/ฉาก 3 มีบทพูดยาวเกินกว่าที่จะวาดได้ทัน/);
+    assert.equal((await row(long)).job_id,null);
   }finally{for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];Object.assign(process.env,saved);}
 });
 

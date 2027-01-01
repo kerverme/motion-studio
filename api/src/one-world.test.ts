@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {CreativePlan,CreativeSettings,chooseStyle,creativePlanTool,creativePrompt,estimateCreative,lemoStyles,worldRepairTool} from './creative.js';
-import {BED_SECS,LETTERING_VERSION,PIECE_CHARS,STAGE_VERSION,WORLD_LAST_CHARS,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldFeedback,worldInstructions,worldProblems,worldScenes,worldSounds} from './one-world.js';
+import {BED_SECS,LETTERING_VERSION,PIECE_CHARS,STAGE_VERSION,WORLD_LAST_CHARS,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldTooLong,worldFeedback,worldInstructions,worldProblems,worldScenes,worldSounds} from './one-world.js';
 import {clipLength} from './clip-length.js';
 import {storyProblems} from './story-gate.js';
 import {reviseStoryboard,Storyboard} from './storyboard.js';
@@ -116,13 +116,23 @@ test('a scene of this form is shorter, and there is one message with one limit',
   assert.deepEqual(last(WORLD_SCENE_CHARS+1),[],'One message with one limit here too');
 });
 
+test('a scene that the renderer cannot finish in time is named before anything is paid for it',()=>{
+  const told=(change:(s:any)=>void)=>{const s=copy();change(s);return worldTooLong(s.creative,s.script);};
+  assert.equal(told(()=>{}),undefined);
+  assert.equal(told(s=>{s.script[2].text='ก'.repeat(120);}),undefined,'A little more than the writer may use still renders');
+  assert.equal(told(s=>{s.script[2].text='ก '.repeat(121);}),'ฉาก 3 มีบทพูดยาวเกินกว่าที่จะวาดได้ทัน กรุณาตัดให้เหลือไม่เกิน 94 ตัวอักษร (ไม่นับช่องว่าง) แล้วบันทึกก่อนยืนยันผลิต');
+  // The picture goes on after the voice: at the end of the clip, and where the story rests.
+  assert.match(told(s=>{s.script.at(-1).text='ก'.repeat(102);})!,/^ฉาก 7 .* 75 ตัวอักษร/);
+  assert.match(told(s=>{s.script[2].text='ก'.repeat(106);s.creative.scenes[2].rest=1.5;})!,/^ฉาก 3 .* 78 ตัวอักษร/);
+});
+
 test('the place is heard under the whole film, single words stand alone, and some pictures go on without a voice',()=>{
   const s=copy();s.creative.scenes[3].rest=.8;s.creative.scenes.at(-1).rest=1.2;
   const sounds=worldSounds(CreativePlan.parse(s.creative),'eleven_text_to_sound_v3');
   assert.deepEqual(sounds.beds,[{id:'room',prompt:story.creative.world.beds[0].prompt,gain:.12,from:'s1',to:'s7',duration:BED_SECS,model_id:'eleven_text_to_sound_v3'}]);
   assert.deepEqual(sounds.hushes,[{seg:'s4',word:'สักคำ',n:0,seconds:.8},{seg:'s5',word:'เส้นเดียว',n:0,seconds:.7}]);
   assert.deepEqual(sounds.rests,[{seg:'s4',seconds:.8}],'The last picture stays by itself');
-  const row={model:'gpt-6.2-sol',creative:{engine:'lemo',settings}},pkg={script:story.script,sfx:[{duration:2,model_id:'eleven_text_to_sound_v3'}],beds:sounds.beds};
+  const row={model:'gpt-6.2-sol',storyboard:{script:story.script},creative:{engine:'lemo',settings,selection:{plan:s.creative}}},pkg={script:story.script,sfx:[{duration:2,model_id:'eleven_text_to_sound_v3'}],beds:sounds.beds};
   const rates={sfx:{model:'eleven_text_to_sound_v3',usd_per_unit:.002,source:'fixture',checked_at:'2027-01-01'}};
   const priced=(p:any)=>estimateCreative(row,p,rates).items.find((i:any)=>i.category==='sfx')!;
   assert.deepEqual([priced(pkg).quantity,priced(pkg).estimated_usd],[2+BED_SECS,.002*(2+BED_SECS)],'The price counts every second that is ordered');

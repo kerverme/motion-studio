@@ -7,7 +7,7 @@ import {checkEffort} from './lemo-effort.js';
 import {reserveRates} from './clip-costs.js';
 import {sourceKey} from './source-evidence.js';
 import {DEFAULT_SECONDS,MAX_SCENES,clipLength} from './clip-length.js';
-import {STAGE_VERSION,STORY_FORMS,WORLD_STYLES,World,WorldEvent,WorldScene,hasWorld,isWorld,worldFaults,worldPlanPrompt} from './one-world.js';
+import {STAGE_VERSION,STORY_FORMS,WORLD_STYLES,World,WorldEvent,WorldScene,hasWorld,isWorld,worldFaults,worldPlanPrompt,worldTooLong} from './one-world.js';
 
 // Registry contains identifiers/metadata only, never upstream style documents.
 const BUILTIN_STYLES = [
@@ -153,6 +153,8 @@ export function productionApproval(row:any,quote:{items:{category:string;quantit
   const blocked=(reason:string)=>({...base,available:false as const,reason});
   if(!Number.isFinite(cap)||cap<=0||cap>1000)return blocked('วงเงินของร่างไม่ถูกต้อง กรุณาตรวจการตั้งค่าร่าง');
   if(quote.items.some(item=>!Number.isFinite(item.quantity)||item.quantity<0))return blocked('ยังคำนวณรายการผลิตไม่ได้ กรุณาตรวจข้อมูลร่าง');
+  const long=isWorld(row.creative?.settings)?worldTooLong(row.creative.selection.plan,row.storyboard.script):undefined;
+  if(long)return blocked(long);
   const active=quote.items.filter(item=>item.quantity>0);
   if(!active.length||active.some(item=>!Number.isFinite(item.quantity)||item.estimated_usd!==null&&(!Number.isFinite(item.estimated_usd)||item.estimated_usd<0)))return blocked('ยังคำนวณรายการผลิตไม่ได้ กรุณาตรวจข้อมูลร่าง');
   // Integer microdollars match the ledger precision and keep rounding inside the saved cap.
