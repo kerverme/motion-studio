@@ -93,6 +93,10 @@ test('the story itself: a refrain that returns, a measure that moves, light that
   assert.match(found(s=>{s.creative.world.idea='ไหมที่มองไม่เห็น';})[0],/is never spoken/);
   assert.deepEqual(found(s=>{s.creative.world.idea='';}),[],'A story may leave its idea without a name');
   assert.match(found(s=>{for(const scene of s.creative.scenes)for(const key of scene.keys)key.level=1;})[0],/measure hardly changes/);
+  // The rules name these limits, so a level exactly on one of them is fine: 0.7 - 0.2 and 0.55 - 0.3 are not exact in binary.
+  const levels=(from:number,to:number,end:number)=>found(s=>{const keys=s.creative.scenes.flatMap((scene:any)=>scene.keys);for(const key of keys)key.level=from;keys[3].level=to;keys.at(-1).level=end;});
+  for(const [from,to,end] of [[.7,.2,.7],[.95,.45,.95],[.3,.8,.55],[.8,.3,.55]])assert.deepEqual(levels(from,to,end),[],`${from} ${to} ${end}`);
+  assert.match(levels(.7,.21,.7)[0],/measure hardly changes/);assert.match(levels(.3,.8,.56)[0],/opening picture again/);
   assert.match(found(s=>{for(const scene of s.creative.scenes)for(const key of scene.keys)key.mood='autumn';})[0],/same mood/);
   assert.match(found(s=>{for(const scene of s.creative.scenes)for(const key of scene.keys)key.zoom=Math.min(key.zoom,2.4);})[0],/never goes close/);
   for(const change of [{spot:'door'},{mood:'snow'},{zoom:3},{level:.2}])

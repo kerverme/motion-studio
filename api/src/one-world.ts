@@ -159,10 +159,11 @@ export function worldProblems(plan: Plan, script: Line[]): StoryProblem[] {
   if (world.idea && !script.some(line => bare(line.text).includes(bare(world.idea)))) add(`the name of the idea "${world.idea}" is never spoken; say it once, late in the story, or leave idea empty`, `ชื่อของแนวคิด “${world.idea}” ยังไม่ถูกพูดในเรื่อง`);
   if (scenes.some(scene => scene.set === 2) && !world.second) add('scenes use set 2, but world.second does not say what the place is in its second version', 'ยังไม่ได้บอกว่าโลกแบบที่สองเป็นอย่างไร');
   const keys = scenes.flatMap(scene => scene.keys ?? []), levels = keys.map(key => key.level), first = scenes[0].keys?.[0], last = scenes.at(-1)!.keys?.at(-1);
-  if (Math.max(...levels) - Math.min(...levels) < .5) add('the measure hardly changes: level has to travel by at least 0.5 over the clip, because what viewers see filling or emptying is the story', 'สิ่งที่เป็นหัวใจของเรื่องแทบไม่เปลี่ยน คนดูจะไม่เห็นเรื่องเดินหน้า');
+  const apart = (a: number, b: number) => Math.round(Math.abs(a - b) * 1000) / 1000;
+  if (apart(Math.max(...levels), Math.min(...levels)) < .5) add('the measure hardly changes: level has to travel by at least 0.5 over the clip, because what viewers see filling or emptying is the story', 'สิ่งที่เป็นหัวใจของเรื่องแทบไม่เปลี่ยน คนดูจะไม่เห็นเรื่องเดินหน้า');
   if (new Set(keys.map(key => key.mood)).size < 2) add('every key has the same mood; hours, weather or light have to pass with the story', 'แสงและเวลาไม่เปลี่ยนเลยทั้งเรื่อง');
   if (keys.filter(key => key.zoom >= CLOSE).length < 2) add(`the camera never goes close: at least two keys need zoom ${CLOSE} or more, where a hand, a face or the thing itself fills the picture`, 'ไม่มีภาพใกล้เลย ทุกฉากมองจากไกลเท่ากัน');
-  if (first && last && (first.spot !== last.spot || first.mood !== last.mood || Math.abs(Math.log(first.zoom / last.zoom)) > .3 || Math.abs(first.level - last.level) > .25))
+  if (first && last && (first.spot !== last.spot || first.mood !== last.mood || Math.abs(Math.log(first.zoom / last.zoom)) > .3 || apart(first.level, last.level) > .25))
     add(`the last key has to be the opening picture again (spot "${first.spot}", mood "${first.mood}", zoom ${first.zoom}, level ${first.level}), so that the clip ends where it began and can loop; the opening may already show how the story ends`, 'ภาพสุดท้ายยังไม่กลับไปเป็นภาพเปิดเรื่อง คลิปจะวนต่อไม่เนียน');
   return problems;
 }
