@@ -90,6 +90,19 @@ On Railway, provision each private STYLE document in `LEMO_PRIVATE_STYLE_DATAVIZ
 
 `lemo-worker/lemo_worker/previous.py` decides what is kept, and `api/src/scene-reuse.ts` makes the same comparison for the forecast. `tests/test_scene_redraw.py` runs both against each other. A kept scene whose movie is missing from storage is not paid for again by itself: it is rendered from its saved code, or the job stops with "Cached artifact missing". An error of the storage itself also stops the job.
 
+## Short stories in one world
+
+"เรื่องสั้นในโลกเดียว" on the Create page (`story_form: "one_world"`, Lemo only) makes a short story that happens in one painted place. The camera travels through it while light, weather and time change, and one visible thing grows or shrinks with the story. Everything below exists only for drafts with this setting. Every other clip sends the same instructions and requests as before.
+
+- **Story.** `api/src/one-world.ts` holds the recipe for the writer, the plan (`world`, and for each scene its camera marks, written words, silences and rest) and the checks. `worldFaults` are contradictions that nobody could draw, so such a plan is refused. `worldProblems` are weak points of the story: the writer gets them back at most twice, then the plan is kept and the owner reads in Thai what is left. A scene lasts up to nine seconds, so a one-minute clip has 7 to 11 scenes.
+- **World.** The first scene that is drawn paints the world and its people. Every later scene receives that code unchanged and only says who is where, so places, people and colors cannot drift. The world costs no request of its own. The price stays two drawing requests for each scene, and the opening request may be 28,000 tokens longer.
+- **Stage.** `stage.js` is Studio's own code. It runs in the same sandbox before the code of the drawing brain and does the camera, parallax, day and night, lamps, shadows, weather, lens and grain. Camera marks and events follow the real times of the voice. The brain checks its pictures with a question of its own; for the scene that paints the world it also sees up to four views that later scenes need.
+- **Words.** `lettering.py` writes one short line at a time at 61% to 73% of the height: white tells, yellow carries the thought, a plate hits, and the idea gets its name on a card. How a word moves shows what it says. The owner can change the level and the movement of each piece, and can leave out the small English line (`english_line`). Such changes need no new drawing.
+- **Sound.** One or two recordings of the place (`beds`, 24 seconds each) are ordered once through the same approved ledger path as sound effects. Studio repeats them under the whole film, relative to the loudness of the voice. They stop on the planned key words and rise a little after the last one. `rest` lets a picture go on for up to 1.5 seconds without a voice.
+- **End.** When the last view equals the first one, the last 14 frames dissolve into the first picture and the clip plays in a circle.
+
+The quote and the approved package carry `stage_version`. A worker with another stage version refuses such a job before anything is paid. A worker from before this release does not know the field and would draw the clip the old way, so deploy `lemo-worker` and `motion-worker` before `motion-api`, and go back in the opposite order. An older `motion-api` cannot open a draft of this form.
+
 ## Initial development results (before live provider tests)
 
 | Check | Result |
