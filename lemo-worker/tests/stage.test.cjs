@@ -22,10 +22,10 @@ before(async () => { browser = await chromium.launch({executablePath: process.en
 after(() => browser.close());
 
 /** A page with this stage data and code, as the renderer opens it. */
-async function stage(t, {world = WORLD, scene = 'Stage.scene({});', ...data} = {}) {
+async function stage(t, {world = WORLD, scene = 'Stage.scene({});', size = DATA.world, ...data} = {}) {
   const page = await browser.newPage({viewport: {width: 1080, height: 1920}});
   t.after(() => page.close());
-  const given = source.replace('__STAGE_DATA__', () => JSON.stringify({...DATA, ...data}));
+  const given = source.replace('__STAGE_DATA__', () => JSON.stringify({...DATA, ...data, world: size}));
   const html = `<!doctype html><html><head><script>${given}</script></head><body><canvas width="1080" height="1920"></canvas>
     <script>(() => {\n${world}\n})();</script><script>(() => {\n${scene}\n})();</script></body></html>`;
   await page.route('**/*', route => route.request().url() === 'http://fixture.test/film' ? route.fulfill({contentType: 'text/html', body: html}) : route.abort());
@@ -34,14 +34,16 @@ async function stage(t, {world = WORLD, scene = 'Stage.scene({});', ...data} = {
   return {
     page,
     render: time => page.evaluate(at => { window.render(at); }, time),
-    /** Middle and number of the pixels that have about this color at this time. */
-    find: (time, color) => page.evaluate(([at, [r, g, b]]) => {
+    /** Middle, number and limits of the pixels that have about this color at this time. */
+    find: (time, color, near = 90) => page.evaluate(([at, [r, g, b], near]) => {
       window.render(at);
       const {data} = document.querySelector('canvas').getContext('2d').getImageData(0, 0, 1080, 1920);
-      let n = 0, x = 0, y = 0;
-      for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i] - r) + Math.abs(data[i + 1] - g) + Math.abs(data[i + 2] - b) < 90) { n++; x += i / 4 % 1080; y += Math.floor(i / 4 / 1080); }
-      return {n, x: x / n, y: y / n};
-    }, [time, color]),
+      let n = 0, x = 0, y = 0, left = 1080, right = -1, top = 1920;
+      for (let i = 0; i < data.length; i += 4) if (Math.abs(data[i] - r) + Math.abs(data[i + 1] - g) + Math.abs(data[i + 2] - b) < near) {
+        const at = i / 4 % 1080, row = Math.floor(i / 4 / 1080); n++; x += at; y += row; left = Math.min(left, at); right = Math.max(right, at); top = Math.min(top, row);
+      }
+      return {n, x: x / n, y: y / n, left, right, top};
+    }, [time, color, near]),
     /** Mean brightness of a square around a pixel. */
     light: (time, x, y, size = 60) => page.evaluate(([at, left, top, side]) => {
       window.render(at);
@@ -63,6 +65,7 @@ test('the page gets ready and its first frame names what is wrong', async t => {
     [{scene: 'const a = b.c;'}, /b is not defined/],
     [{world: ''}, /Stage\.world was not called/],
     [{scene: ''}, /Stage\.scene was not called/],
+    [{scene: `${WORLD} Stage.scene({});`}, /The world is already painted/],
     [{world: "Stage.world({layers: [{depth: .5, paint() {}}]});"}, /One layer must have depth 1/],
     [{world: `Stage.world({finish: 'gold', layers: [${GROUND}]});`}, /Unknown finish "gold"\. Choose from smooth/],
     [{scene: "Stage.scene({cast: () => [{who: 'ghost', at: 'left'}]});"}, /Unknown actor "ghost"/],
@@ -136,6 +139,43 @@ test('light on the floor or a wall is hidden by whoever stands in front of it, a
   assert.ok(await lantern.light(1, ...at(420, 1100)) > floor * .8);
 });
 
+test('every frame is opaque, also where a floor, a sea or a window begins with a straight edge', async t => {
+  for (const [edge, zoom, hole] of [[1000, 1.3], [931, 1.7], [1087, 1.1, true], [1012, 2.2, true]]) {
+    const wall = hole ? `k.poly(c, '#e2cfae', [[-900, -900], [1980, -900], [1980, 2820], [-900, 2820]]); c.clearRect(300, ${edge - 420}, 480, 420);` : `k.poly(c, '#2f7f93', [[-900, ${edge}], [1980, ${edge}], [1980, 2820], [-900, 2820]]);`;
+    const film = await stage(t, {world: `Stage.world({layers: [{depth: 1, paint(c, k) { ${wall} }}]});`, keys: [{t: 0, x: 540, y: edge - 60, zoom, mood: 'day', level: 1}, {t: 4, x: 540, y: edge + 40, zoom: zoom * 1.25, mood: 'day', level: 1}]});
+    const least = await film.page.evaluate(() => {
+      const c = document.querySelector('canvas').getContext('2d'); let least = 255;
+      for (let t = 0; t < 4; t += .4) { window.render(t); const {data} = c.getImageData(540, 0, 1, 1920); for (let y = 0; y < 1920; y++) least = Math.min(least, data[y * 4 + 3]); }
+      return least;
+    });
+    assert.ok(least > 250, `a row of the picture is see-through (${least} of 255) with an edge at ${edge} and zoom ${zoom}`);
+  }
+});
+
+test('every scene and every new render shows the same world, also when its code rolls dice', async t => {
+  const world = `const trees = Array.from({length: 6}, () => Math.random() * 1080);
+    Stage.world({layers: [${GROUND}, {depth: 1, paint(c, k) { trees.forEach(x => k.oval(c, '#ff00ff', x, 1100, 20)); }}], actors: {spark: {flat: true, draw(c, p, s) { s.oval(c, '#00ffff', Math.random() * 400 - 200, -60, 12); }}}});`;
+  const keys = [{t: 0, x: 540, y: 1100, zoom: 1, mood: 'day', level: 1}], scene = "const place = Math.random() * 400; Stage.scene({cast: () => [{who: 'spark', x: 300 + place, y: 1000}]});";
+  const [first, later, again] = [await stage(t, {world, keys}), await stage(t, {world, keys, scene}), await stage(t, {world, keys, scene})];
+  const trees = await first.find(0, [255, 0, 255]);
+  assert.ok(trees.n > 1000);
+  assert.deepEqual(await later.find(0, [255, 0, 255]), trees);
+  assert.ok((await later.find(1, [0, 255, 255])).n > 100);
+  assert.deepEqual(await again.find(1, [0, 255, 255]), await later.find(1, [0, 255, 255]));
+});
+
+test('a thing may be taller or wider than the stage looks at', async t => {
+  const long = `Stage.world({layers: [{depth: 1, paint(c, k) { k.ground(c, '#8a9a60', [[0, k.h * .9], [k.w, k.h * .9]]); }}], actors: {rope(c) { c.fillStyle = '#ff00ff'; c.fillRect(-10, -2500, 20, 2500); }, train(c) { c.fillStyle = '#ff00ff'; c.fillRect(0, -60, 1800, 60); },
+    back: {flat: true, draw(c) { c.fillStyle = '#ff00ff'; c.fillRect(0, -60, 1800, 60); }}}});`;
+  const shaped = async (size, scene, key) => stage(t, {world: long, scene: `Stage.scene({cast: () => [${scene}]});`, keys: [{t: 0, zoom: 1, mood: 'day', level: 1, ...key}], size});
+  const rope = await (await shaped({w: 1080, h: 3840, horizon: 2000}, "{who: 'rope', x: 540, y: 2900}", {x: 540, y: 2000})).find(0, [255, 0, 255], 200);
+  assert.ok(rope.top < 3, `the rope goes on above the picture, but it ends at row ${rope.top}`);
+  for (const who of ['train', 'back']) for (const [flip, side] of [[false, 'right'], [true, 'left']]) {
+    const {left, right} = await (await shaped({w: 2160, h: 1920, horizon: 1000}, `{who: '${who}', x: ${flip ? 2160 : 0}, y: 1200, flip: ${flip}}`, {x: 1080, y: 1100})).find(0, [255, 0, 255], 200);
+    assert.ok(side === 'right' ? right > 1076 : left < 3, `the ${who} goes on at the ${side}, but it is seen from ${left} to ${right}`);
+  }
+});
+
 test('the darkest night is still a picture', async t => {
   const blackout = {sky: ['#020308', '#020308', '#030409'], ambient: '#010206', light: '#141414', haze: '#010206', dark: .85, fog: .4, stars: 0};
   const film = await stage(t, {moods: {...MOODS, blackout}, keys: [{t: 0, x: 300, y: 1300, zoom: 2, mood: 'blackout', level: 0}, {t: 4, x: 300, y: 1000, zoom: 1, mood: 'blackout', level: 0}]});
@@ -172,6 +212,15 @@ test('a walking person puts a foot down and does not slide on it', async t => {
     if (a.legs[leg][1] > -.5 && b.legs[leg][1] > -.5) { resting++; assert.ok(Math.abs(a.at + a.legs[leg][0] - b.at - b.legs[leg][0]) < 1.2, `leg ${leg} slides at frame ${i}`); }
   }
   assert.ok(resting > 12);
+});
+
+test('whoever walks to the left looks to the left, also when somebody else leaves the stage', async t => {
+  const world = `Stage.world({layers: [${GROUND}], actors: {bird: {flat: true, draw() {}}, walker: {flat: true, draw(c, p, s) { s.oval(c, '#ff00ff', 30, -40, 9); }}}});`;
+  const film = await stage(t, {world, scene: "Stage.scene({cast: s => [s.t < 2 && {who: 'bird', x: 200, y: 1000}, {who: 'walker', x: 600 - 60 * s.t, y: 1200}]});", keys: [{t: 0, x: 540, y: 1200, zoom: 1, mood: 'day', level: 1}]});
+  for (const time of [1, 1.97, 2.5]) {
+    const {x} = await film.find(time, [255, 0, 255]), own = 540 + (600 - 60 * time - 540) * 1.045;
+    assert.ok(x < own - 20, `at ${time} s the face is at ${x} and the walker at ${own}`);
+  }
 });
 
 test('the second version of a place is shown only to scenes that ask for it', async t => {
@@ -232,6 +281,16 @@ test('the last picture of the check says how long the full render will take', as
   assert.ok(light > 0 && light < 90, `${light} s`);
   // 120 frames with a quarter of a second of work each.
   assert.ok(heavy - light > 26 && heavy - light < 42, `${heavy} s against ${light} s`);
+  // What the renderer does between two frames counts for every frame, and each picture of a layer once.
+  const other = async (world, pause) => {
+    const check = await stage(t, {world, proof: true, survey: []});
+    for (const time of [0, 2, 4 - 1 / 30]) { await check.render(time); await new Promise(done => setTimeout(done, pause)); }
+    return (await check.find(-99, [255, 255, 255])).n / (1920 * .2) / 1080 * 600;
+  };
+  const layers = ms => `Stage.world({layers: [${GROUND}, {depth: 1, over: true, paint(c) { for (const end = performance.now() + ${ms}; performance.now() < end;); c.fillRect(0, 1900, 9, 9); }}]});`;
+  const [quick, waiting, painted] = [await other(layers(0), 0), await other(layers(0), 200), await other(layers(1500), 0)];
+  assert.ok(waiting - quick > 20 && waiting - quick < 32, `${waiting} s against ${quick} s`);
+  assert.ok(painted - quick > 1.2 && painted - quick < 12, `${painted} s against ${quick} s`);
 });
 
 test('the brain may move the picture a little, softly and never past the end of the world', async t => {
@@ -258,6 +317,25 @@ test('a scene changes something that is always there by naming it again, and ask
   assert.ok(Math.abs(one.n / both.n - .5) < .05 && Math.abs(other.n / both.n - .5) < .05, `${both.n}: ${one.n} and ${other.n}`);
   assert.ok(Math.abs((await plain.find(2, [255, 0, 255])).n / both.n - .5625) < .05, 'half night: three quarters of the size');
   await assert.rejects((await stage(t, {...BALL, scene: "Stage.scene({cast: s => [{who: 'ball', at: 'left', size: s.when('snow')}]});"})).render(0), /There is no mood "snow"\. Moods: day, night/);
+});
+
+test('a scene knows each of its moments and how full the measure is between two marks', async t => {
+  const film = await stage(t, {world: `Stage.world({layers: [${GROUND}], actors: {ball: {flat: true, draw(c, p, s) { const {body} = s; window.head = body({h: 100}).head; }}}});`,
+    scene: "window.seen = {}; Stage.scene({cast: s => { window.seen[s.t.toFixed(2)] = [s.event(0), s.event(1, .1), s.level]; return [{who: 'ball', at: 'left'}]; }});"});
+  await film.render(1);
+  await film.render(1.8);
+  const {seen, head} = await film.page.evaluate(() => ({seen: window.seen, head: window.head}));
+  assert.deepEqual(seen['1.00'], [0, 0, .75]);
+  assert.deepEqual(seen['1.80'].slice(0, 2), [1, 0]);
+  assert.ok(head[1] < -80 && Math.abs(head[0]) < 5, `the joints of a body that was taken out of the moment: ${head}`);
+});
+
+test('the check names an event that the scene does not have, and a world that asks for one is only still', async t => {
+  const waits = "Stage.scene({cast: s => s.event(2) > 0 ? [{who: 'ball', at: 'left'}] : []});";
+  await assert.rejects((await stage(t, {...BALL, scene: waits, proof: true, survey: []})).render(3), /cast: There is no event 2 in this scene\. Events: 0, 1/);
+  await (await stage(t, {...BALL, scene: waits})).render(3);
+  const world = `Stage.world({layers: [${GROUND}], actors: {ball: {flat: true, draw(c, p, s) { s.oval(c, '#ff00ff', 0, -40 * s.event(2), 9); }}}});`;
+  assert.ok((await (await stage(t, {world, scene: "Stage.scene({cast: () => [{who: 'ball', at: 'left'}]});", proof: true, survey: []})).find(0, [255, 0, 255])).n > 100);
 });
 
 test('every material, every kind of air and the example of the interface can be drawn', async t => {

@@ -118,6 +118,7 @@
   const Stage = window.Stage = Object.freeze({
     kit,
     world(given) {
+      if (world) throw Error('The world is already painted. Stage.world is called once in a film');
       if (!Array.isArray(given?.layers) || !given.layers.length) throw Error('Stage.world needs layers: [{depth, paint(c,k)}]');
       const layers = given.layers.map((layer, i) => {
         if (typeof layer?.paint !== 'function' || !(layer.depth >= 0 && layer.depth <= 2)) throw Error(`Layer ${i + 1} needs paint(c,k) and a depth from 0 to 2`);
@@ -132,7 +133,16 @@
       if (given.finish != null && !Object.hasOwn(FINISHES, given.finish)) throw Error(`Unknown finish "${given.finish}". Choose from ${Object.keys(FINISHES).join(', ')}`);
       world = {finish: FINISHES[given.finish ?? 'smooth'], layers, actors, always: given.always, lights: given.lights};
     },
-    scene(given) { if (!given || typeof given !== 'object') throw Error('Stage.scene needs an object'); scene = given; },
+    scene(given) {
+      if (!given || typeof given !== 'object') throw Error('Stage.scene needs an object');
+      if (!data.proof) { scene = given; return; }
+      // The check says so when a scene waits for something that never happens. The world serves many scenes and may ask for any event.
+      const own = s => typeof s?.event !== 'function' ? s : Object.assign(Object.create(s), {event(i, seconds) {
+        if (!Object.hasOwn(data.events, i)) throw Error(`There is no event ${i} in this scene. Events: ${Object.keys(data.events).join(', ') || 'none'}`);
+        return s.event(i, seconds);
+      }});
+      scene = Object.fromEntries(Object.entries(given).map(([name, value]) => [name, typeof value === 'function' ? (...args) => value.apply(given, args.map(own)) : value]));
+    },
   });
 
   // Code that forgets a restore, asks for a negative radius or rolls dice must not spoil the picture.
@@ -142,7 +152,9 @@
   proto.arc = function (x, y, r, ...rest) { return arc.call(this, x, y, Math.max(0, r), ...rest); };
   proto.ellipse = function (x, y, a, b, ...rest) { return ellipse.call(this, x, y, Math.max(0, a), Math.max(0, b), ...rest); };
   proto.createRadialGradient = function (a, b, r, c, d, q) { return createRadialGradient.call(this, a, b, Math.max(0, r), c, d, Math.max(0, q)); };
-  const dice = Math.random;
+  // The code of the world runs again for every scene and every new render. Its dice have to fall the same way each time.
+  let thrown = 0;
+  const dice = Math.random = () => hash(++thrown * 1.37 + 7.3);
   function brain(label, seed, c, work) {
     let n = 0; Math.random = () => hash(seed * 31.7 + ++n * 1.37);
     const level = c && (depth.get(c) ?? 0);
@@ -218,7 +230,7 @@
   }
   function state(t, fixed) {
     const m = moment(t), T = data.start + t, now = fixed ? mood(fixed.mood, fixed.mood, 0) : mood(m.a.mood, m.b.mood, m.u);
-    return {
+    const s = {
       ...kit, t, T, p: clamp(t / data.duration), dur: data.duration, level: fixed?.level ?? lerp(m.a.level, m.b.level, m.u), set: fixed?.set ?? data.set, mood: now, night: now.dark,
       step: 0, speed: 0, seed: 0,
       // 0 to 1 within `seconds` after event i of this scene.
@@ -229,9 +241,12 @@
         if (!Object.hasOwn(moods, id)) throw Error(`There is no mood "${id}". Moods: ${Object.keys(moods).join(', ')}`);
         return fixed ? +(fixed.mood === id) : (m.a.mood === id ? 1 - m.u : 0) + (m.b.mood === id ? m.u : 0);
       },
-      body(pose) { return body(pose ?? {}, this); },
     };
+    s.body = pose => body(pose ?? {}, s);
+    return s;
   }
+  // The moment as one actor knows it. `body` works alone too: const {body} = s.
+  const actorOf = (s, own) => { const me = Object.assign(Object.create(s), own); me.body = pose => body(pose ?? {}, me); return me; };
 
   // ---- layers: painted once, then only moved
   const view = (cam, d) => ({k: cam.z ** d, x: WW / 2 + (cam.x - WW / 2) * d, y: WH / 2 + (cam.y - WH / 2) * d});
@@ -345,7 +360,8 @@
     let top = 0, solid = h - edge;
     while (top < h && !row(top)[1]) top += 2;
     while (solid > top && row(solid - 1)[0] > 253) solid -= 2;
-    if (solid === h - edge) solid = h * 9; // open at the bottom: it hides nothing
+    // Open at the bottom: it hides nothing. Otherwise it starts to hide where both rows that share a pixel of the frame are opaque.
+    solid = solid === h - edge ? h * 9 : solid + 2;
     layer.held = {picture, box, x, y, k, w, h, top: Math.max(0, top - 2), end: h, solid};
     if (typeof layer.lit === 'function' && !front) { // windows, lanterns, neon: what glows by itself when it gets dark
       draw(layer.lit, layer.i + 101);
@@ -377,9 +393,11 @@
   }
   function cast(s, survey) {
     const now = listed(s, survey), h = s.t + .05 > data.duration ? -.05 : .05, next = survey ? now : listed(state(s.t + h), false);
+    // The same actor a moment later. It is found by its name, because somebody else may come or go in between.
+    const named = items => { const n = {}; return items.map(({who}) => `${n[who] = (n[who] ?? 0) + 1} ${who}`); }, soon = new Map(named(next).map((name, i) => [name, next[i]])), names = named(now);
     return now.map((item, i) => {
-      const twin = next[i]?.who === item.who ? next[i] : item, vx = (twin.x - item.x) / h / item.size, flip = item.flip ?? vx < -4;
-      return {...item, flip, own: Object.assign(Object.create(s), {speed: Math.hypot(vx, (twin.y - item.y) / h / item.size) * (flip ? -1 : 1) * (Math.sign(vx) || 1), step: item.x / item.size * (flip ? -1 : 1), seed: i * 2.7})};
+      const twin = soon.get(names[i]) ?? item, vx = (twin.x - item.x) / h / item.size, flip = item.flip ?? vx < -4;
+      return {...item, flip, own: actorOf(s, {speed: Math.hypot(vx, (twin.y - item.y) / h / item.size) * (flip ? -1 : 1) * (Math.sign(vx) || 1), step: item.x / item.size * (flip ? -1 : 1), seed: i * 2.7})};
     }).sort((a, b) => a.y - b.y);
   }
   const lightsAt = (s, survey) => [...list(brain('lights', 7, null, () => world.lights?.(s)), 'lights'), ...(survey ? [] : list(brain('scene lights', 8, null, () => scene.lights?.(s)), 'lights'))].map((given, i) => {
@@ -402,7 +420,11 @@
     for (let i = 0; i < n; i++) for (const item of cast(state(survey ? 0 : data.duration * i / (n - 1), survey), survey))
       if (world.actors[item.who].draw) extents[item.who] = feel(item.who, item.pose ?? {}, item.own, extents[item.who]);
   }
-  const reach = e => { const u = 2 * REACH / PROBE; return e && e[2] > e[0] ? [(e[0] - 1 - PROBE / 2) * u, (e[1] - 1 - PROBE * .7) * u, (e[2] + 1 - PROBE / 2) * u, (e[3] + 1 - PROBE * .7) * u] : null; };
+  const reach = e => {
+    if (!e || e[2] <= e[0]) return null;
+    const u = 2 * REACH / PROBE, size = [(e[0] - 1 - PROBE / 2) * u, (e[1] - 1 - PROBE * .7) * u, (e[2] + 1 - PROBE / 2) * u, (e[3] + 1 - PROBE * .7) * u];
+    return Object.assign(size, {on: [e[0] <= 0, e[1] <= 0, e[2] >= PROBE, e[3] >= PROBE]}); // on: a rope or a train goes on where the look ends
+  };
 
   // ---- one frame
   let page, main; // the canvas of the page, once there is a page
@@ -420,12 +442,13 @@
   function person(item, slot, s, cam, lights) {
     const actor = world.actors[item.who], e = reach(extents[item.who]); if (!actor.draw || !e) return;
     const q = cam.z * item.size, X = W / 2 + (item.x - cam.x) * cam.z, Y = H / 2 + (item.y - cam.y) * cam.z, f = item.flip ? -1 : 1, alpha = clamp(item.alpha ?? 1);
-    const [l, r] = f > 0 ? [e[0], e[2]] : [-e[2], -e[0]], span = Math.max(r - l, e[3] - e[1]) * .08;
+    const [l, r] = f > 0 ? [e[0], e[2]] : [-e[2], -e[0]], span = Math.max(r - l, e[3] - e[1]) * .08, on = f > 0 ? e.on : [e.on[2], e.on[1], e.on[0], e.on[3]];
+    const limits = more => [X + (l - more) * q, Y + (e[1] - more) * q, X + (r + more) * q, Y + (e[3] + more) * q].map((v, i) => on[i] ? (i < 2 ? -1e6 : 1e6) : v);
     if (actor.flat && alpha === 1 && !(item.mirror > 0)) { // no light side and no shadow: straight into the picture
       const put = c => { c.setTransform(f * q, 0, 0, q, X, Y); brain(`Actor "${item.who}"`, 11, c, () => actor.draw(c, item.pose ?? {}, item.own)); c.setTransform(1, 0, 0, 1, 0, 0); };
-      put(main); return {put, box: [X + (l - 3 * span) * q, Y + (e[1] - 3 * span) * q, X + (r + 3 * span) * q, Y + (e[3] + 3 * span) * q]};
+      put(main); return {put, box: limits(3 * span)};
     }
-    const x0 = Math.max(0, Math.floor(X + (l - span) * q)), x1 = Math.min(W, Math.ceil(X + (r + span) * q)), y0 = Math.max(0, Math.floor(Y + (e[1] - span) * q)), y1 = Math.min(H, Math.ceil(Y + (e[3] + span) * q));
+    const edges = limits(span), x0 = Math.max(0, Math.floor(edges[0])), y0 = Math.max(0, Math.floor(edges[1])), x1 = Math.min(W, Math.ceil(edges[2])), y1 = Math.min(H, Math.ceil(edges[3]));
     const w = x1 - x0, h = y1 - y0; if (w < 2 || h < 2) return;
     // The strongest light decides which side is warm and where the shadow falls. By day that is the sun.
     let best = null; const mid = {x: item.x, y: item.y + (e[1] + e[3]) / 2 * item.size};
@@ -676,7 +699,7 @@
     main.setTransform(1, 0, 0, 1, 0, 0); main.globalAlpha = 1; main.globalCompositeOperation = 'source-over'; main.setLineDash([]);
     main.fillStyle = '#a4a9b0'; main.fillRect(0, 0, W, H); main.strokeStyle = '#e6e9ee'; main.lineWidth = 6; main.strokeRect(3, 3, W - 6, H - 6);
     names.forEach((who, i) => {
-      const x = i % columns * w, y = Math.floor(i / columns) * h, own = Object.assign(Object.create(s), {seed: i * 2.7});
+      const x = i % columns * w, y = Math.floor(i / columns) * h, own = actorOf(s, {seed: i * 2.7});
       main.save(); main.beginPath(); main.rect(x, y, w, h); main.clip();
       try {
         const e = reach(feel(who, {}, own)) ?? [-50, -50, 50, 50], q = Math.min((w - 30) / (e[2] - e[0]), (h - 30) / (e[3] - e[1]), 12);
