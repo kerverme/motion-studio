@@ -101,7 +101,7 @@ On Railway, provision each private STYLE document in `LEMO_PRIVATE_STYLE_DATAVIZ
 - **Sound.** One or two recordings of the place (`beds`, 24 seconds each) are ordered once through the same approved ledger path as sound effects. Studio repeats them under the whole film, relative to the loudness of the voice. They stop on the planned key words and rise a little after the last one. `rest` lets a picture go on for up to 1.5 seconds without a voice.
 - **End.** When the last view equals the first one, the last 14 frames dissolve into the first picture and the clip plays in a circle.
 
-The quote and the approved package carry `stage_version`. A worker with another stage version refuses such a job before anything is paid. A worker from before this release does not know the field and would draw the clip the old way, so deploy `lemo-worker` and `motion-worker` before `motion-api`, and go back in the opposite order. An older `motion-api` cannot open a draft of this form.
+The quote and the approved package carry `stage_version`. A worker with another stage version refuses such a job before anything is paid. A worker from before this release does not know the field and would draw the clip the old way, so deploy `lemo-worker` and `motion-worker` before `motion-api`, and go back in the opposite order. An older `motion-api` still shows drafts of this form, but it cannot price, approve or change them, and it stops a waiting one before it asks a brain.
 
 ## Initial development results (before live provider tests)
 
