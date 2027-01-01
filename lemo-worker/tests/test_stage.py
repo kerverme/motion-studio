@@ -225,6 +225,11 @@ class Request(unittest.TestCase):
             spot = next(spot for spot in told['spots'] if spot['id'] == view['spot'])
             self.assertTrue(left <= spot['x'] <= right and top <= spot['y'] <= bottom, view)
 
+    def test_the_answer_fits_below_the_ceiling_of_its_provider(self):
+        for provider, most in (('openai', '45,000'), ('anthropic', '45,000'), ('gemini', '30,000')):
+            text = world.prompt({**self.payload(), 'scene_brain': {'provider': provider, 'model': 'm'}}, 'GUIDE')
+            self.assertIn(f'at most {most} characters in total', text)
+
     def test_a_later_scene_gets_the_world_and_not_the_work_of_painting_it(self):
         text = world.prompt(self.payload(i=3, shared='code/one.html'), 'GUIDE', WORLD)
         self.assertIn(WORLD, text)

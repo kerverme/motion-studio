@@ -77,6 +77,9 @@ GUIDE = '''
 The guide of the approved style follows. Take its line, shape language, proportions of people, palette ideas and everything that it forbids. Where it and the rules above disagree, the rules above count. They replace its tools, file paths, canvas, paper and grain, frame rate, trembling lines, drawing-on, layouts, camera and text. Three tones in a style of flat inks are three of its inks or a hatching.
 '''
 
+# For a Gemini model, whose ceiling includes its reasoning and is lower: output_limit in scene_providers.py.
+BRIEF = OPENING.replace('250 to 400 lines and at most 45,000', '180 to 280 lines and at most 30,000')
+
 LATER = '''
 == YOUR ANSWER ==
 Output {html, description}. The world is already painted and approved; its source follows. html holds exactly one script and nothing else:
@@ -124,7 +127,7 @@ def prompt(payload, spec, world=None, previous=''):
              'wide': 'This world is two pictures wide: 2160 x 1920. The camera travels sideways through it.',
              'tall': 'This world is two pictures high: 1080 x 3840. The camera travels up and down through it.'}[plan['world']['shape']]
     text = RULES.format(size=shape, frames=round(duration * 30), words=BAND, person=round(plan['world']['person'] * stage.SIZES['frame'][1]))
-    text += EXAMPLE_NOTE + EXAMPLE.read_text() + (LATER if world else OPENING)
+    text += EXAMPLE_NOTE + EXAMPLE.read_text() + (LATER if world else BRIEF if (payload.get('scene_brain') or {}).get('provider') == 'gemini' else OPENING)
     text += GUIDE + spec
     told = {'world': {key: value for key, value in plan['world'].items() if key not in ('spots', 'shape', 'horizon', 'person')}, 'horizon_y': size['horizon'],
             'spots': [{'id': spot['id'], 'x': spots[spot['id']][0], 'y': spots[spot['id']][1], 'what': spot['what']} for spot in plan['world']['spots']],
