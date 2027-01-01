@@ -37,7 +37,8 @@ async function dearestDrawing(db:pg.PoolClient,id:string,creative:any,brain:Scen
   if(!rates)return 0;
   const {rows}=await db.query(`SELECT c.actual_usd,c.usage FROM creative_calls c LEFT JOIN lemo_repair_approvals a ON a.id=c.repair_id
     WHERE c.job_id=$1 AND c.category='coding' AND c.status IN ('complete','reconciled') AND coalesce(a.quote->'brain',$2)=$3`,[id,first,brain]);
-  const costs=rows.map(call=>({world:!!call.usage?.painted_world,usd:call.actual_usd==null?reservedCost(rates,call.usage||{}):Number(call.actual_usd)}));
+  // A request that cost nothing, or that nobody knows the price of, says nothing about the next one. The worker leaves it out too.
+  const costs=rows.map(call=>({world:!!call.usage?.painted_world,usd:call.actual_usd==null?reservedCost(rates,call.usage||{}):Number(call.actual_usd)})).filter(call=>call.usd>0);
   const dearest=Math.max(0,...costs.map(call=>call.usd)),scenes=costs.filter(call=>!call.world).map(call=>call.usd);
   return paints?dearest:scenes.length?Math.max(...scenes):dearest/2;
 }

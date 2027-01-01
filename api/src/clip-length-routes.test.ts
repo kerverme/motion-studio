@@ -162,6 +162,9 @@ test('the form "a short story in one world" is chosen for a new Lemo draft or a 
   const form=async(id:string)=>{const {settings}=(await row(id)).creative;return 'story_form' in settings?settings.story_form:null;};
   const world={engine:'lemo',story_form:'one_world'},id=await create({creative:world});
   assert.equal(await form(id),'one_world');assert.equal(await form(await create({creative:{engine:'lemo'}})),null);
+  // The contract of its storyboard; story-gate-flow.test.ts plans such a draft.
+  const {director_version,presentation_version,presenter_kind}=await row(id);
+  assert.deepEqual([director_version,presentation_version,presenter_kind],[1,0,'context']);
   const before=await count();
   for(const fields of [{creative:{...world,engine:'classic'}},{creative:world,recurring_character:true},{creative:{...world,mode:'manual',manual_style:'dataviz'}},
     {creative:world,parallax_planning_approved:true,parallax:{}}]){

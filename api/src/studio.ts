@@ -263,9 +263,15 @@ function sceneRepairPrompt(repairs: { seg: string; problem: string }[]) {
 // target_seconds: the clip length that the owner chose, unless it is the default. It is part of the run, so a restart keeps it.
 // world: the draft is a short story in one world, which has its own instructions, plan and checks.
 type Active = { planner?:BrainProvider; brains?: boolean; target_seconds?: number; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean; parallax?: boolean; world?: boolean };
+/** Everything without which Studio refuses the storyboard of a story in one world. Its rules ask for a few words per field, so the tool says how few. */
+const worldStoryboard = ({shots, ...rest}: any) => {
+  const {visual, action, camera, characters} = (TOOLS.find(t => t.name === 'revise_story')!.input_schema as any).properties.segments.items.properties;
+  return {...rest, character_notes: {type: 'string', minLength: 10}, shots: {...shots, items: {...shots.items, required: [...shots.items.required, 'continuity', 'motion_beats', 'subjects'],
+    properties: {...shots.items.properties, visual, action, camera, characters}}}};
+};
 const activeTools = (a: Active) => TOOLS.filter(t => t.name !== 'openai_search' || (a.planner??PROVIDER) !== 'openai').filter(t => ['submit_episode','plan_story','revise_story',...ARTWORK_TOOLS.map(x=>x.name)].includes(t.name) || (t.name === 'read_source_material' ? !!a.source : t.name === 'read_page' ? !!env.OPENAI_API_KEY : t.name === 'openai_search' && !a.drawing && a.ws)).filter(t=>!a.lemo||!ARTWORK_TOOLS.some(x=>x.name===t.name)).map(t => {
   const {max_scenes}=clipLength(a.target_seconds);
-  if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...t.input_schema.properties,creative:creativePlanTool(max_scenes,a.world)},required:[...(t.input_schema.required||[]),'creative']}};
+  if(a.creative&&t.name==='plan_story')return {...t,input_schema:{...t.input_schema,properties:{...(a.world?worldStoryboard(t.input_schema.properties):t.input_schema.properties),creative:creativePlanTool(max_scenes,a.world)},required:[...(t.input_schema.required||[]),...(a.world?['narrative']:[]),'creative']}};
   if(t.name==='revise_story'&&a.world){
     const {segments}=(t.input_schema as any).properties,{minItems,...list}=segments;
     return {...t,description:'Repair only named existing segments of the saved storyboard, or its world. Send only changed fields. Whenever the words of a segment change, or anything that is tied to them, send its complete creative scene as well. Everything else stays saved. Cannot add, remove or reorder segments; use plan_story for that.',
@@ -305,7 +311,8 @@ function toolsFor(a: Active, role: Role) {
   return role === 'writing' ? tools.filter(tool => !ARTWORK_NAMES.has(tool.name)) : tools;
 }
 const effortFor = (a: Active, role: Role, effort?: string) => role === 'drawing' ? a.drawingEffort ?? effort : role === 'writing' ? effort : a.drawing ? a.drawingEffort ?? effort : effort;
-const stageFor = (a: Active, role: Role): 'writing' | 'drawing' => role === 'single' ? (a.drawing ? 'drawing' : 'writing') : role;
+// Nothing is drawn in the conversation about a story in one world, and its repair can be the complete plan once more.
+const stageFor = (a: Active, role: Role): 'writing' | 'drawing' => role === 'single' ? (a.drawing && !a.world ? 'drawing' : 'writing') : role;
 // A longer plan needs a longer answer. A separate drawing brain sends one scene at a time, however long the clip is.
 const answerLimit = (limit: number, a: Active, role: Role) => {
   const length = clipLength(a.target_seconds);
@@ -1577,11 +1584,12 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     userText += recent.length
       ? `\n\nRecent episodes, newest first — ${directionVersion===1?'use for inspiration without breaking this story’s causal continuity':'use a different format than the last two and do not repeat a scene sequence'}:\n${recent.map((r) => `- "${r.title}" | format: ${r.format || 'classic quiz'} | style: ${r.style} | music: ${r.music || '-'} | scenes: ${r.types.join(' > ')}`).join('\n')}`
       : `\n\nEarlier episodes used the classic order hook > number > myth > quiz > reveal > close; choose a different format.`;
-    if (active.world) userText += await recentWorlds(db, researchJob);
+    if (active.world) userText += await recentWorlds(db, researchJob, row.topic);
     const model = row.model && MODEL_RE.test(row.model) ? row.model : MODEL;
     const effort = useEffort ?? REASONING;
     const narration = parseNarration(row);
-    const system = systemPrompt(active, storyMode, directionVersion, visualVersion) + (row.creative?creativePrompt(CreativeSettings.parse(row.creative.settings)):'') + '\n\n## Owner-selected narration style\n' + narrationPrompt(narration) + '\n\n## Recurring character policy\n' + characterPolicyPrompt(recurringCharacter, reqChars[0]?.name, presenterKind) +
+    const system = systemPrompt(active, storyMode, directionVersion, visualVersion) + (row.creative?creativePrompt(CreativeSettings.parse(row.creative.settings)):'') + '\n\n## Owner-selected narration style\n' + narrationPrompt(narration) +
+      (active.world ? '' : '\n\n## Recurring character policy\n' + characterPolicyPrompt(recurringCharacter, reqChars[0]?.name, presenterKind)) +
       (sourceText ? '\nThe complete owner source is supplied for planning. Identify the sections and claims relevant to the chosen topic and preserve their caveats in the angle, narration and source metadata. After plan_story succeeds the raw source is removed from repeated drawing requests; the full original remains available through read_source_material. Do not claim the entire pasted document has been verified.' : '');
     const depictionInstructions = presenterKind==='context' && !active.lemo ? '\n\n## Draw the storyboard examples\nEvery shot must list 1–8 concrete visual subjects in subjects [{id,description}]: include the people or animals, relevant objects, setting details, and the actual example or demonstration the narration describes. Give each a short unique ASCII id. Draw those subjects and actions visibly in the scene; labels, badges, a presenter pointing at a card, or a written description alone do not depict them. For a narrated example such as a child riding a bicycle, draw the child and bicycle in that situation. When draw_scene is complete, acknowledge only the subjects actually drawn in depicted_subjects using the exact planned ids. This acknowledgement is a checklist, not evidence: preview review must still confirm what the pictures show.' : '';
     const parallax=row.creative?.parallax;

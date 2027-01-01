@@ -6,6 +6,7 @@ import {PGlite} from '@electric-sql/pglite';
 import {sampleRow} from '../tests/parallax-sample.js';
 import {CreativeSettings,chooseStyle} from './creative.js';
 import {storyProblems} from './story-gate.js';
+import {Storyboard} from './storyboard.js';
 
 process.env.MOTION_LLM_PROVIDER='openai';
 process.env.OPENAI_API_KEY='mock-only';
@@ -97,6 +98,7 @@ test('a bad Lemo script goes back with the list and is repaired in the same conv
     async body=>{
       assert.match(body.instructions,/about 10\.5 Thai characters per second/,'The writer knows the limits before the first plan');
       const [list]=answered(body);
+      assert.equal(body.max_output_tokens,16000);
       assert.match(list,/^ERROR: Story check/);
       assert.match(list,/segment "s2" takes about 14\.3 s \(150 characters\).*split it into two segments/);
       assert.match(list,/no re-hook for 18\.1 s after "s1"/);assert.match(list,/no payoff after the opening/);
@@ -319,6 +321,7 @@ test('a story in one world has its own instructions and contract, and a weak wor
       assert.match(list,/^ERROR: Story check/);assert.match(list,/segment "s2" takes about 10\.0 s .*beyond 9 s \(94 characters\)/);
       assert.match(list,/refrain "ไม่เป็นไรหรอก" is spoken in 0 segments/);assert.match(list,/s2 lettering/);assert.match(list,/s4 lettering/);
       assert.match(list,/send the complete creative scene of every segment/);
+      assert.equal(body.max_output_tokens,33000,'A repair can be the complete plan once more');
       return ['revise_story',{world:tale.creative.world,segments:[{seg:'s2',text:tale.script[1].text,creative:tale.creative.scenes[1]},{seg:'s4',creative:tale.creative.scenes[3]}]}];
     },
     body=>{assert.equal(JSON.parse(answered(body)[1]).status,'saved');return ['submit_episode',metadata];},
@@ -327,6 +330,44 @@ test('a story in one world has its own instructions and contract, and a weak wor
   assert.deepEqual(row.storyboard.creative,tale.creative);assert.deepEqual(row.creative.selection.plan.world,tale.creative.world);
   const lines=gateLines(row.lines);
   assert.equal(lines.length,1);assert.match(lines[0],/พบ 4 จุด.*ครั้งที่ 1 จาก 2.*เกิน 9 วินาที.*ฉาก s4 คำบนจอไม่ตรงกับบทพูด.*ประโยคซ้ำ/);
+});
+
+// What the page really creates has a directed storyboard.
+const directed=()=>{
+  const b:any=taleBoard();
+  b.narrative={premise:'ยายถักผ้าพันคอให้หลานที่จะไปไกล',central_question:'ยายจะถักเสร็จทันไหม',throughline:'ก้อนไหมเล็กลง ผ้าพันคอยาวขึ้น',payoff:'สองคนถักแถวสุดท้ายด้วยกัน'};
+  for(const shot of b.shots)Object.assign(shot,{continuity:{from:'ไหมอยู่ในตะกร้า',to:'ไหมเหลือน้อยลง'},subjects:[{id:'yarn',description:'ก้อนไหมพรมสีแดง'}],
+    motion_beats:[{start:0,end:.5,action:'ยายหยิบไม้นิต',purpose:'เริ่มลงมือถัก'},{start:.5,end:1,action:'เส้นไหมตึงขึ้น',purpose:'ไหมในตะกร้าน้อยลง'}]});
+  return b;
+};
+test('a draft of this form as the page creates it: the tool names everything without which Studio refuses the plan, and how short a field may be',async()=>{
+  const taken=(b:any)=>Storyboard.safeParse({...b,story_mode:'general',direction_version:1,depiction_version:1,sound_policy:{mode:'designed'}}).success;
+  const without=(change:(b:any)=>void)=>{const b=directed();change(b);return taken(b);};
+  assert.ok(without(()=>{}));
+  let said='';
+  const row=await run(await seedTale({director_version:1,presentation_version:0,presenter_kind:'context'}),[
+    body=>{
+      said=body.instructions;
+      const tool=body.tools.find((t:any)=>t.name==='plan_story').parameters,shot=tool.properties.shots.items;
+      const needed=(fields:string[],drop:(b:any,name:string)=>void)=>fields.filter(name=>!without(b=>drop(b,name))).sort();
+      assert.deepEqual([...tool.required].sort(),[...needed(['script','shots','character_notes','narrative'],(b,name)=>{delete b[name];}),'creative'].sort());
+      assert.deepEqual([...shot.required].sort(),needed(Object.keys(directed().shots[0]),(b,name)=>{for(const s of b.shots)delete s[name];}));
+      for(const name of ['narrative','continuity','motion_beats','subjects','character_notes'])assert.ok(said.includes(name),name);
+      const {minLength}=tool.properties.character_notes;
+      assert.ok(without(b=>{b.character_notes='ย'.repeat(minLength);})&&!without(b=>{b.character_notes='ย'.repeat(minLength-1);}));
+      for(const name of ['visual','action','camera']){
+        const least=shot.properties[name].minLength;
+        assert.ok(without(b=>{b.shots[0][name]='ย'.repeat(least);})&&!without(b=>{b.shots[0][name]='ย'.repeat(least-1);}),name);
+      }
+      const most=shot.properties.characters.maxItems,people=(n:number)=>Array.from({length:n},(_,i)=>'คนที่'+i);
+      assert.ok(without(b=>{b.shots[0].characters=people(most);})&&!without(b=>{b.shots[0].characters=people(most+1);}));
+      return ['plan_story',directed()];
+    },
+    body=>{assert.equal(JSON.parse(answered(body)[0]).status,'saved');return ['submit_episode',metadata];},
+  ]);
+  assert.equal(row.status,'ready',row.error);assert.equal(row.storyboard.direction_version,1);
+  // This form has people of its own; the rules for presenters and explanatory pictures belong to other clips.
+  assert.doesNotMatch(said,/Recurring character policy|explanatory shots/);assert.match(said,/Authors and experts of your sources belong into sources, not into the picture/);
 });
 
 test('a world that could not be drawn is never saved, and what stays weak after two returns is named in Thai',async()=>{
@@ -361,6 +402,9 @@ test('the writer of this form reads what the stage and the story check measure, 
     assert.match(said,/at zoom 2\.5 that is 0\.2 of the world to the left and to the right, in a wide world 0\.1/);
     assert.match(said,/from the last rehook up to the closing question, the payoff included, has to fit into these 15 s: about 157 characters/);
     assert.match(said,/to the first word of the next scene \(1\), a rest included/);
+    assert.match(said,/characters without spaces, less 10\.5 for every second of rest/);
+    assert.match(said,/"punch" is a plate .* at most one in a scene, not in every scene and never in the scene of the name card/);
+    assert.match(said,/Over the film it travels by at least 0\.5, and the last key repeats the first one: spot, mood, about the same zoom, and a level at most 0\.25 away/);
     assert.match(said,/The research rule below is for everything that is told as a fact/);
     assert.ok(said.indexOf('The research rule below')<said.indexOf('## Research rule'));
   }
@@ -388,15 +432,19 @@ test('the writer hears what the last stories of this form were, but not the one 
   await seed({status:'ready',research_job_id:family,created_at:'2026-12-02',creative:told('ตลาดเย็นริมคลอง','แถมให้นะ')});
   const said:string[]=[];
   const listen:Turn=body=>{said.push(JSON.stringify(body.input));return null;};
-  await run(await seedTale({parent_id:parent,research_job_id:(await read(parent)).research_job_id}),[listen]);
+  await run(await seed({creative:{engine:'lemo',settings:world},parent_id:parent,research_job_id:(await read(parent)).research_job_id}),[listen]);
   await run(await seed(),[listen]);
   assert.match(said[0],/Choose another place.*ท่าเรือข้ามฟาก.*ไปแป๊บเดียว.*style: rubber-hose/);
   assert.doesNotMatch(said[0],/โรงน้ำแข็งเก่า|ร้านที่เจ้าของไม่เอา/);assert.doesNotMatch(said[1],/ท่าเรือข้ามฟาก/);
   assert.match(said[0],/ตลาดเย็นริมคลอง/);assert.doesNotMatch(said[0],/ตลาดเช้าริมคลอง/,'A story that was written again counts once, as it is now');
   // A new attempt after a failed rewrite, or a rewrite of a rewrite: its direct parent is not the story itself.
   const failed=await seed({status:'failed',research_job_id:family,creative:{engine:'lemo',settings:world}});
-  await run(await seedTale({parent_id:failed,research_job_id:family}),[listen]);
+  await run(await seed({creative:{engine:'lemo',settings:world},parent_id:failed,research_job_id:family}),[listen]);
   assert.doesNotMatch(said[2],/ริมคลอง/,'No version of the story that is written again');assert.match(said[2],/ท่าเรือข้ามฟาก/);
+  // Ideas from one list of suggestions share the research job of that search, and each is a story of its own.
+  await seed({status:'ready',topic:'ความคิดที่สองของรายการ',research_job_id:family,creative:told('สถานีรถไฟกลางทุ่ง','เดี๋ยวก็มา')});
+  await run(await seedTale({research_job_id:family}),[listen]);
+  assert.match(said[3],/สถานีรถไฟกลางทุ่ง/);
   await query("UPDATE drafts SET status='discarded' WHERE status='ready' AND creative->'settings' ? 'story_form'");
 });
 

@@ -105,9 +105,11 @@ test('the story itself: a refrain that returns, a measure that moves, light that
 test('an act that begins when its scene is nearly over is named, because nobody would see it',()=>{
   const late=(change:(scene:any)=>void)=>found(s=>change(s.creative.scenes[4])).filter(p=>/last act/.test(p));
   assert.deepEqual(late(()=>{}),[]);
-  assert.match(late(scene=>{scene.events[2].word='ด้วยกัน';})[0],/^creative\.scenes s5 events: the last act begins 0\.7 s before the scene ends/);
+  assert.match(late(scene=>{scene.events[2].word='ด้วยกัน';})[0],/^creative\.scenes s5 events: the last act begins 0\.7 s before the scene ends, and nobody sees it; begin it with an earlier word/);
   assert.match(late(scene=>{scene.events[2]={at:.96,action:'สองมือขยับไม้นิตพร้อมกัน'};})[0],/s5 events: the last act begins 0\.3 s/,'Without a word its part of the scene counts');
   assert.deepEqual(late(scene=>{scene.events[2].word='ด้วยกัน';scene.rest=.8;}),[],'A picture that goes on after the line shows it');
+  // The stage waits for the word itself, not for the same letters in a longer one.
+  assert.match(found(s=>{s.script[4].text='คนขายน้ำแข็งวางถังข้างประตู ยกขึ้นช้า ๆ แล้วเทน้ำ';s.creative.scenes[4].events[2].word='น้ำ';}).filter(p=>/last act/.test(p))[0]??'nothing',/s5 events: the last act begins 0\.3 s .*"น้ำ" stands in this line more than once, so take a neighbor with it/);
 });
 
 test('a scene of this form is shorter, and there is one message with one limit',()=>{
