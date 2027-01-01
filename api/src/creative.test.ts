@@ -149,12 +149,12 @@ test('caption repair preserves the episode, paid assets and old delivery, and co
 });
 
 // A produced Lemo clip with the owner routes that make a new version of it.
-async function producedClip(run:(clip:any)=>Promise<void>){
+async function producedClip(run:(clip:any)=>Promise<void>,story=fixtures[0],given:Record<string,unknown>={}){
   const env={...process.env};
   try{
     for(const gate of releaseGates().blockers)process.env[gate]='true';
     process.env.LEMO_ENABLED='true';
-    const story=fixtures[0],settings=CreativeSettings.parse({engine:'lemo'}),selection=chooseStyle(story.creative,settings,story.script);
+    const settings=CreativeSettings.parse({engine:'lemo',...given}),selection=chooseStyle(story.creative,settings,story.script);
     const app=new Hono();registerCreative(app,pool as any,{guard:async(_c,n)=>n(),prepare:r=>({title_th:r.topic,script:r.storyboard.script,storyboard:[],sfx:[],sources:[]})});
     const send=async(path:string,body:any,method='POST')=>{const r=await app.request('/app/api/creative/'+path,{method,headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,...await r.json() as any};};
     const estimate=async(id:string)=>await(await app.request('/app/api/creative/'+id+'/estimate')).json() as any;
@@ -209,6 +209,19 @@ test('a new version collects what the owner wants different and says which scene
   assert.deepEqual(await states(id),all('kept'));
   assert.equal((await query("SELECT count(*)::int AS n FROM drafts WHERE parent_id=$1",[draft])).rows[0].n,1);
 }));
+
+test('a new version of a story in one world draws only what the owner asked for, and its job names the stage',()=>producedClip(async clip=>{
+  const {draft,first,segs,send}=clip,two=segs[1];
+  assert.equal(first.creative.stage_version,'one-world-v1');
+  await clip.finish(first.job,clip.rendered(first.job));
+  const {id}=await send(draft+'/regenerate-scene',{seg:two,note:'มือยายเล็กไป'});
+  const quote=await clip.estimate(id);
+  assert.deepEqual(quote.scenes.map((s:any)=>[s.seg,s.state]),segs.map((seg:string)=>[seg,seg===two?'requested':'kept']));
+  assert.equal(quote.costs.lines.find((l:any)=>l.category==='coding'&&l.phase==='next').units,2,'two attempts for one scene');
+  const next=await clip.approve(id);
+  assert.equal(next.creative.stage_version,'one-world-v1');
+  assert.deepEqual(Object.keys(next.creative.scene_repairs),[two],'No other scene is drawn or paid for again');
+},JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/one-world.json',import.meta.url),'utf8')),{story_form:'one_world'}));
 
 test('the job of a new version starts edited scenes from the picture in the clip and drops notes that were already answered',()=>producedClip(async clip=>{
   const {draft,first,segs,send}=clip,[one,two,three]=segs;

@@ -157,6 +157,35 @@ test('writing again keeps the length and the saved work; another length starts a
   assert.equal(await count(),before);assert.equal((await row(id)).status,'failed');
 });
 
+test('the form "a short story in one world" is chosen for a new Lemo draft or a rewrite, and a rewrite takes it away again',async()=>{
+  const form=async(id:string)=>{const {settings}=(await row(id)).creative;return 'story_form' in settings?settings.story_form:null;};
+  const world={engine:'lemo',story_form:'one_world'},id=await create({creative:world});
+  assert.equal(await form(id),'one_world');assert.equal(await form(await create({creative:{engine:'lemo'}})),null);
+  const before=await count();
+  for(const fields of [{creative:{...world,engine:'classic'}},{creative:world,recurring_character:true},{creative:{...world,mode:'manual',manual_style:'dataviz'}},
+    {creative:world,parallax_planning_approved:true,parallax:{}}]){
+    const refused=await send(path,{...body,...fields});
+    assert.equal(refused.status,422,JSON.stringify(fields));
+  }
+  assert.equal(await count(),before,'A combination that cannot work never becomes a draft');
+  const story_forms=((await (await app.request('/app/api/studio/status')).json()) as any).creative.story_forms;
+  assert.deepEqual(story_forms,[{id:'one_world',styles:['firefly-pointillism','rubber-hose']}],'The page offers only what this server and its styles can do');
+  // A stopped draft starts a new script when its form changes, because the saved one was written for another form.
+  const again=async(from:string,fields:any)=>{
+    await db.query("UPDATE drafts SET status='failed',storyboard=$2 WHERE id=$1",[from,JSON.stringify({story_mode:'general',script:script(9,60),shots:[]})]);
+    const r=await send(path+'/'+from+'/rewrite',fields);assert.equal(r.status,201,await r.clone().text());return ((await r.json()) as any).id as string;
+  };
+  const kept=await again(id,{});
+  assert.equal(await form(kept),'one_world');assert.ok((await row(kept)).storyboard);
+  const plain=await again(kept,{creative:{story_form:null}});
+  assert.equal(await form(plain),null);assert.equal((await row(plain)).storyboard,null);
+  const back=await again(plain,{creative:{story_form:'one_world'}});
+  assert.equal(await form(back),'one_world');assert.equal((await row(back)).storyboard,null);
+  await db.query("UPDATE drafts SET status='failed' WHERE id=$1",[back]);
+  const presenter=await send(path+'/'+back+'/rewrite',{recurring_character:true});
+  assert.equal(presenter.status,422);assert.match(((await presenter.json()) as any).error,/^เรื่องสั้นในโลกเดียวไม่มีผู้เล่าประจำคลิป/);
+});
+
 test('the length of a finished draft changes only by writing it again',async()=>{
   const id=await create({target_seconds:90});
   await db.query("UPDATE drafts SET status='ready',draft=$2 WHERE id=$1",[id,JSON.stringify({title_th:'แสงบนผิวน้ำ',script:script(9,60)})]);

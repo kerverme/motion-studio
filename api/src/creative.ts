@@ -7,6 +7,7 @@ import {checkEffort} from './lemo-effort.js';
 import {reserveRates} from './clip-costs.js';
 import {sourceKey} from './source-evidence.js';
 import {DEFAULT_SECONDS,MAX_SCENES,clipLength} from './clip-length.js';
+import {STAGE_VERSION,STORY_FORMS,WORLD_STYLES,World,WorldEvent,WorldScene,hasWorld,isWorld,worldFaults,worldPlanPrompt} from './one-world.js';
 
 // Registry contains identifiers/metadata only, never upstream style documents.
 const BUILTIN_STYLES = [
@@ -26,7 +27,8 @@ export function lemoStyles(env:NodeJS.ProcessEnv=process.env) {
   return full ? CATALOG : BASE_CATALOG;
 }
 
-const stylesFor = (engine:'classic'|'lemo') => engine==='lemo' ? lemoStyles() : BASE_CATALOG;
+const stylesFor = ({engine,story_form}:{engine:'classic'|'lemo';story_form?:string}) => engine!=='lemo' ? BASE_CATALOG
+  : isWorld({story_form}) ? lemoStyles().filter(style=>WORLD_STYLES.includes(style.id)) : lemoStyles();
 
 export function publicStyles(){
   const previews=JSON.parse(readFileSync(new URL('./lemo-style-previews.json',import.meta.url),'utf8'));
@@ -48,7 +50,10 @@ export const CreativeSettings=z.object({
   voice_id:z.string().min(5).max(100).optional(),brand:z.string().max(600).default('Cloudbath'),
   audience:z.string().max(300).default('Thai general audience'),max_usd:z.number().positive().max(1000).default(10),
   weights:z.object(Object.fromEntries(METRICS.map(k=>[k,z.number().min(0).max(1)])) as Record<typeof METRICS[number],z.ZodNumber>).default(WEIGHTS),
+  // A rewrite names every setting that it changes, so it takes the form away with null. Nothing is stored for a clip without it.
+  story_form:z.enum(STORY_FORMS).nullish().transform(form=>form??undefined),
 }).strict().superRefine((s,c)=>{
+  if(s.story_form&&s.engine!=='lemo')c.addIssue({code:'custom',message:'เรื่องสั้นในโลกเดียวใช้ได้กับ Lemo เท่านั้น'});
   if(s.writing_brain||s.brain_mode){
     if(s.engine!=='lemo'||!s.brain_mode||!s.writing_brain||!s.scene_brain?.reasoning)
       c.addIssue({code:'custom',message:'กรุณาเลือกสมองและระดับการคิดให้ครบทั้งสองส่วน'});
@@ -59,26 +64,34 @@ export const CreativeSettings=z.object({
       catch(e){c.addIssue({code:'custom',message:String(e)});}
     }
   }
-  if(s.mode==='manual'&&!stylesFor(s.engine).some(x=>x.id===s.manual_style))c.addIssue({code:'custom',message:'Select an installed style'});
+  if(s.mode==='manual'&&!stylesFor(s).some(x=>x.id===s.manual_style))c.addIssue({code:'custom',message:s.story_form&&stylesFor({engine:s.engine}).some(x=>x.id===s.manual_style)?'แนวภาพที่เลือกใช้กับเรื่องสั้นในโลกเดียวไม่ได้ กรุณาเลือกแนวภาพอื่น':'Select an installed style'});
   if(Math.abs(Object.values(s.weights).reduce((a,b)=>a+b,0)-1)>.00001)c.addIssue({code:'custom',message:'Weights must sum to 1'});
 });
 export type CreativeSettingsT=z.infer<typeof CreativeSettings>;
 const Scores=z.object(Object.fromEntries(METRICS.map(k=>[k,z.number().min(0).max(1)])) as Record<typeof METRICS[number],z.ZodNumber>).strict();
-export const CreativePlan=z.object({
+const planOf=<W extends z.ZodRawShape,C extends z.ZodRawShape,E extends z.ZodRawShape>(world:W,scene:C,event:E)=>z.object({
   analysis:z.object({genre:S,arc:S,tone:S,audience:S,hook:S,factual_density:S,complexity:S,characters:S,locations:S,metaphors:S,pacing:S,identity:S,brand:S,budget:S,capabilities:S}).strict(),
   candidates:z.array(z.object({id:z.string(),scores:Scores,confidence:z.number().min(0).max(1),reasons:z.array(S).min(1).max(6),suitable:z.boolean()}).strict()).min(1).max(3),
   identity:z.object({direction:S,palette:z.array(z.string().regex(/^#[0-9a-fA-F]{6}$/)).min(2).max(8),typography:S,camera:S,motion:S,characters:S,locations:S,props:S,lighting:S,transitions:S}).strict(),
   scenes:z.array(z.object({seg:z.string().regex(/^[a-z0-9_]{1,24}$/),objective:S,shot:S,camera:S,composition:S,elements:z.array(S).min(1).max(12),emotion:S,location:S,characters:z.array(z.string().max(100)).max(8),transition:S,
-    events:z.array(z.object({at:z.number().min(0).max(1),action:S}).strict()).min(2).max(12),
+    events:z.array(z.object({at:z.number().min(0).max(1),action:S,...event}).strict()).min(2).max(12),
     sound:z.object({decision:z.enum(['effects','ambience','silence']),reason:S,cues:z.array(z.object({id:z.string().regex(/^[a-z0-9_]{1,40}$/),word:z.string().min(1).max(100),occurrence:z.number().int().min(0).max(20).default(0),offset:z.number().min(-.5).max(2).default(0),action:S,prompt:S,duration:z.number().min(.5).max(30),gain:z.number().min(0).max(.6).default(.25)}).strict()).max(5)}).strict(),
+    ...scene,
   }).strict()).min(1).max(MAX_SCENES),
+  ...world,
 }).strict();
+/** Every stored plan. Only a story in one world has the optional fields, and its own contract requires them. */
+export const CreativePlan=planOf({world:World.optional()},{set:WorldScene.set,keys:WorldScene.keys.optional(),lettering:WorldScene.lettering.optional(),hush:WorldScene.hush.optional()},WorldEvent);
+const WorldPlan=planOf({world:World},WorldScene,WorldEvent);
 export type CreativePlanT=z.infer<typeof CreativePlan>;
 // Share the validator's complete field contract with the planner. An opaque
 // object encouraged empty SFX prompts and unsupported renderer fields.
-const planSchema=zodToJsonSchema(CreativePlan,{$refStrategy:'none'}) as any;
+const planSchema=zodToJsonSchema(planOf({},{},{}),{$refStrategy:'none'}) as any,worldSchema=zodToJsonSchema(WorldPlan,{$refStrategy:'none'}) as any;
 /** The contract for one clip length: stored plans may hold more scenes than a new plan of that length. */
-export const creativePlanTool=(max_scenes:number)=>({...planSchema,properties:{...planSchema.properties,scenes:{...planSchema.properties.scenes,maxItems:max_scenes}}});
+export const creativePlanTool=(max_scenes:number,world=false)=>{const schema=world?worldSchema:planSchema;return {...schema,properties:{...schema.properties,scenes:{...schema.properties.scenes,maxItems:max_scenes}}};};
+/** For a repair of single segments of a story in one world: what may be sent for the world and for the creative scene of a segment. */
+export const worldRepairTool={world:worldSchema.properties.world,creative:worldSchema.properties.scenes.items};
+export const WorldRepair={world:WorldPlan.shape.world.optional(),creative:WorldPlan.shape.scenes.element.optional()};
 export const CreativePlanToolSchema=creativePlanTool(clipLength(DEFAULT_SECONDS).max_scenes);
 export function creativeSourceEvidence(sources:any[],seen:any[]){
   const evidence=new Map(seen.map(x=>[sourceKey(x.url),x]));
@@ -93,7 +106,9 @@ export function hash(v:unknown):string {
   return createHash('sha256').update(JSON.stringify(canonical(v))).digest('hex');
 }
 export function chooseStyle(raw:unknown,settings:CreativeSettingsT,script:{id:string,text:string}[]){
-  const plan=CreativePlan.parse(raw),known=new Set(stylesFor(settings.engine).map(x=>x.id));
+  const plan:CreativePlanT=isWorld(settings)?WorldPlan.parse(raw,{path:['creative']}):CreativePlan.parse(raw),known=new Set(stylesFor(settings).map(x=>x.id));
+  if(isWorld(settings)){const faults=worldFaults(plan);if(faults.length)throw Error(faults.join('; '));}
+  else if(hasWorld(plan))throw Error('Only a story in one world has a world, keys, lettering or hush');
   if(plan.candidates.some(c=>!known.has(c.id))||new Set(plan.candidates.map(c=>c.id)).size!==plan.candidates.length)throw Error('Unknown or duplicate style');
   if(script.length!==plan.scenes.length||script.some((s,i)=>s.id!==plan.scenes[i].seg))throw Error('Creative scenes must match narration order');
   for(const scene of plan.scenes){
@@ -118,7 +133,8 @@ export function chooseStyle(raw:unknown,settings:CreativeSettingsT,script:{id:st
   if(!selected)throw Error('No compatible installed style; adjust the plan');
   return {selected,alternatives:ranked.filter(c=>c.id!==selected.id),low_confidence:selected.confidence<.65,plan,cache_key:hash({script,settings,plan}),weights:settings.weights};
 }
-export function creativePrompt(settings:CreativeSettingsT){return `\nCREATIVE MOTION v1: Include a creative object in plan_story in the SAME planning call. No extra style request. Analyze the actual complete story, not keywords or randomness. Explain all user-facing reasons and scene directions in Thai. In each regular storyboard shot also include subjects [{id,description}] naming the concrete subjects. Schema: analysis {genre,arc,tone,audience,hook,factual_density,complexity,characters,locations,metaphors,pacing,identity,brand,budget,capabilities}, candidates [{id,scores:{relevance,storytelling,emotion,characters,continuity,feasibility},confidence,reasons:[text],suitable}], identity {direction,palette:[hex],typography,camera,motion,characters,locations,props,lighting,transitions}, scenes [{seg,objective,shot,camera,composition,elements:[text],emotion,location,characters:[name],transition,events:[{at:0..1,action}],sound:{decision:effects|ambience|silence,reason,cues:[{id,word:EXACT narration anchor,occurrence:0,offset:0,action,prompt,duration:0.5..30,gain:0..0.6}]}}]. Scores/confidence 0..1. Describe ALL analysis fields substantively. At least two motivated motion events per scene. One stable film identity. Every scene needs a sound decision, deliberate silence has empty cues. Every sound cue prompt must describe the actual audible event in English, never cache instructions or library identifiers; the worker handles reuse automatically. Avoid repetitive whooshes, no automatic music or image generation. No invented statistics, evidence or medical claims. Consider the whole catalog below against the actual story before returning up to three candidates. In manual mode include and plan the visual identity for the owner-selected style. Each row is ID | name | category | typical uses. Available styles:\n${stylesFor(settings.engine).map(style=>[style.id,style.name,style.category,style.uses.join(', ')].join(' | ')).join('\n')}\n Settings: ${JSON.stringify(settings)}. ${settings.engine==='lemo'?'LEMO OVERRIDE: Each scene.transition describes its EXIT. Use exactly cut for a hard edit (default), dissolve for a soft handoff between compatible images without competing text, or match cut for continuous action with matching composition, prop position, scale, direction and colors across both shots. Keep the first and last frames fully visible. No baked fades. After plan_story, submit_episode with title_th, angle, sources, claims and captions only; do NOT call drawing tools or write Python. The separate isolated coding worker renders after owner approval.':''}`;}
+const styleRows=(settings:CreativeSettingsT)=>stylesFor(settings).map(style=>[style.id,style.name,style.category,style.uses.join(', ')].join(' | ')).join('\n');
+export function creativePrompt(settings:CreativeSettingsT){if(isWorld(settings))return worldPlanPrompt(styleRows(settings),settings);return `\nCREATIVE MOTION v1: Include a creative object in plan_story in the SAME planning call. No extra style request. Analyze the actual complete story, not keywords or randomness. Explain all user-facing reasons and scene directions in Thai. In each regular storyboard shot also include subjects [{id,description}] naming the concrete subjects. Schema: analysis {genre,arc,tone,audience,hook,factual_density,complexity,characters,locations,metaphors,pacing,identity,brand,budget,capabilities}, candidates [{id,scores:{relevance,storytelling,emotion,characters,continuity,feasibility},confidence,reasons:[text],suitable}], identity {direction,palette:[hex],typography,camera,motion,characters,locations,props,lighting,transitions}, scenes [{seg,objective,shot,camera,composition,elements:[text],emotion,location,characters:[name],transition,events:[{at:0..1,action}],sound:{decision:effects|ambience|silence,reason,cues:[{id,word:EXACT narration anchor,occurrence:0,offset:0,action,prompt,duration:0.5..30,gain:0..0.6}]}}]. Scores/confidence 0..1. Describe ALL analysis fields substantively. At least two motivated motion events per scene. One stable film identity. Every scene needs a sound decision, deliberate silence has empty cues. Every sound cue prompt must describe the actual audible event in English, never cache instructions or library identifiers; the worker handles reuse automatically. Avoid repetitive whooshes, no automatic music or image generation. No invented statistics, evidence or medical claims. Consider the whole catalog below against the actual story before returning up to three candidates. In manual mode include and plan the visual identity for the owner-selected style. Each row is ID | name | category | typical uses. Available styles:\n${styleRows(settings)}\n Settings: ${JSON.stringify(settings)}. ${settings.engine==='lemo'?'LEMO OVERRIDE: Each scene.transition describes its EXIT. Use exactly cut for a hard edit (default), dissolve for a soft handoff between compatible images without competing text, or match cut for continuous action with matching composition, prop position, scale, direction and colors across both shots. Keep the first and last frames fully visible. No baked fades. After plan_story, submit_episode with title_th, angle, sources, claims and captions only; do NOT call drawing tools or write Python. The separate isolated coding worker renders after owner approval.':''}`;}
 export function releaseGates(env:NodeJS.ProcessEnv=process.env){
   const library=env.LEMO_STYLE_LIBRARY||'cloudbath-original-v1';
   const permission=library==='cloudbath-original-v1'?['LEMO_ORIGINAL_STYLE_VERIFIED']:library==='owner-films'?['LEMO_FILM_USE_APPROVED','LEMO_PRIVATE_OWNER_MODE']:['LEMO_LICENSE_APPROVED'];
@@ -168,7 +184,7 @@ export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
     provider:row.model?.startsWith('claude-')?'anthropic':'openai',model:row.model,reasoning:row.reasoning??'auto'
   },brain_mode:row.creative.settings?.brain_mode??'separate',scene_review:sceneReview(),
     // The worker adds up the real token cost with these and stops drawing before max_usd.
-    drawing_rates:reserveRates(scene_brain.model)}:{};
+    drawing_rates:reserveRates(scene_brain.model),stage_version:isWorld(row.creative.settings)?STAGE_VERSION:undefined}:{};
   const quote={...brains,revision:hash({...brains,draft:row.draft,storyboard:row.storyboard,creative:row.creative,source_text:row.source_text}),items,known_total_usd:items.reduce((n,i)=>n+(i.estimated_usd||0),0),unknown:items.filter(i=>i.estimated_usd===null).map(i=>i.category),planning_usage:row.usage||{},currency:'USD'};
   const approval=productionApproval(row,quote);
   return {...quote,...(row.creative.engine==='lemo'?{lemo_approval:approval}:{classic_approval:approval})};

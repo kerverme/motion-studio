@@ -40,7 +40,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       };
       // Derived reporting data is never part of an approval or its signature.
       const drawn=r.creative.engine==='lemo'?await lastDrawn(pool,r.creative):null;
-      const next={...pkg,creative:{...r.creative,visual_version:q.visual_version}},requests=drawn&&continuation(next,drawn).scene_repairs;
+      const next={...pkg,creative:{...r.creative,visual_version:q.visual_version,stage_version:q.stage_version}},requests=drawn&&continuation(next,drawn).scene_repairs;
       const scenes=drawn?sceneStates(next,drawn).map(s=>({...s,note:requests![s.seg]?.note})):undefined;
       const attempts=2*(scenes||[]).filter(s=>s.state!=='kept').length;
       const costs=quoteCosts(r,{...q,items:q.items.map(i=>({...i,model:models[i.category],
@@ -59,6 +59,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       }:null);
       if(settings.engine!==r.creative.engine||hash(settings.writing_brain??null)!==hash(writer))
         throw Error('เปลี่ยนสมองเขียนบทด้วยการเขียนใหม่เท่านั้น');
+      if(settings.story_form!==(r.creative.settings.story_form??undefined))throw Error('เปลี่ยนรูปแบบเรื่องด้วยการเขียนใหม่เท่านั้น');
       if(settings.engine==='lemo'&&settings.scene_brain)await sceneCatalog.verify(settings.scene_brain);
       if(settings.mode==='auto')delete settings.manual_style;
       if(settings.locked){settings.mode='manual';settings.manual_style=b.settings?.manual_style||r.creative.selection.selected.id;}
@@ -124,6 +125,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       if(r.creative.engine==='lemo'){
         const drawn=await lastDrawn(cl,r.creative);
         pkg.creative.visual_version=q.visual_version;
+        if(q.stage_version)pkg.creative.stage_version=q.stage_version;
         Object.assign(pkg.creative,drawn?continuation(pkg,drawn):{typography_version:LEMO_TYPOGRAPHY_VERSION});
         pkg.creative.character_notes=r.storyboard.character_notes;
         pkg.creative.writing_brain=q.writing_brain;

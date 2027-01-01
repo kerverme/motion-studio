@@ -1,4 +1,4 @@
-import {CreativePlan} from './creative.js';
+import {CreativePlan,WorldRepair} from './creative.js';
 import {MAX_SCENES} from './clip-length.js';
 import { z } from 'zod';
 import {Layout,presentationSceneProblems} from './presentation.js';
@@ -99,7 +99,7 @@ export function depictionProblems(shot:StoryboardT['shots'][number],scene:{depic
   return errors;
 }
 
-const SegmentRevision = z.object({
+const SegmentFields = z.object({
   seg: Id,
   text: z.string().min(3).max(500).optional(),
   beat: z.enum(['hook', 'rehook', 'info', 'payoff', 'cta']).optional(),
@@ -111,22 +111,28 @@ const SegmentRevision = z.object({
   continuity:ShotContinuity.optional(),
   motion_beats:z.array(MotionBeat).min(2).max(5).optional(),
   subjects:z.array(VisualSubject).min(1).max(8).optional(),
-}).strict().refine(change => Object.keys(change).length > 1, 'include at least one changed narration or shot field');
-const StoryRevision = z.object({segments:z.array(SegmentRevision).min(1).max(MAX_SCENES)}).strict();
+}).strict();
+const changed = [(change: object) => Object.keys(change).length > 1, 'include at least one changed narration or shot field'] as const;
+const StoryRevision = z.object({segments:z.array(SegmentFields.refine(...changed)).min(1).max(MAX_SCENES)}).strict();
+// In a story in one world keys, lettering and sounds are tied to the spoken words, so a repair can send them together.
+const WorldRevision = z.object({world:WorldRepair.world,segments:z.array(SegmentFields.extend({creative:WorldRepair.creative}).refine(...changed)).max(MAX_SCENES).default([])}).strict()
+  .refine(revision => revision.world || revision.segments.length, 'send at least one changed segment or the world');
 
 /** Partial repairs retain the canonical text and shot details for every omitted segment.
  * Full plan_story remains necessary for adding, removing or reordering segments.
  */
-export function reviseStoryboard(saved: StoryboardT, input: unknown): StoryboardT {
-  const revision = StoryRevision.parse(input);
+export function reviseStoryboard(saved: StoryboardT, input: unknown, world = false): StoryboardT {
+  const revision: z.infer<typeof WorldRevision> = (world ? WorldRevision : StoryRevision).parse(input);
   const ids = revision.segments.map(change => change.seg);
   if (new Set(ids).size !== ids.length) throw new Error('revise_story segment ids must be unique');
   for (const seg of ids) if (!saved.script.some(line => line.id === seg) || !saved.shots.some(shot => shot.seg === seg)) {
     throw new Error(`revise_story segment ${seg} is not in the saved storyboard; use plan_story for structural changes`);
   }
   const changes = new Map(revision.segments.map(change => [change.seg, change]));
+  for (const {seg, creative} of revision.segments) if (creative && creative.seg !== seg) throw new Error(`revise_story segment ${seg} carries the creative scene of ${creative.seg}`);
   return Storyboard.parse({
     ...saved,
+    ...(world && saved.creative ? {creative: {...saved.creative, world: revision.world ?? saved.creative.world, scenes: saved.creative.scenes.map(scene => changes.get(scene.seg)?.creative ?? scene)}} : {}),
     script: saved.script.map(line => {
       const change = changes.get(line.id);
       return change ? {...line,...(change.text !== undefined ? {text:change.text} : {}),...(change.beat !== undefined ? {beat:change.beat} : {})} : line;
@@ -134,7 +140,7 @@ export function reviseStoryboard(saved: StoryboardT, input: unknown): Storyboard
     shots: saved.shots.map(shot => {
       const change = changes.get(shot.seg);
       if (!change) return shot;
-      const {seg,text,beat,...fields} = change;
+      const {seg,text,beat,creative,...fields} = change;
       return {...shot,...fields};
     }),
   });

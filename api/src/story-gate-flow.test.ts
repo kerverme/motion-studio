@@ -291,3 +291,80 @@ test('Classic advises a missing payoff before drawing starts and never waits for
     }]);
   assert.equal(row.artwork.scenes.length,1);assert.deepEqual(gateLines(row.lines),[]);
 });
+
+// A short story in one world: its own instructions and contract, and the plan of the world goes through the same gate.
+const tale=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/one-world.json',import.meta.url),'utf8'));
+const world=CreativeSettings.parse({engine:'lemo',story_form:'one_world'});
+const taleBoard=()=>structuredClone({script:tale.script,character_notes:tale.character_notes,creative:tale.creative,
+  shots:tale.script.map((s:any)=>({seg:s.id,visual:'The old room with the basket of yarn.',camera:'Slow push in',action:'The needles move.',characters:[]}))});
+const seedTale=(fields:Record<string,unknown>={})=>seed({topic:tale.topic,creative:{engine:'lemo',settings:world},...fields});
+const planTool=(body:any)=>body.tools.find((t:any)=>t.name==='plan_story').parameters.properties.creative;
+
+test('a story in one world has its own instructions and contract, and a weak world goes back with the script',async()=>{
+  const weak=taleBoard();
+  weak.creative.world.refrain='ไม่เป็นไรหรอก';weak.creative.scenes[3].lettering.pop();weak.script[1].text+=' '+words(40);
+  const row=await run(await seedTale(),[
+    body=>{
+      assert.match(body.instructions,/SHORT STORY IN ONE WORLD/);assert.match(body.instructions,/## creative: the plan of the world/);
+      assert.doesNotMatch(body.instructions,/Lemo story direction|Design a 45–75 second/,'No rule asks for changing places or layouts');
+      assert.ok(planTool(body).required.includes('world'));
+      const revision=body.tools.find((t:any)=>t.name==='revise_story').parameters;
+      assert.ok(revision.properties.world&&revision.properties.segments.items.properties.creative);assert.deepEqual(revision.required,[]);
+      return ['plan_story',weak];
+    },
+    body=>{
+      const [list]=answered(body);
+      assert.match(list,/^ERROR: Story check/);assert.match(list,/segment "s2" takes about 10\.0 s .*beyond 9 s \(94 characters\)/);
+      assert.match(list,/refrain "ไม่เป็นไรหรอก" is spoken in 0 segments/);assert.match(list,/s2 lettering/);assert.match(list,/s4 lettering/);
+      assert.match(list,/send the complete creative scene of every segment/);
+      return ['revise_story',{world:tale.creative.world,segments:[{seg:'s2',text:tale.script[1].text,creative:tale.creative.scenes[1]},{seg:'s4',creative:tale.creative.scenes[3]}]}];
+    },
+    body=>{assert.equal(JSON.parse(answered(body)[1]).status,'saved');return ['submit_episode',metadata];},
+  ]);
+  assert.equal(row.status,'ready',row.error);assert.deepEqual(row.problems,[]);
+  assert.deepEqual(row.storyboard.creative,tale.creative);assert.deepEqual(row.creative.selection.plan.world,tale.creative.world);
+  const lines=gateLines(row.lines);
+  assert.equal(lines.length,1);assert.match(lines[0],/พบ 4 จุด.*ครั้งที่ 1 จาก 2.*เกิน 9 วินาที.*ฉาก s4 คำบนจอไม่ตรงกับบทพูด.*ประโยคซ้ำ/);
+});
+
+test('a world that could not be drawn is never saved, and what stays weak after two returns is named in Thai',async()=>{
+  const broken=taleBoard();broken.creative.scenes[2].keys[0].spot='garage';
+  const weak=taleBoard();weak.creative.world.idea='ไหมที่มองไม่เห็น';
+  const id=await seedTale();
+  const row=await run(id,[plan(broken),
+    async body=>{assert.match(answered(body)[0],/unknown spot "garage"; the world has chair, basket/);assert.equal((await read(id)).storyboard,null);return ['plan_story',weak];},
+    plan(weak),plan(weak),body=>{assert.equal(JSON.parse(answered(body)[3]).status,'saved');return ['submit_episode',metadata];}]);
+  assert.equal(row.status,'ready',row.error);
+  assert.match(gateLines(row.lines).at(-1)!,/ยังเหลือ 1 จุด.*ชื่อของแนวคิด “ไหมที่มองไม่เห็น” ยังไม่ถูกพูด/);
+});
+
+test('the writer hears what the last stories of this form were, but not the one that it rewrites; other drafts hear nothing of it',async()=>{
+  const selection=chooseStyle(tale.creative,world,tale.script);
+  const told=(place:string,refrain:string)=>({engine:'lemo',settings:world,selection:{...selection,plan:{...selection.plan,world:{...selection.plan.world!,place,refrain}}}});
+  const parent=await seed({status:'ready',creative:told('โรงน้ำแข็งเก่า','เดี๋ยวก็ละลาย')});
+  await seed({status:'ready',creative:told('ท่าเรือข้ามฟาก','ไปแป๊บเดียว')});
+  await seed({status:'discarded',creative:told('ร้านที่เจ้าของไม่เอา','ช่างมัน')});
+  const said:string[]=[];
+  const listen:Turn=body=>{said.push(JSON.stringify(body.input));return null;};
+  await run(await seedTale({parent_id:parent}),[listen]);
+  await run(await seed(),[listen]);
+  assert.match(said[0],/Choose another place.*ท่าเรือข้ามฟาก.*ไปแป๊บเดียว.*style: rubber-hose/);
+  assert.doesNotMatch(said[0],/โรงน้ำแข็งเก่า|ร้านที่เจ้าของไม่เอา/);assert.doesNotMatch(said[1],/ท่าเรือข้ามฟาก/);
+  await query("UPDATE drafts SET status='discarded' WHERE status='ready' AND creative->'settings' ? 'story_form'");
+});
+
+test('an edit never changes the form of a finished draft, and its price names the stage that draws it',async()=>{
+  const app=await register((async()=>{throw Error('No provider is asked');}) as typeof fetch);
+  const edit=(id:string,body:unknown)=>app.request('/app/api/creative/'+id,{method:'PATCH',headers:{'content-type':'application/json'},body:JSON.stringify(body)});
+  const board={...taleBoard(),story_mode:'general'},normal={...bad,story_mode:'general'};
+  const ready=(b:any,s:typeof world)=>seed({status:'ready',storyboard:b,draft:{...metadata,script:b.script,storyboard:b,research_seen:[]},creative:{engine:'lemo',settings:s,selection:chooseStyle(b.creative,s,b.script)}});
+  const id=await ready(board,world),other=await ready(normal,settings);
+  for(const [draft,story_form] of [[id,null],[other,'one_world']] as const){
+    const edited=await edit(draft,{settings:{story_form}});
+    assert.equal(edited.status,422);assert.match(((await edited.json()) as any).error,/เปลี่ยนรูปแบบเรื่องด้วยการเขียนใหม่เท่านั้น/);
+  }
+  const lines=board.script.map((s:any,i:number)=>i===1?{...s,text:s.text.replace('ไกลบ้าน','ต่างเมือง')}:s);
+  assert.equal((await edit(id,{script:lines})).status,200,'The owner may reword a line; its lettering follows the words that are left');
+  const quote=async(draft:string)=>await (await app.request('/app/api/creative/'+draft+'/estimate')).json() as any;
+  assert.equal((await quote(id)).stage_version,'one-world-v1');assert.equal('stage_version' in await quote(other),false);
+});

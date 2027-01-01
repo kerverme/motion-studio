@@ -41,6 +41,14 @@ def answers(movie, before, package, seg):
     return nonce == later and movie['source_key'] != package['creative']['scene_repairs'][seg].get('source_key')
 
 
+def painted(world):
+    """What a picture of a story in one world shows of its world. The other fields are about words and sound."""
+    if not world:
+        return None
+    return {**{key: value for key, value in world.items() if key not in ('beds', 'refrain', 'idea')},
+            'measure': {key: value for key, value in world['measure'].items() if key not in ('badge', 'unit')}}
+
+
 def ingredients(package, seg):
     """What the owner can change that the picture of this scene was drawn from. Its sound and the drawing brain are not part of it.
 
@@ -51,7 +59,8 @@ def ingredients(package, seg):
     if i is None:
         return None
     return {
-        'direction': {key: value for key, value in plan['scenes'][i].items() if key not in ('sound', 'transition')},
+        'direction': {key: value for key, value in plan['scenes'][i].items() if key not in ('sound', 'transition', 'lettering', 'hush')},
+        'world': painted(plan.get('world')), 'stage_version': creative.get('stage_version'),
         'line': next((line for line in package['script'] if line['id'] == seg), None),
         'identity': plan['identity'], 'style': creative['selection']['selected']['id'], 'voice': package.get('voice'),
         'visual_version': creative.get('visual_version') or 1, 'nonce': (creative.get('scene_nonces') or {}).get(seg),

@@ -21,8 +21,8 @@ export const STORY_LIMITS = `- PAYOFF: after the opening, tag the main answer or
 /** en: what the writing model must fix. th: the same finding for the owner's draft log. */
 export type StoryProblem = { en: string; th: string };
 
-export function storyProblems(script: { id: string; text: string; beat: string }[]): StoryProblem[] {
-  const problems: StoryProblem[] = [];
+export function storyProblems(script: { id: string; text: string; beat: string }[], sceneSecs = SCENE_SECS): StoryProblem[] {
+  const problems: StoryProblem[] = [], sceneChars = Math.floor(sceneSecs * LEMO_CPS);
   const add = (en: string, th: string) => { problems.push({ en, th }); };
   let total = 0;
   const lines = script.map(({ id, text, beat }) => {
@@ -33,8 +33,8 @@ export function storyProblems(script: { id: string; text: string; beat: string }
   for (const s of lines) {
     if (/[0-9๐-๙%]/.test(s.text)) add(`script ${s.id}: write numbers and % as Thai words (no digits or symbols): "${s.text.slice(0, 60)}"`,
       `ฉาก ${s.id} มีตัวเลขหรือ % ในบทพากย์ เสียงอาจอ่านผิด`);
-    if (s.secs > SCENE_SECS) add(`segment "${s.id}" takes about ${s.secs.toFixed(1)} s (${s.chars} characters); a Lemo scene can fail to render beyond ${SCENE_SECS} s (${SCENE_CHARS} characters), so split it into two segments, or trim it if it is only just over`,
-      `ฉาก ${s.id} ยาวราว ${s.secs.toFixed(1)} วินาที เกิน ${SCENE_SECS} วินาที อาจเรนเดอร์ไม่ทันเวลา`);
+    if (s.secs > sceneSecs) add(`segment "${s.id}" takes about ${s.secs.toFixed(1)} s (${s.chars} characters); a Lemo scene can fail to render beyond ${sceneSecs} s (${sceneChars} characters), so split it into two segments, or trim it if it is only just over`,
+      `ฉาก ${s.id} ยาวราว ${s.secs.toFixed(1)} วินาที เกิน ${sceneSecs} วินาที อาจเรนเดอร์ไม่ทันเวลา`);
   }
   if (total < SHORT_CLIP_SECS) return problems;
 

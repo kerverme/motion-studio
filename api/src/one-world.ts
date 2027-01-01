@@ -1,0 +1,215 @@
+import {z} from 'zod';
+import {DEFAULT_SECONDS, clipCharacters, type ClipLength} from './clip-length.js';
+import {HOOK_CHARS, HOOK_SECS, LEMO_CPS, REHOOK_SECS, storyFeedback, type StoryProblem} from './story-gate.js';
+
+/** "เรื่องสั้นในโลกเดียว": a Lemo clip that tells one short story inside one painted world.
+ *
+ * The writer plans the world once: its places, its light over time and the one thing in it that grows or shrinks with the story.
+ * Studio does the camera, the light, the written words and the ambience from this plan (lemo-worker/lemo_worker/stage.py and
+ * lettering.py), so the drawing brain only paints the world and says who is where. A draft without the form keeps its
+ * instructions, tools, requests and price exactly as they were.
+ */
+export const STORY_FORMS = ['one_world'] as const;
+export type StoryForm = typeof STORY_FORMS[number];
+/** What an approved clip asks of its worker, which refuses a version that it does not know: VERSION in lemo-worker/lemo_worker/stage.py. */
+export const STAGE_VERSION = 'one-world-v1';
+/** The styles that can carry one illustrated world. The others are charts, interfaces, photographs or pure typography. */
+export const WORLD_STYLES: readonly string[] = ['crayon-book', 'watercolor', 'impasto', 'colored-pencil', 'ink-wash', 'shadow-puppet', 'ukiyoe', 'papercut-red', 'paper-lantern',
+  'stained-glass', 'gilded-illumination', 'risograph', 'woodcut', 'engraving', 'silkscreen-poster', 'printed-long-take', 'pop-art', 'art-deco', 'bauhaus-shapes', 'flat-space-explainer',
+  'silhouette-rhythm', 'rubber-hose', 'cel-anime-80s', 'scifi-toon', 'midcentury-toon', 'pixel-rpg', 'hd-2d', 'silent-film', 'firefly-pointillism', 'neon-tubes', 'brick-toy',
+  'paper-popup', 'tilt-shift', 'lowpoly-island', 'isometric-picture-book', 'crayon-world'];
+export const isWorld = (settings: {story_form?: string | null} | null | undefined) => settings?.story_form === 'one_world';
+
+// A scene has to render within 300 seconds. Nine seconds of narration leave room for a slow voice and for the tail of the last scene.
+export const WORLD_SCENE_SECS = 9;
+export const WORLD_SCENE_CHARS = Math.floor(WORLD_SCENE_SECS * LEMO_CPS);
+/** What fits on one line of lettering. */
+export const PIECE_CHARS = 26;
+const AVERAGE_SCENE_SECS = 7.4, CLOSE = 2.5;
+
+const Id = z.string().regex(/^[a-z0-9_]{1,24}$/), Hex = z.string().regex(/^#[0-9a-fA-F]{6}$/), Part = z.number().min(0).max(1);
+const Said = z.string().trim().min(2).max(500), Word = z.string().trim().min(1).max(60);
+const WhenSpoken = Word.describe('exact words of this line: it happens when they are spoken');
+
+const Mood = z.object({
+  id: Id, name: z.string().trim().min(2).max(60), sky: z.array(Hex).length(3).describe('top, middle, horizon'),
+  ambient: Hex.describe('color of the shadows; dark and cool at night'), light: Hex.describe('color of the sun, the moon or the lamps'), haze: Hex.describe('color that the distance takes on'),
+  dark: Part.describe('how dark everything gets that no lamp reaches: 0 noon, 0.35 dusk, 0.7 night, 0.85 blackout'), fog: Part, stars: Part,
+  orb: z.object({x: Part, y: Part, r: z.number().min(.01).max(.2), color: Hex}).strict().optional().describe('sun or moon in the sky, in parts of the picture; leave it out when none is seen'),
+}).strict();
+export const World = z.object({
+  place: Said, hero: Said.describe('the one thing that carries the idea: where it stands, how it looks when it is full and when it is empty'), look: Said,
+  second: Said.optional().describe('only when scenes use set 2: what the same place is in its second version'),
+  shape: z.enum(['frame', 'wide', 'tall']).describe('frame: one picture; wide: two pictures side by side; tall: two pictures on top of each other'),
+  horizon: z.number().min(.15).max(.95).describe('where sky or wall meets the ground, 0 top to 1 bottom of the world'),
+  spots: z.array(z.object({id: Id, x: Part.describe('0 left to 1 right edge of the world'), y: Part.describe('0 top to 1 bottom of the world'), what: Said}).strict()).min(3).max(10),
+  moods: z.array(Mood).min(2).max(5),
+  measure: z.object({
+    name: z.string().trim().min(2).max(24), what: Said, full: z.number().min(0).max(1e9).describe('the number at level 1'), empty: z.number().min(0).max(1e9).describe('the number at level 0'),
+    unit: z.string().trim().max(12), badge: z.boolean().describe('show the number small in the corner; only when the story itself counts it'),
+  }).strict(),
+  refrain: z.string().trim().min(3).max(60).describe('the short sentence that returns, exactly as it is spoken'),
+  idea: z.string().trim().max(40).describe('the name that the idea gets late in the story, exactly as it is spoken, or empty'),
+  beds: z.array(z.object({id: Id, prompt: z.string().trim().min(8).max(300).describe('English: a quiet recording of the place, no music, no voices'), gain: z.number().min(.03).max(.3),
+    from: Id.describe('first segment in which it is heard'), to: Id.describe('last segment in which it is heard')}).strict()).min(1).max(2),
+}).strict();
+export type WorldT = z.infer<typeof World>;
+
+const Key = z.object({
+  at: Part.describe('0 to 1 through the scene; the first key is at 0'), word: WhenSpoken.optional(), spot: Id, zoom: z.number().min(1).max(5), mood: Id,
+  level: Part.describe('how full the measure is: 1 full, 0 empty'), cut: z.boolean().optional().describe('jump here instead of travelling'),
+}).strict();
+export const LEVELS = ['say', 'key', 'punch', 'name'] as const;
+export const TRICKS = ['none', 'pop', 'type', 'shake', 'drop', 'rise', 'shrink', 'grow', 'glow', 'wave', 'fade', 'strike', 'stamp'] as const;
+const Piece = z.object({
+  text: z.string().trim().min(1).max(80).describe('the next words of the line, unchanged'), level: z.enum(LEVELS), trick: z.enum(TRICKS).default('none'),
+  en: z.string().trim().max(70).default('').describe('short natural English of this piece'), join: z.boolean().optional().describe('true: stands beside the piece before it'),
+}).strict();
+const Hush = z.object({word: WhenSpoken, occurrence: z.number().int().min(0).max(20).default(0), seconds: z.number().min(.3).max(1.6)}).strict();
+/** What a scene and an event of this form say besides the fields of every Lemo clip. */
+export const WorldScene = {
+  set: z.number().int().min(1).max(2).optional().describe('2 shows the second version of the place'),
+  keys: z.array(Key).min(2).max(5), lettering: z.array(Piece).min(1).max(12), hush: z.array(Hush).max(2),
+};
+export const WorldEvent = {word: WhenSpoken.optional()};
+
+type Scene = {seg: string; set?: number; events: {at: number; action: string; word?: string}[]; keys?: z.infer<typeof Key>[]; lettering?: z.infer<typeof Piece>[]; hush?: z.infer<typeof Hush>[]};
+type Plan = {world?: WorldT; scenes: Scene[]};
+type Line = {id: string; text: string};
+/** Whether a plan says something that only this form understands. */
+export const hasWorld = (plan: Plan) => !!plan.world || plan.scenes.some(scene => scene.set || scene.keys || scene.lettering || scene.hush || scene.events.some(event => event.word));
+
+const bare = (text: string) => text.replace(/\s+/g, '');
+const letters = (text: string) => [...bare(text)].length;
+const spoken = (line: string, words: string, occurrence = 0) => {
+  for (let from = 0, n = 0; ; n++) {
+    const found = line.indexOf(words, from);
+    if (found < 0 || n === occurrence) return found >= 0;
+    from = found + 1;
+  }
+};
+
+/** What the stage could not draw at all. Checked for every plan, also for one that the owner has edited. */
+export function worldFaults(plan: Plan): string[] {
+  const {world} = plan, faults: string[] = [];
+  if (!world) return ['creative.world: Required'];
+  const spots = world.spots.map(s => s.id), moods = world.moods.map(m => m.id), segs = plan.scenes.map(s => s.seg);
+  for (const [name, ids] of [['spots', spots], ['moods', moods], ['beds', world.beds.map(b => b.id)]] as const)
+    for (const id of new Set(ids.filter((id, i) => ids.indexOf(id) !== i))) faults.push(`creative.world.${name}: "${id}" is defined twice`);
+  for (const bed of world.beds) for (const seg of [bed.from, bed.to]) if (!segs.includes(seg)) faults.push(`creative.world.beds ${bed.id}: there is no segment "${seg}"`);
+  for (const scene of plan.scenes) for (const key of scene.keys ?? []) {
+    if (!spots.includes(key.spot)) faults.push(`creative.scenes ${scene.seg} keys: unknown spot "${key.spot}"; the world has ${spots.join(', ')}`);
+    if (!moods.includes(key.mood)) faults.push(`creative.scenes ${scene.seg} keys: unknown mood "${key.mood}"; the world has ${moods.join(', ')}`);
+  }
+  return [...new Set(faults)];
+}
+
+/** What the writer has to repair, in the same list as the hook rules. Words that are not spoken are placed by their part of the scene
+ *  and lettering that does not fit shows the plain line, so a plan that keeps such a point can still be produced. */
+export function worldProblems(plan: Plan, script: Line[]): StoryProblem[] {
+  const {world, scenes} = plan, problems: StoryProblem[] = [];
+  if (!world) return problems;
+  const add = (en: string, th: string) => { problems.push({en, th}); };
+  scenes.forEach((scene, i) => {
+    const line = script[i]?.text ?? '', seg = scene.seg, keys = scene.keys ?? [];
+    const lost = [...keys, ...scene.events].flatMap(mark => mark.word && !spoken(line, mark.word) ? [mark.word] : [])
+      .concat((scene.hush ?? []).flatMap(hush => spoken(line, hush.word, hush.occurrence) ? [] : [hush.word]));
+    if (lost.length) add(`creative.scenes ${seg}: ${[...new Set(lost)].map(w => `"${w}"`).join(', ')} in keys, events or hush is not spoken in this line; copy the exact words`, `ฉาก ${seg} มีจังหวะที่อ้างคำซึ่งไม่มีในบท`);
+    if (keys.some((key, n) => n ? key.at <= keys[n - 1].at : key.at !== 0)) add(`creative.scenes ${seg} keys: the first key is at 0 and every next one later than the one before`, `ฉาก ${seg} ลำดับมุมกล้องไม่ถูกต้อง`);
+    const pieces = scene.lettering ?? [], long = pieces.filter(piece => letters(piece.text) > PIECE_CHARS);
+    if (bare(pieces.map(piece => piece.text).join('')) !== bare(line)) add(`creative.scenes ${seg} lettering: joined in order the pieces have to be exactly the spoken line, nothing added, left out or reworded`, `ฉาก ${seg} คำบนจอไม่ตรงกับบทพูด`);
+    if (long.length) add(`creative.scenes ${seg} lettering: ${long.map(piece => `"${piece.text}"`).join(', ')} has more than ${PIECE_CHARS} characters; split it where the speaker breathes`, `ฉาก ${seg} มีคำบนจอที่ยาวเกินหนึ่งบรรทัด`);
+    if (pieces.filter(piece => piece.level === 'punch' || piece.level === 'name').length > 1) add(`creative.scenes ${seg} lettering: one plate or name card per scene at most, or none of them hits`, `ฉาก ${seg} เน้นคำแรงเกินหนึ่งจุด`);
+  });
+  const returns = script.filter(line => bare(line.text).includes(bare(world.refrain))).length;
+  if (returns < 2) add(`the refrain "${world.refrain}" is spoken in ${returns} segment${returns === 1 ? '' : 's'}; the same words have to return in a later segment, where they mean something else`, `ประโยคซ้ำ “${world.refrain}” ยังไม่กลับมาอีกครั้งในเรื่อง`);
+  if (world.idea && !script.some(line => bare(line.text).includes(bare(world.idea)))) add(`the name of the idea "${world.idea}" is never spoken; say it once, late in the story, or leave idea empty`, `ชื่อของแนวคิด “${world.idea}” ยังไม่ถูกพูดในเรื่อง`);
+  if (scenes.some(scene => scene.set === 2) && !world.second) add('scenes use set 2, but world.second does not say what the place is in its second version', 'ยังไม่ได้บอกว่าโลกแบบที่สองเป็นอย่างไร');
+  const keys = scenes.flatMap(scene => scene.keys ?? []), levels = keys.map(key => key.level), first = scenes[0].keys?.[0], last = scenes.at(-1)!.keys?.at(-1);
+  if (Math.max(...levels) - Math.min(...levels) < .5) add('the measure hardly changes: level has to travel by at least 0.5 over the clip, because what viewers see filling or emptying is the story', 'สิ่งที่เป็นหัวใจของเรื่องแทบไม่เปลี่ยน คนดูจะไม่เห็นเรื่องเดินหน้า');
+  if (new Set(keys.map(key => key.mood)).size < 2) add('every key has the same mood; hours, weather or light have to pass with the story', 'แสงและเวลาไม่เปลี่ยนเลยทั้งเรื่อง');
+  if (keys.filter(key => key.zoom >= CLOSE).length < 2) add(`the camera never goes close: at least two keys need zoom ${CLOSE} or more, where a hand, a face or the thing itself fills the picture`, 'ไม่มีภาพใกล้เลย ทุกฉากมองจากไกลเท่ากัน');
+  if (first && last && (first.spot !== last.spot || first.mood !== last.mood || Math.abs(Math.log(first.zoom / last.zoom)) > .3 || Math.abs(first.level - last.level) > .25))
+    add(`the last key has to be the opening picture again (spot "${first.spot}", mood "${first.mood}", zoom ${first.zoom}, level ${first.level}), so that the clip ends where it began and can loop; the opening may already show how the story ends`, 'ภาพสุดท้ายยังไม่กลับไปเป็นภาพเปิดเรื่อง คลิปจะวนต่อไม่เนียน');
+  return problems;
+}
+
+/** The tool result for such a plan. What belongs to the words of a segment is repaired together with them. */
+export const worldFeedback = (problems: StoryProblem[]) => storyFeedback(problems).replace('and keep the words their sound cues are anchored to.',
+  () => 'and send the complete creative scene of every segment whose words, keys, events, lettering, hush or sounds change, because they are tied to the spoken words; a correction of the world goes into world.');
+
+/** What the channel has told in this form lately, so that the next story looks and sounds different. `except`: this draft and the one it rewrites. */
+export async function recentWorlds(db: {query: (sql: string, args: unknown[]) => Promise<{rows: any[]}>}, except: (string | null)[]): Promise<string> {
+  const {rows} = await db.query(`SELECT creative->'selection'->'plan'->'world' AS world, creative->'selection'->'selected'->>'id' AS style FROM drafts
+    WHERE creative->'settings'->>'story_form'='one_world' AND creative->'selection'->'plan' ? 'world' AND status IN ('ready','submitted') AND id<>ALL($1::uuid[]) ORDER BY created_at DESC LIMIT 6`, [except.filter(Boolean)]);
+  return rows.length ? '\n\nThe last short stories of this channel, newest first. Choose another place, another thing that carries the idea, another returning sentence and other light:\n' +
+    rows.map(({world, style}) => `- ${world.place} | ${world.hero} | "${world.refrain}" | style: ${style}`).join('\n') : '';
+}
+
+/** Scenes are shorter than elsewhere, so a clip of the same length has a few more of them. */
+export const worldScenes = (length: ClipLength): [number, number] => {
+  const [low, high] = length.aim.map(seconds => Math.ceil(seconds / AVERAGE_SCENE_SECS));
+  return [Math.min(low, length.max_scenes - 1), Math.min(high, length.max_scenes)];
+};
+
+const range = (r: readonly number[]) => `${r[0]}–${r[1]}`;
+/** The writer's instructions in place of those of every other Lemo clip. `research` is the owner's research rule, `opening` how the series begins. */
+export function worldInstructions(given: {series: string; today: string; length: ClipLength; research: string; opening: string}): string {
+  const {length} = given, [low, high] = worldScenes(length), chars = range(length.aim.map(seconds => clipCharacters(seconds, 'lemo')));
+  return `You write and direct Thai short films for "${given.series}". Today is ${given.today}. This one is a SHORT STORY IN ONE WORLD: an animated 1080×1920 film of ${range(length.aim)} seconds that happens in a single painted place. Viewers forget that something is being explained to them. They feel it first and understand it a moment later.
+
+## Fact or fable
+Decide this first. When the topic is a person, an event, a number or a finding, the story carries facts: each needs a source that you retrieved, and the pictures illustrate it. When you invent people or a place, it is a fable: it stays recognizable as one, is never told as news or as a true case, its statements are recorded as opinion or assumption, and sources stay empty. A fable needs no research unless it names a real concept or number. In health content keep uncertainty, and keep experience apart from medical fact.
+${given.research}
+For sources[].published use the actual publication date or year. If none can be verified, use a different dated source or remove the unsupported claim. Never substitute its access date.
+
+## The form
+- ONE THING CARRIES THE IDEA. Find one object of the place that everybody understands at a glance and that can fill or empty, grow or shrink, light up or go out. What it does is the graph of the story. It is in the first picture and in the last one. No charts, icons, presenters or screens.
+- ONE PLACE. Everything happens there. The camera travels through it, people come and go, hours, seasons and weather pass, and these changes tell what other films explain. Choose a place with depth and with three to eight spots worth visiting, and give the story a reason to visit them. Never cut to another location.
+- ONE SENTENCE RETURNS. A short everyday sentence that somebody in the story could really say. The first time it is harmless. When the very same words come back, they hurt, or they heal. Never explain the difference.
+- CAUSE AND EFFECT. Each scene happens because of the one before it: small concrete acts in the order in which they happened, seen from close by, then the consequence that nobody was watching.
+- A TURN. Around the middle the viewer sees something that changes what came before. One strong way: the same place returns in a second version with the same shapes, another time or another meaning, and nobody has to say what it stands for (scenes with set 2).
+- THE NAME COMES LATE. After viewers have felt it, the idea may get a short name of its own, or its real term when there is one.
+- THE VIEWER IS MEANT. The last segment turns to "คุณ" and asks one specific question that can be answered with a memory, a name or a number. Never "คุณคิดว่าไง".
+- IT ENDS WHERE IT BEGAN. The last picture is the first one again: same spot, framing and light. What changed is what the viewer knows. The story may open on its last moment and then tell how it came to that.
+Two outlines, to show the shape only. Never reuse them: (1) A rain barrel behind a noodle shop, nearly empty at dawn > the evening before it was full and a boy took one ladle: "ตักเดียวเอง" > everybody takes one, the light turns orange, the barrel sinks > each of them saw only their own ladle > at night a pan catches fire and the barrel answers with a hollow sound > the grandmother pours the last one: "ตักเดียวเอง" > what it is called > what have you taken only one ladle of? > the barrel at dawn. (2) A wall in a repair shop where every clock that runs again is hung up: it fills, and the last empty nail is for the one that the repairer's father never came to collect.
+
+## The words (script[].text), read by a synthetic Thai voice at about ${LEMO_CPS} characters per second without spaces
+- ${low}–${high} segments with together ${chars} characters without spaces${length.seconds === DEFAULT_SECONDS ? '' : `; the owner chose about ${length.seconds} seconds, and Studio counts the characters`}. One segment is one scene: one or two sentences, at most ${WORLD_SCENE_CHARS} characters without spaces (${WORLD_SCENE_SECS} s), because a longer scene can fail to render. Count them.
+- Segment 1 has beat "hook" and at most ${HOOK_CHARS} characters (${HOOK_SECS} s). It puts the thing and its trouble into one sentence, in the middle of the situation. No greeting, no "รู้หรือไม่", no "วันนี้เราจะมา", no announcement of a topic.
+- RE-HOOK at least every ${REHOOK_SECS} s: a segment with beat "rehook" turns the story with a discovery, a consequence or something nobody expected to see. In practice every second segment until the payoff.
+- "payoff" marks the segment that answers what the opening promised, "info" everything between. The last segment has beat "cta".
+- Spoken Thai of today, the way a friend tells it late at night: short main clauses, familiar verbs, concrete nouns. Show feelings instead of naming them: what the hand, the door, the kettle does. Cut every sentence that explains the one before it, every adjective that the picture shows, and every textbook word.
+- Rhythm: short, short, then one longer sentence. The strongest word stands at the end of a segment.
+- Separate phrases with single spaces. NO digits, % or symbols: write numbers as Thai words, brand and English names in Thai script. Segment ids: short lowercase ascii.
+${given.opening ? given.opening + '\n' : ''}${length.seconds > DEFAULT_SECONDS ? `- This film is long for one place. Build it in turns of 20–30 seconds: each changes who holds the thing or what it stands for, opens the next question and looks closely at a spot that was only passed before. The answer comes in the last turn. Never pad, repeat or recap.\n` : ''}
+## The storyboard
+Save narrative {premise,central_question,throughline,payoff}. Every shot says what is seen in the one world: visual, action, camera, characters, continuity {from,to} as the state that is handed on, 2–5 motion_beats {start,end,action,purpose} that cover the shot from 0 to 1, and subjects [{id,description}]. One short sentence per field, and the complete storyboard in one plan_story call. Plan ${range(length.sounds)} sound cues for the whole film, never more than ${length.max_sounds}. sound_policy stays {mode:"designed"}, unless the owner's note asks for quiet in its own words, which then go into owner_quote.
+
+## Captions
+captions: facebook, instagram, tiktok, youtube (title-style, ≤ 90 chars), twitter (≤ 260 chars). Thai. They open with the returning sentence or the trouble of the story, never give away the turn, and close with the question of the last segment. One short "อ้างอิง:" line with sources and years only when the story uses sources. 5–8 fitting hashtags.
+
+Think the whole story through to its last picture, then save script, shots, character_notes and the creative plan with plan_story. When Studio has accepted it, call submit_episode with title_th, angle, sources, claims and captions. The drawing worker makes the film after the owner has approved it.`;
+}
+
+/** How to fill the creative plan, in place of the text for every other Lemo clip. `styles` are the rows that may be chosen from. */
+export const worldPlanPrompt = (styles: string, settings: unknown) => `
+## creative: the plan of the world
+Include the complete creative object in the same plan_story call. Analyze the actual story, not keywords. Reasons and directions in Thai, descriptions of sounds in English. All positions and amounts are parts from 0 to 1 unless the field says otherwise.
+- candidates: one to three styles of the list below whose material carries this story, with honest scores. In manual mode include the style that the owner chose. identity: one stable look for the whole film. Describe every person by age, build, hair and clothes with their colors, so that they are recognized from far away.
+- world.place, hero, look: what a painter has to know: materials, colors, sizes, what stands beside what. shape "frame" for a room, a yard, a boat; "wide" when the story travels sideways; "tall" when it goes up or down.
+- world.spots: what the camera aims at and where people stand. Put each where it really is: people stand on the ground, a little below the horizon; the sky is above it. A face, a hand or a small thing that is seen closer than zoom ${CLOSE} is a spot of its own at its own height, otherwise the picture shows shoes. The thing that carries the idea is a spot. Keep them at least 0.1 apart.
+- world.moods: two to five states of light and weather, clearly different in color. They pass in the order of the story, and the last key comes back to the first.
+- world.measure: what exactly is full at level 1 and empty at level 0 in the picture, with the numbers that belong to it, for example full 100 and empty 0, or full 1 and empty 12; unit in Thai. badge only when the story counts.
+- world.beds: one or two quiet loops of the place itself (rain on a tin roof, a far road, a humming fridge). gain about 0.1. A second bed is for the turn.
+- scenes[].keys: two to five camera marks, the first at 0. Between two of them the camera travels softly, so choose two that make one movement with a meaning: closer when something is understood, away when somebody is left alone. zoom 1 shows one whole picture, 2 half of it, 4 a hand. Change the distance from scene to scene, and go to ${CLOSE} or closer at least twice. level follows the story. cut:true only inside a scene, for two things at the same time.
+- word in keys and events: the exact words of the line with which it happens. Use it wherever picture and voice should meet; at stays the fallback.
+- scenes[].events: two to four visible acts in order. Somebody or something does them; a feeling is not an act.
+- scenes[].transition: how the scene leaves: "cut" is the rule, "dissolve" when time passes, "match cut" when the next scene begins with the same shape in the same place.
+- scenes[].lettering: the spoken line once more, cut into the pieces that stand on screen, in order and unchanged. A piece is what one breath says, at most ${PIECE_CHARS} characters. level "say" is the normal white line. "key" is yellow for the words that carry the thought, about one piece in four. "punch" is a plate for the one word that hits, at most one in a scene and not in every scene. "name" is the large card for world.idea, once in the film. join:true keeps a short key or punch piece beside the piece before it. trick is how the piece moves and must mean what its words mean: shrink less, grow more, drop falling or losing, rise hope or growing, shake fear or a blow, type a thought that forms, wave something soft or unsure, fade what disappears, glow warmth, strike what is no longer true, stamp a verdict, pop a small surprise, none for most pieces. en is natural English, as short as the Thai.
+- scenes[].sound: one or two cues, each for an event that is seen, anchored to the word of that event, described in English as the real sound it makes: material, size, distance. No whooshes, risers or music. Silence is a decision too, with empty cues.
+- scenes[].hush: where all background sound stops for 0.5 to 1.2 seconds because one word should be heard alone. Two or three times in the whole film, otherwise [].
+Styles, as ID | name | category | typical uses:
+${styles}
+Settings: ${JSON.stringify(settings)}.
+After plan_story, submit_episode with title_th, angle, sources, claims and captions only. Do NOT call drawing tools or write code.`;
