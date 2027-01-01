@@ -118,6 +118,10 @@ test, a suite with a database of its own and a variable that switches tests on n
 `scripts/ci/every-test-has-a-job.sh` fails. It knows such a variable by the end of its name, so name a new one like the
 existing ones (`…_TEST_DATABASE_URL`, `…_TEST_BROWSER`). `scripts/ci/no-skips.sh` fails when a suite left a test out.
 
+The worker images have ffmpeg 7.1, Ubuntu 24.04 has 6.1, and a command can give other results. CI takes ffmpeg out of the
+image and puts it in `/usr/bin` (`scripts/ci/image-ffmpeg.sh`). Locally, for a change that touches pictures or sound, with
+Docker: `export PATH="$(scripts/ci/image-ffmpeg.sh /tmp/image):$PATH"`. Parallax still takes the one in `/usr/bin` then.
+
 Locally, from the root of the repository. Tests that need a database, a browser or a long render skip themselves here:
 
 ```bash
