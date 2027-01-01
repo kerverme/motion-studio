@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Takes ffmpeg and ffprobe out of the image of the workers and prints the folder that has to come first in PATH.
+# Takes ffmpeg and ffprobe out of the image of the workers and prints the folder in which they can be started.
 # A runner is another system with an older ffmpeg, and the two do not behave alike: version 7.1 in the image lost one
-# of the pictures of a scene, so its check and every redraw failed there while all tests were green.
+# of the pictures of a scene, so its check and every redraw failed there while all tests were green. CI links them in
+# /usr/bin, where the image has them: Parallax starts ffmpeg with that path alone.
 #   scripts/ci/image-ffmpeg.sh folder
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: $0 folder" >&2; exit 2; }
