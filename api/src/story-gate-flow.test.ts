@@ -353,6 +353,20 @@ test('a longer story of this form may be answered in full, and every other draft
   }
 });
 
+test('the writer of this form reads what the stage and the story check measure, and a very short story may leave its idea without a name',async()=>{
+  const told=async(target_seconds:number)=>{let said='';await run(await seed({topic:tale.topic,creative:{engine:'lemo',settings:world},target_seconds}),[body=>{said=body.instructions;return null;}]);return said;};
+  const minute=await told(60),half=await told(30);
+  for(const said of [minute,half]){
+    // Whoever stands outside is not in the picture, and a payoff between the last rehook and the question is part of their distance.
+    assert.match(said,/at zoom 2\.5 that is 0\.2 of the world to the left and to the right, in a wide world 0\.1/);
+    assert.match(said,/from the last rehook up to the closing question, the payoff included, has to fit into these 15 s: about 157 characters/);
+    assert.match(said,/to the first word of the next scene \(1\), a rest included/);
+    assert.match(said,/The research rule below is for everything that is told as a fact/);
+    assert.ok(said.indexOf('The research rule below')<said.indexOf('## Research rule'));
+  }
+  assert.match(half,/leave world\.idea empty then/);assert.doesNotMatch(minute,/leave world\.idea empty then/);
+});
+
 test('a story about a name asks its question from inside the world and shows somebody in every scene',async()=>{
   let said='';
   await run(await seed({topic:'คนชื่อ กัน',story_mode:'name_story',creative:{engine:'lemo',settings:world}}),[body=>{said=body.instructions;return null;}]);
