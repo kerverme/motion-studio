@@ -3,7 +3,7 @@
 // air and lens belong to this script, so that they are the same in every scene and the renderer finishes in time.
 (() => {
   const data = __STAGE_DATA__, W = 1080, H = 1920, FPS = 30, TAU = Math.PI * 2;
-  const {w: WW, h: WH, horizon} = data.world, {moods, spots} = data;
+  const {w: WW, h: WH, horizon} = data.world, {spots} = data;
   const AREA = W * H * 2.5; // the most pixels that one cached picture of a layer may have
   const FAR = .8; // layers below this depth are scenery: lamps of the story do not reach them
   const SHAKE = 26, frames = Math.ceil(data.duration * FPS - 1e-6);
@@ -20,6 +20,9 @@
   };
   const mix = (a, b, u) => { const p = rgb(a), q = rgb(b); return '#' + p.map((v, i) => Math.round(lerp(v, q[i], clamp(u))).toString(16).padStart(2, '0')).join(''); };
   const rgba = (color, alpha) => `rgba(${rgb(color).join()},${clamp(alpha)})`;
+  // The darkest night is still a picture. A phone shows nothing below this, and the check of the finished film would miss a frame.
+  const visible = (color, least) => { const p = rgb(color), more = least - p.reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0); return more > 0 ? '#' + p.map(v => Math.min(255, Math.ceil(v + more)).toString(16).padStart(2, '0')).join('') : color; };
+  const moods = Object.fromEntries(Object.entries(data.moods).map(([id, mood]) => [id, {...mood, sky: mood.sky.map(color => visible(color, 24)), ambient: visible(mood.ambient, 30)}]));
   const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
   // A picture that is finished. The browser would copy a canvas for every frame that shows it.
   const still = (w, h, draw) => { const c = new OffscreenCanvas(w, h); draw(c.getContext('2d', {willReadFrequently: true})); return c.transferToImageBitmap(); };

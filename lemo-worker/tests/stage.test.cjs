@@ -106,6 +106,21 @@ test('night takes the light away, and a lamp and its windows give it back', asyn
   assert.ok(await film.light(4, ...window) > await film.light(0, ...window) * 1.2, 'the window glows in the dark only');
 });
 
+test('the darkest night is still a picture', async t => {
+  const blackout = {sky: ['#020308', '#020308', '#030409'], ambient: '#010206', light: '#141414', haze: '#010206', dark: .85, fog: .4, stars: 0};
+  const film = await stage(t, {moods: {...MOODS, blackout}, keys: [{t: 0, x: 300, y: 1300, zoom: 2, mood: 'blackout', level: 0}, {t: 4, x: 300, y: 1000, zoom: 1, mood: 'blackout', level: 0}]});
+  for (const time of [0, 2, 3.9]) {
+    const black = await film.page.evaluate(at => {
+      window.render(at);
+      const {data} = document.querySelector('canvas').getContext('2d').getImageData(0, 0, 1080, 1920);
+      let n = 0;
+      for (let i = 0; i < data.length; i += 4) n += .2126 * data[i] + .7152 * data[i + 1] + .0722 * data[i + 2] < 20.4; // what the check of the finished film calls black
+      return n * 4 / data.length;
+    }, time);
+    assert.ok(black < .5, `${Math.round(black * 100)}% of the picture at ${time} s is black`);
+  }
+});
+
 test('a frame does not depend on the frames before it', async t => {
   const code = {...BALL, scene: "Stage.scene({cast: s => [{who: 'ball', x: 300 + 400 * s.p, y: 1200}], air: [{kind: 'snow'}, {kind: 'embers', at: 'left'}], lights: () => [{at: 'left', r: 200, flicker: .5}]});"};
   const one = await stage(t, code), other = await stage(t, code);
