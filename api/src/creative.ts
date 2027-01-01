@@ -145,6 +145,8 @@ export function releaseGates(env:NodeJS.ProcessEnv=process.env){
   return {enabled:env.LEMO_ENABLED==='true'&&!blockers.length,blockers,development:env.LEMO_DEVELOPMENT==='true',style_library:library};
 }
 export const CATEGORIES=['planning','style','coding','narration','sfx','music','compute','other'] as const;
+/** Why the scenes of this draft cannot be drawn in time, or undefined. */
+export const undrawable=(creative:any,script:{id:string;text:string}[])=>isWorld(creative?.settings)?worldTooLong(creative.selection.plan,script):undefined;
 // Compute bounded allocations on the server for the owner's single confirmation.
 // These are request reservations, never a claim that unknown provider rates are zero.
 export function productionApproval(row:any,quote:{items:{category:string;quantity:number;estimated_usd:number|null}[];unknown:string[]},script:{id:string;text:string}[]=[]){
@@ -153,7 +155,7 @@ export function productionApproval(row:any,quote:{items:{category:string;quantit
   const blocked=(reason:string)=>({...base,available:false as const,reason});
   if(!Number.isFinite(cap)||cap<=0||cap>1000)return blocked('วงเงินของร่างไม่ถูกต้อง กรุณาตรวจการตั้งค่าร่าง');
   if(quote.items.some(item=>!Number.isFinite(item.quantity)||item.quantity<0))return blocked('ยังคำนวณรายการผลิตไม่ได้ กรุณาตรวจข้อมูลร่าง');
-  const long=isWorld(row.creative?.settings)?worldTooLong(row.creative.selection.plan,script):undefined;
+  const long=undrawable(row.creative,script);
   if(long)return blocked(long);
   const active=quote.items.filter(item=>item.quantity>0);
   if(!active.length||active.some(item=>!Number.isFinite(item.quantity)||item.estimated_usd!==null&&(!Number.isFinite(item.estimated_usd)||item.estimated_usd<0)))return blocked('ยังคำนวณรายการผลิตไม่ได้ กรุณาตรวจข้อมูลร่าง');

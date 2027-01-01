@@ -1096,6 +1096,31 @@ test('The draft of a short story shows its world, words and silences, and saves 
     await context.close();
   }
 });
+test('What is weak in a short story is read above its approval, and a silence without its word is not promised',async({browser})=>{
+  for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
+    const draft=worldDraft(),line=draft.storyboard.script[3],notes=['ฉาก 4 มีจังหวะที่ผูกกับ “สักคำ” ซึ่งไม่มีในบท ช่วงเงียบตรงนั้นจะไม่เกิด','ไม่มีภาพใกล้เลย ทุกฉากมองจากไกลเท่ากัน'];
+    line.text=line.text.replace('สักคำ','เลย');
+    const state=newState({draft:{...draft,story_notes:notes}}),{context,drawer}=await readyPage(browser,state,{width,height});
+    const told=drawer.getByRole('region',{name:'จุดที่ควรดูก่อนยืนยันผลิต',exact:true}),approval=drawer.getByRole('region',{name:'ยืนยันการผลิต Lemo',exact:true});
+    await told.waitFor();await approval.waitFor();
+    assert.deepEqual(await told.getByRole('listitem').allInnerTexts(),notes);
+    assert.ok((await told.boundingBox()).y<(await approval.boundingBox()).y,'They are read before the press');
+    await noOverflow(drawer.page());
+    if(output)await drawer.screenshot({path:path.join(output,name+'-story-notes.png'),animations:'disabled'});
+    await drawer.getByText('ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต',{exact:true}).click();
+    await drawer.getByText('พูดจบแล้วภาพเดินต่อ 0.8 วินาที',{exact:true}).waitFor();
+    assert.equal(await drawer.getByText('เงียบทุกเสียงที่คำว่า “สักคำ”').count(),0);
+    await drawer.getByText('เงียบทุกเสียงที่คำว่า “เส้นเดียว” 0.7 วินาที',{exact:true}).waitFor();
+    assert.deepEqual(state.errors,[]);
+    await context.close();
+  }
+  for(const story_notes of [[],undefined]){
+    const state=newState({draft:{...worldDraft(),story_notes}}),{context,drawer}=await readyPage(browser,state);
+    await drawer.getByRole('region',{name:'ยืนยันการผลิต Lemo',exact:true}).waitFor();
+    assert.equal(await drawer.getByText('จุดที่ควรดูก่อนยืนยันผลิต').count(),0);
+    await context.close();
+  }
+});
 test('A finished short story says what redrawing one scene can change, and a draft on the way names its form',async({browser,state})=>{
   const redraw='ทุกฉากใช้โลกเดียวกัน วาดฉากเดียวใหม่เปลี่ยนได้เฉพาะคนและเหตุการณ์ในฉากนั้น ถ้าต้องการเปลี่ยนสถานที่ทั้งเรื่อง ให้สั่งวาดฉากใหม่เพื่อเปิดเวอร์ชันใหม่ แล้วแก้กรอบนี้ในเวอร์ชันนั้น';
   const every='แก้สถานที่ สิ่งที่เล่าเรื่อง หรือแนวภาพแล้ว ทุกฉากจะวาดใหม่ในเวอร์ชันนี้';

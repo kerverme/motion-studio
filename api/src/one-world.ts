@@ -1,6 +1,6 @@
 import {z} from 'zod';
-import {DEFAULT_SECONDS, LENGTHS, clipCharacters, clipSeconds, type ClipLength} from './clip-length.js';
-import {HOOK_CHARS, HOOK_SECS, LEMO_CPS, REHOOK_SECS, storyFeedback, type StoryProblem} from './story-gate.js';
+import {DEFAULT_SECONDS, LENGTHS, clipCharacters, clipLength, clipSeconds, type ClipLength} from './clip-length.js';
+import {HOOK_CHARS, HOOK_SECS, LEMO_CPS, REHOOK_SECS, storyFeedback, storyProblems, type StoryProblem} from './story-gate.js';
 
 /** "เรื่องสั้นในโลกเดียว": a Lemo clip that tells one short story inside one painted world.
  *
@@ -123,12 +123,13 @@ export function worldProblems(plan: Plan, script: Line[]): StoryProblem[] {
   const add = (en: string, th: string) => { problems.push({en, th}); };
   scenes.forEach((scene, i) => {
     const line = script[i]?.text ?? '', seg = scene.seg, keys = scene.keys ?? [];
-    const lost = [...keys, ...scene.events].flatMap(mark => mark.word && !spoken(line, mark.word) ? [mark.word] : [])
-      .concat((scene.hush ?? []).flatMap(hush => spoken(line, hush.word, hush.occurrence) ? [] : [hush.word]));
-    if (lost.length) add(`creative.scenes ${seg}: ${[...new Set(lost)].map(w => `"${w}"`).join(', ')} in keys, events or hush is not spoken in this line; copy the exact words`, `ฉาก ${seg} มีจังหวะที่อ้างคำซึ่งไม่มีในบท`);
+    const marks = [...keys, ...scene.events].flatMap(mark => mark.word && !spoken(line, mark.word) ? [mark.word] : []);
+    const quiet = (scene.hush ?? []).flatMap(hush => spoken(line, hush.word, hush.occurrence) ? [] : [hush.word]);
+    for (const [lost, where, th] of [[marks, 'keys or events', 'ภาพตรงนั้นจะเกิดตามเวลาของฉากแทน'], [quiet, 'hush', 'ช่วงเงียบตรงนั้นจะไม่เกิด']] as const) if (lost.length)
+      add(`creative.scenes ${seg}: ${[...new Set(lost)].map(w => `"${w}"`).join(', ')} in ${where} is not spoken in this line; copy the exact words`, `ฉาก ${seg} มีจังหวะที่ผูกกับ ${[...new Set(lost)].map(w => `“${w}”`).join(' ')} ซึ่งไม่มีในบท ${th}`);
     if (keys.some((key, n) => n ? key.at <= keys[n - 1].at : key.at !== 0)) add(`creative.scenes ${seg} keys: the first key is at 0 and every next one later than the one before`, `ฉาก ${seg} ลำดับมุมกล้องไม่ถูกต้อง`);
     const pieces = scene.lettering ?? [], long = pieces.filter(piece => letters(piece.text) > PIECE_CHARS);
-    if (bare(pieces.map(piece => piece.text).join('')) !== bare(line)) add(`creative.scenes ${seg} lettering: joined in order the pieces have to be exactly the spoken line, nothing added, left out or reworded`, `ฉาก ${seg} คำบนจอไม่ตรงกับบทพูด`);
+    if (bare(pieces.map(piece => piece.text).join('')) !== bare(line)) add(`creative.scenes ${seg} lettering: joined in order the pieces have to be exactly the spoken line, nothing added, left out or reworded`, `ฉาก ${seg} คำบนจอไม่ตรงกับบทพูด คำที่ต่างไปจะขึ้นเป็นตัวสีขาวธรรมดา`);
     if (long.length) add(`creative.scenes ${seg} lettering: ${long.map(piece => `"${piece.text}"`).join(', ')} has more than ${PIECE_CHARS} characters; split it where the speaker breathes`, `ฉาก ${seg} มีคำบนจอที่ยาวเกินหนึ่งบรรทัด`);
     if (pieces.filter(piece => piece.level === 'punch' || piece.level === 'name').length > 1) add(`creative.scenes ${seg} lettering: one plate or name card per scene at most, or none of them hits`, `ฉาก ${seg} เน้นคำแรงเกินหนึ่งจุด`);
   });
@@ -157,6 +158,14 @@ export function worldProblems(plan: Plan, script: Line[]): StoryProblem[] {
   return problems;
 }
 
+/** What the owner reads before the approval: the weak points that the writer left, and what an edited line no longer fits. Its scenes
+ *  have numbers here, as on the page. */
+export function worldNotes(plan: Plan, script: (Line & {beat: string})[]): string[] {
+  const number = (seg: string) => String(script.findIndex(line => line.id === seg) + 1), lines = script.map(line => ({...line, id: number(line.id)}));
+  const world = plan.world && {...plan.world, beds: plan.world.beds.map(bed => ({...bed, from: number(bed.from), to: number(bed.to)}))};
+  return [...storyProblems(lines, WORLD_SCENE_SECS), ...worldProblems({world, scenes: plan.scenes.map(scene => ({...scene, seg: number(scene.seg)}))}, lines)].map(problem => problem.th);
+}
+
 /** Why such a clip cannot be produced. The renderer gives up on a scene after five minutes, which is about this many seconds of a
  *  painted world with room for a slower voice, and by then its drawing is paid. */
 const RENDER_SECS = 11.5;
@@ -173,10 +182,11 @@ export const worldRests = (plan: Plan | null | undefined) => plan?.world ? plan.
 export const storyForms = (styles: {id: string}[]) => STORY_FORMS.map(id => ({id, styles: styles.map(style => style.id).filter(style => WORLD_STYLES.includes(style)),
   scenes: Object.fromEntries(LENGTHS.map(length => [length.seconds, worldScenes(length)]))}));
 
-/** What this form adds to the sounds of a clip: recordings of the place, words that stand alone, and pictures that go on without a voice. */
-export const worldSounds = (plan: Plan, model_id: string) => ({
+/** What this form adds to the sounds of a clip: recordings of the place, words that stand alone, and pictures that go on without a
+ *  voice. The owner may have changed a line since it was planned, so only a word that is still spoken stands alone. */
+export const worldSounds = (plan: Plan, script: Line[], model_id: string) => ({
   beds: (plan.world?.beds ?? []).map(bed => ({...bed, duration: BED_SECS, model_id})),
-  hushes: plan.scenes.flatMap(scene => (scene.hush ?? []).map(({word, occurrence, seconds}) => ({seg: scene.seg, word, n: occurrence, seconds}))),
+  hushes: plan.scenes.flatMap((scene, i) => (scene.hush ?? []).flatMap(({word, occurrence, seconds}) => spoken(script[i]?.text ?? '', word, occurrence) ? [{seg: scene.seg, word, n: occurrence, seconds}] : [])),
   // The last picture stays longer in every clip.
   rests: plan.scenes.slice(0, -1).flatMap(({seg, rest}) => rest ? [{seg, seconds: rest}] : []),
 });
@@ -185,10 +195,13 @@ export const worldSounds = (plan: Plan, model_id: string) => ({
 export const worldFeedback = (problems: StoryProblem[]) => storyFeedback(problems).replace('and keep the words their sound cues are anchored to.',
   () => 'and send the complete creative scene of every segment whose words, keys, events, lettering, hush or sounds change, because they are tied to the spoken words; a correction of the world goes into world.');
 
-/** What the channel has told in this form lately, so that the next story looks and sounds different. `except`: this draft and the one it rewrites. */
-export async function recentWorlds(db: {query: (sql: string, args: unknown[]) => Promise<{rows: any[]}>}, except: (string | null)[]): Promise<string> {
-  const {rows} = await db.query(`SELECT creative->'selection'->'plan'->'world' AS world, creative->'selection'->'selected'->>'id' AS style FROM drafts
-    WHERE creative->'settings'->>'story_form'='one_world' AND creative->'selection'->'plan' ? 'world' AND status IN ('ready','submitted') AND id<>ALL($1::uuid[]) ORDER BY created_at DESC LIMIT 6`, [except.filter(Boolean)]);
+/** What the channel has told in this form lately, so that the next story looks and sounds different. All versions of one story share
+ *  their research job: such a story counts once, and the one that is being written (`research`) not at all. */
+export async function recentWorlds(db: {query: (sql: string, args: unknown[]) => Promise<{rows: any[]}>}, research: string): Promise<string> {
+  const {rows} = await db.query(`SELECT world, style FROM (
+      SELECT DISTINCT ON (research_job_id) creative->'selection'->'plan'->'world' AS world, creative->'selection'->'selected'->>'id' AS style, created_at FROM drafts
+      WHERE creative->'settings'->>'story_form'='one_world' AND creative->'selection'->'plan' ? 'world' AND status IN ('ready','submitted') AND research_job_id<>$1
+      ORDER BY research_job_id, created_at DESC) AS told ORDER BY created_at DESC LIMIT 6`, [research]);
   return rows.length ? '\n\nThe last short stories of this channel, newest first. Choose another place, another thing that carries the idea, another returning sentence and other light:\n' +
     rows.map(({world, style}) => `- ${world.place} | ${world.hero} | "${world.refrain}" | style: ${style}`).join('\n') : '';
 }
@@ -199,6 +212,9 @@ export const worldScenes = (length: ClipLength): [number, number] => {
   return [Math.min(low, length.max_scenes - 1), Math.min(high, length.max_scenes)];
 };
 
+/** The same length with room for the answer that carries the plan: there are more scenes, and each says more than in another clip. */
+export const worldAnswer = (length: ClipLength): ClipLength => ({...length, output: Math.max(length.output, worldScenes(length)[1] / clipLength(DEFAULT_SECONDS).scenes[1])});
+
 const range = (r: readonly number[]) => `${r[0]}–${r[1]}`;
 /** The writer's instructions in place of those of every other Lemo clip. `research` is the owner's research rule, `opening` how the series begins. */
 export function worldInstructions(given: {series: string; today: string; length: ClipLength; research: string; opening: string}): string {
@@ -206,7 +222,7 @@ export function worldInstructions(given: {series: string; today: string; length:
   return `You write and direct Thai short films for "${given.series}". Today is ${given.today}. This one is a SHORT STORY IN ONE WORLD: an animated 1080×1920 film of ${range(length.aim)} seconds that happens in a single painted place. Viewers forget that something is being explained to them. They feel it first and understand it a moment later.
 
 ## Fact or fable
-Decide this first. When the topic is a person, an event, a number or a finding, the story carries facts: each needs a source that you retrieved, and the pictures illustrate it. When you invent people or a place, it is a fable: it stays recognizable as one, is never told as news or as a true case, its statements are recorded as opinion or assumption, and sources stay empty. Whoever asks for a short story about something real usually wants a fable with the true thing under it: it needs a source only where somebody in the story states it as a fact. A fable needs no research unless it names a real concept or number, and no "สมมติ" in its words. In health content keep uncertainty, and keep experience apart from medical fact.
+Decide this first. When the topic is a person, an event, a number or a finding, the story carries facts: each needs a source that you retrieved, and the pictures illustrate it. When you invent people or a place, it is a fable: it stays recognizable as one, is never told as news or as a true case, its statements are recorded as opinion or assumption, and sources stay empty. Whoever asks for a short story about something real usually wants a fable with the true thing under it: it needs a source only where somebody in the story states it as a fact. A fable needs no research unless it names a real concept or number, and no "สมมติ" in its words${given.opening ? ', except for the count of a name' : ''}. In health content keep uncertainty, and keep experience apart from medical fact.
 ${given.research}
 For sources[].published use the actual publication date or year. If none can be verified, use a different dated source or remove the unsupported claim. Never substitute its access date.
 

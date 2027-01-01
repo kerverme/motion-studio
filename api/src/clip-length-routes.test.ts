@@ -213,6 +213,21 @@ test('the job of a story in one world names its place, its silences and its rest
     const shown:any=await (await app.request('/app/api/studio/drafts/'+id)).json(),silent:any=await (await app.request('/app/api/studio/drafts/'+await ready({story_form:'one_world'}))).json();
     assert.equal(shown.estimated_seconds,silent.estimated_seconds+1,'The clip is longer by its moments without a voice');
     assert.equal(pkg.creative.stage_version,STAGE_VERSION);assert.ok(pkg.music.volume<.2,'The music makes room for the place');
+    // What the writer left, or what an edited line no longer fits, is read before the approval. Nobody is told after it.
+    const read=async(draft:string)=>await (await app.request('/app/api/studio/drafts/'+draft)).json() as any;
+    const plain=await create({creative:{engine:'lemo'}});
+    await db.query("UPDATE drafts SET status='ready',draft=$2,storyboard=$3 WHERE id=$1",[plain,JSON.stringify({title_th:'แสงบนผิวน้ำ',script:script(9,60)}),JSON.stringify({...board(9,60),story_mode:'general'})]);
+    assert.deepEqual([silent.story_notes,'story_notes' in shown,'story_notes' in await read(plain)],[[],false,false]);
+    const edited=await ready({story_form:'one_world'}),other=structuredClone(story.script);other[3].text=other[3].text.replace('สักคำ','เลย');
+    assert.equal((await send('/app/api/creative/'+edited,{script:other},'PATCH')).status,200);
+    assert.ok((await read(edited)).story_notes.some((n:string)=>/^ฉาก 4 .*“สักคำ”/.test(n)));
+    const changed:any=await (await app.request('/app/api/creative/'+edited+'/estimate')).json();
+    const sold:any=await (await send('/app/api/creative/'+edited+'/approve',{revision:changed.revision,quote_hash:changed.quote_hash,confirm:true})).json();
+    assert.deepEqual((await db.query<any>('SELECT package FROM jobs WHERE id=$1',[sold.id])).rows[0].package.hushes.map((h:any)=>h.word),['เส้นเดียว'],'Its silence does not fall on another word');
+    // The moments without a voice count for the chosen length.
+    const half=async(rests:number)=>{const calm=structuredClone(story.creative);for(const scene of calm.scenes.slice(0,rests))scene.rest=1.5;const draft=await ready({story_form:'one_world'},calm);await db.query('UPDATE drafts SET target_seconds=30 WHERE id=$1',[draft]);return (await read(draft)).length_notice;};
+    const seconds=(notice:string)=>Number(notice.match(/^บทยาวราว (\d+) วินาที/)![1]);
+    assert.equal(seconds(await half(2)),seconds(await half(0))+3);
     // The owner may write a longer line than the writer. What cannot be drawn in time is not sold.
     const long=await ready({story_form:'one_world'}),lines=structuredClone(story.script);lines[2].text='ก'.repeat(130);
     const saved_=await send('/app/api/creative/'+long,{script:lines},'PATCH');assert.equal(saved_.status,200,await saved_.clone().text());
@@ -220,6 +235,9 @@ test('the job of a story in one world names its place, its silences and its rest
     assert.equal(refused.lemo_approval.available,false);assert.match(refused.lemo_approval.reason,/^ฉาก 3 มีบทพูดยาวเกินกว่าที่จะวาดได้ทัน/);
     const order=await send('/app/api/creative/'+long+'/approve',{revision:refused.revision,quote_hash:refused.quote_hash,confirm:true});
     assert.equal(order.status,409);assert.match(((await order.json()) as any).error,/ฉาก 3 มีบทพูดยาวเกินกว่าที่จะวาดได้ทัน/);
+    // Nor with an approval that names its own amounts.
+    const detailed=await send('/app/api/creative/'+long+'/approve',{revision:refused.revision,quote_hash:refused.quote_hash,max_usd:10,allocations:{coding:5,narration:1,sfx:1,compute:1,music:1},unknown_ack:true,style_ack:true});
+    assert.equal(detailed.status,409);assert.match(((await detailed.json()) as any).error,/ฉาก 3 มีบทพูดยาวเกินกว่าที่จะวาดได้ทัน/);
     assert.equal((await row(long)).job_id,null);
   }finally{for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];Object.assign(process.env,saved);}
 });
@@ -263,6 +281,11 @@ test('Parallax has its own target length, so the clip length stays at the defaul
     assert.equal(r.status,201,JSON.stringify(answer));
     assert.equal((await row(answer.id)).target_seconds,60);
   }
+  // An order that is complete in every other way: Parallax draws its own stages and knows nothing of one world.
+  const {manual_style,...settings}=sample.creative.settings,before=await count();
+  const both=await send(path,{...order,creative:{...settings,mode:'auto',locked:false,story_form:'one_world'}});
+  assert.equal(both.status,422);assert.equal(((await both.json()) as any).error,'เรื่องสั้นในโลกเดียวใช้ร่วมกับ Parallax ไม่ได้');
+  assert.equal(await count(),before);
 });
 
 test('the page gets the choices and their maxima from the server',async()=>{

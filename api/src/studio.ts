@@ -29,7 +29,7 @@ import { BudgetedFirecrawl, PgResearchBudget, ResearchBudgetError } from './fire
 import { PgSpendStore, SpendGuard, SpendCapError, firecrawlUsdPerCredit, guardedFirecrawl, parseSpendCap, spendMoney, type SpendProvider, type SpendStore } from './planner-spend.js';
 import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchEvidence, webObservedAt, type Seen, type SourceVerification, type WebEvidence } from './source-evidence.js';
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
-import { WORLD_SCENE_SECS, isWorld, recentWorlds, storyForms, worldFeedback, worldInstructions, worldProblems, worldRests, worldSounds } from './one-world.js';
+import { WORLD_SCENE_SECS, isWorld, recentWorlds, storyForms, worldAnswer, worldFeedback, worldInstructions, worldNotes, worldProblems, worldRests, worldSounds } from './one-world.js';
 import { HOOK_CHARS, HOOK_SECS, LEMO_CPS, MAX_STORY_RETURNS, REHOOK_SECS, STORY_LIMITS, storyFeedback, storyNotes, storyProblems, type StoryProblem } from './story-gate.js';
 import { draftRequest } from './draft-request.js';
 import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS, REVIEW_NOTICE, shownError, waitsForReview, withReviewNotice } from './studio-draft-queries.js';
@@ -307,7 +307,10 @@ function toolsFor(a: Active, role: Role) {
 const effortFor = (a: Active, role: Role, effort?: string) => role === 'drawing' ? a.drawingEffort ?? effort : role === 'writing' ? effort : a.drawing ? a.drawingEffort ?? effort : effort;
 const stageFor = (a: Active, role: Role): 'writing' | 'drawing' => role === 'single' ? (a.drawing ? 'drawing' : 'writing') : role;
 // A longer plan needs a longer answer. A separate drawing brain sends one scene at a time, however long the clip is.
-const answerLimit = (limit: number, a: Active, role: Role) => role === 'drawing' ? limit : outputLimit(limit, clipLength(a.target_seconds));
+const answerLimit = (limit: number, a: Active, role: Role) => {
+  const length = clipLength(a.target_seconds);
+  return role === 'drawing' ? limit : outputLimit(limit, a.world ? worldAnswer(length) : length);
+};
 /** A refusal that names what it measured. `fault` is the same for every measurement, so that the third one stops the draft. */
 const refusal = (message: string, fault?: string) => Object.assign(new Error(message), {fault});
 /** Faults of a draft of a chosen length: a call that comes before the script is ready, a script too far off to replace the saved
@@ -529,7 +532,7 @@ function researchRule() {
 }
 // The best clip answers an uncounted nickname this way. Ending on "nobody knows" gives viewers no answer at all.
 const UNCOUNTED_NAME = `If nobody publishes a count (nicknames are not registered), say so in one phrase and give ONE assumption with simple arithmetic from a sourced population figure ("สมมติเล่นๆ ถ้าคนไทยทุกหนึ่งพันคน มี X หนึ่งคน"): say "สมมติ" in the narration and on screen and record it as a claim of kind "assumption". Then let viewers guess a related figure you can cite, reveal it as the payoff (or use the payoff of the requested story) and close by asking for a friend's name. "Unknown" is never the payoff.`;
-const WORLD_NAME_STORY = `- THE NAME: this series asks how many people carry a name. The main person of the story has the requested name X. Segment 1 asks คนชื่อ X ในประเทศไทย มีกี่คน from inside the world, where somebody has a reason to ask it, and the answer belongs to the story that follows. Use the newest official count when one exists and name its year; never present an invented count as fact. ${UNCOUNTED_NAME}`;
+const WORLD_NAME_STORY = `- THE NAME: this series asks how many people carry a name. The main person of the story has the requested name X. Segment 1 asks คนชื่อ X ในประเทศไทย มีกี่คน from inside the world, where somebody has a reason to ask it, and the answer belongs to the story that follows. Studio refuses a plan of this series with a shot that names nobody: every shot names X or another person of the story in characters, also where only their hand, their cup or their empty chair is seen. Use the newest official count when one exists and name its year; never present an invented count as fact. ${UNCOUNTED_NAME}`;
 function oneMinuteInstructions(a: Active, mode: 'name_story' | 'general', directionVersion:0|1, visualVersion:0|1) {
   const be = nowBkk().getUTCFullYear() + 543;
   const research = researchRule();
@@ -1351,7 +1354,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // No unquoted music generation when a default track is unavailable.
     if(row.creative.engine==='lemo')pkg.music={source:row.music_mode==='ai'?'generate':'default',prompt:'Instrumental soundtrack, no vocals. '+selection.plan.analysis.tone,model_id:'music_v1',volume:.2};
     // The place itself is heard under the whole film, so the music makes room for it.
-    if(isWorld(settings))Object.assign(pkg,worldSounds(selection.plan,settings.sfx_model),{music:{...pkg.music,volume:.14}});
+    if(isWorld(settings))Object.assign(pkg,worldSounds(selection.plan,board.script,settings.sfx_model),{music:{...pkg.music,volume:.14}});
     pkg.storyboard=board.shots;
     if(settings.engine==='classic'){
       const problems=[...creativePackageProblems(pkg,board,row.note||''),...deps.validate(pkg)];
@@ -1574,7 +1577,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     userText += recent.length
       ? `\n\nRecent episodes, newest first — ${directionVersion===1?'use for inspiration without breaking this story’s causal continuity':'use a different format than the last two and do not repeat a scene sequence'}:\n${recent.map((r) => `- "${r.title}" | format: ${r.format || 'classic quiz'} | style: ${r.style} | music: ${r.music || '-'} | scenes: ${r.types.join(' > ')}`).join('\n')}`
       : `\n\nEarlier episodes used the classic order hook > number > myth > quiz > reveal > close; choose a different format.`;
-    if (active.world) userText += await recentWorlds(db, [id, row.parent_id]);
+    if (active.world) userText += await recentWorlds(db, researchJob);
     const model = row.model && MODEL_RE.test(row.model) ? row.model : MODEL;
     const effort = useEffort ?? REASONING;
     const narration = parseNarration(row);
@@ -1616,9 +1619,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     if (storyboard) { const problem = referencePresenterProblem(storyboard, recurringCharacter, reqChars[0]?.name); if (problem) throw new Error(problem); }
     let artwork: ArtworkState = saved?.artwork ?? row.artwork ?? emptyArtwork();
     let sceneRepairs: ReturnType<typeof sceneRenderRepairs> = saved?.sceneRepairs ?? sceneRenderRepairs(row.problems, artwork);
-    const lengthOf = (script: StoryboardT['script']) => lengthProblem(length, script, active.lemo ? 'lemo' : 'classic');
+    const lengthOf = (script: StoryboardT['script'], rests = 0) => lengthProblem(length, script, active.lemo ? 'lemo' : 'classic', rests);
     const storyChecks = ({script, creative}: StoryboardT): StoryProblem[] => {
-      const off = lengthOf(script);
+      const off = lengthOf(script, active.world ? worldRests(creative) : 0);
       return [...(off ? [off] : []), ...(active.world ? storyProblems(script, WORLD_SCENE_SECS) : active.lemo ? storyProblems(script) : retentionProblems(script)), ...(active.world && creative ? worldProblems(creative, script) : [])];
     };
     // The run before this one stopped because of the length and drew nothing: this one begins with the repair of that script.
@@ -2643,16 +2646,18 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // How long the script runs, with the pace measured from finished clips. Parallax estimates its own board.
     const lines = dr?.script ?? r.storyboard?.script;
     const script = !r.creative?.parallax && Array.isArray(lines) ? lines.map((s: any) => ({text: String(s.text ?? '')})) : [], engine = r.creative?.engine === 'lemo' ? 'lemo' : 'classic';
-    const estimated = script.length ? Math.round(clipSeconds(script, engine) + worldRests(r.storyboard?.creative)) : null;
+    const plan = r.storyboard?.creative, rests = worldRests(plan), estimated = script.length ? Math.round(clipSeconds(script, engine) + rests) : null;
     // A script with pictures of its own changes only by a new draft, which may be refused. The others are edited on the page.
     const refusal = await refusalView(r), open = !refusal || engine === 'lemo' || !r.creative && !dr?.storyboard;
-    const notice = script.length && r.status === 'ready' ? lengthNotice(clipLength(r.target_seconds), script, engine, open) : null;
+    const notice = script.length && r.status === 'ready' ? lengthNotice(clipLength(r.target_seconds), script, engine, open, rests) : null;
+    // The weak points of a story in one world are no reason to refuse it. The owner reads them before the approval.
+    const notes = script.length && r.status === 'ready' && isWorld(r.creative?.settings) && plan?.world ? {story_notes: worldNotes(plan, lines)} : {};
     let costs=r.job_status==='READY_TO_POST'?(await costsByJob(pool,[r.job_id])).get(r.job_id):undefined;
     if(!r.creative&&r.status==='ready'&&r.draft){
       const parsed=Draft.safeParse(r.draft);
       if(parsed.success)costs=legacyQuote(r,buildPackage(r.topic,parsed.data,r.draft.research_seen||[]));
     }
-    return c.json({ ...summary(r),estimated_seconds:estimated,length_notice:notice,...(r.creative?.parallax?{}:{clip_lengths:lengthOptions(ONE_MINUTE_LIMITS)}),...(r.creative?.engine==='lemo'&&!r.creative.parallax?{story_forms:storyForms(lemoStyles())}:{}),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
+    return c.json({ ...summary(r),estimated_seconds:estimated,length_notice:notice,...notes,...(r.creative?.parallax?{}:{clip_lengths:lengthOptions(ONE_MINUTE_LIMITS)}),...(r.creative?.engine==='lemo'&&!r.creative.parallax?{story_forms:storyForms(lemoStyles())}:{}),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       brain_labels: draftBrainLabels(r),
       research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r),
       rewrite_refusal: refusal, research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });

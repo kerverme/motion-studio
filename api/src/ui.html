@@ -171,6 +171,7 @@ input[type=datetime-local],input[type=password]{width:100%;padding:10px 12px;bor
 .radio{display:flex;gap:10px;align-items:center;padding:6px 0;cursor:pointer}
 .err{color:var(--bad);font-size:14px;min-height:1px}
 .note{font-size:13.5px;color:var(--ink-2);background:var(--accent-soft);border-radius:var(--r-md);padding:10px 12px}
+.story-notes ul{margin:6px 0;padding-left:20px}.story-notes li{margin:3px 0}
 .summary li{margin:6px 0}
 .summary .cap{white-space:pre-wrap;color:var(--ink-2);font-size:13.5px}
 
@@ -1409,6 +1410,9 @@ const clipChosen=d=>d.target_seconds&&d.target_seconds!==60?clipName(d.target_se
 const clipRuns=d=>d.estimated_seconds?' · คลิปยาวราว '+fmtDur(d.estimated_seconds)+(clipChosen(d)?' (เลือกไว้ '+clipChosen(d)+')':''):'';
 // A finished draft whose script misses the chosen length: the owner reads it before the approval.
 const lengthNotice=d=>d.length_notice?h('div',{class:'note'},d.length_notice):'';
+// The weak points of a short story in one world. They never stop an order, so they stand where it is given.
+const storyNotes=d=>d.story_notes?.length?h('section',{class:'note story-notes','aria-label':'จุดที่ควรดูก่อนยืนยันผลิต'},h('b',{},'จุดที่ควรดูก่อนยืนยันผลิต'),
+  h('ul',{},d.story_notes.map(text=>h('li',{},text))),'ผลิตต่อได้เลยถ้าเรื่องดีพอแล้ว ถ้าไม่ ให้แก้บทเองหรือสั่งเขียนใหม่ด้านล่าง'):'';
 function lengthPicker(lengths,seconds){
   const select=h('select',{class:'field','aria-label':'ความยาวคลิป'},lengths.map(l=>h('option',{value:l.seconds},l.label)));
   select.value=String(seconds);
@@ -2625,13 +2629,13 @@ function sceneWords(scene,line,editable){
   return h('div',{class:'scene-words'},h('span',{class:'sub'},'ตัวหนังสือบนจอ'+(editable?' · แตะคำเพื่อเปลี่ยนสีหรือลูกเล่น':'')),box,choices,changed);
 }
 // Studio moves the camera of such a story from mark to mark, and stops every sound where one word stands alone.
-function sceneMarks(plan,scene,i){
+function sceneMarks(plan,scene,i,line){
   const places=new Map(plan.world.spots.map(spot=>[spot.id,spot.what])),marks=[];
   scene.keys.forEach((key,at)=>{
     const before=scene.keys[at-1],step=before?.spot!==key.spot?places.get(key.spot):key.zoom>before.zoom*1.03?'เข้าใกล้':key.zoom<before.zoom/1.03?'ถอยออก':'';
     if(step)marks.push(step);
   });
-  const rest=i<plan.scenes.length-1&&scene.rest,quiet=[...scene.hush.map(hush=>'เงียบทุกเสียงที่คำว่า “'+hush.word+'” '+hush.seconds+' วินาที'),rest?'พูดจบแล้วภาพเดินต่อ '+rest+' วินาที':''].filter(Boolean);
+  const rest=i<plan.scenes.length-1&&scene.rest,said=({word,occurrence=0})=>line.split(word).length-1>occurrence,quiet=[...scene.hush.filter(said).map(hush=>'เงียบทุกเสียงที่คำว่า “'+hush.word+'” '+hush.seconds+' วินาที'),rest?'พูดจบแล้วภาพเดินต่อ '+rest+' วินาที':''].filter(Boolean);
   return [h('p',{class:'sub'},'กล้อง: '+marks.join(' → ')),quiet.length?h('p',{class:'sub'},quiet.join(' · ')):''];
 }
 async function creativeDraftView(body,d,refresh,close){
@@ -2661,7 +2665,7 @@ async function creativeDraftView(body,d,refresh,close){
   editor.addEventListener('input',markEdited);
   editor.addEventListener('change',markEdited);
   if(d.job_id)body.append(status,details,err);
-  else put(body,title,runs,lengthNotice(d),production,status,details,editable&&!d.rewrite_refusal?lengthRewrite(d,close,shownSettings,unsaved):'',err);
+  else put(body,title,runs,lengthNotice(d),storyNotes(d),production,status,details,editable&&!d.rewrite_refusal?lengthRewrite(d,close,shownSettings,unsaved):'',err);
   const savedWriter=settings.writing_brain||{provider:d.model?.startsWith('claude-')?'anthropic':'openai',model:d.model,reasoning:d.reasoning||(d.model?.startsWith('claude-')?'auto':'medium')};
   const savedDrawing=settings.scene_brain||{provider:'openai',model:d.model};
   const sceneBrain=lemoBrains({review:true,mode:settings.brain_mode,writing:savedWriter,
@@ -2729,7 +2733,7 @@ async function creativeDraftView(body,d,refresh,close){
     }
     const chars=h('input',{class:'field',value:scene.characters.join(', '),disabled:!editable||creative.engine!=='lemo','aria-label':'ตัวละคร '+scene.seg});chars.addEventListener('input',()=>scene.characters=chars.value.split(',').map(x=>x.trim()).filter(Boolean));
     const cues=scene.sound.cues.map(c=>{const el=h('textarea',{class:'field',value:c.prompt,disabled:!editable,'aria-label':'เสียง '+c.id});el.value=c.prompt;el.addEventListener('input',()=>c.prompt=el.value);return h('label',{class:'sub'},c.word+' · '+c.duration+' วินาที',el);});
-    return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),text,world?sceneWords(scene,text,editable):'',redrawForm(scene.seg),...fields,h('label',{class:'sub'},'ตัวละคร (คั่นด้วย ,)',chars),h('p',{class:'sub'},'การเคลื่อนไหว: '+scene.events.map(e=>e.action).join(' → ')),world?sceneMarks(plan,scene,i):'',h('details',{},h('summary',{},'เสียงประกอบ · '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])),h('p',{},scene.sound.reason),...cues));
+    return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),text,world?sceneWords(scene,text,editable):'',redrawForm(scene.seg),...fields,h('label',{class:'sub'},'ตัวละคร (คั่นด้วย ,)',chars),h('p',{class:'sub'},'การเคลื่อนไหว: '+scene.events.map(e=>e.action).join(' → ')),world?sceneMarks(plan,scene,i,script[i].text):'',h('details',{},h('summary',{},'เสียงประกอบ · '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])),h('p',{},scene.sound.reason),...cues));
   });
   // A finished clip stays as it is and gets a new version. A version that is not approved yet collects the requests.
   async function sceneRequest(request){

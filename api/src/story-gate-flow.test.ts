@@ -310,6 +310,8 @@ test('a story in one world has its own instructions and contract, and a weak wor
       assert.ok(planTool(body).required.includes('world'));
       const revision=body.tools.find((t:any)=>t.name==='revise_story').parameters;
       assert.ok(revision.properties.world&&revision.properties.segments.items.properties.creative);assert.deepEqual(revision.required,[]);
+      // Up to eleven scenes, and each says more than usual.
+      assert.equal(body.max_output_tokens,33000);
       return ['plan_story',weak];
     },
     body=>{
@@ -338,18 +340,49 @@ test('a world that could not be drawn is never saved, and what stays weak after 
   assert.match(gateLines(row.lines).at(-1)!,/ยังเหลือ 1 จุด.*ชื่อของแนวคิด “ไหมที่มองไม่เห็น” ยังไม่ถูกพูด/);
 });
 
+test('a longer story of this form may be answered in full, and every other draft keeps its instructions and its limit',async()=>{
+  const limit=async(fields:Record<string,unknown>)=>{let asked:any;await run(await seed(fields),[body=>{asked=body;return null;}]);return asked;};
+  const form={topic:tale.topic,creative:{engine:'lemo',settings:world}};
+  for(const [seconds,most] of [[30,24000],[90,42000],[120,48000],[180,64000]])assert.equal((await limit({...form,target_seconds:seconds})).max_output_tokens,most,String(seconds));
+  for(const fields of [{},{creative:null,story_mode:'name_story'}]){
+    const asked=await limit(fields);
+    assert.equal(asked.max_output_tokens,24000);
+    assert.doesNotMatch(asked.instructions,/one world|refrain|lettering|hush|world\.|fable/i,'Nothing of the form slips into the instructions of other clips');
+    const tools=JSON.stringify(asked.tools);
+    for(const name of ['world','keys','lettering','hush','rest','set'])assert.ok(!tools.includes(`"${name}":{`),name);
+  }
+});
+
+test('a story about a name asks its question from inside the world and shows somebody in every scene',async()=>{
+  let said='';
+  await run(await seed({topic:'คนชื่อ กัน',story_mode:'name_story',creative:{engine:'lemo',settings:world}}),[body=>{said=body.instructions;return null;}]);
+  assert.match(said,/THE NAME: this series asks how many people carry a name/);
+  // The storyboard of a name story is refused when a shot names nobody, and the assumption has to be called one.
+  assert.match(said,/every shot names X or another person of the story in characters/);
+  assert.match(said,/no "สมมติ" in its words, except for the count of a name/);
+});
+
 test('the writer hears what the last stories of this form were, but not the one that it rewrites; other drafts hear nothing of it',async()=>{
   const selection=chooseStyle(tale.creative,world,tale.script);
   const told=(place:string,refrain:string)=>({engine:'lemo',settings:world,selection:{...selection,plan:{...selection.plan,world:{...selection.plan.world!,place,refrain}}}});
   const parent=await seed({status:'ready',creative:told('โรงน้ำแข็งเก่า','เดี๋ยวก็ละลาย')});
   await seed({status:'ready',creative:told('ท่าเรือข้ามฟาก','ไปแป๊บเดียว')});
   await seed({status:'discarded',creative:told('ร้านที่เจ้าของไม่เอา','ช่างมัน')});
+  // The same story twice: as it was written first, and written again.
+  const family=crypto.randomUUID();
+  await seed({status:'submitted',research_job_id:family,created_at:'2026-12-01',creative:told('ตลาดเช้าริมคลอง','แถมให้')});
+  await seed({status:'ready',research_job_id:family,created_at:'2026-12-02',creative:told('ตลาดเย็นริมคลอง','แถมให้นะ')});
   const said:string[]=[];
   const listen:Turn=body=>{said.push(JSON.stringify(body.input));return null;};
-  await run(await seedTale({parent_id:parent}),[listen]);
+  await run(await seedTale({parent_id:parent,research_job_id:(await read(parent)).research_job_id}),[listen]);
   await run(await seed(),[listen]);
   assert.match(said[0],/Choose another place.*ท่าเรือข้ามฟาก.*ไปแป๊บเดียว.*style: rubber-hose/);
   assert.doesNotMatch(said[0],/โรงน้ำแข็งเก่า|ร้านที่เจ้าของไม่เอา/);assert.doesNotMatch(said[1],/ท่าเรือข้ามฟาก/);
+  assert.match(said[0],/ตลาดเย็นริมคลอง/);assert.doesNotMatch(said[0],/ตลาดเช้าริมคลอง/,'A story that was written again counts once, as it is now');
+  // A new attempt after a failed rewrite, or a rewrite of a rewrite: its direct parent is not the story itself.
+  const failed=await seed({status:'failed',research_job_id:family,creative:{engine:'lemo',settings:world}});
+  await run(await seedTale({parent_id:failed,research_job_id:family}),[listen]);
+  assert.doesNotMatch(said[2],/ริมคลอง/,'No version of the story that is written again');assert.match(said[2],/ท่าเรือข้ามฟาก/);
   await query("UPDATE drafts SET status='discarded' WHERE status='ready' AND creative->'settings' ? 'story_form'");
 });
 

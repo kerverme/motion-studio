@@ -3,7 +3,7 @@ import type {Hono,Context,Next} from 'hono';
 import type pg from 'pg';
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
-import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,hash} from './creative.js';
+import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,hash,undrawable} from './creative.js';
 import {continuation,finishedScenes,lastDrawn,pictureSource,sceneStates,startingPoint} from './scene-reuse.js';
 import {brainFor,sceneCatalog,SceneBrain} from './lemo-scene-models.js';
 import {approveLemoRepair,reviseRepairQuote,repairPricing} from './lemo-repair-approval.js';
@@ -113,7 +113,11 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
         // The single confirmation acknowledges the displayed quote, including its
         // unknown-price and style notices. No client-supplied allocations are trusted.
         b={revision:input.revision,quote_hash:input.quote_hash,max_usd:recommendation.max_usd,allocations:recommendation.allocations,unknown_ack:true,style_ack:true};
-      }else b=input;
+      }else{
+        const reason=undrawable(r.creative,pkg.script);
+        if(reason)throw Error(reason);
+        b=input;
+      }
       if(q.unknown.length&&!b.unknown_ack)throw Error('Unknown prices require explicit bounded approval');
       if(r.creative.selection.low_confidence&&!b.style_ack)throw Error('Review uncertain style selection first');
       if(b.max_usd>r.creative.settings.max_usd)throw Error('Approval exceeds the project budget');

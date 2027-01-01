@@ -2,8 +2,8 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {CreativePlan,CreativeSettings,chooseStyle,creativePlanTool,creativePrompt,estimateCreative,lemoStyles,worldRepairTool} from './creative.js';
-import {BED_SECS,World,LETTERING_VERSION,PIECE_CHARS,STAGE_VERSION,WORLD_LAST_CHARS,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldTooLong,worldFeedback,worldInstructions,worldProblems,worldScenes,worldSounds} from './one-world.js';
-import {clipLength} from './clip-length.js';
+import {BED_SECS,World,LETTERING_VERSION,PIECE_CHARS,STAGE_VERSION,WORLD_LAST_CHARS,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldTooLong,worldFeedback,worldInstructions,worldNotes,worldProblems,worldScenes,worldSounds} from './one-world.js';
+import {clipLength,lengthNotice,lengthProblem} from './clip-length.js';
 import {storyProblems} from './story-gate.js';
 import {reviseStoryboard,Storyboard} from './storyboard.js';
 import {sceneStates} from './scene-reuse.js';
@@ -82,7 +82,7 @@ test('words on screen are the spoken line, and every moment hangs on a word that
   assert.match(found(s=>{s.script[3].text=long+' ข้าง';s.creative.scenes[3].lettering=[{text:long,level:'say',trick:'none',en:''},{text:'ข้าง',level:'say',trick:'none',en:''}];}).join('\n'),new RegExp(`has more than ${PIECE_CHARS} characters`));
   const lost=found(s=>{s.creative.scenes[2].keys[1].word='ถักเร็ว';s.creative.scenes[2].events[0].word='แมว';s.creative.scenes[3].hush[0].occurrence=3;});
   assert.equal(lost.length,2);
-  assert.match(lost[0],/s3: "ถักเร็ว", "แมว" in keys, events or hush is not spoken/);assert.match(lost[1],/s4: "สักคำ"/);
+  assert.match(lost[0],/s3: "ถักเร็ว", "แมว" in keys or events is not spoken/);assert.match(lost[1],/s4: "สักคำ" in hush is not spoken/);
   assert.match(found(s=>{s.creative.scenes[0].keys[0].at=.2;})[0],/s1 keys: the first key is at 0/);
   assert.match(found(s=>{s.creative.scenes[4].lettering[1].level='punch';})[0],/s5 lettering: one plate or name card per scene/);
 });
@@ -128,7 +128,7 @@ test('a scene that the renderer cannot finish in time is named before anything i
 
 test('the place is heard under the whole film, single words stand alone, and some pictures go on without a voice',()=>{
   const s=copy();s.creative.scenes[3].rest=.8;s.creative.scenes.at(-1).rest=1.2;
-  const sounds=worldSounds(CreativePlan.parse(s.creative),'eleven_text_to_sound_v3');
+  const sounds=worldSounds(CreativePlan.parse(s.creative),s.script,'eleven_text_to_sound_v3');
   assert.deepEqual(sounds.beds,[{id:'room',prompt:story.creative.world.beds[0].prompt,gain:.12,from:'s1',to:'s7',duration:BED_SECS,model_id:'eleven_text_to_sound_v3'}]);
   assert.deepEqual(sounds.hushes,[{seg:'s4',word:'สักคำ',n:0,seconds:.8},{seg:'s5',word:'เส้นเดียว',n:0,seconds:.7}]);
   assert.deepEqual(sounds.rests,[{seg:'s4',seconds:.8}],'The last picture stays by itself');
@@ -137,6 +137,39 @@ test('the place is heard under the whole film, single words stand alone, and som
   const priced=(p:any)=>estimateCreative(row,p,rates).items.find((i:any)=>i.category==='sfx')!;
   assert.deepEqual([priced(pkg).quantity,priced(pkg).estimated_usd],[2+BED_SECS,.002*(2+BED_SECS)],'The price counts every second that is ordered');
   assert.equal(priced({...pkg,sfx:[]}).estimated_usd,.002*BED_SECS,'also when no scene has an effect');
+});
+
+test('a silence is ordered only for words that are still spoken',()=>{
+  const words=(text:string,hush:unknown[])=>{const s=copy();s.script[3].text=text;s.creative.scenes[3].hush=hush;return worldSounds(s.creative,s.script,'m').hushes.filter(h=>h.seg==='s4').map(h=>[h.word,h.n]);};
+  const line=story.script[3].text,kept={word:'สักคำ',occurrence:0,seconds:.8};
+  assert.deepEqual(words(line,[kept]),[['สักคำ',0]]);
+  assert.deepEqual(words(line.replace('สักคำ','เลย'),[kept]),[],'The owner has changed the words that it belongs to');
+  assert.deepEqual(words('ฝนตก แล้วฝนตกอีก',[{...kept,word:'ฝนตก',occurrence:1},{...kept,word:'ฝนตก',occurrence:2}]),[['ฝนตก',1]],'and only as often as they are said');
+});
+
+test('the owner reads what is left in the story, with the scenes numbered as on the page',()=>{
+  assert.deepEqual(worldNotes(story.creative,story.script),[]);
+  const s=copy();
+  // Segment ids are words of the writer; the page says "ฉาก 4".
+  const names=['wet','nest','wait','bag','years','gone','you'],renamed=JSON.parse(JSON.stringify(s).replace(/"s([1-7])"/g,(_,n)=>`"${names[n-1]}"`));
+  renamed.script[3].text=renamed.script[3].text.replace('สักคำ','เลย')+' '+'ก'.repeat(40);renamed.script[4].beat='info';renamed.creative.world.beds[0].to='years';
+  const notes=worldNotes(renamed.creative,renamed.script);
+  assert.ok(notes.some(n=>/^ฉาก 4 ยาวราว .* วินาที เกิน 9 วินาที/.test(n)),notes.join('\n'));
+  assert.ok(notes.some(n=>/^ฉาก 4 .*“สักคำ”/.test(n)),'It names the words that are gone');
+  assert.ok(notes.some(n=>/^ฉาก 4 คำบนจอไม่ตรงกับบทพูด/.test(n)));assert.ok(notes.some(n=>/^ไม่มีเสียงบรรยากาศในฉาก 6, 7$/.test(n)));
+  assert.ok(notes.some(n=>/ไม่มีช่วงเฉลย/.test(n)));
+  assert.doesNotMatch(notes.join('\n'),/[a-z]/,'Nothing of the plan is left untranslated');
+});
+
+test('moments without a voice belong to the length of the clip',()=>{
+  const script=(chars:number)=>[{text:'ก'.repeat(chars)}],three=clipLength(180);
+  assert.equal(lengthProblem(three,script(1730),'lemo'),null);
+  const long=lengthProblem(three,script(1730),'lemo',5)!;
+  assert.match(long.en,/runs about 170 seconds with 5 s in which nobody speaks/);assert.match(long.en,/which is 1470–1680 characters, so remove 50–260 characters/);
+  assert.match(lengthNotice(three,script(1730),'lemo',true,5)!,/^บทยาวราว 2 นาที 50 วินาที/);
+  assert.equal(lengthProblem(three,script(1500),'lemo',5),null,'They also fill a script that is a little short');
+  assert.ok(lengthProblem(three,script(1500),'lemo'));
+  assert.equal(lengthNotice(three,script(1730),'lemo'),null);assert.equal(lengthProblem(clipLength(60),script(9000),'lemo',5),null,'One minute has its own limits');
 });
 
 test('a moment without a voice takes its time from the line, and the place is never silent by accident',()=>{
@@ -225,6 +258,7 @@ test('a kept picture stays when only its words, silence or sound change; another
   assert.deepEqual(states(p=>{plan(p).scenes[2].keys[0].zoom=4;}),['kept','kept','edited','kept','kept','kept','kept']);
   assert.deepEqual(new Set(states(p=>{for(const scene of plan(p).scenes)scene.transition='match cut';})),new Set(['kept']),'The camera marks make a match cut, nobody draws it');
   assert.deepEqual(new Set(states(p=>{plan(p).world.moods[1].dark=.2;})),new Set(['edited']));
+  assert.deepEqual(new Set(states(p=>{p.creative.stage_version='one-world-v2';})),new Set(['edited']),'A picture of another stage does not fit to the others');
 });
 
 test('server and worker mean the same stage and the same lettering',()=>{
