@@ -285,6 +285,12 @@ class OneWorld(Versions):
                   answer('S3', tokens=5000), answer(tokens=5000), scene_review=REVIEW, drawing_rates=self.PRICE)
         self.assertEqual(self.verdicts(), {'s1': 'repaired', 's2': 'kept', 's3': 'kept'})
 
+    def test_a_very_dear_world_gets_no_second_look_and_leaves_the_money_to_the_scenes(self):
+        # $0.80 for the world. Another answer about it costs as much, and then three scenes at half of it might not fit any more.
+        self.clip(answer('S1', WORLD, tokens=40000), answer('S2', tokens=5000), answer(tokens=5000), answer('S3', tokens=5000), answer(tokens=5000),
+                  scene_review=REVIEW, drawing_rates=self.PRICE)
+        self.assertEqual(self.verdicts(), {'s1': 'skipped', 's2': 'kept', 's3': 'kept'})
+
     def test_a_dear_world_does_not_end_the_film_before_its_second_scene(self):
         # The world costs $1.40. A second request at this price would be too much, but a scene costs a fraction of it.
         self.clip(answer('S1', WORLD, tokens=70000), answer('S2', tokens=5000), answer('S3', tokens=5000), drawing_rates=self.PRICE)
