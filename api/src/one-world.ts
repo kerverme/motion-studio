@@ -13,6 +13,8 @@ export const STORY_FORMS = ['one_world'] as const;
 export type StoryForm = typeof STORY_FORMS[number];
 /** What an approved clip asks of its worker, which refuses a version that it does not know: VERSION in lemo-worker/lemo_worker/stage.py. */
 export const STAGE_VERSION = 'one-world-v1';
+/** How its words are written, which the free repair of the words names: VERSION in lemo-worker/lemo_worker/lettering.py. */
+export const LETTERING_VERSION = 'one-world-lettering-v1';
 /** The styles that can carry one illustrated world. The others are charts, interfaces, photographs or pure typography. */
 export const WORLD_STYLES: readonly string[] = ['crayon-book', 'watercolor', 'impasto', 'colored-pencil', 'ink-wash', 'shadow-puppet', 'ukiyoe', 'papercut-red', 'paper-lantern',
   'stained-glass', 'gilded-illumination', 'risograph', 'woodcut', 'engraving', 'silkscreen-poster', 'printed-long-take', 'pop-art', 'art-deco', 'bauhaus-shapes', 'flat-space-explainer',
@@ -20,9 +22,12 @@ export const WORLD_STYLES: readonly string[] = ['crayon-book', 'watercolor', 'im
   'paper-popup', 'tilt-shift', 'lowpoly-island', 'isometric-picture-book', 'crayon-world'];
 export const isWorld = (settings: {story_form?: string | null} | null | undefined) => settings?.story_form === 'one_world';
 
-// A scene has to render within 300 seconds. Nine seconds of narration leave room for a slow voice and for the tail of the last scene.
+// A scene has to render within 300 seconds. Nine seconds of narration leave room for a slow voice. The last picture stays longer than
+// its words.
 export const WORLD_SCENE_SECS = 9;
+const TAIL_SECS = 1.8;
 export const WORLD_SCENE_CHARS = Math.floor(WORLD_SCENE_SECS * LEMO_CPS);
+export const WORLD_LAST_CHARS = Math.floor((WORLD_SCENE_SECS - TAIL_SECS) * LEMO_CPS);
 /** What fits on one line of lettering. */
 export const PIECE_CHARS = 26;
 const AVERAGE_SCENE_SECS = 7.4, CLOSE = 2.5;
@@ -42,6 +47,7 @@ export const World = z.object({
   second: Said.optional().describe('only when scenes use set 2: what the same place is in its second version'),
   shape: z.enum(['frame', 'wide', 'tall']).describe('frame: one picture; wide: two pictures side by side; tall: two pictures on top of each other'),
   horizon: z.number().min(.15).max(.95).describe('where sky or wall meets the ground, 0 top to 1 bottom of the world'),
+  person: z.number().min(.04).max(.5).describe('how tall a grown-up stands, as a part of the height of one picture at zoom 1'),
   spots: z.array(z.object({id: Id, x: Part.describe('0 left to 1 right edge of the world'), y: Part.describe('0 top to 1 bottom of the world'), what: Said}).strict()).min(3).max(10),
   moods: z.array(Mood).min(2).max(5),
   measure: z.object({
@@ -121,6 +127,8 @@ export function worldProblems(plan: Plan, script: Line[]): StoryProblem[] {
     if (long.length) add(`creative.scenes ${seg} lettering: ${long.map(piece => `"${piece.text}"`).join(', ')} has more than ${PIECE_CHARS} characters; split it where the speaker breathes`, `ฉาก ${seg} มีคำบนจอที่ยาวเกินหนึ่งบรรทัด`);
     if (pieces.filter(piece => piece.level === 'punch' || piece.level === 'name').length > 1) add(`creative.scenes ${seg} lettering: one plate or name card per scene at most, or none of them hits`, `ฉาก ${seg} เน้นคำแรงเกินหนึ่งจุด`);
   });
+  const tail = letters(script.at(-1)?.text ?? '');
+  if (tail > WORLD_LAST_CHARS && tail <= WORLD_SCENE_CHARS) add(`the last segment has ${tail} characters without spaces, and its picture stays ${TAIL_SECS} s after the voice: at most ${WORLD_LAST_CHARS}, or the scene can fail to render`, 'ประโยคปิดเรื่องยาวเกินไป ภาพสุดท้ายต้องค้างต่ออีกเล็กน้อยหลังเสียงจบ');
   const returns = script.filter(line => bare(line.text).includes(bare(world.refrain))).length;
   if (returns < 2) add(`the refrain "${world.refrain}" is spoken in ${returns} segment${returns === 1 ? '' : 's'}; the same words have to return in a later segment, where they mean something else`, `ประโยคซ้ำ “${world.refrain}” ยังไม่กลับมาอีกครั้งในเรื่อง`);
   if (world.idea && !script.some(line => bare(line.text).includes(bare(world.idea)))) add(`the name of the idea "${world.idea}" is never spoken; say it once, late in the story, or leave idea empty`, `ชื่อของแนวคิด “${world.idea}” ยังไม่ถูกพูดในเรื่อง`);
@@ -175,7 +183,7 @@ For sources[].published use the actual publication date or year. If none can be 
 Two outlines, to show the shape only. Never reuse them: (1) A rain barrel behind a noodle shop, nearly empty at dawn > the evening before it was full and a boy took one ladle: "ตักเดียวเอง" > everybody takes one, the light turns orange, the barrel sinks > each of them saw only their own ladle > at night a pan catches fire and the barrel answers with a hollow sound > the grandmother pours the last one: "ตักเดียวเอง" > what it is called > what have you taken only one ladle of? > the barrel at dawn. (2) A wall in a repair shop where every clock that runs again is hung up: it fills, and the last empty nail is for the one that the repairer's father never came to collect.
 
 ## The words (script[].text), read by a synthetic Thai voice at about ${LEMO_CPS} characters per second without spaces
-- ${low}–${high} segments with together ${chars} characters without spaces${length.seconds === DEFAULT_SECONDS ? '' : `; the owner chose about ${length.seconds} seconds, and Studio counts the characters`}. One segment is one scene: one or two sentences, at most ${WORLD_SCENE_CHARS} characters without spaces (${WORLD_SCENE_SECS} s), because a longer scene can fail to render. Count them.
+- ${low}–${high} segments with together ${chars} characters without spaces${length.seconds === DEFAULT_SECONDS ? '' : `; the owner chose about ${length.seconds} seconds, and Studio counts the characters`}. One segment is one scene: one or two sentences, at most ${WORLD_SCENE_CHARS} characters without spaces (${WORLD_SCENE_SECS} s), because a longer scene can fail to render; the last one at most ${WORLD_LAST_CHARS}, because its picture stays a little longer. Count them.
 - Segment 1 has beat "hook" and at most ${HOOK_CHARS} characters (${HOOK_SECS} s). It puts the thing and its trouble into one sentence, in the middle of the situation. No greeting, no "รู้หรือไม่", no "วันนี้เราจะมา", no announcement of a topic.
 - RE-HOOK at least every ${REHOOK_SECS} s: a segment with beat "rehook" turns the story with a discovery, a consequence or something nobody expected to see. In practice every second segment until the payoff.
 - "payoff" marks the segment that answers what the opening promised, "info" everything between. The last segment has beat "cta".
@@ -198,7 +206,8 @@ export const worldPlanPrompt = (styles: string, settings: unknown) => `
 Include the complete creative object in the same plan_story call. Analyze the actual story, not keywords. Reasons and directions in Thai, descriptions of sounds in English. All positions and amounts are parts from 0 to 1 unless the field says otherwise.
 - candidates: one to three styles of the list below whose material carries this story, with honest scores. In manual mode include the style that the owner chose. identity: one stable look for the whole film. Describe every person by age, build, hair and clothes with their colors, so that they are recognized from far away.
 - world.place, hero, look: what a painter has to know: materials, colors, sizes, what stands beside what. shape "frame" for a room, a yard, a boat; "wide" when the story travels sideways; "tall" when it goes up or down.
-- world.spots: what the camera aims at and where people stand. Put each where it really is: people stand on the ground, a little below the horizon; the sky is above it. A face, a hand or a small thing that is seen closer than zoom ${CLOSE} is a spot of its own at its own height, otherwise the picture shows shoes. The thing that carries the idea is a spot. Keep them at least 0.1 apart.
+- world.person: how tall a grown-up stands, as a part of the height of one picture: about 0.15 out of doors, 0.25 in a room. Everything in the world is built to it.
+- world.spots: what the camera aims at and where people stand. Put each where it really is: people stand on the ground, a little below the horizon; the sky is above it. The camera holds the spot a little above the middle of the picture, so a spot at somebody's feet shows the whole person only up to a zoom of about 0.4 / person. For a closer look the face, the hands or the small thing is a spot of its own at its own height (a face is 0.9 × person above the ground, half of that in a tall world), otherwise the picture shows shoes. The thing that carries the idea is a spot. Keep them at least 0.1 apart.
 - world.moods: two to five states of light and weather, clearly different in color. They pass in the order of the story, and the last key comes back to the first.
 - world.measure: what exactly is full at level 1 and empty at level 0 in the picture, with the numbers that belong to it, for example full 100 and empty 0, or full 1 and empty 12; unit in Thai. badge only when the story counts.
 - world.beds: one or two quiet loops of the place itself (rain on a tin roof, a far road, a humming fridge). gain about 0.1. A second bed is for the turn.

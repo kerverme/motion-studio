@@ -23,7 +23,8 @@ from .previous import in_plan_order, take_over
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .review import final_source
 from .scene_providers import scene_brain
-from .typography import LEGACY_VERSION, prepare_source
+from .stage import kept, prepare
+from .typography import LEGACY_VERSION
 
 FILES = {'video.mp4': 'scene_video', **{f'preview-{i}.png': 'preview' for i in range(3)}, 'metadata.json': 'render_metadata'}
 LIMIT = 96 * 1024 * 1024
@@ -171,7 +172,7 @@ def scene_result(ctx,seg,identity,source,result):
     return {'seg':seg,'identity':identity,'source_key':source['source_key'],'video_key':result['artifacts']['video.mp4'],
             'previews':[result['artifacts'][f'preview-{i}.png'] for i in range(3)],
             'typography_version':source.get('typography_version') or ctx.pkg['creative'].get('typography_version',LEGACY_VERSION),
-            'metadata':result['usage'],'provenance':source.get('provenance',{})}
+            'metadata':result['usage'],'provenance':source.get('provenance',{}),**kept(ctx,seg)}
 
 
 def written_source(ctx, scene, duration):
@@ -310,7 +311,7 @@ def inspect_job(ctx):
                 quote['replaces'][seg] = previous  # The approved replacement was never submitted.
             # Bind a new quote to the exact scene HTML after local preparation.
             # Completed clips and unsettled calls above keep their historical identity.
-            prepared=prepare_source(Path(source_path).read_text(),source.get('typography_version') or creative.get('typography_version',LEGACY_VERSION))
+            prepared=prepare(ctx,seg,Path(source_path).read_text(),source.get('typography_version') or creative.get('typography_version',LEGACY_VERSION))
             prepared_hash=hashlib.sha256(prepared.encode()).hexdigest()
             quote['sources'][seg]['prepared_sha256']=prepared_hash
             rejected=prior.get('rewrite_sources',{}).get(seg,{})

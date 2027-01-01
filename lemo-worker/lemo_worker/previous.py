@@ -5,6 +5,7 @@ import math
 
 from motion_worker import audio
 from motion_worker.creative_ledger import digest
+from .stage import SILENT, fits, painted, timed
 from .stills import extract, moments, picture
 from .typography import LEGACY_VERSION
 
@@ -41,14 +42,6 @@ def answers(movie, before, package, seg):
     return nonce == later and movie['source_key'] != package['creative']['scene_repairs'][seg].get('source_key')
 
 
-def painted(world):
-    """What a picture of a story in one world shows of its world. The other fields are about words and sound."""
-    if not world:
-        return None
-    return {**{key: value for key, value in world.items() if key not in ('beds', 'refrain', 'idea')},
-            'measure': {key: value for key, value in world['measure'].items() if key not in ('badge', 'unit')}}
-
-
 def ingredients(package, seg):
     """What the owner can change that the picture of this scene was drawn from. Its sound and the drawing brain are not part of it.
 
@@ -59,13 +52,14 @@ def ingredients(package, seg):
     if i is None:
         return None
     return {
-        'direction': {key: value for key, value in plan['scenes'][i].items() if key not in ('sound', 'transition', 'lettering', 'hush')},
-        'world': painted(plan.get('world')), 'stage_version': creative.get('stage_version'),
+        'direction': {key: value for key, value in plan['scenes'][i].items() if key not in SILENT},
+        'world': painted(plan['world']) if plan.get('world') else None, 'stage_version': creative.get('stage_version'),
         'line': next((line for line in package['script'] if line['id'] == seg), None),
         'identity': plan['identity'], 'style': creative['selection']['selected']['id'], 'voice': package.get('voice'),
         'visual_version': creative.get('visual_version') or 1, 'nonce': (creative.get('scene_nonces') or {}).get(seg),
         # Studio makes cuts and dissolves itself. Only a match cut is drawn, into the scenes on both sides of it.
-        'matches': [j for j in (i - 1, i) if j >= 0 and plan['scenes'][j].get('transition') == 'match cut'],
+        # In a story that stays in one world the camera marks make it, so there it is not drawn either.
+        'matches': [j for j in (i - 1, i) if j >= 0 and plan['scenes'][j].get('transition') == 'match cut' and not plan.get('world')],
     }
 
 
@@ -84,7 +78,7 @@ def stored(ctx, key):
 def take_over(ctx, specs):
     """The finished scenes of this job, with every unchanged scene of the versions before it.
 
-    Also returns the saved code of unchanged scenes whose length is different now. They are rendered again, not drawn again."""
+    Also returns the saved code of unchanged scenes whose length or camera times are different now. They are rendered again, not drawn again."""
     done = {scene['seg']: scene for scene in (ctx.r.get('LEMO_RENDER') or {}).get('scenes', [])}
     versions, kept, codes = last_drawn(ctx), [], {}
     for _, scene, duration, identity in specs:
@@ -92,7 +86,7 @@ def take_over(ctx, specs):
         job, before, saved = versions.get(seg, (None, None, None))
         if not saved or (done.get(seg) or {}).get('identity') == identity or not unchanged(ctx.pkg, before, seg):
             continue
-        if (saved.get('metadata') or {}).get('frames') == math.ceil(duration * 30) and stored(ctx, saved['video_key']):
+        if (saved.get('metadata') or {}).get('frames') == math.ceil(duration * 30) and fits(timed(ctx, seg), saved.get('stage')) and stored(ctx, saved['video_key']):
             # The receipt of the render belongs to the job that asked for it.
             done[seg] = {**{key: value for key, value in saved.items() if key not in ('executor_call_id', 'request_hash')},
                          'identity': identity, 'carried_from': job}

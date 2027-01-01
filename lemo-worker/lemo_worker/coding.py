@@ -8,6 +8,7 @@ from .previous import redraw_request
 from .scene_providers import SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
 from .typography import LEGACY_VERSION, ROLES_VERSION, VERSION
+from . import stage, world
 
 DELIVERY={'version':5,'typography':VERSION,'width':1080,'height':1920,'fps':30,'layout':'full_bleed_portrait','subtitle_safe_bottom':0.2}
 # A clip keeps the request it was approved with, so that saved scenes stay found.
@@ -37,9 +38,9 @@ def read_response(url,headers):
             time.sleep(min(8,2**attempt))
 
 
-def response(ctx, reservation, prompt, references=(), parse=parse_scene):
+def response(ctx, reservation, prompt, references=(), parse=parse_scene, room=0):
     brain=getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote',{}).get('brain') or scene_brain(ctx.pkg['creative'])
-    if brain['provider']!='openai':return structured_response(ctx,reservation,brain,new_request(ctx,reservation,prompt),references,parse)
+    if brain['provider']!='openai':return structured_response(ctx,reservation,brain,new_request(ctx,reservation,prompt),references,parse,room)
     key=os.environ.get('OPENAI_API_KEY')
     if not key:raise RuntimeError('Coding worker has no OpenAI key')
     base=os.environ.get('OPENAI_BASE_URL','https://api.openai.com').rstrip('/')+'/v1/responses'
@@ -51,13 +52,13 @@ def response(ctx, reservation, prompt, references=(), parse=parse_scene):
     else:
         prompt=new_request(ctx,reservation,prompt)
         effort=brain.get('reasoning') or ctx.pkg['creative'].get('reasoning') or 'medium'
-        result=requests.post(base,headers=headers,json={'model':brain['model'],'background':True,'store':True,'max_output_tokens':output_limit('openai',effort),
+        result=requests.post(base,headers=headers,json={'model':brain['model'],'background':True,'store':True,'max_output_tokens':output_limit('openai',effort,room),
             'reasoning':{'effort':effort},'input':[{'role':'user','content':[{'type':'input_text','text':part} if isinstance(part,str) else {'type':'input_image','image_url':part['reference_image']} for part in (prompt,*references)]}],
             'text':{'format':{'type':'json_schema','name':'canvas_film','strict':True,'schema':SCHEMA}}},timeout=60)
         check_accepted(result,'openai');data=result.json();response_id=data.get('id')
         if not response_id:raise RuntimeError('Provider did not return a response id; reconcile before retry')
         ctx.db.q('UPDATE creative_calls SET provider_id=%s WHERE id=%s',(response_id,reservation))
-    deadline=time.monotonic()+1200
+    deadline=time.monotonic()+(1800 if room else 1200)
     while data.get('status') in ('queued','in_progress'):
         state=ctx.db.one('SELECT status FROM jobs WHERE id=%s',(ctx.job['id'],))
         if state['status']=='CANCELLED':raise CallInProgress('OpenAI ยังเขียนฉากนี้ไม่เสร็จ คำตอบถูกเก็บไว้ ตรวจอีกครั้งภายหลังได้')
@@ -167,7 +168,8 @@ def scene_request(ctx, scene, duration, attempt=0, error=None, spent=None):
     brain=repair_quote.get('brain') or brain
     rewrite=repair_quote.get('rewrite_sources',{}).get(scene['seg'])
     if rewrite:
-        problem=('แก้การเริ่มฉากให้ window.render เรียกได้และ window.READY เป็น true หลัง MotionText.ready ก่อนเริ่มเรนเดอร์'
+        problem=(('ลดงานวาดของโลกให้ทุกชั้นวาดเสร็จภายใน 15 วินาที' if stage.active(creative)
+                  else 'แก้การเริ่มฉากให้ window.render เรียกได้และ window.READY เป็น true หลัง MotionText.ready ก่อนเริ่มเรนเดอร์')
                  if rewrite.get('failed_prepared_sha256') else 'ลดงานวาดต่อเฟรมให้เรนเดอร์ฉากนี้ทันภายในเวลาที่กำหนด')
         note=(payload['repair'] or {}).get('note')
         payload['repair']={'source_key':rewrite['source_key'],'sha256':rewrite['sha256'],'error':problem,**({'note':note} if note else {})}
@@ -189,6 +191,10 @@ def scene_request(ctx, scene, duration, attempt=0, error=None, spent=None):
         payload['visual_version'] = 2
     if brain.get('reasoning') or brain['provider']!='openai' or brain['model']!=creative.get('model') or rewrite:
         payload['scene_brain']=brain
+    if stage.active(creative):
+        finished={done['seg']:done['source_key'] for done in (getattr(ctx,'r',{}).get('LEMO_RENDER') or {}).get('scenes',[])}
+        shared=next((finished[shot['seg']] for shot in selection['plan']['scenes'] if shot['seg'] in finished and shot['seg']!=scene['seg']),None)
+        payload=world.request(payload,selection['plan'],brain,shared)
     return brain,references,spec,payload
 
 
@@ -202,6 +208,7 @@ def scene_prompt(ctx, spec, payload):
             ctx.store.get_file(repair['source_key'],local)
             if sha256_file(local)!=repair['sha256']:raise ValueError('source ที่อนุมัติให้แก้เปลี่ยน กรุณาตรวจอีกครั้ง')
         previous=Path(ctx.fetch(repair['source_key'],local)).read_text()[:600000]
+    if payload.get('stage_version'):return world.prompt(payload,spec,shared_world(ctx,payload),previous)
     canonical_code=''
     canonical=payload['canonical_source']
     if canonical:
@@ -229,6 +236,24 @@ beside its neighbors. Lines break at spaces first: put a space between the phras
     if payload['error']:
         prompt+='\nYour previous answer for this scene could not be used: '+payload['error']+'\nReturn one complete scene with shorter code that avoids this problem.'
     return prompt
+
+
+def shared_world(ctx, payload):
+    """The code of the world which this scene shares with the finished ones. None: this scene paints it."""
+    key=payload.get('stage_version') and payload['canonical_source']
+    return stage.parts(Path(ctx.fetch(key,ctx.path('source','canonical-'+digest(key)+'.html'))).read_text())['world'] if key else None
+
+
+def room(payload):
+    """More output tokens for the one request that also paints the world of the whole clip."""
+    return world.ROOM if payload.get('stage_version') and not payload['canonical_source'] else 0
+
+
+def complete(ctx, payload, html, before=''):
+    """An answer as the whole source of its scene, or ValueError. `before` is the source that it corrects."""
+    if payload.get('stage_version'):return stage.assemble(html,shared_world(ctx,payload),before)
+    validate_source(html)
+    return html
 
 
 def provenance(brain, spec, references):
@@ -262,8 +287,8 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
     # Reading the earlier movie can fail, so it happens before the request is reserved.
     redraw=[] if inspect_only else redraw_request(ctx,payload['repair'])
     def generate(reservation):
-        code,usage,response_id=response(ctx,reservation,partial(scene_prompt,ctx,spec,payload),[*references,*redraw])
-        usable(brain['provider'],validate_source,code['html'],usage,response_id)
+        code,usage,response_id=response(ctx,reservation,partial(scene_prompt,ctx,spec,payload),[*references,*redraw],room=room(payload))
+        code={**code,'html':usable(brain['provider'],partial(complete,ctx,payload),code['html'],usage,response_id)}
         key=save_source(ctx,scene,brain,payload,code)
         return {'source_key':key,'description':code['description'],'usage':usage,'provider_id':response_id,'asset_keys':[key],'provenance':provenance(brain,spec,references)}
     if inspect_only:return saved_scene(ctx,brain['model'],payload,generate)

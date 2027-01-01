@@ -12,6 +12,7 @@ import {retryCreativeJob} from './creative-retry.js';
 import {approveVoice,voiceQuote} from './voice-retry.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 import {MAX_SCENES,clipLength} from './clip-length.js';
+import {LETTERING_VERSION} from './one-world.js';
 
 // `redraw:false` takes a request back while the new version is not approved yet.
 const SceneRequest=z.object({seg:z.string().min(1).max(100),note:z.string().trim().max(500).optional()}).strict();
@@ -245,7 +246,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     try{return c.json(await approveVoice(pool,c.req.param('id'),input.data.revision));}
     catch(e){return c.json({error:e instanceof Error?e.message:String(e)},409);}
   });
-  for(const [route,repairStage,version,versionField] of [
+  for(const [route,repairStage,usual,versionField] of [
     ['repair-captions','CAPTION_REPAIR','kanit-portrait-v2','caption_version'],
     ['repair-typography','TYPOGRAPHY_REPAIR',LEMO_TYPOGRAPHY_VERSION,'typography_version'],
   ] as const) app.post('/app/api/creative/jobs/:id/'+route,g,async c=>{
@@ -254,6 +255,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       await cl.query('BEGIN');
       const job=(await cl.query("SELECT * FROM jobs WHERE id=$1 AND kind='lemo' FOR UPDATE",[c.req.param('id')])).rows[0];
       if(!job)throw Error('Lemo job not found');
+      const version=!fullText&&job.package?.creative?.stage_version?LETTERING_VERSION:usual;
       const stages=job.stage_results||{};
       if(stages[repairStage]?.version===version||stages.RENDERING?.[versionField]===version){
         await cl.query('COMMIT');return c.json({id:job.id,duplicate:true,status:job.status,[versionField]:version});

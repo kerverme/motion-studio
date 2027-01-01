@@ -5,6 +5,7 @@ import {PGlite} from '@electric-sql/pglite';
 import {Hono} from 'hono';
 import {CreativeSettings,CreativePlanToolSchema,creativeSourceEvidence,chooseStyle,estimateCreative,hash,releaseGates,creativePrompt,lemoStyles} from './creative.js';
 import {registerCreative} from './creative-routes.js';
+import {LETTERING_VERSION,STAGE_VERSION} from './one-world.js';
 const fixtures=['nik','dream','cats'].map(k=>JSON.parse(readFileSync(new URL(`../../lemo-worker/tests/fixtures/${k}.json`,import.meta.url),'utf8')));
 test('planner receives nested sound constraints and fetched sources retain trusted retrieval evidence',()=>{
   const schema:any=CreativePlanToolSchema;
@@ -104,6 +105,26 @@ test('approval is revision-bound, gated, budgeted and duplicate-safe under concu
     assert.equal((await req('jobs/'+job+'/retry',{})).status,409);
     assert.equal((await app.request('/app/api/creative/'+id+'/estimate')).status,401);
   }finally{process.env=env;}
+});
+
+test('the free repair of the words writes a story in one world in its own lettering',async()=>{
+  const episode=(await query("INSERT INTO episodes(topic,title_th,status,ui_status) VALUES('words','words','READY_TO_POST','ready') RETURNING id")).rows[0].id;
+  const stages={GENERATING_AUDIO:{narration_key:'cached-audio'},BUILDING_TIMELINE:{timeline_key:'saved-timeline'},LEMO_RENDER:{scenes:[{seg:'one',video_key:'cached-scene',source_key:'saved-original-source',identity:'scene-hash'}]},
+    RENDERING:{final_key:'old-final',caption_version:'an-older-lettering'},QUALITY_CHECK:{qa_ok:true},UPLOADING_DRIVE:{folder_name:'EP003_existing',video_url:'https://media.example/old.mp4'}};
+  const pkg={creative:{stage_version:STAGE_VERSION,selection:{plan:{scenes:[{seg:'one'}]}}}};
+  const job=(await query("INSERT INTO jobs(episode_id,kind,status,package,stage_results,result) VALUES($1,'lemo','READY_TO_POST',$2,$3,$4) RETURNING id",[episode,JSON.stringify(pkg),JSON.stringify(stages),JSON.stringify(stages.UPLOADING_DRIVE)])).rows[0].id;
+  const app=new Hono();registerCreative(app,pool as any,{guard:async(c,n)=>n(),prepare:r=>r});
+  const press=()=>app.request('/app/api/creative/jobs/'+job+'/repair-captions',{method:'POST'});
+  const first=await press();
+  assert.equal(first.status,202);
+  assert.equal((await first.json() as any).caption_version,LETTERING_VERSION);
+  const saved=(await query('SELECT * FROM jobs WHERE id=$1',[job])).rows[0];
+  assert.equal(saved.stage_results.CAPTION_REPAIR.version,LETTERING_VERSION,'the worker refuses any other way to write this clip');
+  assert.equal(saved.stage_results.UPLOADING_DRIVE_partial.folder_name,'EP003_existing_'+LETTERING_VERSION);
+  // A clip that already has the newest lettering is not made again.
+  await query("UPDATE jobs SET status='READY_TO_POST',stage_results=$2 WHERE id=$1",[job,JSON.stringify({...stages,RENDERING:{...stages.RENDERING,caption_version:LETTERING_VERSION}})]);
+  const again=await press();
+  assert.deepEqual([again.status,(await again.json() as any).duplicate],[200,true]);
 });
 
 test('caption repair preserves the episode, paid assets and old delivery, and concurrent requests queue once',async()=>{

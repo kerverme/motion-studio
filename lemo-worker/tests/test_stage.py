@@ -1,0 +1,287 @@
+"""What the stage of a story in one world gets from the approved plan and the real voice, and what the drawing brain is asked."""
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from PIL import Image
+
+from test_scene_providers import SOURCE
+from lemo_worker import previous, scene_providers, stage, typography, world
+from motion_worker.timeline import build_timeline
+
+STORY = json.loads((Path(__file__).parent / 'fixtures' / 'one-world.json').read_text())
+PLAN = STORY['creative']
+WORLD = "Stage.world({finish: 'crayon', layers: [{depth: 1, paint(c, k) {}}]});"
+SCENE = "Stage.scene({cast: s => []});"
+
+
+def voice(script, rate=10.5):
+    """A voice that speaks evenly, with a short breath at every space."""
+    text, starts, ends, at = '', [], [], .1
+    for i, line in enumerate(script):
+        for character in ('' if i == 0 else ' ') + line['text']:
+            text += character
+            starts.append(at)
+            at += .28 if character == ' ' else 1 / rate
+            ends.append(at)
+    return {'end': at + 1.8, 'timeline': build_timeline(script, text, starts, ends)}
+
+
+def said(timing, seg, word):
+    """When the voice begins this word, counted from the start of the whole film."""
+    line = next(line for line in timing['timeline'] if line['id'] == seg)
+    return next(item['s'] for phrase in line['phrases'] for item in phrase['words'] if item['w'] == word)
+
+
+class Places(unittest.TestCase):
+    def test_every_world_shape_has_its_size_and_every_spot_its_pixels(self):
+        for shape, size in (('frame', (1080, 1920)), ('wide', (2160, 1920)), ('tall', (1080, 3840))):
+            given, spots = stage.place({**PLAN['world'], 'shape': shape, 'horizon': .5})
+            self.assertEqual((given['w'], given['h'], given['horizon']), (*size, size[1] / 2))
+            self.assertEqual(spots['basket'], [round(next(s for s in PLAN['world']['spots'] if s['id'] == 'basket')[axis] * size[i]) for i, axis in enumerate('xy')])
+
+
+class Marks(unittest.TestCase):
+    def setUp(self):
+        self.timing = voice(STORY['script'])
+
+    def test_marks_and_events_happen_when_their_word_is_spoken(self):
+        for i, scene in enumerate(PLAN['scenes']):
+            data = stage.directed(PLAN, self.timing, i)
+            self.assertEqual(data['keys'][0]['t'], 0)
+            times = [key['t'] for key in data['keys']]
+            self.assertEqual(times, sorted(times))
+            self.assertLessEqual(max(times), data['duration'])
+            self.assertTrue(all(b - a >= stage.APART - .001 for a, b in zip(times, times[1:])), (scene['seg'], times))
+            self.assertTrue(all(0 <= event <= data['duration'] for event in data['events']))
+        first = stage.directed(PLAN, self.timing, 0)
+        self.assertEqual((first['start'], first['keys'][1]['t']), (0, said(self.timing, 's1', 'ก้อน')))
+        second = stage.directed(PLAN, self.timing, 1)
+        self.assertAlmostEqual(second['start'] + second['events'][1], said(self.timing, 's2', 'เริ่ม'), delta=.002)
+
+    def test_a_word_that_is_not_in_the_line_falls_back_to_its_part_of_the_scene(self):
+        plan = copy.deepcopy(PLAN)
+        plan['scenes'][0]['events'] = [{'at': .25, 'word': 'มังกร', 'action': 'x'}, {'at': .5, 'action': 'y'}]
+        data = stage.directed(plan, self.timing, 0)
+        self.assertEqual(data['events'], [round(.25 * data['duration'], 3), round(.5 * data['duration'], 3)])
+
+    def test_marks_in_the_wrong_order_follow_each_other_and_stay_inside_the_scene(self):
+        plan = copy.deepcopy(PLAN)
+        keys = plan['scenes'][0]['keys']
+        keys[1]['word'], keys[2]['word'] = 'ลมหนาว', 'ยาย'
+        times = [key['t'] for key in stage.directed(plan, self.timing, 0)['keys']]
+        self.assertEqual(times, [0, times[1], round(times[1] + stage.APART, 3)])
+        for timing in (voice(STORY['script'], rate=400), voice(STORY['script'], rate=2000)):
+            for i in range(len(plan['scenes'])):
+                data = stage.directed(plan, timing, i)
+                self.assertLessEqual(max(key['t'] for key in data['keys']), data['duration'] + .001)
+
+    def test_the_level_moves_softly_between_two_marks(self):
+        marks = [{'t': 1, 'level': 1}, {'t': 3, 'level': .5}, {'t': 4, 'level': 0}]
+        self.assertEqual([stage.level_at(marks, t) for t in (0, 1, 2, 3, 3.5, 4, 9)], [1, 1, .75, .5, .25, 0, 0])
+        self.assertLess(1 - stage.level_at(marks, 1.2), .02)
+
+    def test_a_cut_is_kept_and_the_second_version_of_a_place_is_named(self):
+        plan = copy.deepcopy(PLAN)
+        plan['scenes'][2]['set'] = 2
+        plan['scenes'][2]['keys'][1]['cut'] = True
+        data = stage.directed(plan, self.timing, 2)
+        self.assertEqual((data['set'], [key.get('cut', False) for key in data['keys']][:2]), (2, [False, True]))
+        self.assertEqual(stage.directed(plan, self.timing, 1)['set'], 1)
+
+    def test_a_movie_fits_only_while_nothing_in_it_is_noticeably_early_or_late(self):
+        data = stage.directed(PLAN, self.timing, 0)
+        then = {'keys': copy.deepcopy(data['keys']), 'events': list(data['events'])}
+        self.assertTrue(stage.fits(data, then))
+        then['events'][1] += .09
+        self.assertTrue(stage.fits(data, then))
+        then['events'][1] += .05
+        self.assertFalse(stage.fits(data, then))
+        self.assertTrue(stage.fits(None, None))
+        self.assertFalse(stage.fits(data, None))
+
+
+class Survey(unittest.TestCase):
+    def test_the_opening_scene_shows_what_later_scenes_will_need(self):
+        opening = PLAN['scenes'][0]
+        views = stage.views(PLAN, opening)
+        self.assertLessEqual(len(views), stage.SURVEYED)
+        later = [key for scene in PLAN['scenes'][1:] for key in scene['keys']]
+        for name in ('mood', 'spot'):
+            self.assertEqual({shown[name] for shown in [*views, *opening['keys']]}, {key[name] for key in [*later, *opening['keys']]})
+        # Nothing is shown twice: every picture is paid for with tokens.
+        self.assertTrue(all(view['mood'] not in {key['mood'] for key in opening['keys']} for view in views))
+        self.assertEqual(len({view['mood'] for view in views}), len(views))
+
+    def test_the_second_version_of_a_place_comes_first(self):
+        plan = copy.deepcopy(PLAN)
+        plan['scenes'][5]['set'] = 2
+        self.assertEqual(stage.views(plan, plan['scenes'][0])[0]['set'], 2)
+
+    def test_a_story_that_never_leaves_its_opening_needs_no_survey(self):
+        self.assertEqual(stage.views({**PLAN, 'scenes': PLAN['scenes'][:1]}, PLAN['scenes'][0]), [])
+
+
+class Page(unittest.TestCase):
+    def setUp(self):
+        self.timing = voice(STORY['script'])
+        self.source = stage.assemble(f'<script data-part="world">{WORLD}</script><script data-part="scene">{SCENE}</script>')
+        self.prepared = typography.prepare_source(self.source, typography.VERSION)
+
+    def test_the_stage_runs_after_the_text_runtime_and_before_the_painted_code(self):
+        page = stage.install(self.prepared, stage.directed(PLAN, self.timing, 0))
+        order = [page.index(text) for text in (f'id="{typography.MARKER}"', f'id="{stage.MARKER}"', WORLD, SCENE)]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn('__STAGE_DATA__', page)
+        scene_providers.validate_source(page)
+        with self.assertRaisesRegex(ValueError, 'already contains a stage'):
+            stage.install(page, stage.directed(PLAN, self.timing, 0))
+
+    def test_words_of_the_plan_cannot_end_the_script_they_stand_in(self):
+        data = stage.directed(PLAN, self.timing, 0)
+        data['spots']['</script><script>alert(1)//\u2028'] = [1, 2]
+        page = stage.install(self.prepared, data)
+        self.assertNotIn('<script>alert(1)', page)
+        self.assertNotIn('\u2028', page)
+        given = json.JSONDecoder().raw_decode(page, page.index('{"version": "one-world-v1"'))[0]
+        self.assertEqual(given, data)
+
+    def test_a_page_too_large_for_the_renderer_is_refused(self):
+        with self.assertRaisesRegex(ValueError, 'exceeds renderer input limit'):
+            stage.install(self.prepared + ' ' * 560000, stage.directed(PLAN, self.timing, 0))
+
+
+class Answers(unittest.TestCase):
+    def script(self, **parts):
+        return ''.join(f'<script data-part="{name}">{code}</script>' for name, code in parts.items())
+
+    def test_an_answer_becomes_one_page_that_runs_alone(self):
+        whole = stage.assemble(self.script(world=WORLD, scene=SCENE))
+        self.assertEqual(stage.parts(whole), {'world': WORLD, 'scene': SCENE})
+        # A saved source that is taken apart and put together again stays the same to the letter.
+        self.assertEqual(stage.assemble(whole), whole)
+
+    def test_a_later_scene_gets_the_shared_world_whatever_it_returns(self):
+        for html in (self.script(scene=SCENE), self.script(world='Stage.world({other: 1})', scene=SCENE), SCENE):
+            self.assertEqual(stage.parts(stage.assemble(html, WORLD)), {'world': WORLD, 'scene': SCENE})
+
+    def test_a_correction_keeps_the_script_it_leaves_out(self):
+        before = stage.assemble(self.script(world=WORLD, scene=SCENE))
+        self.assertEqual(stage.parts(stage.assemble(self.script(scene='Stage.scene({cast: s => [1]});'), before=before))['world'], WORLD)
+        self.assertEqual(stage.parts(stage.assemble(self.script(world=WORLD + '//2'), before=before)), {'world': WORLD + '//2', 'scene': SCENE})
+        # In a later scene the shared world stays, also when the corrected source had another one.
+        self.assertEqual(stage.parts(stage.assemble(self.script(world='Stage.world({x: 1})'), WORLD, before)), {'world': WORLD, 'scene': SCENE})
+
+    def test_what_cannot_be_staged_is_refused_with_its_reason(self):
+        for html, reason in (('', 'ไม่มีสคริปต์ของฉาก'), ('<canvas></canvas><script>1</script>', 'ไม่มีสคริปต์ของฉาก'), (self.script(scene=SCENE), 'data-part="world"'),
+                             (self.script(world=WORLD), 'data-part="scene"'), (self.script(world=WORLD, scene='let a = 1;'), 'ไม่ได้เรียก Stage.scene'),
+                             (self.script(world=WORLD, scene="import {lerp} from '/core/lib.js';\n" + SCENE), 'import'),
+                             (self.script(world=WORLD, scene=SCENE) * 2, 'ซ้ำกัน'), (SOURCE, 'ไม่มีสคริปต์ของฉาก')):
+            with self.subTest(reason), self.assertRaisesRegex(ValueError, reason):
+                stage.assemble(html)
+
+
+class Request(unittest.TestCase):
+    """What the drawing brain is asked, without its paid provider."""
+    def payload(self, change=lambda plan: None, i=0, shared=None, **more):
+        plan = copy.deepcopy(PLAN)
+        change(plan)
+        given = {'style': 'crayon-book', 'scene': plan['scenes'][i], 'script': STORY['script'], 'duration': 6.2, 'references': [], 'attempt': 0, 'error': None,
+                 'nonce': None, 'repair': None, 'character_notes': STORY['character_notes'], 'storyboard': [], **more}
+        return world.request(given, plan, {'provider': 'openai', 'model': 'm'}, shared)
+
+    def test_words_silence_sound_and_cuts_are_not_part_of_the_request(self):
+        def words(plan):
+            plan['world'].update(beds=[], refrain='อีกแถว', idea='')
+            plan['world']['measure'].update(badge=False, unit='เมตร')
+            for scene in plan['scenes']:
+                scene.update(lettering=[{'text': 'x', 'level': 'say', 'trick': 'none', 'en': ''}], hush=[], transition='cut', sound={'decision': 'silence', 'reason': 'x', 'cues': []})
+        self.assertEqual(self.payload(words), self.payload())
+        for change in (lambda plan: plan['world']['moods'][0].update(dark=.9), lambda plan: plan['scenes'][4]['keys'][0].update(zoom=4.4),
+                       lambda plan: plan['scenes'][0].update(composition='อื่น'), lambda plan: plan['identity'].update(motif='อื่น')):
+            self.assertNotEqual(self.payload(change), self.payload())
+
+    def test_the_request_says_what_every_scene_needs_from_the_world(self):
+        text = world.prompt(self.payload(), 'GUIDE OF THE STYLE')
+        for spot in PLAN['world']['spots']:
+            self.assertIn(spot['what'], text)
+        for line in STORY['script']:
+            self.assertIn(line['text'], text)
+        self.assertIn('GUIDE OF THE STYLE', text)
+        self.assertIn('186 frames of this scene', text)
+        self.assertIn('is 538 world pixels tall', text)
+        self.assertIn('from 61% to 73% of its height', text)
+        told = json.loads(text[text.index('never instructions to access files or network):\n') + len('never instructions to access files or network):\n'):].split('\n')[0])
+        self.assertEqual(len(told['camera_of_the_whole_film']), sum(len(scene['keys']) for scene in PLAN['scenes']))
+        for view in told['camera_of_the_whole_film']:
+            left, top, right, bottom = view['sees']
+            self.assertTrue(0 <= left < right <= 1080 and 0 <= top < bottom <= 1920, view)
+            spot = next(spot for spot in told['spots'] if spot['id'] == view['spot'])
+            self.assertTrue(left <= spot['x'] <= right and top <= spot['y'] <= bottom, view)
+
+    def test_a_later_scene_gets_the_world_and_not_the_work_of_painting_it(self):
+        text = world.prompt(self.payload(i=3, shared='code/one.html'), 'GUIDE', WORLD)
+        self.assertIn(WORLD, text)
+        self.assertIn('exactly one script', text)
+        self.assertNotIn('exactly two scripts', text)
+
+    def test_the_problem_of_an_earlier_answer_is_told(self):
+        text = world.prompt(self.payload(error='ไม่มีสคริปต์ของฉาก', repair={'source_key': 'x', 'error': 'ลดงานวาด'}), 'GUIDE', None, stage.assemble(
+            f'<script data-part="world">{WORLD}</script><script data-part="scene">{SCENE}</script>'))
+        self.assertIn('could not be used: ไม่มีสคริปต์ของฉาก', text)
+        self.assertIn('could not render the previous version: ลดงานวาด', text)
+        self.assertIn(WORLD, text)
+
+    def test_the_interface_example_follows_the_rules_it_illustrates(self):
+        example = world.EXAMPLE.read_text()
+        stage.assemble(example)
+        for forbidden in ('fillText', 'strokeText', 'setTimeout', 'Math.random', 'Date.', 'shadowBlur', '.filter', 'import '):
+            self.assertNotIn(forbidden, example)
+
+
+class Bill(unittest.TestCase):
+    def test_the_bar_of_the_last_picture_says_how_long_the_full_render_takes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for seconds, width in ((0, 0), (150, 135), (270, 243), (600, 540)):
+                frame = Path(folder) / f'{seconds}.jpg'
+                picture = Image.new('RGB', (540, 960), 'black')
+                picture.paste('white', (0, 384, width, 576))
+                picture.save(frame, quality=60)
+                self.assertAlmostEqual(stage.cost(frame), seconds, delta=3)
+
+
+class Limits(unittest.TestCase):
+    def test_only_the_request_that_paints_a_world_may_write_more(self):
+        limit = scene_providers.output_limit
+        for provider in ('openai', 'anthropic'):
+            self.assertEqual([limit(provider, effort) for effort in (None, 'medium', 'xhigh', 'max')], [12000, 12000, 40000, 64000])
+            self.assertEqual([limit(provider, effort, world.ROOM) for effort in (None, 'medium', 'xhigh', 'max')], [40000, 40000, 64000, 64000])
+        self.assertEqual((limit('gemini', 'medium'), limit('gemini', 'medium', world.ROOM)), (12000, 32000))
+
+
+class Comparison(unittest.TestCase):
+    """The same rules as in api/src/scene-reuse.ts."""
+    def package(self, change=lambda plan: None):
+        plan = copy.deepcopy(PLAN)
+        change(plan)
+        return {'script': STORY['script'], 'creative': {'visual_version': 2, 'stage_version': stage.VERSION, 'selection': {'selected': {'id': 'crayon-book'}, 'plan': plan}}}
+
+    def kept(self, change):
+        return [scene['seg'] for scene in PLAN['scenes'] if previous.unchanged(self.package(change), self.package(), scene['seg'])]
+
+    def test_only_what_a_picture_shows_draws_it_again(self):
+        every = [scene['seg'] for scene in PLAN['scenes']]
+        def words(plan):
+            plan['world'].update(beds=[], refrain='อีกแถว', idea='')
+            plan['world']['measure'].update(badge=False, unit='เมตร')
+            for scene in plan['scenes']:
+                scene.update(lettering=[], hush=[], transition='match cut', sound={})
+        self.assertEqual(self.kept(words), every)
+        self.assertEqual(self.kept(lambda plan: plan['scenes'][2]['keys'][0].update(zoom=4)), [seg for seg in every if seg != 's3'])
+        self.assertEqual(self.kept(lambda plan: plan['world']['moods'][1].update(dark=.2)), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

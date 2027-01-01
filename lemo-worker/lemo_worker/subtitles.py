@@ -88,17 +88,19 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     return header + '\n'.join(events) + '\n'
 
 
-def burn(raw, timing, folder, *, scenes=None):
+def burn(raw, timing, folder, *, scenes=None, text=None, fonts=(FONT,), again=0):
+    """The film with its words. `text` is a finished ASS script that replaces the captions, `fonts` what it is written in."""
     folder = Path(folder); folder.mkdir(parents=True, exist_ok=True)
-    fonts = folder / 'caption-fonts'; fonts.mkdir(exist_ok=True)
+    bundled = folder / 'caption-fonts'; bundled.mkdir(exist_ok=True)
     cache = folder.resolve() / 'font-cache'; cache.mkdir(exist_ok=True)
-    shutil.copyfile(FONT, fonts / FONT.name)  # fail loudly if the bundled font is missing
-    (folder / 'subtitles.ass').write_text(ass(timing), encoding='utf-8')
+    for font in fonts:
+        shutil.copyfile(font, bundled / font.name)  # fail loudly if the bundled font is missing
+    (folder / 'subtitles.ass').write_text(ass(timing) if text is None else text, encoding='utf-8')
     output = folder / 'video_silent.mp4'
     captions = 'setsar=1,ass=subtitles.ass:fontsdir=caption-fonts'
     if scenes is not None:
         from .transitions import inputs
-        args, graph = inputs(raw, scenes, timing)
+        args, graph = inputs(raw, scenes, timing, again)
         args.extend(['-filter_complex', graph + captions + '[video]', '-map','[video]'])
     else:
         args = ['-i',str(Path(raw).resolve()),'-vf',captions]

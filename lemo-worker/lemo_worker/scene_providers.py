@@ -43,13 +43,14 @@ def check_accepted(reply, provider):
     reply.raise_for_status()
 
 
-def output_limit(provider, effort):
-    """Output ceiling of one drawing request, including reasoning tokens."""
+def output_limit(provider, effort, room=0):
+    """Output ceiling of one drawing request, including reasoning tokens. `room` is for an answer that is longer than one scene."""
     limit = min(32000, max(12000, int(os.environ.get('LEMO_CODE_MAX_OUTPUT_TOKENS', '12000'))))
     if provider == 'gemini':
         # The model catalog only guarantees 32,000 output tokens for a Gemini model.
-        return 32000 if effort in DEEP_OUTPUT else limit
-    return max(limit, DEEP_OUTPUT.get(effort, 0))
+        return 32000 if room or effort in DEEP_OUTPUT else limit
+    limit = max(limit, DEEP_OUTPUT.get(effort, 0))
+    return min(64000, limit + room) if room else limit
 
 
 def scene_brain(creative):
@@ -123,7 +124,7 @@ def content_parts(items, claude):
     return parts
 
 
-def structured_response(ctx, reservation, brain, prompt, references, parse=parse_scene):
+def structured_response(ctx, reservation, brain, prompt, references, parse=parse_scene, room=0):
     provider, model = brain['provider'], brain['model']
     if provider not in ('gemini', 'anthropic') or not re.fullmatch(r'[a-zA-Z0-9._-]{1,120}', model):
         raise ValueError('สมองเขียนฉากไม่ถูกต้อง')
@@ -131,7 +132,7 @@ def structured_response(ctx, reservation, brain, prompt, references, parse=parse
     if not key:
         raise RuntimeError(f'{provider} ยังไม่ได้ตั้งค่าบน lemo-worker')
     claude, effort = provider == 'anthropic', brain.get('reasoning')
-    limit = output_limit(provider, effort)
+    limit = output_limit(provider, effort, room)
     parts = content_parts((prompt, *references), claude)
     if claude:
         url = 'https://api.anthropic.com/v1/messages'

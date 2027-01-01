@@ -77,8 +77,8 @@ function ingredients(pkg:any,seg:string){
   return {
     drawn:{direction,line:pkg.script.find((line:any)=>line.id===seg)??null,identity:plan.identity,style:creative.selection.selected.id,
       voice:pkg.voice??null,visual_version:creative.visual_version||1,world:painted(plan.world),stage_version:creative.stage_version??null},
-    // Only a match cut is drawn, into the scenes on both sides of it.
-    matches:[i-1,i].filter(j=>plan.scenes[j]?.transition==='match cut'),
+    // Only a match cut is drawn, into the scenes on both sides of it. In a story that stays in one world the camera marks make it.
+    matches:plan.world?[]:[i-1,i].filter(j=>plan.scenes[j]?.transition==='match cut'),
   };
 }
 

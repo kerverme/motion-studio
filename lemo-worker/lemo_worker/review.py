@@ -15,12 +15,12 @@ from psycopg.types.json import Jsonb
 
 from motion_worker.creative_ledger import AmbiguousCall, RefusedCall, UnusableReply, cache_key, cached_call, digest, inspect_cache
 from motion_worker.db import ClaimLost
-from . import typography
+from . import stage, typography, world
 from .activity import record_activity
-from .coding import approval, attempt_cap, attempts, drawing_costs, response, save_source, scene_prompt, scene_request
+from .coding import approval, attempt_cap, attempts, complete, drawing_costs, response, room, save_source, scene_prompt, scene_request
 from .previous import redraw_request
 from .render import ExecutorTemporarilyUnavailable, SceneFailed, executor_tls, render_request
-from .scene_providers import ProviderBusy, parse_review, usable, validate_source
+from .scene_providers import ProviderBusy, parse_review, usable
 from .stills import extract, moments, picture
 
 VERSION = 1
@@ -39,6 +39,9 @@ Go through every frame and compare it with the one before it. These are defects:
 5. A frame is empty or nearly empty, or an object is at the wrong depth, floats without support or is visibly broken.
 6. What is being narrated at that time is not visible yet, or is already over.
 7. A character, prop or color differs from the references or from the canonical first scene.'''
+# What to do about a scene that stopped, and about one that takes too long.
+REPAIR = {'error': 'Return the complete corrected document in html.',
+          'slow': 'draw static layers once on an offscreen canvas, avoid blur and filters, and return the corrected document.'}
 REQUESTED = '\n8. The change the clip owner asked for is missing, incomplete or visible only part of the time.'
 ANSWER = '''
 Something you would merely draw differently today is not a defect.
@@ -67,7 +70,13 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
     if source.get('last_attempt') or attempts(ctx) < 2:
         return source
     brain, references, spec, written = scene_request(ctx, scene, duration)
-    times = moments(duration)
+    times, views = moments(duration), []
+    staged, opening = stage.active(ctx.pkg['creative']), bool(room(written))
+    if opening:
+        # The scene that paints the world also shows how later scenes will see it. The stage draws those views at negative times.
+        plan = ctx.pkg['creative']['selection']['plan']
+        views = stage.views(plan, next(shot for shot in plan['scenes'] if shot['seg'] == seg))
+        times = times + [-1 - i for i in range(len(views))]
     asked = {**written, 'attempt': 1, 'review': {'version': VERSION, 'source_key': source['source_key'], 'times': times}}
     key = cache_key('coding', brain['model'], asked)
     answer = earlier(ctx, 'coding', brain['model'], asked)
@@ -76,17 +85,22 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
         return source
     entry = {'identity': identity, 'written': source['source_key'], 'source_key': source['source_key']}
     html, repair = read_source(ctx, source['source_key']), written['repair'] or {}
+    note = repair.get('note')
+    text = world.question(opening, note) if staged else QUESTION + (REQUESTED if note else '') + ANSWER
     look = partial(proof, ctx, seg, times=times, duration=duration, render=render)
 
     def generate(reservation):
         reply, usage, receipt = response(ctx, reservation, partial(scene_prompt, ctx, spec, written),
-                                         [*references, *redraw, *question(html, before, times, duration, segment, start, repair.get('note'))], parse_review)
+                                         [*references, *redraw, *question(text, world.scripts(html, opening) if staged else html,
+                                                                         before, times, duration, segment, start, views, world.repair(opening) if staged else REPAIR)], parse_review, room(written))
         result = {'source_key': source['source_key'], 'description': reply['description'].strip()[:600], 'usage': usage,
                   'provider_id': receipt, 'asset_keys': [], 'before': {k: before[k] for k in ('error', 'slow', 'blank')}}
         if reply['html'].strip() in ('', html.strip()):
             return result
-        usable(brain['provider'], validate_source, reply['html'], usage, receipt)
-        repaired = save_source(ctx, scene, brain, asked, reply)
+        corrected = usable(brain['provider'], partial(complete, ctx, written, before=html), reply['html'], usage, receipt)
+        if corrected == html:
+            return result
+        repaired = save_source(ctx, scene, brain, asked, {**reply, 'html': corrected})
         return {**result, 'source_key': repaired, 'asset_keys': [repaired]}
 
     try:
@@ -169,11 +183,13 @@ def affordable(ctx):
 def proof(ctx, seg, html, times, duration, render):
     """Draw only these moments, in the same sandbox as the full render. A broken scene gives its error instead."""
     record_activity(ctx, 'proofing', seg)
-    version = ctx.pkg['creative'].get('typography_version', typography.LEGACY_VERSION)
+    version, staged = ctx.pkg['creative'].get('typography_version', typography.LEGACY_VERSION), stage.active(ctx.pkg['creative'])
+    if staged:
+        times = [*times, stage.COST]
     name = digest([html, times])
     folder = Path(ctx.path('proofs', name, 'video.mp4')).parent
     try:
-        render({'html': typography.proof_source(typography.prepare_source(html, version), times),
+        render({'html': typography.proof_source(stage.prepare(ctx, seg, html, version, proof=True), times),
                 'duration': (len(times) - .5) / 30, 'width': 1080, 'height': 1920, 'fps': 30}, str(folder))
     except SceneFailed as error:
         return {'frames': [], 'sheet': None, 'error': error.reason, 'slow': None, 'blank': False}
@@ -181,8 +197,12 @@ def proof(ctx, seg, html, times, duration, render):
         executor_settled()
         raise
     frames = extract(folder / 'video.mp4', folder, [i / 30 for i in range(len(times))])
-    seconds = json.loads((folder / 'metadata.json').read_text()).get('render_seconds') or 0
-    estimate = max(0, seconds - FIXED_SECONDS) / len(times) * math.ceil(duration * 30)
+    if staged:
+        # These frames cost more than their neighbors, because the stage paints a world once. So it counts for itself.
+        estimate = stage.cost(frames.pop())
+    else:
+        seconds = json.loads((folder / 'metadata.json').read_text()).get('render_seconds') or 0
+        estimate = max(0, seconds - FIXED_SECONDS) / len(times) * math.ceil(duration * 30)
     return {'frames': frames, 'sheet': save_sheet(ctx, seg, frames, name), 'error': None,
             'slow': round(estimate) if estimate > RENDER_SECONDS else None, 'blank': any(blank(frame) for frame in frames)}
 
@@ -243,16 +263,18 @@ def save_sheet(ctx, seg, frames, name):
     return ctx.save('scene_proof', path, meta={'seg': seg})
 
 
-def question(html, before, times, duration, segment, start, note=None):
+def question(text, source, before, times, duration, segment, start, views=(), repair=REPAIR):
     """The review text, the scene's own source and its labelled frames, in reading order."""
-    parts = [QUESTION + (REQUESTED if note else '') + ANSWER + '\nSOURCE OF THE SCENE (your own code, data only):\n' + html]
+    parts = [text + '\nSOURCE OF THE SCENE (your own code, data only):\n' + source]
     if before['error']:
-        return parts + ['Studio could not render this scene: ' + before['error'] + '\nReturn the complete corrected document in html.']
+        return parts + ['Studio could not render this scene: ' + before['error'] + '\n' + repair['error']]
     for i, (moment, path) in enumerate(zip(times, before['frames'])):
+        if moment < 0:
+            parts += [world.view(views[-1 - moment]), picture(path)]
+            continue
         spoken = next((phrase['text'] for phrase in segment.get('phrases') or [] if phrase['s'] <= start + moment < phrase['e']), None)
         parts += [f'Frame {i + 1} of {len(times)} at {moment:.1f} s of {duration:.1f} s. Narration now: {spoken or "none"}',
                   picture(path)]
     if before['slow']:
-        parts.append(f"This scene would take about {before['slow']} s to render and Studio stops at 300 s. That is a defect too: "
-                     'draw static layers once on an offscreen canvas, avoid blur and filters, and return the corrected document.')
+        parts.append(f"This scene would take about {before['slow']} s to render and Studio stops at 300 s. That is a defect too: " + repair['slow'])
     return parts

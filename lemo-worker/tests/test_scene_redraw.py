@@ -30,7 +30,8 @@ def picture(name, description='วาดฉาก'):
                                       'description': description}, ensure_ascii=False)))
 
 
-class SceneRedraw(LemoJob):
+class Versions(LemoJob):
+    """A finished clip, the owner's new versions of it, and the worker that makes them."""
     @classmethod
     def setUpClass(cls):
         cls.films = Path(cls.enterClassContext(tempfile.TemporaryDirectory()))
@@ -143,6 +144,8 @@ class SceneRedraw(LemoJob):
         body = self.brain.call_args_list[number].kwargs['json']
         return [part.get('text', part['type']) for part in body['messages'][0]['content'][1:]]
 
+
+class SceneRedraw(Versions):
     def test_only_the_scene_the_owner_asked_for_is_drawn_again(self):
         first = self.clip()
         before = self.scenes()

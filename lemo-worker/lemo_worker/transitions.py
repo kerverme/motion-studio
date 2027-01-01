@@ -8,11 +8,13 @@ FPS = 30
 VERSION = 2
 
 
-def boundaries(timing):
+def frame(seconds):
     # At exact half frames round consistently. Banker's rounding can assign
     # four output frames to a three-frame scene between 4.5 and 7.5.
-    def frame(seconds):
-        return math.floor(FPS*seconds+.5+1e-8)
+    return math.floor(FPS*seconds+.5+1e-8)
+
+
+def boundaries(timing):
     return [0, *(frame(s['s']) for s in timing['timeline'][1:]), frame(timing['end'])]
 
 
@@ -30,7 +32,8 @@ def joins(scenes, timing):
     return cuts, radii+[0]
 
 
-def inputs(parts, scenes, timing):
+def inputs(parts, scenes, timing, again=0):
+    """`again`: the last frames during which the film dissolves into its own first picture, for a clip that plays in a loop."""
     cuts, radii = joins(scenes, timing)
     if len(parts)!=len(scenes):
         raise ValueError('Missing scene video')
@@ -51,6 +54,10 @@ def inputs(parts, scenes, timing):
               if r else 'concat=n=2:v=1:a=0')
         graph.append(f'[{stream}][s{i}]{op},settb=1/{FPS},setpts=N,fps=30[j{i}]')
         stream = f'j{i}'
+    if again:
+        graph.append(f'[0:v]trim=end_frame=1,setsar=1,loop={again-1}:1,settb=1/{FPS},setpts=N,fps=30[opening]')
+        graph.append(f'[{stream}][opening]xfade=transition=fade:duration={again/FPS:.8f}:offset={(cuts[-1]-again)/FPS:.8f},settb=1/{FPS},setpts=N,fps=30[film]')
+        stream = 'film'
     return args, ';'.join(graph)+f';[{stream}]'
 
 

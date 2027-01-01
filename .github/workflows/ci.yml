@@ -310,6 +310,8 @@ jobs:
         run: LEMO_UI_MOBILE=1 LEMO_UI_WEBKIT=1 LEMO_UI_OUTPUT="$SHOTS/webkit" node tests/ui_smoke.cjs
       - name: Render page startup
         run: scripts/ci/no-skips.sh node --test lemo-worker/tests/render-startup.test.cjs
+      - name: Stage of a story in one world
+        run: scripts/ci/no-skips.sh node --test lemo-worker/tests/stage.test.cjs
       - name: Keep screenshots of a failed run
         if: failure()
         uses: actions/upload-artifact@v7

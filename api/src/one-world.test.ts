@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {CreativePlan,CreativeSettings,chooseStyle,creativePlanTool,creativePrompt,lemoStyles,worldRepairTool} from './creative.js';
-import {PIECE_CHARS,STAGE_VERSION,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldFeedback,worldInstructions,worldProblems,worldScenes} from './one-world.js';
+import {LETTERING_VERSION,PIECE_CHARS,STAGE_VERSION,WORLD_LAST_CHARS,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldFeedback,worldInstructions,worldProblems,worldScenes} from './one-world.js';
 import {clipLength} from './clip-length.js';
 import {storyProblems} from './story-gate.js';
 import {reviseStoryboard,Storyboard} from './storyboard.js';
@@ -107,6 +107,19 @@ test('a scene of this form is shorter, and there is one message with one limit',
   const [only,...rest]=storyProblems(script,WORLD_SCENE_SECS);
   assert.deepEqual(rest,[]);assert.match(only.en,/beyond 9 s \(94 characters\), so split it/);assert.match(only.th,/เกิน 9 วินาที/);
   assert.ok(!found(s=>{s.script[1].text=line;}).some(p=>/characters without spaces|94/.test(p)));
+  // The last picture stays 1.8 seconds after the voice, and the whole scene still has to render in time.
+  assert.equal(WORLD_LAST_CHARS,75);
+  const last=(n:number)=>found(s=>{s.script.at(-1).text='ก'.repeat(n);}).filter(p=>/last segment/.test(p));
+  assert.deepEqual(last(WORLD_LAST_CHARS),[]);
+  assert.match(last(WORLD_LAST_CHARS+1)[0],/the last segment has 76 characters .* at most 75/);
+  assert.deepEqual(last(WORLD_SCENE_CHARS+1),[],'One message with one limit here too');
+});
+
+test('people have one height that the planner aims the camera with and the painter builds everything to',()=>{
+  const small=copy();delete small.creative.world.person;
+  assert.throws(()=>chooseStyle(small.creative,settings,small.script),(e:any)=>e.issues.some((i:any)=>i.path.join('.')==='creative.world.person'));
+  assert.match(creativePrompt(settings),/world\.person: how tall a grown-up stands/);
+  assert.match(creativePrompt(settings),/0\.4 \/ person/);
 });
 
 test('a repair may bring the creative scene with the words that it is tied to, and the world',()=>{
@@ -156,5 +169,12 @@ test('a kept picture stays when only its words, silence or sound change; another
   assert.deepEqual(new Set(states(()=>{})),new Set(['kept']));
   assert.deepEqual(new Set(states(p=>{const s=plan(p).scenes[2];s.lettering[0].trick='glow';s.hush=[];s.sound={decision:'silence',reason:'เงียบ',cues:[]};Object.assign(plan(p).world,{refrain:'อีกแถวเดียว',idea:'',beds:[]});plan(p).world.measure.badge=false;})),new Set(['kept']));
   assert.deepEqual(states(p=>{plan(p).scenes[2].keys[0].zoom=4;}),['kept','kept','edited','kept','kept','kept','kept']);
+  assert.deepEqual(new Set(states(p=>{for(const scene of plan(p).scenes)scene.transition='match cut';})),new Set(['kept']),'The camera marks make a match cut, nobody draws it');
   assert.deepEqual(new Set(states(p=>{plan(p).world.moods[1].dark=.2;})),new Set(['edited']));
+});
+
+test('server and worker mean the same stage and the same lettering',()=>{
+  const worker=(file:string)=>readFileSync(new URL('../../lemo-worker/lemo_worker/'+file,import.meta.url),'utf8');
+  assert.ok(worker('stage.py').includes(`\nVERSION = '${STAGE_VERSION}'\n`));
+  assert.ok(worker('lettering.py').includes(`\nVERSION = '${LETTERING_VERSION}'\n`));
 });
