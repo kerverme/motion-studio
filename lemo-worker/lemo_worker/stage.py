@@ -64,7 +64,7 @@ def moment(timed, segment, start, duration):
     """Seconds into the scene at which this mark of the plan happens: when its word is spoken, else at its part of the scene."""
     word = timed.get('word')
     if word:
-        found, exact = spoken.word_time([segment], segment['id'], word)
+        found, exact = spoken.word_time([segment], segment['id'], word, near=False)
         if exact:
             return min(max(0, found - start), duration)
     return timed['at'] * duration

@@ -330,7 +330,7 @@ def place_sounds(ctx, T):
             beds.append({'path': path, 'gain': bed['gain'], 'start': begins[a], 'end': begins[b + 1]})
     hushes = []
     for hush in ctx.pkg.get('hushes', []):
-        t, spoken = tl.word_time(line, hush['seg'], hush['word'], hush.get('n', 0))
+        t, spoken = tl.word_time(line, hush['seg'], hush['word'], hush.get('n', 0), near=False)
         if spoken:
             hushes.append((t, t + hush['seconds']))
     return {'beds': beds, 'hushes': hushes, 'rise': line[-1]['e']}

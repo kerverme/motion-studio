@@ -199,8 +199,10 @@ class Ordered(unittest.TestCase):
         self.assertEqual(len([a for a in self.asked if a[0] == 'a yard']), 1, 'it is ordered once')
 
     def test_a_silence_whose_word_is_not_spoken_is_left_out(self):
-        self.pkg['hushes'] = [{'seg': 's2', 'word': 'หิมะ', 'n': 0, 'seconds': .5}]
+        # The second one comes from a line that the owner has edited: only a part of the word is still spoken.
+        self.pkg['hushes'] = [{'seg': 's2', 'word': word, 'n': 0, 'seconds': .5} for word in ('หิมะ', 'แดดร่ม')]
         T = self.stages()
+        self.assertEqual(pipeline.place_sounds(self.ctx, T)['hushes'], [])
         _, stems, _, _ = pipeline.do_mix(self.ctx, T)
         word = T['timeline'][1]['s']
         self.assertGreater(loud(stems['place'], word + .05, word + .45), -60)

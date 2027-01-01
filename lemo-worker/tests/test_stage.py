@@ -67,9 +67,10 @@ class Marks(unittest.TestCase):
 
     def test_a_word_that_is_not_in_the_line_falls_back_to_its_part_of_the_scene(self):
         plan = copy.deepcopy(PLAN)
-        plan['scenes'][0]['events'] = [{'at': .25, 'word': 'มังกร', 'action': 'x'}, {'at': .5, 'action': 'y'}]
+        plan['scenes'][0]['events'] = [{'at': .25, 'word': 'มังกร', 'action': 'x'}, {'at': .5, 'action': 'y'}, {'at': .75, 'word': 'ก้อนหิน', 'action': 'z'}]
         data = stage.directed(plan, self.timing, 0)
-        self.assertEqual(data['events'], [round(.25 * data['duration'], 3), round(.5 * data['duration'], 3)])
+        # The owner has edited the line: only a part of the last word is still spoken.
+        self.assertEqual(data['events'], [round(part * data['duration'], 3) for part in (.25, .5, .75)])
 
     def test_marks_in_the_wrong_order_follow_each_other_and_stay_inside_the_scene(self):
         plan = copy.deepcopy(PLAN)
