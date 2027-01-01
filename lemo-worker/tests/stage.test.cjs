@@ -511,30 +511,34 @@ test('the check says whether a frame showed nothing, whatever its own lines and 
 test('a scene on its way to the limit of the sandbox holds every picture for two frames instead of being stopped', async t => {
   const moving = {world: `Stage.world({layers: [${GROUND}], actors: {ball: {flat: true, draw(c, p, s) { s.oval(c, '#ff00ff', 0, 0, 9); }}}});`,
     scene: "Stage.scene({cast: s => [{who: 'ball', x: 260 + s.t * 20, y: 1300}]});", keys: [{t: 0, x: 300, y: 1300, zoom: 2.4, mood: 'day', level: 1}]};
-  // Every frame costs this many seconds on the clock of the page. The pictures of the layers cost a lot more, but only once.
-  const pictures = async (seconds, {later = seconds, from = 0, ...more} = {}) => {
+  // Which frames show the picture before them. Every frame costs this many seconds on the clock of the page, or `later` seconds
+  // from the frame `change` on. The pictures of the layers cost a lot more, but only once.
+  const pictures = async (seconds, {later = seconds, change = 40, ...more} = {}) => {
     const film = await stage(t, {...moving, duration: 4, ...more});
-    return film.page.evaluate(([seconds, later, from]) => {
+    return film.page.evaluate(([seconds, later, change]) => {
       let now = 9000; performance.now = () => now;
       const c = document.querySelector('canvas').getContext('2d'), seen = [];
       for (let i = 0; i < 120; i++) {
         window.render(i / 30);
         const {data} = c.getImageData(380, 800, 320, 32); // what moves here tells the frames apart
         seen.push(data.join());
-        now += (!i ? 30 : seen[i] === seen[i - 1] ? .02 : i < 40 ? seconds : later) * 1000; // a picture that is held costs nearly nothing
+        now += (!i ? 30 : seen[i] === seen[i - 1] ? .02 : i < change ? seconds : later) * 1000; // a picture that is held costs nearly nothing
       }
-      return seen.filter((picture, i) => i > from && picture === seen[i - 1]).length;
-    }, [seconds, later, from]);
+      return seen.flatMap((picture, i) => picture === seen[i - 1] ? [i] : []);
+    }, [seconds, later, change]);
   };
   const sky = {moods: {...MOODS, day: {...MOODS.day, orb: undefined}}};
-  assert.equal(await pictures(1.8, sky), 0);
+  assert.deepEqual(await pictures(1.8, sky), []);
   const held = await pictures(2.6, sky);
-  assert.ok(held > 35 && held < 50, `${held} pictures held`);
+  assert.ok(held.length > 35 && held.length < 50, `held: ${held}`);
   // Only the beginning was slow: as soon as the rest fits, every frame is drawn again.
-  assert.ok(await pictures(4, {...sky, later: .3}) > 5);
-  assert.equal(await pictures(4, {...sky, later: .3, from: 90}), 0);
+  const early = await pictures(4, {...sky, later: .3});
+  assert.ok(early.length > 5 && early.at(-1) < 90, `held: ${early}`);
+  // But not before there is some time to spare, or frames that cost a little more would bring the next change at once.
+  const once = await pictures(2.3, {...sky, later: 2.5, change: 70});
+  assert.ok(once.length > 25 && once.at(-1) < 110 && once.every((frame, i) => !i || frame - once[i - 1] === 2), `held: ${once}`);
   // A check is never held: each of its frames is another moment.
-  assert.equal(await pictures(2.6, {...sky, proof: true, survey: []}), 0);
+  assert.deepEqual(await pictures(2.6, {...sky, proof: true, survey: []}), []);
 });
 
 test('the brain may move the picture a little, softly and never past the end of the world', async t => {

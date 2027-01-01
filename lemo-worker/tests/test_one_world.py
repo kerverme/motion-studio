@@ -379,6 +379,18 @@ class OneWorld(Versions):
             self.assertEqual(quote['write'], ['s1', 's2', 's3'])
             self.assertAlmostEqual(quote['coding_cap_per_scene'], 1 / .9, places=3)
 
+    def test_an_approval_that_only_renders_the_world_again_asks_for_the_price_of_a_scene(self):
+        # $1.00 for a world whose movie stopped. Its code is there, so nobody paints it again, and a scene inside it costs a part of that.
+        self.stops = {'S1': 'rendering took longer than 300 seconds'}
+        self.begin(drawing_rates=self.PRICE, max_usd=10)
+        self.brain.side_effect = [answer('S1', WORLD, tokens=50000)]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.prove_stop()
+        report = self.inspect()
+        for quote in (report['quote'], self.recalculate(report)['quote']):
+            self.assertEqual((sorted(quote['sources']), quote['write']), (['s1'], ['s2', 's3']))
+            self.assertAlmostEqual(quote['coding_cap_per_scene'], .5 / .9, places=3)
+
     def test_a_scene_that_is_written_again_is_told_why_it_stopped(self):
         for reason, told in (('Unknown actor "boy". Actors: granny', 'Unknown actor "boy". Actors: granny\n'),
                              ('rendering took longer than 300 seconds', 'rendering took longer than 300 seconds. To be faster, draw the actors with fewer')):
@@ -389,7 +401,7 @@ class OneWorld(Versions):
                 self.renderer.reset_mock()
                 self.brain.side_effect = [answer('S1', WORLD), answer('S2'), answer('S2B'), answer('S3')]
                 self.assertEqual(self.work()['status'], 'FAILED')
-                self.stop_second()
+                self.prove_stop()
                 report = self.recalculate(self.inspect(), rewrite=['s2'])
                 # Another failure of the same job must not change the request that the owner approves now.
                 self.approve(report)
@@ -432,7 +444,7 @@ class OneWorld(Versions):
         self.stops = {'NEW': 'rendering took longer than 300 seconds'}
         self.brain.side_effect = [answer('NEW'), answer('NEW2', MENDED)]
         self.assertEqual(self.work()['status'], 'FAILED')
-        self.stop_second()
+        self.prove_stop()
         report = self.recalculate(self.inspect(), rewrite=['s1'])
         quote = report['quote']
         self.assertEqual((quote['write'], sorted(quote['sources']), quote['reused']), (['s1'], ['s2', 's3'], []))
@@ -456,7 +468,7 @@ class OneWorld(Versions):
                 self.renderer.reset_mock()
                 self.brain.side_effect = answers
                 self.assertEqual(self.work()['status'], 'FAILED')
-                self.stop_second()
+                self.prove_stop()
                 self.approve(self.inspect())
                 row = self.work()
                 self.assertEqual(row['status'], 'READY_TO_POST', row['error'])
@@ -523,7 +535,7 @@ class OneWorld(Versions):
         self.assertEqual(failed['status'], 'FAILED')
         self.assertIn('Scene s2 failed', failed['error'])
         before = self.renderer.call_args_list[-1].args[0]['html']
-        self.stop_second()
+        self.prove_stop()
         report = self.inspect()
         self.assertEqual((report['quote']['write'], report['quote']['render'], report['quote']['reused']), (['s3'], ['s2', 's3'], ['s1']))
         self.approve(report)
@@ -540,7 +552,7 @@ class OneWorld(Versions):
             raise RuntimeError('executor stopped')
         self.movie(spec, path)
 
-    def stop_second(self):
+    def prove_stop(self):
         """The receipt which proves that the open render stopped without a film."""
         call = self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor' AND status<>'complete'", (self.job,))
         self.store.put_bytes(f"lemo-receipts/{call['id']}/stopped.json", json.dumps({

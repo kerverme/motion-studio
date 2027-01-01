@@ -79,7 +79,7 @@ def ask(ctx, reservation, prompt, references, parse, room):
         data=read_response(base+'/'+response_id,headers)
     if data.get('status')!='completed':
         details=data.get('incomplete_details') or {}
-        usage={**(data.get('usage') or {}),'provider_status':data.get('status'),'incomplete_details':details,**({'painted_world':True} if room else {})}
+        usage={**(data.get('usage') or {}),'provider_status':data.get('status'),'incomplete_details':details}
         ctx.db.q('UPDATE creative_calls SET usage=%s WHERE id=%s',(json.dumps(usage),reservation))
         raise UnusableReply(f"OpenAI เขียนฉากไม่จบ ({data.get('status')}: {details.get('reason') or (data.get('error') or {}).get('code') or 'unknown'}; output_tokens={usage.get('output_tokens','unknown')})",usage,response_id)
     usage=data.get('usage') or {}
@@ -265,12 +265,11 @@ beside its neighbors. Lines break at spaces first: put a space between the phras
 
 
 def drawn_sources(ctx):
-    """The code of every scene of this clip that needs no new drawing, in the order of the film: its movie is finished, or is only rendered again."""
-    saved=getattr(ctx,'r',{})
-    approved=(saved.get('LEMO_REPAIR') or {}).get('quote') or {}
-    found={seg:key for seg,key in getattr(ctx,'kept_sources',{}).items() if seg not in approved.get('write',[])}
-    found.update({seg:source['source_key'] for seg,source in approved.get('sources',{}).items()})
-    found.update({done['seg']:done['source_key'] for done in (saved.get('LEMO_RENDER') or {}).get('scenes',[])})
+    """The code that this clip has already, in the order of the film: of its finished scenes, and of those that are only rendered again.
+
+    Scenes are made in the order of the film. So while one is drawn, all before it are finished and nobody has touched those after it."""
+    finished={done['seg']:done['source_key'] for done in (getattr(ctx,'r',{}).get('LEMO_RENDER') or {}).get('scenes',[])}
+    found={**getattr(ctx,'kept_sources',{}),**finished}
     return {shot['seg']:found[shot['seg']] for shot in ctx.pkg['creative']['selection']['plan']['scenes'] if shot['seg'] in found}
 
 
