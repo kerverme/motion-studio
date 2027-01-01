@@ -323,9 +323,11 @@ def place_sounds(ctx, T):
     begins = [0.0, *(s['s'] for s in line[1:]), T['end']]
     beds = []
     for bed in ctx.pkg['beds']:
-        first, last = sorted((ids.index(bed['from']), ids.index(bed['to'])))
-        beds.append({'path': ctx.fetch(saved[bed['id']], ctx.path('audio', 'beds', bed['id'] + '.mp3')), 'gain': bed['gain'],
-                     'start': begins[first], 'end': begins[last + 1]})
+        first, last = ids.index(bed['from']), ids.index(bed['to'])
+        path = ctx.fetch(saved[bed['id']], ctx.path('audio', 'beds', bed['id'] + '.mp3'))
+        # A last segment before the first one: the recording goes on over the end of the film into its beginning.
+        for a, b in [(first, last)] if first <= last else [(0, last), (first, len(ids) - 1)]:
+            beds.append({'path': path, 'gain': bed['gain'], 'start': begins[a], 'end': begins[b + 1]})
     hushes = []
     for hush in ctx.pkg.get('hushes', []):
         t, spoken = tl.word_time(line, hush['seg'], hush['word'], hush.get('n', 0))

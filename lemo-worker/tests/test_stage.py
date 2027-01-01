@@ -227,6 +227,13 @@ class Request(unittest.TestCase):
         self.assertIn('exactly one script', text)
         self.assertNotIn('exactly two scripts', text)
 
+    def test_the_first_scene_reads_every_shot_and_a_later_one_its_own(self):
+        shots = [{'seg': line['id'], 'visual': f'ภาพของฉาก {line["id"]}'} for line in STORY['script']]
+        for text, told in ((world.prompt(self.payload(storyboard=shots), 'GUIDE'), ['s1', 's2', 's3', 's4', 's5', 's6', 's7']),
+                           (world.prompt(self.payload(i=3, shared='code/one.html', storyboard=shots), 'GUIDE', WORLD), ['s4'])):
+            self.assertEqual([shot['seg'] for shot in shots if shot['visual'] in text], told)
+            self.assertIn('the plan of the scenes counts', text)
+
     def test_the_problem_of_an_earlier_answer_is_told(self):
         text = world.prompt(self.payload(error='ไม่มีสคริปต์ของฉาก', repair={'source_key': 'x', 'error': 'ลดงานวาด'}), 'GUIDE', None, stage.assemble(
             f'<script data-part="world">{WORLD}</script><script data-part="scene">{SCENE}</script>'))

@@ -189,6 +189,15 @@ class Ordered(unittest.TestCase):
         self.assertGreater(loud(stems['place'], T['end'] - 1, T['end'] - .5), -55)
         self.assertGreater(loud(stems['sfx'], word + .05, word + .4), -45)
 
+    def test_a_recording_runs_over_the_end_of_the_film_into_its_beginning(self):
+        self.pkg['beds'][0].update({'from': 's3', 'to': 's1'}); self.pkg['beds'][1].update({'from': 's2', 'to': 's2'})
+        T = self.stages()
+        _, second, third = T['timeline']
+        beds = pipeline.place_sounds(self.ctx, T)['beds']
+        self.assertEqual([(b['start'], b['end']) for b in beds], [(0, second['s']), (third['s'], T['end']), (second['s'], third['s'])])
+        self.assertEqual(beds[0]['path'], beds[1]['path'])
+        self.assertEqual(len([a for a in self.asked if a[0] == 'a yard']), 1, 'it is ordered once')
+
     def test_a_silence_whose_word_is_not_spoken_is_left_out(self):
         self.pkg['hushes'] = [{'seg': 's2', 'word': 'หิมะ', 'n': 0, 'seconds': .5}]
         T = self.stages()

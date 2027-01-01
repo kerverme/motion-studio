@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {CreativePlan,CreativeSettings,chooseStyle,creativePlanTool,creativePrompt,estimateCreative,lemoStyles,worldRepairTool} from './creative.js';
-import {BED_SECS,LETTERING_VERSION,PIECE_CHARS,STAGE_VERSION,WORLD_LAST_CHARS,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldTooLong,worldFeedback,worldInstructions,worldProblems,worldScenes,worldSounds} from './one-world.js';
+import {BED_SECS,World,LETTERING_VERSION,PIECE_CHARS,STAGE_VERSION,WORLD_LAST_CHARS,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldTooLong,worldFeedback,worldInstructions,worldProblems,worldScenes,worldSounds} from './one-world.js';
 import {clipLength} from './clip-length.js';
 import {storyProblems} from './story-gate.js';
 import {reviseStoryboard,Storyboard} from './storyboard.js';
@@ -153,6 +153,12 @@ test('a moment without a voice takes its time from the line, and the place is ne
   assert.throws(()=>chooseStyle((s=>{s.creative.scenes[1].rest=2;return s.creative;})(copy()),settings,story.script));
 });
 
+test('the place that is heard last may run over the end of the film into its beginning',()=>{
+  const beds=(...range:[string,string][])=>found(s=>{const [bed]=s.creative.world.beds;s.creative.world.beds=range.map(([from,to],i)=>({...bed,id:'bed'+i,from,to}));}).filter(p=>/beds/.test(p));
+  assert.deepEqual(beds(['s6','s2'],['s3','s5']),[]);
+  assert.match(beds(['s6','s2'])[0],/nothing of the place is heard in s3, s4, s5;/);
+});
+
 test('the small English line can be left out, and it belongs to this form only',()=>{
   assert.ok(!('english_line' in settings),'Nothing is stored while the owner changes nothing');
   assert.equal(CreativeSettings.parse({...settings,english_line:false}).english_line,false);
@@ -197,6 +203,9 @@ test('the writer reads the form, the limits and the length that the owner chose'
   const plan=creativePrompt(settings);
   for(const field of ['world.place','world.spots','world.moods','world.measure','world.beds','scenes[].keys','scenes[].lettering','scenes[].hush'])assert.ok(plan.includes(field),field);
   assert.doesNotMatch(plan,/LEMO OVERRIDE/);assert.match(plan,/"story_form":"one_world"/);
+  const many=(words:string)=>{const [,low,high]=words.match(/(\w+) to (\w+) spots/)!;return [low,high].map(n=>['zero','one','two','three','four','five','six','seven','eight','nine','ten'].indexOf(n));};
+  assert.deepEqual(many(text(60)),[World.shape.spots._def.minLength!.value,World.shape.spots._def.maxLength!.value],'The text asks for as many spots as the plan can hold');
+  assert.match(text(60),/start of one to the start of the next/);assert.match(text(60),/"payoff" and "info" do not count/);
   for(const seconds of [30,60,90,120,180] as const){
     const length=clipLength(seconds),text=worldInstructions({series:'x',today:'2027-01-01',length,research:'',opening:''});
     assert.ok(text.includes(`${length.sounds[0]}–${length.sounds[1]} sound cues`)&&text.includes(`never more than ${length.max_sounds}`),`The sounds of ${seconds} s`);
