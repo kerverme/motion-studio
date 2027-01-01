@@ -52,6 +52,8 @@ export const CreativeSettings=z.object({
   weights:z.object(Object.fromEntries(METRICS.map(k=>[k,z.number().min(0).max(1)])) as Record<typeof METRICS[number],z.ZodNumber>).default(WEIGHTS),
   // A rewrite names every setting that it changes, so it takes the form away with null. Nothing is stored for a clip without it.
   story_form:z.enum(STORY_FORMS).nullish().transform(form=>form??undefined),
+  /** Whether a story in one world shows the small English line under the words. It does unless the owner takes it away. */
+  english_line:z.boolean().optional(),
 }).strict().superRefine((s,c)=>{
   if(s.story_form&&s.engine!=='lemo')c.addIssue({code:'custom',message:'เรื่องสั้นในโลกเดียวใช้ได้กับ Lemo เท่านั้น'});
   if(s.writing_brain||s.brain_mode){
@@ -66,7 +68,7 @@ export const CreativeSettings=z.object({
   }
   if(s.mode==='manual'&&!stylesFor(s).some(x=>x.id===s.manual_style))c.addIssue({code:'custom',message:s.story_form&&stylesFor({engine:s.engine}).some(x=>x.id===s.manual_style)?'แนวภาพที่เลือกใช้กับเรื่องสั้นในโลกเดียวไม่ได้ กรุณาเลือกแนวภาพอื่น':'Select an installed style'});
   if(Math.abs(Object.values(s.weights).reduce((a,b)=>a+b,0)-1)>.00001)c.addIssue({code:'custom',message:'Weights must sum to 1'});
-});
+}).transform(({english_line,...s})=>({...s,...(s.story_form&&english_line!==undefined?{english_line}:{})}));
 export type CreativeSettingsT=z.infer<typeof CreativeSettings>;
 const Scores=z.object(Object.fromEntries(METRICS.map(k=>[k,z.number().min(0).max(1)])) as Record<typeof METRICS[number],z.ZodNumber>).strict();
 const planOf=<W extends z.ZodRawShape,C extends z.ZodRawShape,E extends z.ZodRawShape>(world:W,scene:C,event:E)=>z.object({
@@ -81,7 +83,7 @@ const planOf=<W extends z.ZodRawShape,C extends z.ZodRawShape,E extends z.ZodRaw
   ...world,
 }).strict();
 /** Every stored plan. Only a story in one world has the optional fields, and its own contract requires them. */
-export const CreativePlan=planOf({world:World.optional()},{set:WorldScene.set,keys:WorldScene.keys.optional(),lettering:WorldScene.lettering.optional(),hush:WorldScene.hush.optional()},WorldEvent);
+export const CreativePlan=planOf({world:World.optional()},{set:WorldScene.set,keys:WorldScene.keys.optional(),lettering:WorldScene.lettering.optional(),hush:WorldScene.hush.optional(),rest:WorldScene.rest},WorldEvent);
 const WorldPlan=planOf({world:World},WorldScene,WorldEvent);
 export type CreativePlanT=z.infer<typeof CreativePlan>;
 // Share the validator's complete field contract with the planner. An opaque
@@ -166,11 +168,12 @@ export function productionApproval(row:any,quote:{items:{category:string;quantit
 // frames, so it can repair the scene once.
 const sceneReview=()=>process.env.LEMO_SCENE_REVIEW==='off'?undefined:{version:1};
 export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
-  const chars=pkg.script.reduce((n:number,s:any)=>n+Array.from(s.text).length,0),sec=pkg.sfx.reduce((n:number,s:any)=>n+s.duration,0);
+  const sounds=[...pkg.sfx,...pkg.beds??[]];
+  const chars=pkg.script.reduce((n:number,s:any)=>n+Array.from(s.text).length,0),sec=sounds.reduce((n:number,s:any)=>n+s.duration,0);
   const quantities:Record<string,number>={planning:0,style:0,coding:row.creative.engine==='lemo'?pkg.script.length*2:0,narration:chars,sfx:sec,music:pkg.music?.source==='generate'?1:0,compute:1,other:0};
   const codingBrain=brainFor(row.creative,row.model);
   const scene_brain=row.creative.engine==='lemo'?codingBrain:undefined;
-  const models:Record<string,string|undefined>={coding:codingBrain.model,narration:pkg.voice?.model_id,sfx:pkg.sfx[0]?.model_id,music:pkg.music?.model_id,compute:row.creative.engine==='lemo'?'canvas2d':'classic'};
+  const models:Record<string,string|undefined>={coding:codingBrain.model,narration:pkg.voice?.model_id,sfx:sounds[0]?.model_id,music:pkg.music?.model_id,compute:row.creative.engine==='lemo'?'canvas2d':'classic'};
   const items=CATEGORIES.map(category=>{
     const rate=rates[category],quantity=quantities[category];
     // Existing coding rates without a unit represent one bounded attempt.

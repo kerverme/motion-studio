@@ -346,7 +346,8 @@ def stage_retype(ctx, render=remote_render):
         old=original[scene['seg']]
         record_activity(ctx,'preparing',scene['seg'])
         raw=Path(ctx.fetch(old['source_key'],ctx.path('original-source',scene['seg']+'.html'))).read_text()
-        clean=typography.repair_source(raw)
+        # The old helper that this repair rewrites was never part of a stage. Its scenes only need the newer letters.
+        clean=raw if stage.active(ctx.pkg['creative']) else typography.repair_source(raw)
         start=0 if i==0 else T['timeline'][i]['s']
         end=T['timeline'][i+1]['s'] if i+1<len(T['timeline']) else T['end']
         duration=end-start

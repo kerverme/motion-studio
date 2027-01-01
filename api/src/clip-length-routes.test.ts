@@ -4,7 +4,8 @@ import {readFileSync,readdirSync} from 'node:fs';
 import {PGlite} from '@electric-sql/pglite';
 import {Hono} from 'hono';
 import {FALLBACK_MODELS} from './openai-models.js';
-import {CreativeSettings,chooseStyle} from './creative.js';
+import {CreativeSettings,chooseStyle,releaseGates} from './creative.js';
+import {BED_SECS,STAGE_VERSION} from './one-world.js';
 import {board,words} from '../tests/clip-length-board.js';
 
 process.env.MOTION_LLM_PROVIDER='openai';process.env.OPENAI_API_KEY='mock-key';
@@ -168,8 +169,11 @@ test('the form "a short story in one world" is chosen for a new Lemo draft or a 
     assert.equal(refused.status,422,JSON.stringify(fields));
   }
   assert.equal(await count(),before,'A combination that cannot work never becomes a draft');
-  const story_forms=((await (await app.request('/app/api/studio/status')).json()) as any).creative.story_forms;
-  assert.deepEqual(story_forms,[{id:'one_world',styles:['firefly-pointillism','rubber-hose']}],'The page offers only what this server and its styles can do');
+  const view=async(url:string)=>await (await app.request(url)).json() as any,story_forms=(await view('/app/api/studio/status')).creative.story_forms;
+  assert.deepEqual(story_forms,[{id:'one_world',styles:['firefly-pointillism','rubber-hose'],scenes:{30:[4,5],60:[7,11],90:[11,14],120:[15,16],180:[20,22]}}],'The page offers only what this server and its styles can do');
+  assert.deepEqual((await view(path+'/'+id)).story_forms,story_forms,'A Lemo draft can be written again in another form');
+  const classic=await send(path,{topic:'เรื่องของบึงเล็ก',creative:{engine:'classic'}});
+  assert.ok(!('story_forms' in await view(path+'/'+((await classic.json()) as any).id)));
   // A stopped draft starts a new script when its form changes, because the saved one was written for another form.
   const again=async(from:string,fields:any)=>{
     await db.query("UPDATE drafts SET status='failed',storyboard=$2 WHERE id=$1",[from,JSON.stringify({story_mode:'general',script:script(9,60),shots:[]})]);
@@ -184,6 +188,32 @@ test('the form "a short story in one world" is chosen for a new Lemo draft or a 
   await db.query("UPDATE drafts SET status='failed' WHERE id=$1",[back]);
   const presenter=await send(path+'/'+back+'/rewrite',{recurring_character:true});
   assert.equal(presenter.status,422);assert.match(((await presenter.json()) as any).error,/^เรื่องสั้นในโลกเดียวไม่มีผู้เล่าประจำคลิป/);
+});
+
+test('the job of a story in one world names its place, its silences and its rests, and the price counts them',async()=>{
+  const story=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/one-world.json',import.meta.url),'utf8')),saved={...process.env};
+  const ready=async(given:any,plan:any=story.creative)=>{
+    const settings=CreativeSettings.parse({engine:'lemo',...given}),selection=chooseStyle(plan,settings,story.script),content={title_th:story.topic,angle:'fixture',sources:[],claims:[],captions:{},script:story.script};
+    return (await db.query<any>("INSERT INTO drafts(topic,status,model,reasoning,draft,storyboard,creative) VALUES($1,'ready','gpt-6.2-sol','medium',$2,$3,$4) RETURNING id",
+      [story.topic,JSON.stringify(content),JSON.stringify({...board(story.script.length,60),story_mode:'general',script:story.script,creative:plan}),JSON.stringify({engine:'lemo',settings,selection})])).rows[0].id as string;
+  };
+  try{
+    for(const gate of releaseGates().blockers)process.env[gate]='true';
+    process.env.LEMO_ENABLED='true';
+    const plan=structuredClone(story.creative);plan.scenes[2].rest=.9;
+    const id=await ready({story_form:'one_world'},plan);
+    const quote:any=await (await app.request('/app/api/creative/'+id+'/estimate')).json();
+    const effects=story.creative.scenes.flatMap((s:any)=>s.sound.cues).reduce((n:number,c:any)=>n+c.duration,0);
+    assert.equal(quote.items?.find((i:any)=>i.category==='sfx').quantity,effects+BED_SECS,JSON.stringify(quote).slice(0,300));
+    const approved=await send('/app/api/creative/'+id+'/approve',{revision:quote.revision,quote_hash:quote.quote_hash,confirm:true}),answer:any=await approved.json();
+    assert.equal(approved.status,201,JSON.stringify(answer));
+    const {package:pkg}=(await db.query<any>('SELECT package FROM jobs WHERE id=$1',[answer.id])).rows[0];
+    assert.deepEqual(pkg.beds.map((b:any)=>[b.id,b.duration,b.from,b.to,b.model_id]),[['room',BED_SECS,'s1','s7','eleven_text_to_sound_v3']]);
+    assert.deepEqual(pkg.hushes.map((h:any)=>h.word),['สักคำ','เส้นเดียว']);assert.deepEqual(pkg.rests,[{seg:'s3',seconds:.9}]);
+    const shown:any=await (await app.request('/app/api/studio/drafts/'+id)).json(),silent:any=await (await app.request('/app/api/studio/drafts/'+await ready({story_form:'one_world'}))).json();
+    assert.equal(shown.estimated_seconds,silent.estimated_seconds+1,'The clip is longer by its moments without a voice');
+    assert.equal(pkg.creative.stage_version,STAGE_VERSION);assert.ok(pkg.music.volume<.2,'The music makes room for the place');
+  }finally{for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];Object.assign(process.env,saved);}
 });
 
 test('the length of a finished draft changes only by writing it again',async()=>{

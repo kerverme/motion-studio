@@ -26,7 +26,7 @@ export type ClipLength = {
   cost?: string;       // for the owner: an estimate from the rounds of finished drafts, not a measurement of long clips
   note?: string;       // for the owner, beside the choice
 };
-const LENGTHS: readonly ClipLength[] = [
+export const LENGTHS: readonly ClipLength[] = [
   {seconds: 30, th: '30 วินาที', aim: [24, 36], hard: [18, 45], scenes: [4, 5], max_scenes: 14, sounds: [6, 8], max_sounds: 14,
     rounds: 1, tokens: 1, output: 1, credits: 1},
   {seconds: 60, th: '1 นาที', aim: [45, 75], hard: [0, Infinity], scenes: [6, 8], max_scenes: 14, sounds: [8, 12], max_sounds: 14,

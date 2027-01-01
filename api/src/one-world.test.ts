@@ -1,8 +1,8 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {CreativePlan,CreativeSettings,chooseStyle,creativePlanTool,creativePrompt,lemoStyles,worldRepairTool} from './creative.js';
-import {LETTERING_VERSION,PIECE_CHARS,STAGE_VERSION,WORLD_LAST_CHARS,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldFeedback,worldInstructions,worldProblems,worldScenes} from './one-world.js';
+import {CreativePlan,CreativeSettings,chooseStyle,creativePlanTool,creativePrompt,estimateCreative,lemoStyles,worldRepairTool} from './creative.js';
+import {BED_SECS,LETTERING_VERSION,PIECE_CHARS,STAGE_VERSION,WORLD_LAST_CHARS,WORLD_SCENE_CHARS,WORLD_SCENE_SECS,WORLD_STYLES,worldFaults,worldFeedback,worldInstructions,worldProblems,worldScenes,worldSounds} from './one-world.js';
 import {clipLength} from './clip-length.js';
 import {storyProblems} from './story-gate.js';
 import {reviseStoryboard,Storyboard} from './storyboard.js';
@@ -40,12 +40,13 @@ test('only styles that can carry a painted world may be chosen for it',()=>{
 
 test('the contract of every other clip is the contract of this form without its fields',()=>{
   const own=structuredClone(creativePlanTool(14,true)) as any,other=creativePlanTool(14) as any,scene=own.properties.scenes.items;
-  for(const name of ['world','keys','lettering','hush','set','word'])assert.ok(!JSON.stringify(other).includes(`"${name}":{`)||name==='word','Only this form has '+name);
+  for(const name of ['world','keys','lettering','hush','rest','set','word'])assert.ok(!JSON.stringify(other).includes(`"${name}":{`)||name==='word','Only this form has '+name);
   assert.equal(other.properties.scenes.items.properties.events.items.properties.word,undefined);
   assert.ok(own.required.includes('world'));
   for(const name of ['keys','lettering','hush'])assert.ok(scene.required.includes(name),name);
+  assert.ok(scene.properties.rest);
   delete own.properties.world;own.required=own.required.filter((n:string)=>n!=='world');
-  for(const name of ['set','keys','lettering','hush'])delete scene.properties[name];
+  for(const name of ['set','keys','lettering','hush','rest'])delete scene.properties[name];
   scene.required=scene.required.filter((n:string)=>!['keys','lettering','hush'].includes(n));
   delete scene.properties.events.items.properties.word;
   assert.deepEqual(own,other);
@@ -58,8 +59,8 @@ test('a complete plan is taken as it is; world and normal plans do not mix',()=>
   assert.deepEqual(worldProblems(story.creative,story.script),[]);
   assert.deepEqual(storyProblems(story.script,WORLD_SCENE_SECS),[]);
   assert.throws(()=>chooseStyle(story.creative,normal,story.script),/Only a story in one world/);
-  for(const name of ['set','keys','lettering','hush']){
-    const plan=structuredClone(dream.creative);plan.scenes[1][name]=name==='set'?2:story.creative.scenes[1][name];
+  for(const name of ['set','keys','lettering','hush','rest']){
+    const plan=structuredClone(dream.creative);plan.scenes[1][name]=name==='set'?2:name==='rest'?0:story.creative.scenes[1][name];
     assert.throws(()=>chooseStyle(plan,normal,dream.script),/Only a story in one world/,name);
   }
   assert.throws(()=>chooseStyle(dream.creative,settings,dream.script),(e:any)=>e.issues.some((i:any)=>i.path.join('.')==='creative.world')&&e.issues.some((i:any)=>i.path.join('.')==='creative.scenes.0.keys'));
@@ -115,6 +116,39 @@ test('a scene of this form is shorter, and there is one message with one limit',
   assert.deepEqual(last(WORLD_SCENE_CHARS+1),[],'One message with one limit here too');
 });
 
+test('the place is heard under the whole film, single words stand alone, and some pictures go on without a voice',()=>{
+  const s=copy();s.creative.scenes[3].rest=.8;s.creative.scenes.at(-1).rest=1.2;
+  const sounds=worldSounds(CreativePlan.parse(s.creative),'eleven_text_to_sound_v3');
+  assert.deepEqual(sounds.beds,[{id:'room',prompt:story.creative.world.beds[0].prompt,gain:.12,from:'s1',to:'s7',duration:BED_SECS,model_id:'eleven_text_to_sound_v3'}]);
+  assert.deepEqual(sounds.hushes,[{seg:'s4',word:'สักคำ',n:0,seconds:.8},{seg:'s5',word:'เส้นเดียว',n:0,seconds:.7}]);
+  assert.deepEqual(sounds.rests,[{seg:'s4',seconds:.8}],'The last picture stays by itself');
+  const row={model:'gpt-6.2-sol',creative:{engine:'lemo',settings}},pkg={script:story.script,sfx:[{duration:2,model_id:'eleven_text_to_sound_v3'}],beds:sounds.beds};
+  const rates={sfx:{model:'eleven_text_to_sound_v3',usd_per_unit:.002,source:'fixture',checked_at:'2027-01-01'}};
+  const priced=(p:any)=>estimateCreative(row,p,rates).items.find((i:any)=>i.category==='sfx')!;
+  assert.deepEqual([priced(pkg).quantity,priced(pkg).estimated_usd],[2+BED_SECS,.002*(2+BED_SECS)],'The price counts every second that is ordered');
+  assert.equal(priced({...pkg,sfx:[]}).estimated_usd,.002*BED_SECS,'also when no scene has an effect');
+});
+
+test('a moment without a voice takes its time from the line, and the place is never silent by accident',()=>{
+  const fits=Math.floor((WORLD_SCENE_SECS-1.2)*10.5),line=(n:number,rest=1.2)=>found(s=>{s.script[1].text='ก'.repeat(n);s.creative.scenes[1].rest=rest;}).filter(p=>/rest/.test(p));
+  assert.deepEqual(line(fits),[]);
+  assert.match(line(fits+1)[0],new RegExp(`s2 has ${fits+1} characters .* rest of 1.2 s .* at most ${fits}`));
+  assert.deepEqual(line(WORLD_SCENE_CHARS+1),[],'One message with one limit');
+  const five=(s:any,rest:number)=>{for(const scene of s.creative.scenes.slice(0,5))scene.rest=rest;};
+  assert.deepEqual(found(s=>five(s,.9)),[]);
+  assert.match(found(s=>five(s,1.1)).join('\n'),/rests add up to 5.5 s; at most 4.7/,'A tenth of this story of 43 seconds');
+  assert.match(creativePrompt(settings),/Together they take at most a tenth of the film, and never more than 5 seconds/);
+  assert.match(found(s=>{s.creative.world.beds[0].to='s4';}).join('\n'),/beds: nothing of the place is heard in s5, s6, s7/);
+  assert.deepEqual(found(s=>{const [bed]=s.creative.world.beds;s.creative.world.beds=[{...bed,to:'s3'},{...bed,id:'late',from:'s4'}];}),[]);
+  assert.throws(()=>chooseStyle((s=>{s.creative.scenes[1].rest=2;return s.creative;})(copy()),settings,story.script));
+});
+
+test('the small English line can be left out, and it belongs to this form only',()=>{
+  assert.ok(!('english_line' in settings),'Nothing is stored while the owner changes nothing');
+  assert.equal(CreativeSettings.parse({...settings,english_line:false}).english_line,false);
+  assert.ok(!('english_line' in CreativeSettings.parse({...settings,english_line:false,story_form:null})),'A rewrite in another form forgets it');
+});
+
 test('people have one height that the planner aims the camera with and the painter builds everything to',()=>{
   const small=copy();delete small.creative.world.person;
   assert.throws(()=>chooseStyle(small.creative,settings,small.script),(e:any)=>e.issues.some((i:any)=>i.path.join('.')==='creative.world.person'));
@@ -168,6 +202,7 @@ test('a kept picture stays when only its words, silence or sound change; another
   const plan=(p:any)=>p.creative.selection.plan;
   assert.deepEqual(new Set(states(()=>{})),new Set(['kept']));
   assert.deepEqual(new Set(states(p=>{const s=plan(p).scenes[2];s.lettering[0].trick='glow';s.hush=[];s.sound={decision:'silence',reason:'เงียบ',cues:[]};Object.assign(plan(p).world,{refrain:'อีกแถวเดียว',idea:'',beds:[]});plan(p).world.measure.badge=false;})),new Set(['kept']));
+  assert.deepEqual(new Set(states(p=>{p.creative.settings={...settings,english_line:false};plan(p).scenes[2].rest=.8;})),new Set(['kept']),'A longer look and other words on screen need no new drawing');
   assert.deepEqual(states(p=>{plan(p).scenes[2].keys[0].zoom=4;}),['kept','kept','edited','kept','kept','kept','kept']);
   assert.deepEqual(new Set(states(p=>{for(const scene of plan(p).scenes)scene.transition='match cut';})),new Set(['kept']),'The camera marks make a match cut, nobody draws it');
   assert.deepEqual(new Set(states(p=>{plan(p).world.moods[1].dark=.2;})),new Set(['edited']));

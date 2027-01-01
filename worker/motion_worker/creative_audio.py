@@ -57,12 +57,19 @@ def playing_time(path, meta):
         raise eleven.unusable('เปิดไฟล์เสียงไม่ได้', meta) from error
 
 
+def pause(voice, seconds, out):
+    """Silence in the format of this recording, because the lines are joined without decoding them."""
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', voice, '-af', f'volume=0,apad,atrim=end={seconds:.3f}', '-b:a', '128k', out], check=True)
+    return out
+
+
 def stage_audio(ctx):
     p, creative = ctx.pkg, ctx.pkg['creative']
     voice = p['voice']
     chunks = [s['text'] for s in p['script']]
     total_chars = sum(len(c) for c in chunks)
     paths, flat, starts, ends, offset, manifest = [], '', [], [], 0.0, []
+    rests = {r['seg']: r['seconds'] for r in p.get('rests', [])}
     for i, text in enumerate(chunks):
         payload = {'text': text, 'voice': voice, 'endpoint_contract': 'dialogue-v4-2026-11-12'}
         def generate(payload, _reservation, text=text):
@@ -84,6 +91,9 @@ def stage_audio(ctx):
             flat += ' '; starts.append(st[0]); ends.append(st[0])
         flat += chars; starts += st; ends += en
         offset += audio.duration(mp3); paths.append(mp3); manifest.append(result)
+        rest = rests.get(p['script'][i]['id'])
+        if rest and i + 1 < len(chunks):  # The picture goes on without a voice.
+            paths.append(pause(mp3, rest, ctx.path('audio', f'rest{i}.mp3'))); offset += audio.duration(paths[-1])
     vo = ctx.path('audio', 'narration.mp3')
     if len(paths) == 1:
         shutil.copyfile(paths[0], vo)
@@ -92,9 +102,9 @@ def stage_audio(ctx):
     alpath = ctx.path('audio', 'alignment.json')
     Path(alpath).write_text(json.dumps({'text': flat, 'start': starts, 'end': ends}, ensure_ascii=False), encoding='utf-8')
     sfx, fx_manifest = {}, []
-    effects = p.get('sfx', [])
-    total_seconds = sum(f['duration'] for f in effects)
-    for fx in effects:
+    effects, beds = p.get('sfx', []), p.get('beds', [])
+    total_seconds = sum(f['duration'] for f in [*effects, *beds])
+    def recorded(fx):
         model = fx.get('model_id', 'eleven_text_to_sound_v3')
         payload = {'prompt': fx['prompt'], 'duration': fx['duration'], 'model': model, 'loop': False, 'prompt_influence': .5}
         def generate(payload, _reservation, model=model):
@@ -105,8 +115,12 @@ def stage_audio(ctx):
                 raise eleven.unusable('เสียงประกอบยาวไม่ตรงกับที่ขอ', meta)
             key = 'creative/sfx/' + digest(payload) + '.mp3'; ctx.store.put_file(key, path, 'audio/mpeg')
             return {'audio_key': key, 'duration': duration, 'meta': meta, 'usage': meta, 'provider_id': meta.get('request_id'), 'asset_keys': [key]}
-        result = approved_audio(ctx, 'sfx', model, payload, creative['allocations']['sfx'] * fx['duration'] / total_seconds, generate)
+        return approved_audio(ctx, 'sfx', model, payload, creative['allocations']['sfx'] * fx['duration'] / total_seconds, generate)
+    for fx in effects:
+        result = recorded(fx)
         sfx[fx['id']] = result['audio_key']; fx_manifest.append({**fx, **result})
+    # The place of a story in one world: recordings that the mix repeats under the whole film.
+    bed_manifest = [{**bed, **recorded(bed)} for bed in beds]
     music_key=None
     if (p.get('music') or {}).get('source')=='default':
         from .pipeline import default_music_key
@@ -120,4 +134,5 @@ def stage_audio(ctx):
             return {'audio_key':key,'meta':meta,'usage':meta,'provider_id':meta.get('request_id'),'asset_keys':[key]}
         music_key=approved_audio(ctx,'music',payload['model'],payload,creative['allocations']['music'],generate_music)['audio_key']
     return {'narration_key': ctx.save('narration', vo), 'alignment_key': ctx.save('alignment', alpath), 'narration_duration': audio.duration(vo),
-            'sfx': sfx, 'music_key': music_key, 'narration_manifest': manifest, 'sfx_manifest': fx_manifest}
+            'sfx': sfx, 'music_key': music_key, 'narration_manifest': manifest, 'sfx_manifest': fx_manifest,
+            **({'beds': {b['id']: b['audio_key'] for b in bed_manifest}, 'bed_manifest': bed_manifest} if beds else {})}

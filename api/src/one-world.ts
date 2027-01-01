@@ -1,5 +1,5 @@
 import {z} from 'zod';
-import {DEFAULT_SECONDS, clipCharacters, type ClipLength} from './clip-length.js';
+import {DEFAULT_SECONDS, LENGTHS, clipCharacters, clipSeconds, type ClipLength} from './clip-length.js';
 import {HOOK_CHARS, HOOK_SECS, LEMO_CPS, REHOOK_SECS, storyFeedback, type StoryProblem} from './story-gate.js';
 
 /** "เรื่องสั้นในโลกเดียว": a Lemo clip that tells one short story inside one painted world.
@@ -31,6 +31,10 @@ export const WORLD_LAST_CHARS = Math.floor((WORLD_SCENE_SECS - TAIL_SECS) * LEMO
 /** What fits on one line of lettering. */
 export const PIECE_CHARS = 26;
 const AVERAGE_SCENE_SECS = 7.4, CLOSE = 2.5;
+/** How long one recording of the place is. The mix repeats it without a seam, so it costs the same in every clip. */
+export const BED_SECS = 24;
+/** All moments without a voice together. A short film stands still sooner, so the check allows about a tenth of the story. */
+const ALL_RESTS = 5;
 
 const Id = z.string().regex(/^[a-z0-9_]{1,24}$/), Hex = z.string().regex(/^#[0-9a-fA-F]{6}$/), Part = z.number().min(0).max(1);
 const Said = z.string().trim().min(2).max(500), Word = z.string().trim().min(1).max(60);
@@ -56,7 +60,7 @@ export const World = z.object({
   }).strict(),
   refrain: z.string().trim().min(3).max(60).describe('the short sentence that returns, exactly as it is spoken'),
   idea: z.string().trim().max(40).describe('the name that the idea gets late in the story, exactly as it is spoken, or empty'),
-  beds: z.array(z.object({id: Id, prompt: z.string().trim().min(8).max(300).describe('English: a quiet recording of the place, no music, no voices'), gain: z.number().min(.03).max(.3),
+  beds: z.array(z.object({id: Id, prompt: z.string().trim().min(8).max(300).describe('English: a quiet recording of the place, no music, no voices'), gain: z.number().min(.03).max(.3).describe('loudness next to the voice'),
     from: Id.describe('first segment in which it is heard'), to: Id.describe('last segment in which it is heard')}).strict()).min(1).max(2),
 }).strict();
 export type WorldT = z.infer<typeof World>;
@@ -76,14 +80,15 @@ const Hush = z.object({word: WhenSpoken, occurrence: z.number().int().min(0).max
 export const WorldScene = {
   set: z.number().int().min(1).max(2).optional().describe('2 shows the second version of the place'),
   keys: z.array(Key).min(2).max(5), lettering: z.array(Piece).min(1).max(12), hush: z.array(Hush).max(2),
+  rest: z.number().min(0).max(1.5).optional().describe('seconds that the picture goes on after the line while nobody speaks'),
 };
 export const WorldEvent = {word: WhenSpoken.optional()};
 
-type Scene = {seg: string; set?: number; events: {at: number; action: string; word?: string}[]; keys?: z.infer<typeof Key>[]; lettering?: z.infer<typeof Piece>[]; hush?: z.infer<typeof Hush>[]};
+type Scene = {seg: string; set?: number; events: {at: number; action: string; word?: string}[]; keys?: z.infer<typeof Key>[]; lettering?: z.infer<typeof Piece>[]; hush?: z.infer<typeof Hush>[]; rest?: number};
 type Plan = {world?: WorldT; scenes: Scene[]};
 type Line = {id: string; text: string};
 /** Whether a plan says something that only this form understands. */
-export const hasWorld = (plan: Plan) => !!plan.world || plan.scenes.some(scene => scene.set || scene.keys || scene.lettering || scene.hush || scene.events.some(event => event.word));
+export const hasWorld = (plan: Plan) => !!plan.world || plan.scenes.some(scene => scene.set || scene.keys || scene.lettering || scene.hush || scene.rest !== undefined || scene.events.some(event => event.word));
 
 const bare = (text: string) => text.replace(/\s+/g, '');
 const letters = (text: string) => [...bare(text)].length;
@@ -127,6 +132,16 @@ export function worldProblems(plan: Plan, script: Line[]): StoryProblem[] {
     if (long.length) add(`creative.scenes ${seg} lettering: ${long.map(piece => `"${piece.text}"`).join(', ')} has more than ${PIECE_CHARS} characters; split it where the speaker breathes`, `ฉาก ${seg} มีคำบนจอที่ยาวเกินหนึ่งบรรทัด`);
     if (pieces.filter(piece => piece.level === 'punch' || piece.level === 'name').length > 1) add(`creative.scenes ${seg} lettering: one plate or name card per scene at most, or none of them hits`, `ฉาก ${seg} เน้นคำแรงเกินหนึ่งจุด`);
   });
+  const rests = scenes.slice(0, -1).map(scene => scene.rest ?? 0), pause = rests.reduce((sum, rest) => sum + rest, 0);
+  rests.forEach((rest, i) => {
+    const count = letters(script[i]?.text ?? ''), most = Math.floor((WORLD_SCENE_SECS - rest) * LEMO_CPS);
+    if (rest && count > most && count <= WORLD_SCENE_CHARS) add(`${scenes[i].seg} has ${count} characters without spaces and a rest of ${rest} s after them, which is longer than one scene can be: at most ${most} with this rest`, `ฉาก ${scenes[i].seg} บทพูดยาวเกินไปเมื่อรวมกับช่วงที่ภาพเดินต่อโดยไม่มีเสียงพูด`);
+  });
+  const pauses = Math.min(ALL_RESTS, Math.floor(clipSeconds(script, 'lemo') * 1.1) / 10);
+  if (pause > pauses + .051) add(`the rests add up to ${Math.round(pause * 10) / 10} s; at most ${pauses} s in this film, or the story stands still`, 'ช่วงที่ไม่มีเสียงพูดรวมกันยาวเกินไป เรื่องจะหยุดนิ่ง');
+  const at = (seg: string) => scenes.findIndex(scene => scene.seg === seg);
+  const silent = scenes.filter((_, i) => !world.beds.some(bed => Math.min(at(bed.from), at(bed.to)) <= i && i <= Math.max(at(bed.from), at(bed.to)))).map(scene => scene.seg);
+  if (silent.length) add(`world.beds: nothing of the place is heard in ${silent.join(', ')}; together the beds cover every segment, and hush makes the silences`, `ไม่มีเสียงบรรยากาศในฉาก ${silent.join(', ')}`);
   const tail = letters(script.at(-1)?.text ?? '');
   if (tail > WORLD_LAST_CHARS && tail <= WORLD_SCENE_CHARS) add(`the last segment has ${tail} characters without spaces, and its picture stays ${TAIL_SECS} s after the voice: at most ${WORLD_LAST_CHARS}, or the scene can fail to render`, 'ประโยคปิดเรื่องยาวเกินไป ภาพสุดท้ายต้องค้างต่ออีกเล็กน้อยหลังเสียงจบ');
   const returns = script.filter(line => bare(line.text).includes(bare(world.refrain))).length;
@@ -141,6 +156,21 @@ export function worldProblems(plan: Plan, script: Line[]): StoryProblem[] {
     add(`the last key has to be the opening picture again (spot "${first.spot}", mood "${first.mood}", zoom ${first.zoom}, level ${first.level}), so that the clip ends where it began and can loop; the opening may already show how the story ends`, 'ภาพสุดท้ายยังไม่กลับไปเป็นภาพเปิดเรื่อง คลิปจะวนต่อไม่เนียน');
   return problems;
 }
+
+/** Seconds of the film in which nobody speaks, besides its last picture. */
+export const worldRests = (plan: Plan | null | undefined) => plan?.world ? plan.scenes.slice(0, -1).reduce((sum, scene) => sum + (scene.rest ?? 0), 0) : 0;
+
+/** The forms that this server can make, with the styles that suit them and how many scenes a clip of each length has. */
+export const storyForms = (styles: {id: string}[]) => STORY_FORMS.map(id => ({id, styles: styles.map(style => style.id).filter(style => WORLD_STYLES.includes(style)),
+  scenes: Object.fromEntries(LENGTHS.map(length => [length.seconds, worldScenes(length)]))}));
+
+/** What this form adds to the sounds of a clip: recordings of the place, words that stand alone, and pictures that go on without a voice. */
+export const worldSounds = (plan: Plan, model_id: string) => ({
+  beds: (plan.world?.beds ?? []).map(bed => ({...bed, duration: BED_SECS, model_id})),
+  hushes: plan.scenes.flatMap(scene => (scene.hush ?? []).map(({word, occurrence, seconds}) => ({seg: scene.seg, word, n: occurrence, seconds}))),
+  // The last picture stays longer in every clip.
+  rests: plan.scenes.slice(0, -1).flatMap(({seg, rest}) => rest ? [{seg, seconds: rest}] : []),
+});
 
 /** The tool result for such a plan. What belongs to the words of a segment is repaired together with them. */
 export const worldFeedback = (problems: StoryProblem[]) => storyFeedback(problems).replace('and keep the words their sound cues are anchored to.',
@@ -210,7 +240,7 @@ Include the complete creative object in the same plan_story call. Analyze the ac
 - world.spots: what the camera aims at and where people stand. Put each where it really is: people stand on the ground, a little below the horizon; the sky is above it. The camera holds the spot a little above the middle of the picture, so a spot at somebody's feet shows the whole person only up to a zoom of about 0.4 / person. For a closer look the face, the hands or the small thing is a spot of its own at its own height (a face is 0.9 × person above the ground, half of that in a tall world), otherwise the picture shows shoes. The thing that carries the idea is a spot. Keep them at least 0.1 apart.
 - world.moods: two to five states of light and weather, clearly different in color. They pass in the order of the story, and the last key comes back to the first.
 - world.measure: what exactly is full at level 1 and empty at level 0 in the picture, with the numbers that belong to it, for example full 100 and empty 0, or full 1 and empty 12; unit in Thai. badge only when the story counts.
-- world.beds: one or two quiet loops of the place itself (rain on a tin roof, a far road, a humming fridge). gain about 0.1. A second bed is for the turn.
+- world.beds: one or two quiet recordings of the place itself (rain on a tin roof, a far road, a humming fridge). Studio repeats them under the whole film, so together they cover every segment. gain is the loudness next to the voice: 0.06 a still night, 0.1 a room, 0.2 rain. A second bed is for the turn.
 - scenes[].keys: two to five camera marks, the first at 0. Between two of them the camera travels softly, so choose two that make one movement with a meaning: closer when something is understood, away when somebody is left alone. zoom 1 shows one whole picture, 2 half of it, 4 a hand. Change the distance from scene to scene, and go to ${CLOSE} or closer at least twice. level follows the story. cut:true only inside a scene, for two things at the same time.
 - word in keys and events: the exact words of the line with which it happens. Use it wherever picture and voice should meet; at stays the fallback.
 - scenes[].events: two to four visible acts in order. Somebody or something does them; a feeling is not an act.
@@ -218,6 +248,7 @@ Include the complete creative object in the same plan_story call. Analyze the ac
 - scenes[].lettering: the spoken line once more, cut into the pieces that stand on screen, in order and unchanged. A piece is what one breath says, at most ${PIECE_CHARS} characters. level "say" is the normal white line. "key" is yellow for the words that carry the thought, about one piece in four. "punch" is a plate for the one word that hits, at most one in a scene and not in every scene. "name" is the large card for world.idea, once in the film. join:true keeps a short key or punch piece beside the piece before it. trick is how the piece moves and must mean what its words mean: shrink less, grow more, drop falling or losing, rise hope or growing, shake fear or a blow, type a thought that forms, wave something soft or unsure, fade what disappears, glow warmth, strike what is no longer true, stamp a verdict, pop a small surprise, none for most pieces. en is natural English, as short as the Thai.
 - scenes[].sound: one or two cues, each for an event that is seen, anchored to the word of that event, described in English as the real sound it makes: material, size, distance. No whooshes, risers or music. Silence is a decision too, with empty cues.
 - scenes[].hush: where all background sound stops for 0.5 to 1.2 seconds because one word should be heard alone. Two or three times in the whole film, otherwise [].
+- scenes[].rest: seconds in which the picture goes on after the line and nobody speaks, 0 in most scenes. Give 0.6 to 1.5 seconds to the two to four moments that have to be seen or heard before the story goes on: the barrel answers with a hollow sound, a light goes out, somebody looks back. The sound of that moment starts there, with offset counted from its word. The line of such a scene is shorter by the same time, ${LEMO_CPS} characters for each second. Together they take at most a tenth of the film, and never more than ${ALL_RESTS} seconds. The last picture stays without it.
 Styles, as ID | name | category | typical uses:
 ${styles}
 Settings: ${JSON.stringify(settings)}.

@@ -11,13 +11,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import numpy as np
 from psycopg.types.json import Jsonb
 
 from test_scene_outcomes import CLAUDE
 from test_scene_providers import claude, stream
 from test_scene_redraw import Versions
 from test_scene_review import RATES, REVIEW
-from lemo_worker import render, stage, world
+from lemo_worker import lettering, main, render, stage, world
 from lemo_worker.typography import VERSION
 from motion_worker.timeline import build_timeline
 
@@ -25,6 +26,8 @@ STORY = json.loads((Path(__file__).parent / 'fixtures' / 'one-world.json').read_
 WORLD = "Stage.world({finish: 'crayon', layers: [{depth: 1, paint(c, k) { k.ground(c, '#b98d62', [[0, 1400], [1080, 1400]]); }}], actors: {granny: {draw(c, p, s) {}}}});"
 MENDED = WORLD.replace("'#b98d62'", "'#a87c51'")
 NOTE = 'ยายหันหลังให้ตะกร้าไหม ให้หันหน้ามา'
+COMPOSE = render.compose_video  # The harness replaces it. The films below go through the real one.
+VOICE, PLACE = 180, 3000  # Hertz of the two sounds, so that each can be measured in the finished film.
 
 
 def code(name):
@@ -314,6 +317,96 @@ class OneWorld(Versions):
         call = self.db.one("SELECT * FROM creative_calls WHERE job_id=%s AND provider='executor' AND status<>'complete'", (self.job,))
         self.store.put_bytes(f"lemo-receipts/{call['id']}/stopped.json", json.dumps({
             'id': str(call['id']), 'hash': call['request_hash'], 'state': 'stopped_without_output', 'sandbox_id': 'fixture'}).encode())
+
+    def film(self, **more):
+        """A finished clip with its real last steps: the words on the picture, the mix and the film. Returns what the job saved."""
+        job = self.begin(**more)
+        for name, hertz, seconds in (('narration.mp3', VOICE, self.timing['end'] - .5), ('room.mp3', PLACE, 6)):
+            sound = self.folder / name
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', f'sine=f={hertz}:r=48000:d={seconds}', '-b:a', '192k', str(sound)], check=True)
+            self.store.put_file(name, str(sound))
+        self.timing['cues'] = []
+        self.save_timing()
+        bed = {'id': 'room', 'prompt': 'quiet room', 'duration': 24, 'model_id': 'v3', 'gain': .3, 'from': 's1', 'to': 's3'}
+        episode = self.db.one("INSERT INTO episodes(topic,title_th,status,ui_status) VALUES('one world','one world','NEW','ready') RETURNING id")['id']
+        self.db.q('UPDATE jobs SET episode_id=%s,package=package||%s,stage_results=stage_results||%s WHERE id=%s', (
+            episode, Jsonb({'beds': [bed], 'hushes': [{'seg': 's2', 'word': 'แถวเดียว', 'n': 0, 'seconds': .5}]}),
+            Jsonb({'GENERATING_AUDIO': {'narration_key': 'narration.mp3', 'sfx': {}, 'music_key': None, 'beds': {'room': 'room.mp3'}}}), job))
+        self.composer.side_effect = COMPOSE
+        self.brain.side_effect = [answer('S1', WORLD), answer('S2'), answer('S3')]
+        row = self.work()
+        self.assertEqual(row['status'], 'READY_TO_POST', row['error'])
+        self.idle()
+        return self.composed()
+
+    def composed(self):
+        return self.detail()['stage_results']['RENDERING']
+
+    def kept(self, key, name):
+        return self.store.get_file(key, str(self.folder / f'{uuid.uuid4()}-{name}'))
+
+    def frame(self, film, second):
+        raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-i', film, '-vf', f'select=gte(n\\,{round(second * 30)}),scale=270:480', '-frames:v', '1',
+                                       '-f', 'rawvideo', '-pix_fmt', 'gray', '-threads', '1', 'pipe:1'])
+        return np.frombuffer(raw, np.uint8).reshape(480, 270).astype(int)
+
+    def test_the_finished_film_has_its_written_words_and_the_sound_of_its_place(self):
+        saved = self.film()
+        self.assertEqual(saved['caption_version'], lettering.VERSION)
+        said = {word['w']: word for phrase in self.timing['timeline'][0]['phrases'] for word in phrase['words']}
+        moment = said['ก้อน']['e'] + .3
+        film, scene = self.kept(saved['final_key'], 'final.mp4'), self.kept(self.scenes()['s1']['video_key'], 's1.mp4')
+        changed = np.abs(self.frame(film, moment) - self.frame(scene, moment)) > 60
+        rows = np.flatnonzero(changed.sum(1) > 6) / 480
+        line, counter = rows[rows > .3], rows[rows < .3]
+        self.assertGreater(len(line), 10)
+        self.assertTrue(stage.WORDS[0] - .05 < line.min() and line.max() < stage.WORDS[1] + .05, (line.min(), line.max()))
+        self.assertTrue(len(counter) and counter.max() < .2, counter)  # What is left of the yarn, in the corner.
+        self.assertIn('Grandma has', Path(self.kept(saved['captions_key'], 'words.ass')).read_text())
+
+        sound = np.frombuffer(subprocess.check_output(['ffmpeg', '-v', 'error', '-i', film, '-ac', '1', '-ar', '48000', '-f', 'f32le', 'pipe:1']), np.float32)
+        def loud(hertz, start, end):
+            part = sound[round(start * 48000):round(end * 48000)]
+            return abs(np.dot(part, np.exp(-2j * np.pi * hertz * np.arange(len(part)) / 48000))) / len(part)
+        start = next(word['s'] for phrase in self.timing['timeline'][1]['phrases'] for word in phrase['words'] if word['w'] == 'แถว')
+        alone, before = (start + .1, start + .4), (start - .8, start - .3)
+        self.assertLess(loud(PLACE, *alone), loud(PLACE, *before) / 20)
+        self.assertAlmostEqual(loud(VOICE, *alone) / loud(VOICE, *before), 1, delta=.2)
+        self.assertGreater(loud(PLACE, self.timing['end'] - .5, self.timing['end'] - .4), loud(PLACE, *before))
+
+    def old(self, **versions):
+        """The finished clip as an earlier release would have left it, ready for the owner's free repair."""
+        self.db.q("UPDATE jobs SET stage_results=jsonb_set(stage_results||%s,'{RENDERING}',(stage_results->'RENDERING')||%s) WHERE id=%s", (
+            Jsonb({'UPLOADING_DRIVE': {'folder_name': 'story', 'video_url': 'final.mp4'}}), Jsonb(versions), self.job))
+
+    def repair(self, route):
+        answer = self.post(route)
+        self.assertEqual(answer.status_code, 202, answer.text)
+        row = self.work()
+        self.assertEqual(row['status'], 'READY_TO_POST', row['error'])
+        self.assertEqual(self.brain.call_count, 0)
+        return self.composed()
+
+    def test_the_free_repair_of_the_words_writes_them_again_over_the_same_pictures(self):
+        before = self.film()
+        self.old(caption_version='one-world-lettering-v0')
+        after = self.repair('repair-captions')
+        self.assertEqual(after['caption_version'], lettering.VERSION)
+        self.assertNotEqual(after['captions_key'], before['captions_key'])
+        self.assertEqual(*[Path(self.kept(saved['captions_key'], 'words.ass')).read_text() for saved in (before, after)])
+        self.assertEqual(self.renderer.call_count, 0)
+
+    def test_the_free_repair_of_text_inside_the_pictures_keeps_the_stage(self):
+        self.film()
+        pages = {seg: stage.parts(Path(self.kept(scene['source_key'], 'source.html')).read_text()) for seg, scene in self.scenes().items()}
+        self.old(typography_version='older')
+        self.enterContext(patch.object(main, 'stage_retype', lambda ctx: render.stage_retype(ctx, render=self.renderer)))
+        after = self.repair('repair-typography')
+        self.assertEqual((after['caption_version'], after['typography_version']), (lettering.VERSION, VERSION))
+        self.assertEqual(self.rendered(), ['S1', 'S2', 'S3'])
+        for i in range(3):
+            self.assertEqual(self.told(i)['start'], 0 if not i else self.timing['timeline'][i]['s'])
+        self.assertEqual({seg: self.source(seg) for seg in pages}, pages)
 
     def test_a_form_this_worker_does_not_know_stops_before_anything_is_paid(self):
         self.begin(stage_version='one-world-v2')

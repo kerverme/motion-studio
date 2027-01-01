@@ -73,7 +73,7 @@ function ingredients(pkg:any,seg:string){
   const creative=pkg.creative,plan=creative.selection.plan,i=plan.scenes.findIndex((s:any)=>s.seg===seg);
   if(i<0)return null;
   // Its sound is mixed later, its words are written over it, and Studio makes cuts and dissolves itself.
-  const {sound,transition,lettering,hush,...direction}=plan.scenes[i];
+  const {sound,transition,lettering,hush,rest,...direction}=plan.scenes[i];
   return {
     drawn:{direction,line:pkg.script.find((line:any)=>line.id===seg)??null,identity:plan.identity,style:creative.selection.selected.id,
       voice:pkg.voice??null,visual_version:creative.visual_version||1,world:painted(plan.world),stage_version:creative.stage_version??null},

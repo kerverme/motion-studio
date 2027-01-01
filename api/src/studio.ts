@@ -29,7 +29,7 @@ import { BudgetedFirecrawl, PgResearchBudget, ResearchBudgetError } from './fire
 import { PgSpendStore, SpendGuard, SpendCapError, firecrawlUsdPerCredit, guardedFirecrawl, parseSpendCap, spendMoney, type SpendProvider, type SpendStore } from './planner-spend.js';
 import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchEvidence, webObservedAt, type Seen, type SourceVerification, type WebEvidence } from './source-evidence.js';
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
-import { STORY_FORMS, WORLD_SCENE_SECS, WORLD_STYLES, isWorld, recentWorlds, worldFeedback, worldInstructions, worldProblems } from './one-world.js';
+import { WORLD_SCENE_SECS, isWorld, recentWorlds, storyForms, worldFeedback, worldInstructions, worldProblems, worldRests, worldSounds } from './one-world.js';
 import { HOOK_CHARS, HOOK_SECS, LEMO_CPS, MAX_STORY_RETURNS, REHOOK_SECS, STORY_LIMITS, storyFeedback, storyNotes, storyProblems, type StoryProblem } from './story-gate.js';
 import { draftRequest } from './draft-request.js';
 import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS, REVIEW_NOTICE, shownError, waitsForReview, withReviewNotice } from './studio-draft-queries.js';
@@ -1350,6 +1350,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     pkg.sfx=plannedSounds(selection.plan,settings);
     // No unquoted music generation when a default track is unavailable.
     if(row.creative.engine==='lemo')pkg.music={source:row.music_mode==='ai'?'generate':'default',prompt:'Instrumental soundtrack, no vocals. '+selection.plan.analysis.tone,model_id:'music_v1',volume:.2};
+    // The place itself is heard under the whole film, so the music makes room for it.
+    if(isWorld(settings))Object.assign(pkg,worldSounds(selection.plan,settings.sfx_model),{music:{...pkg.music,volume:.14}});
     pkg.storyboard=board.shots;
     if(settings.engine==='classic'){
       const problems=[...creativePackageProblems(pkg,board,row.note||''),...deps.validate(pkg)];
@@ -2501,7 +2503,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const trends = trendSettings();
     const openAI = PROVIDER === 'openai' || trends.enabled ? await openAIBrainOptions() : null;
     const brainOptions = PROVIDER === 'openai' ? openAI : {models:ANTHROPIC_MODELS.map(m=>({...m,...drawingOptions('anthropic',m.id)})), model_catalog:null};
-    return c.json({ ...configured(), classic_brains:true, parallax:parallaxEnabled(), creative:{...releaseGates(),styles:lemoStyles(),story_forms:STORY_FORMS.map(id=>({id,styles:lemoStyles().map(style=>style.id).filter(style=>WORLD_STYLES.includes(style))}))}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
+    return c.json({ ...configured(), classic_brains:true, parallax:parallaxEnabled(), creative:{...releaseGates(),styles:lemoStyles(),story_forms:storyForms(lemoStyles())}, presentation:{version:1,label:'โมชั่นกราฟิกแบบเดิม (EP004)',default_style:'classic'}, formats: Object.fromEntries(Object.entries(FORMATS).map(([k, f]) => [k, f.th])), model: MODEL,
       ...brainOptions, reasoning: PROVIDER === 'openai' ? REASONING : null, reasoning_levels: PROVIDER === 'openai' ? REASONING_LEVELS : [], ai_suggestions:!!env.OPENAI_API_KEY, trend_research:{...trends,...openAI}, narration_previews:!!env.OPENAI_API_KEY, narration_styles:NARRATION_STYLES.map(({prompt,...style})=>style), source_text_limit:SOURCE_TEXT_LIMIT, drafts_today: n, daily_limit: DAILY_LIMIT, busy, max_credits: DRAFT_MAX_CREDITS,
       clip_lengths: lengthOptions(ONE_MINUTE_LIMITS) });
   });
@@ -2641,7 +2643,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     // How long the script runs, with the pace measured from finished clips. Parallax estimates its own board.
     const lines = dr?.script ?? r.storyboard?.script;
     const script = !r.creative?.parallax && Array.isArray(lines) ? lines.map((s: any) => ({text: String(s.text ?? '')})) : [], engine = r.creative?.engine === 'lemo' ? 'lemo' : 'classic';
-    const estimated = script.length ? Math.round(clipSeconds(script, engine)) : null;
+    const estimated = script.length ? Math.round(clipSeconds(script, engine) + worldRests(r.storyboard?.creative)) : null;
     // A script with pictures of its own changes only by a new draft, which may be refused. The others are edited on the page.
     const refusal = await refusalView(r), open = !refusal || engine === 'lemo' || !r.creative && !dr?.storyboard;
     const notice = script.length && r.status === 'ready' ? lengthNotice(clipLength(r.target_seconds), script, engine, open) : null;
@@ -2650,7 +2652,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       const parsed=Draft.safeParse(r.draft);
       if(parsed.success)costs=legacyQuote(r,buildPackage(r.topic,parsed.data,r.draft.research_seen||[]));
     }
-    return c.json({ ...summary(r),estimated_seconds:estimated,length_notice:notice,...(r.creative?.parallax?{}:{clip_lengths:lengthOptions(ONE_MINUTE_LIMITS)}),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
+    return c.json({ ...summary(r),estimated_seconds:estimated,length_notice:notice,...(r.creative?.parallax?{}:{clip_lengths:lengthOptions(ONE_MINUTE_LIMITS)}),...(r.creative?.engine==='lemo'&&!r.creative.parallax?{story_forms:storyForms(lemoStyles())}:{}),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       brain_labels: draftBrainLabels(r),
       research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r),
       rewrite_refusal: refusal, research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
