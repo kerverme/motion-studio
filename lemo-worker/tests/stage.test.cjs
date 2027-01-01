@@ -106,6 +106,22 @@ test('night takes the light away, and a lamp and its windows give it back', asyn
   assert.ok(await film.light(4, ...window) > await film.light(0, ...window) * 1.2, 'the window glows in the dark only');
 });
 
+test('what glows in a layer is hidden by everything that stands in front of it', async t => {
+  const glow = "lit(c) { c.fillStyle = '#ffee88'; c.fillRect(0, 700, 1080, 700); }";
+  // A lit street behind a wall with a window on the left, and a person and a flat thing before a glowing wall.
+  const street = `Stage.world({layers: [{depth: .9, paint(c, k) { k.ground(c, '#556677', [[0, 400], [1080, 400]]); }, ${glow}},
+    {depth: 1, paint(c) { c.fillStyle = '#8a9a60'; c.fillRect(-900, -900, 2900, 3800); c.clearRect(240, 1000, 200, 300); }}], actors: {panel: {flat: true, draw(c) { c.fillStyle = '#8a9a60'; c.fillRect(-40, -300, 80, 300); }}}});`;
+  const room = `Stage.world({layers: [{depth: 1, paint(c) { c.fillStyle = '#556677'; c.fillRect(-900, -900, 2900, 3800); }, ${glow}}, {depth: 1, over: true, paint(c) { c.fillStyle = '#8a9a60'; c.fillRect(900, 700, 300, 700); }}],
+    actors: {keeper(c, p, s) { c.fillStyle = '#8a9a60'; c.fillRect(-60, -300, 120, 300); }, cloth: {flat: true, draw(c) { c.fillStyle = '#8a9a60'; c.fillRect(-60, -300, 120, 300); }}}});`;
+  const keys = [{t: 0, x: 540, y: 1000, zoom: 1, mood: 'night', level: 1}], at = (x, y) => [540 + (x - 540) * 1.045, 960 + (y - 1104) * 1.045]; // the camera of this key looks at y 1104
+  const outside = await stage(t, {world: street, scene: "Stage.scene({cast: () => [{who: 'panel', x: 400, y: 1300}]});", keys});
+  const [open, wall, panel] = [await outside.light(1, ...at(290, 1150), 40), await outside.light(1, ...at(700, 1150), 40), await outside.light(1, ...at(400, 1150), 40)];
+  assert.ok(open > 150 && wall < open * .5 && panel < open * .5, `window ${open}, wall ${wall}, panel ${panel}`);
+  const inside = await stage(t, {world: room, scene: "Stage.scene({cast: () => [{who: 'keeper', x: 300, y: 1350}, {who: 'cloth', x: 620, y: 1350}]});", keys});
+  const [bare, keeper, cloth, counter] = [await inside.light(1, ...at(460, 1200), 40), await inside.light(1, ...at(300, 1200), 40), await inside.light(1, ...at(620, 1200), 40), await inside.light(1, ...at(980, 1200), 40)];
+  assert.ok(bare > 150 && keeper < bare * .5 && cloth < bare * .5 && counter < bare * .5, `wall ${bare}, person ${keeper}, cloth ${cloth}, counter ${counter}`);
+});
+
 test('the darkest night is still a picture', async t => {
   const blackout = {sky: ['#020308', '#020308', '#030409'], ambient: '#010206', light: '#141414', haze: '#010206', dark: .85, fog: .4, stars: 0};
   const film = await stage(t, {moods: {...MOODS, blackout}, keys: [{t: 0, x: 300, y: 1300, zoom: 2, mood: 'blackout', level: 0}, {t: 4, x: 300, y: 1000, zoom: 1, mood: 'blackout', level: 0}]});

@@ -354,7 +354,9 @@
         pixels = g.getImageData(0, 0, w, h).data;
       }), lit = rows(pixels);
       let from = 0, to = h; while (from < h && !lit(from)[1]) from += 2; while (to > from && !lit(to - 1)[1]) to -= 2;
-      layer.lamp = {picture, box, x, y, k, w, h, top: Math.max(0, from - 2), end: Math.min(h, to + 2)};
+      const shines = column => { for (let i = (from * w + column) * 4 + 3, end = to * w * 4; i < end; i += w * 8) if (pixels[i]) return true; return false; };
+      let left = 0, right = w; while (left < w && !shines(left)) left += 2; while (right > left && !shines(right - 1)) right -= 2;
+      layer.lamp = {picture, box, x, y, k, w, h, top: Math.max(0, from - 2), end: Math.min(h, to + 2), left: Math.max(0, left - 2), right: Math.min(w, right + 2)};
     }
   }
 
@@ -400,7 +402,7 @@
 
   // ---- one frame
   let page, main; // the canvas of the page, once there is a page
-  const shade = canvas(W / 4, H / 4), shadeCtx = shade.getContext('2d'), far = canvas(W, H), farCtx = far.getContext('2d');
+  const shade = canvas(W / 4, H / 4), shadeCtx = shade.getContext('2d'), far = canvas(W, H), farCtx = far.getContext('2d'), spare = canvas(W, H), spareCtx = spare.getContext('2d');
   let glass;
   function lens() { // edges of the lens, and the surface on which the picture is made
     if (glass) return glass;
@@ -410,13 +412,15 @@
       g.globalAlpha = strength; g.fillStyle = g.createPattern(make(), 'repeat'); g.fillRect(0, 0, W, H);
     });
   }
+  // The answer says where the person is in the picture and puts it on another canvas: a window behind it has to know what hides it.
   function person(item, slot, s, cam, lights) {
     const actor = world.actors[item.who], e = reach(item.who); if (!actor.draw || !e) return;
     const q = cam.z * item.size, X = W / 2 + (item.x - cam.x) * cam.z, Y = H / 2 + (item.y - cam.y) * cam.z, f = item.flip ? -1 : 1, alpha = clamp(item.alpha ?? 1);
-    if (actor.flat && alpha === 1 && !(item.mirror > 0)) { // no light side and no shadow: straight into the picture
-      main.setTransform(f * q, 0, 0, q, X, Y); brain(`Actor "${item.who}"`, 11, main, () => actor.draw(main, item.pose ?? {}, item.own)); main.setTransform(1, 0, 0, 1, 0, 0); return;
-    }
     const [l, r] = f > 0 ? [e[0], e[2]] : [-e[2], -e[0]], span = Math.max(r - l, e[3] - e[1]) * .08;
+    if (actor.flat && alpha === 1 && !(item.mirror > 0)) { // no light side and no shadow: straight into the picture
+      const put = c => { c.setTransform(f * q, 0, 0, q, X, Y); brain(`Actor "${item.who}"`, 11, c, () => actor.draw(c, item.pose ?? {}, item.own)); c.setTransform(1, 0, 0, 1, 0, 0); };
+      put(main); return {put, box: [X + (l - 3 * span) * q, Y + (e[1] - 3 * span) * q, X + (r + 3 * span) * q, Y + (e[3] + 3 * span) * q]};
+    }
     const x0 = Math.max(0, Math.floor(X + (l - span) * q)), x1 = Math.min(W, Math.ceil(X + (r + span) * q)), y0 = Math.max(0, Math.floor(Y + (e[1] - span) * q)), y1 = Math.min(H, Math.ceil(Y + (e[3] + span) * q));
     const w = x1 - x0, h = y1 - y0; if (w < 2 || h < 2) return;
     // The strongest light decides which side is warm and where the shadow falls. By day that is the sun.
@@ -438,14 +442,17 @@
       k.addColorStop(0, rgba(mix(best.color, '#ffffff', .25), .46 * best.v)); k.addColorStop(.5, rgba(best.color, 0)); k.addColorStop(.5, rgba(s.mood.ambient, 0)); k.addColorStop(1, rgba(mix(s.mood.ambient, '#140a20', .4), .52 * clamp(best.v + .15)));
       g.globalCompositeOperation = 'source-atop'; g.fillStyle = k; g.fillRect(0, 0, w, h); g.globalCompositeOperation = 'source-over';
     }
-    if (item.mirror > 0) { // standing at the edge of water or on it
-      const strip = Math.max(4, Math.round(5 * cam.z)), low = Math.min(h, Math.ceil(Y - y0));
-      for (let y = low; y > 0; y -= strip) {
-        const n = Math.min(strip, y), away = (low - y) / strip, fade = clamp(item.mirror) * (1 - .6 * away * strip / Math.max(1, low)); if (fade <= 0) break;
-        main.save(); main.globalAlpha = alpha * fade; main.setTransform(1, 0, 0, -1, Math.sin(s.T * 2.6 + away * .8) * (1 + away * .16) * cam.z, 2 * Y); main.drawImage(c, 0, y - n, w, n, x0, y0 + y - n, w, n); main.restore();
+    const put = to => {
+      if (item.mirror > 0) { // standing at the edge of water or on it
+        const strip = Math.max(4, Math.round(5 * cam.z)), low = Math.min(h, Math.ceil(Y - y0));
+        for (let y = low; y > 0; y -= strip) {
+          const n = Math.min(strip, y), away = (low - y) / strip, fade = clamp(item.mirror) * (1 - .6 * away * strip / Math.max(1, low)); if (fade <= 0) break;
+          to.save(); to.globalAlpha = alpha * fade; to.setTransform(1, 0, 0, -1, Math.sin(s.T * 2.6 + away * .8) * (1 + away * .16) * cam.z, 2 * Y); to.drawImage(c, 0, y - n, w, n, x0, y0 + y - n, w, n); to.restore();
+        }
       }
-    }
-    main.globalAlpha = alpha; main.drawImage(c, 0, 0, w, h, x0, y0, w, h); main.globalAlpha = 1;
+      to.globalAlpha = alpha; to.drawImage(c, 0, 0, w, h, x0, y0, w, h); to.globalAlpha = 1;
+    };
+    put(main); return {put, box: [x0, y0, x1, item.mirror > 0 ? H : y1]};
   }
 
   const AIR = {
@@ -522,27 +529,43 @@
     }
     const back = layers.filter(layer => layer.depth <= 1 && !layer.over).sort((a, b) => a.depth - b.depth), behind = back.filter(layer => layer.depth < FAR), near = back.filter(layer => layer.depth >= FAR);
     const over = layers.filter(layer => layer.depth <= 1 && layer.over), front = layers.filter(layer => layer.depth > 1).sort((a, b) => a.depth - b.depth);
-    const stamp = (c, layer, held, rows) => { // only the rows that can be seen
-      const a = Math.max(held.top, Math.floor(-layer.up / layer.q)), b = Math.min(held.end, Math.ceil((rows - layer.up) / layer.q) + 1);
+    const stamp = (c, layer, held, rows, from = 0) => { // only the rows that can be seen
+      const a = Math.max(held.top, Math.floor((from - layer.up) / layer.q)), b = Math.min(held.end, Math.ceil((rows - layer.up) / layer.q) + 1);
       if (b > a) c.drawImage(held.picture, 0, a, held.w, b - a, layer.left, layer.up + a * layer.q, held.w * layer.q, (b - a) * layer.q);
     };
     const pile = (c, group, limit) => group.forEach((layer, i) => {
       const rows = Math.min(limit, ...group.slice(i + 1).map(next => next.opaque)), veil = fog * (1 - layer.depth) * .62, top = Math.max(0, layer.up + layer.held.top * layer.q); stamp(c, layer, layer.held, rows);
       if (veil > .01 && rows > top) { c.globalCompositeOperation = 'source-atop'; c.fillStyle = rgba(haze, veil); c.fillRect(0, top, W, rows - top); c.globalCompositeOperation = 'source-over'; }
     });
-    const lamps = (c, group, limit) => { if (dark > .05) for (const layer of group) if (layer.lamp) { c.globalAlpha = clamp(dark * 1.5 - .05); stamp(c, layer, layer.lamp, limit); c.globalAlpha = 1; } };
-    const stand = () => main.setTransform(cam.z, 0, 0, cam.z, W / 2 - cam.x * cam.z, H / 2 - cam.y * cam.z), flat = () => main.setTransform(1, 0, 0, 1, 0, 0);
+    // What glows in a layer gets its light after the darkness. Everything in front of it hides it: the nearer layers and then `before`, a
+    // list of {put, box}. Only the part of the picture with light in it is worked on, on canvases that nobody needs at this moment.
+    const lamps = (c, group, limit, before = [], [light, mask] = [spareCtx]) => {
+      const shown = dark > .05 ? group.slice(Math.max(0, group.findIndex(layer => layer.lamp))) : [], area = [W, limit, 0, 0];
+      shown.forEach((layer, i) => {
+        const {lamp, q, left, up} = layer, low = Math.min(limit, ...shown.slice(i + 1).map(next => next.opaque)); if (!lamp || up + lamp.top * q >= low) return;
+        area.splice(0, 4, Math.min(area[0], left + lamp.left * q), Math.min(area[1], up + lamp.top * q), Math.max(area[2], left + lamp.right * q), Math.max(area[3], Math.min(low, up + lamp.end * q)));
+      });
+      const x = Math.max(0, Math.floor(area[0])), y = Math.max(0, Math.floor(area[1])), w = Math.min(W, Math.ceil(area[2])) - x, h = Math.min(limit, Math.ceil(area[3])) - y; if (w < 1 || h < 1) return;
+      const hiding = before.filter(({box}) => !box || box[0] < x + w && box[2] > x && box[1] < y + h && box[3] > y), power = clamp(dark * 1.5 - .05);
+      if (shown.length === 1 && !hiding.length) { c.globalAlpha = power; stamp(c, shown[0], shown[0].lamp, limit); c.globalAlpha = 1; return; }
+      const open = g => { g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.clearRect(x, y, w, h); };
+      const hide = work => { light.globalCompositeOperation = 'destination-out'; work(); light.globalCompositeOperation = 'source-over'; };
+      open(light);
+      shown.forEach((layer, i) => { if (i) hide(() => stamp(light, layer, layer.held, y + h, y)); if (layer.lamp) stamp(light, layer, layer.lamp, y + h, y); });
+      if (hiding.length) { open(mask); for (const {put} of hiding) put(mask); mask.restore(); hide(() => light.drawImage(mask.canvas, x, y, w, h, x, y, w, h)); }
+      light.restore(); c.globalAlpha = power; c.drawImage(light.canvas, x, y, w, h, x, y, w, h); c.globalAlpha = 1;
+    };
+    const stand = c => c.setTransform(cam.z, 0, 0, cam.z, W / 2 - cam.x * cam.z, H / 2 - cam.y * cam.z), flat = c => c.setTransform(1, 0, 0, 1, 0, 0);
     while ((depth.get(main) ?? 0) > 0) main.restore();
-    flat(); main.globalAlpha = 1; main.globalCompositeOperation = 'source-over'; main.clearRect(0, 0, W, H);
+    flat(main); main.globalAlpha = 1; main.globalCompositeOperation = 'source-over'; main.clearRect(0, 0, W, H);
     // The place of the story with everybody in it.
     pile(main, near, H);
     const lights = lightsAt(s, survey), items = cast(s, survey), own = survey ? null : scene;
-    if (own?.under) { stand(); brain('under', 12, main, () => scene.under(main, s)); flat(); }
-    const people = front => items.forEach((item, i) => { if (!item.front === !front) person(item, i, s, cam, lights); });
-    people(false);
+    const drawn = (label, seed, work) => { const put = c => { stand(c); brain(label, seed, c, () => work(c, s)); flat(c); }; put(main); return {put}; };
+    const people = front => items.flatMap((item, i) => !item.front === !front && person(item, i, s, cam, lights) || []);
+    const behindOver = [...(own?.under ? [drawn('under', 12, (c, s) => scene.under(c, s))] : []), ...people(false)];
     for (const layer of over) stamp(main, layer, layer.held, H);
-    people(true);
-    if (own?.draw) { stand(); brain('draw', 13, main, () => scene.draw(main, s)); flat(); }
+    const beforeOver = [...people(true), ...(own?.draw ? [drawn('draw', 13, (c, s) => scene.draw(c, s))] : [])];
     // Darkness takes the colour away, light gives it back. Only what was drawn gets dark: the sky has its own colours.
     if (dark > .02) {
       const g = shadeCtx, k = .25; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'copy'; g.fillStyle = rgba(ambient, dark); g.fillRect(0, 0, W * k, H * k);
@@ -555,7 +578,8 @@
       }
       main.globalCompositeOperation = 'source-atop'; main.drawImage(shade, 0, 0, W, H); main.globalCompositeOperation = 'source-over';
     }
-    lamps(main, [...near, ...over], H);
+    lamps(main, near, H, [...behindOver, ...over.map(layer => ({put: c => stamp(c, layer, layer.held, H), box: [layer.left, layer.up + layer.held.top * layer.q, layer.left + layer.held.w * layer.q, layer.up + layer.held.end * layer.q]})), ...beforeOver], [spareCtx, farCtx]);
+    lamps(main, over, H, beforeOver, [spareCtx, farCtx]);
     // Scenery behind the story, then the sky behind that.
     const open = Math.min(H, Math.max(0, Math.ceil(Math.min(H, ...near.map(layer => layer.opaque)))));
     if (open > 1 && behind.length) {
@@ -576,10 +600,10 @@
     for (const item of items) {
       const actor = world.actors[item.who]; if (!actor.shine) continue;
       main.setTransform((item.flip ? -1 : 1) * cam.z * item.size, 0, 0, cam.z * item.size, W / 2 + (item.x - cam.x) * cam.z, H / 2 + (item.y - cam.y) * cam.z); main.globalAlpha = 1;
-      brain(`Actor "${item.who}" shine`, 14, main, () => actor.shine(main, item.pose ?? {}, item.own)); flat();
+      brain(`Actor "${item.who}" shine`, 14, main, () => actor.shine(main, item.pose ?? {}, item.own)); flat(main);
     }
     if (own) {
-      if (scene.shine) { stand(); brain('shine', 15, main, () => scene.shine(main, s)); flat(); }
+      if (scene.shine) { stand(main); brain('shine', 15, main, () => scene.shine(main, s)); flat(main); }
       brain('air', 16, main, () => air(s, cam));
     }
     // A camera that goes close passes by what stands in front.
