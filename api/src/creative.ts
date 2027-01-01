@@ -147,13 +147,13 @@ export function releaseGates(env:NodeJS.ProcessEnv=process.env){
 export const CATEGORIES=['planning','style','coding','narration','sfx','music','compute','other'] as const;
 // Compute bounded allocations on the server for the owner's single confirmation.
 // These are request reservations, never a claim that unknown provider rates are zero.
-export function productionApproval(row:any,quote:{items:{category:string;quantity:number;estimated_usd:number|null}[];unknown:string[]}){
+export function productionApproval(row:any,quote:{items:{category:string;quantity:number;estimated_usd:number|null}[];unknown:string[]},script:{id:string;text:string}[]=[]){
   const cap=Number(row.creative?.settings?.max_usd);
   const base={max_usd:cap,allocations:{} as Record<string,number>,unknown_ack_required:quote.unknown.length>0,style_ack_required:row.creative?.selection?.low_confidence===true};
   const blocked=(reason:string)=>({...base,available:false as const,reason});
   if(!Number.isFinite(cap)||cap<=0||cap>1000)return blocked('วงเงินของร่างไม่ถูกต้อง กรุณาตรวจการตั้งค่าร่าง');
   if(quote.items.some(item=>!Number.isFinite(item.quantity)||item.quantity<0))return blocked('ยังคำนวณรายการผลิตไม่ได้ กรุณาตรวจข้อมูลร่าง');
-  const long=isWorld(row.creative?.settings)?worldTooLong(row.creative.selection.plan,row.storyboard.script):undefined;
+  const long=isWorld(row.creative?.settings)?worldTooLong(row.creative.selection.plan,script):undefined;
   if(long)return blocked(long);
   const active=quote.items.filter(item=>item.quantity>0);
   if(!active.length||active.some(item=>!Number.isFinite(item.quantity)||item.estimated_usd!==null&&(!Number.isFinite(item.estimated_usd)||item.estimated_usd<0)))return blocked('ยังคำนวณรายการผลิตไม่ได้ กรุณาตรวจข้อมูลร่าง');
@@ -191,6 +191,6 @@ export function estimateCreative(row:any,pkg:any,rates:Record<string,any>={}){
     // The worker adds up the real token cost with these and stops drawing before max_usd.
     drawing_rates:reserveRates(scene_brain.model),stage_version:isWorld(row.creative.settings)?STAGE_VERSION:undefined}:{};
   const quote={...brains,revision:hash({...brains,draft:row.draft,storyboard:row.storyboard,creative:row.creative,source_text:row.source_text}),items,known_total_usd:items.reduce((n,i)=>n+(i.estimated_usd||0),0),unknown:items.filter(i=>i.estimated_usd===null).map(i=>i.category),planning_usage:row.usage||{},currency:'USD'};
-  const approval=productionApproval(row,quote);
+  const approval=productionApproval(row,quote,pkg.script);
   return {...quote,...(row.creative.engine==='lemo'?{lemo_approval:approval}:{classic_approval:approval})};
 }
