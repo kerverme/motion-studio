@@ -67,8 +67,7 @@ export async function reviseRepairQuote(pool:pg.Pool,id:string,revision:string,r
     const maximum=Number(job.package.creative.max_usd),requests=quote.write.length*(quote.scene_review?2:1);
     // The worker expects the next request to cost as much as the dearest one so far and stops at 90% of the approval (drawing_costs in
     // lemo-worker/lemo_worker/coding.py). The requests share the maximum of the draft, however many scenes are added.
-    const paints=!!job.package.creative.stage_version&&!job.stage_results.LEMO_RENDER?.scenes?.length
-      &&quote.write.includes(job.package.creative.selection.plan.scenes[0].seg);
+    const paints=!!job.package.creative.stage_version&&!job.stage_results.LEMO_RENDER?.scenes?.length&&!Object.keys(quote.sources).length;
     if(requests)quote.coding_cap_per_scene=Math.min(Math.max(quote.coding_cap_per_scene,await dearestDrawing(cl,id,job.package.creative,brain,paints)/.9),
       (maximum-quote.allocations.compute)/requests);
     quote.allocations.coding=quote.coding_cap_per_scene*requests;

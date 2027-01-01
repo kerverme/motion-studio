@@ -19,7 +19,7 @@ from motion_worker.creative_ledger import AmbiguousCall, CallInProgress, Unusabl
 from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
 from . import world
-from .coding import DRAWING_SHARE, attempts, drawing_costs, generate_scene, in_progress
+from .coding import DRAWING_SHARE, attempts, drawing_costs, generate_scene, in_progress, shared_source
 from .previous import in_plan_order, take_over
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .review import final_source
@@ -327,7 +327,7 @@ def inspect_job(ctx):
                 if known and failure.get('error'):
                     # Should the owner have this scene written again, its painter is told what the renderer saw. The quote keeps it,
                     # because the next failure of this job takes the place of this one.
-                    quote['sources'][seg]['stopped']=world.stopped(failure['error'],not done)
+                    quote['sources'][seg]['stopped']=world.stopped(failure['error'],shared_source(ctx,seg) is None)
                 if known and failure.get('reason')=='scene_ready_timeout':
                     failed_source=quote['sources'].pop(seg)
                     quote.setdefault('rewrite_sources',{})[seg]={**failed_source,'failed_prepared_sha256':prepared_hash}
@@ -343,7 +343,7 @@ def inspect_job(ctx):
         quote['render'].append(seg)
         quote['render_identities'].append(identity)
     # A changed image, source, parent or cache key must not reinterpret an outstanding call as a fresh scene.
-    outstanding = ctx.db.q("""SELECT c.id,c.provider,c.category,c.status,c.updated_at,c.job_id FROM creative_calls c WHERE c.job_id=ANY(%s::uuid[])
+    outstanding = ctx.db.q("""SELECT c.id,c.provider,c.category,c.status,c.usage,c.updated_at,c.job_id FROM creative_calls c WHERE c.job_id=ANY(%s::uuid[])
         AND c.status IN ('reserved','started','uncertain') AND NOT EXISTS
         (SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)""", (lineage,))
     for call in outstanding:
@@ -393,8 +393,8 @@ def inspect_job(ctx):
         # an approval of the ceilings would stop again after one scene. Ask for all that is left, within the draft's maximum.
         share = (creative['max_usd'] - compute) / max(drawings, 1)
         priced = drawing_costs(ctx)
-        # Only the first scene of a film without a finished one costs as much as its world. That one counts for all of them.
-        paints = active(creative) and not done and specs[0][1]['seg'] in quote['write']
+        # Only the first scene of a film without any code costs as much as its world. That one counts for all of them.
+        paints = active(creative) and not done and not quote['sources']
         quote['coding_cap_per_scene'] = max(quote['coding_cap_per_scene'], min(share, (priced.dearest if paints else priced.scene)/DRAWING_SHARE))
     quote['allocations'] = {'coding': drawings * quote['coding_cap_per_scene'], 'compute': compute}
     quote['max_usd'] = sum(quote['allocations'].values())

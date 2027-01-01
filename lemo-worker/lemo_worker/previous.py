@@ -94,6 +94,7 @@ def take_over(ctx, specs):
         elif stored(ctx, saved['source_key']):
             codes[seg] = {'source_key': saved['source_key'], 'provenance': saved.get('provenance', {}),
                           'typography_version': saved.get('typography_version') or LEGACY_VERSION}
+    ctx.kept_sources = {seg: code['source_key'] for seg, code in codes.items()}
     if kept:
         ctx.db.q("""INSERT INTO assets(job_id,episode_id,kind,storage_key,bytes,sha256,meta)
                     SELECT DISTINCT ON (storage_key) %s::uuid,%s::uuid,kind,storage_key,bytes,sha256,meta FROM assets

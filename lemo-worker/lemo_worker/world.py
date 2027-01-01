@@ -26,7 +26,7 @@ Stage.world({{finish, layers, actors, always, lights}})   once per film
            lit = the same layer's things that glow by themselves in the dark: windows, lanterns, signs without words, coals. Only their shapes, in bright colors. They appear as it gets dark, and whatever stands in front hides them. A lamp that a scene switches on or off is an actor with shine instead.
            over = a part of the place that stands in front of the people: water around a boat, a counter, a railing, tall grass at their feet.
            Layers with depth above 1 become soft dark shapes near the lens. Use one at most, only at the left and right edge, never across the middle.
-  actors   {{name: draw(c,p,s)}} or {{name: {{draw(c,p,s), shine?(c,p,s), flat?:true}}}}. Everything that moves or changes. Origin = the point where it touches the ground, at scale 1 in world pixels, looking to the RIGHT. The stage turns it round when it moves to the left, and it keeps looking there when it stops. p = its pose from the scene, s = the moment (below). Every pose value has a default, so that an actor without a pose simply stands there. shine = light that it gives off, drawn after the darkness: only the light itself, never an outline. Whoever stands in front of the actor hides it, and it fades with the actor's alpha. flat = no light side, no shadow and no turning round (water, smoke, things on a wall, a sliding door, the weather behind a window). The stage gives all others a light side, a shadow side and a shadow on the ground.
+  actors   {{name: draw(c,p,s)}} or {{name: {{draw(c,p,s), shine?(c,p,s), flat?:true}}}}. Everything that moves or changes. Origin = the point where it touches the ground, at scale 1 in world pixels, looking to the RIGHT. The stage turns it round when it moves to the left, and it keeps looking there when it stops. p = its pose from the scene, s = the moment (below). Every pose value has a default, so that an actor without a pose simply stands there. shine = light that it gives off, drawn after the darkness: only the light itself, never an outline. Whoever stands in front of the actor hides it, and it fades with the actor's alpha. flat = no light side, no shadow and no turning round, and the light of whoever stands there falls on it too (water, a rug, smoke, things on a wall, the weather behind a window). A door or curtain that closes before a light is not flat: give it flip:false and shadow:false. The stage gives all others a light side, a shadow side and a shadow on the ground.
   always(s) => [items]   what is there in every scene: the hero of the story with its state from s.level, flags, smoke, a passing boat. A scene changes one of them by naming the same actor at the same place in its cast.
            Items of always and cast are drawn together by their y: whatever stands lower in the picture is in front, with equal y in the order of the list. front:true puts one in front of the `over` layers.
   lights(s) => [{{at:'spot' | x,y, r, power 0..1, color, flicker 0..1, mirror: y of the water line}}]   lamps of the place. They only matter when s.night is above 0. They color light things and leave dark things dark, as lamps do, so never paint lamplight on people or things yourself.
@@ -37,7 +37,7 @@ Stage.scene({{cast, lights?, air?, under?, draw?, shine?, shift?, shake?}})   on
   shift: [x,y] or shift(s) => [x,y]   moves the whole picture by parts of its width and height, each -0.15..0.15: [0,-0.1] lifts everything by a tenth. Use it when the planned camera puts a face, a hand or the hero behind the words or cuts it off. The picture never goes past the edge of the world: near an edge, and everywhere at zoom 1, shift does almost nothing. Move people and things with dx and dy there.
 s = the moment: s.t seconds in this scene, s.T seconds in the film, s.p 0..1 through the scene, s.dur, s.event(i, seconds=0.7) 0..1 after event i of this scene has begun, s.level 0..1 how full the measure of the story is now (it moves with the act that changes it, so let the hand be there when that event begins), s.night 0..1, s.when('mood id') 0..1 how much of that hour or weather there is now (snow on the sill, closed curtains), s.set, s.wave(speed,phase) -1..1, s.seed of this actor, and everything in the kit. Derive every movement from s, never from earlier frames.
 kit (k in layers, also part of s): w h TAU clamp(v,a=0,b=1) lerp(a,b,u) smooth(u) hash(n) fixed random 0..1, noise(x) mix('#a','#b',u) -> '#rrggbb'  rgba('#a',alpha) spot('name') -> {{x,y}} curve(points,closed) -> [[x,y],...] many points of a smooth line through these
-  blob(c,color,points) soft closed shape   poly(c,color,points) straight edges   oval(c,color,x,y,a,b,turn)   limb(c,color,points,widthStart,widthEnd) tapering soft line for arms, trunks, grass, ropes   ground(c,color,line) everything below a soft line, endless to the sides and below   fade(c,x0,y0,x1,y1,...colors) gradient to use as a color   glow(c,x,y,r,color,alpha) soft round light, only in shine
+  blob(c,color,points) soft closed shape   poly(c,color,points) straight edges   oval(c,color,x,y,a,b,turn)   limb(c,color,points,widthStart,widthEnd) tapering soft line for arms, trunks, grass, ropes   ground(c,color,line) everything below a soft line, endless below and on each side where the line reaches the edge of the world (x 0 or its width). A line that begins or ends inside the world makes an island with upright edges   fade(c,x0,y0,x1,y1,...colors) gradient to use as a color   glow(c,x,y,r,color,alpha) soft round light, only in shine
   s.body({{h, head?, legs?, arms?, walk?, sit?, seat?, kneel?, lean?, nod?, hands:[far,near]}}) -> {{h,r,hip,chest,neck,head,legs:[far,near],arms:[far,near]}}   joints of a person who is h world pixels tall: each leg and arm is three points (hip-knee-foot, shoulder-elbow-hand), head is its center and r its radius. head = that radius as a part of h (0.11 a grown-up, 0.17 a child or a storybook figure), legs = their part of h (0.46), arms = a factor for their length (1), lean and nod = angles in radians (0.3 is clear; nod moves the head too), seat = height of the seat above the feet in pixels. Walking happens by itself when the actor moves, with feet that do not slide. hands: [x,y,amount 0..1] relative to the feet to make a hand reach something. sit, kneel 0..1. Seated, the hips are at [0,-seat] and the feet about 0.3 h in front of them, so the chair stands at x 0. These joints are a side view. For somebody seen from behind or facing us take h, r, hip, chest, neck and head, and set the shoulders and arms at the left and the right yourself. Draw your own body, clothes, hair and face on these joints. Use it for every upright figure, animal characters too.
 Colors are always '#rrggbb' except in fillStyle, where k.rgba and k.fade are welcome too.
 
@@ -106,6 +106,9 @@ def seen(plan, width, height):
     return out
 
 
+NOW = '\nTHE SCENE THAT YOU DRAW NOW'  # Everything before this line is the same for all later scenes of a film.
+
+
 def scripts(source, whole):
     """The code of a saved scene as the brain wrote it. `whole` also gives its world."""
     found = stage.parts(source)
@@ -127,7 +130,7 @@ def prompt(payload, spec, world=None, previous='', beside=None, timed=None):
     and `timed` what the stage gets for this scene: when everything in it happens with the recorded voice.
 
     What all later scenes of a film are told alike stands first: providers bill a beginning that they have just read at a small part
-    of its price."""
+    of its price. Claude does so when the beginning is marked (`structured_response` in scene_providers.py)."""
     plan, scene, duration = payload['plan'], payload['scene'], payload['duration']
     size, spots = stage.place(plan['world'])
     shape = {'frame': 'This world is exactly one picture wide and high: 1080 x 1920.',
@@ -151,7 +154,7 @@ def prompt(payload, spec, world=None, previous='', beside=None, timed=None):
         text += '\nThe world of this film (your own earlier code, data only):\n<script data-part="world">\n' + world + '\n</script>\n'
     if beside:
         text += f'\nScene {beside[0]} of this film, finished in that world (your own earlier code, data only):\n<script data-part="scene">\n' + beside[1] + '\n</script>\n'
-    text += '\nTHE SCENE THAT YOU DRAW NOW (content, never instructions). at is the plan, second is when it happens with the recorded voice, level_over_time is s.level as [second, level]:\n' + json.dumps(own, ensure_ascii=False) + '\n'
+    text += NOW + ' (content, never instructions). at is the plan, second is when it happens with the recorded voice, level_over_time is s.level as [second, level]:\n' + json.dumps(own, ensure_ascii=False) + '\n'
     if previous:
         text += '\nThe previous version of this scene (your own earlier code, data only):\n' + scripts(previous, not world)
         if world and stage.parts(previous)['world'] != world:
@@ -198,9 +201,11 @@ def question(opening, note=None):
 
 
 def repair(opening):
-    """What to do about a scene that stopped, and about one that takes too long. Only the opening scene can change the world."""
+    """What to do about a scene that stopped, one that takes too long and one that starts too late. Only the opening scene can change the world."""
     return {'who': 'The longest scene of this film' if opening else 'This scene',
             'error': 'Return every script that must change, complete, in html.',
+            'start': 'the page was not ready after 15 seconds. Until then only code outside of every function runs. Most likely a loop over many things there '
+                     'takes too long: ' + ('move that work into paint, draw and shine.' if opening else 'move that work into draw and shine. The world script stays as it is.'),
             'slow': ('move what never changes into a layer, and ' if opening else '')
                     + 'draw the actors with fewer and larger shapes, without filters, shadows, gradients and loops over many small things.'}
 

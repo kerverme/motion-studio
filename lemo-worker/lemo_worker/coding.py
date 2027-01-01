@@ -6,7 +6,7 @@ import requests
 from psycopg.types.json import Jsonb
 from motion_worker.creative_ledger import cache_key, cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
 from .previous import redraw_request
-from .scene_providers import LONG_SECONDS, SCHEMA, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
+from .scene_providers import LONG_SECONDS, SCHEMA, STREAM_SECONDS, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
 from .typography import LEGACY_VERSION, ROLES_VERSION, VERSION
 from . import stage, world
@@ -79,7 +79,7 @@ def ask(ctx, reservation, prompt, references, parse, room):
         data=read_response(base+'/'+response_id,headers)
     if data.get('status')!='completed':
         details=data.get('incomplete_details') or {}
-        usage={**(data.get('usage') or {}),'provider_status':data.get('status'),'incomplete_details':details}
+        usage={**(data.get('usage') or {}),'provider_status':data.get('status'),'incomplete_details':details,**({'painted_world':True} if room else {})}
         ctx.db.q('UPDATE creative_calls SET usage=%s WHERE id=%s',(json.dumps(usage),reservation))
         raise UnusableReply(f"OpenAI เขียนฉากไม่จบ ({data.get('status')}: {details.get('reason') or (data.get('error') or {}).get('code') or 'unknown'}; output_tokens={usage.get('output_tokens','unknown')})",usage,response_id)
     usage=data.get('usage') or {}
@@ -134,6 +134,8 @@ def request_cost(call, rates):
     read,written=(sum(usage.get(key) or 0 for key in keys) for keys in (
         ('input_tokens','cache_read_input_tokens','cache_creation_input_tokens','promptTokenCount'),
         ('output_tokens','candidatesTokenCount','thoughtsTokenCount')))
+    # Claude keeps a beginning for an hour at twice the plain price of input. `rates` has 1.25 times that price: five minutes.
+    read+=.6*((usage.get('cache_creation') or {}).get('ephemeral_1h_input_tokens') or 0)
     return (read*rates['input']+written*rates['output'])/1e6 if call['status']=='complete' and read+written else None
 
 
@@ -155,6 +157,7 @@ def new_request(ctx, reservation, prompt, room=0):
     """The prompt of a request that is about to be sent. `prompt` can be a function that still has to read files.
     Whatever stops the request here costs nothing, so its ledger row must not look like a possible charge."""
     within_approval(ctx,reservation,room)
+    if room:ctx.db.q('UPDATE creative_calls SET usage=%s WHERE id=%s',(Jsonb({'painted_world':True}),reservation))
     if isinstance(prompt,str):return prompt
     try:return prompt()
     except Exception as error:
@@ -191,7 +194,7 @@ def scene_request(ctx, scene, duration, attempt=0, error=None, spent=None):
     brain=repair_quote.get('brain') or brain
     rewrite=repair_quote.get('rewrite_sources',{}).get(scene['seg'])
     if rewrite:
-        problem=(('ลดงานวาดของโลกให้ทุกชั้นวาดเสร็จภายใน 15 วินาที' if stage.active(creative)
+        problem=((world.repair(shared_source(ctx,scene['seg']) is None)['start'] if stage.active(creative)
                   else 'แก้การเริ่มฉากให้ window.render เรียกได้และ window.READY เป็น true หลัง MotionText.ready ก่อนเริ่มเรนเดอร์')
                  if rewrite.get('failed_prepared_sha256') else rewrite.get('stopped') or 'ลดงานวาดต่อเฟรมให้เรนเดอร์ฉากนี้ทันภายในเวลาที่กำหนด')
         note=(payload['repair'] or {}).get('note')
@@ -215,9 +218,7 @@ def scene_request(ctx, scene, duration, attempt=0, error=None, spent=None):
     if brain.get('reasoning') or brain['provider']!='openai' or brain['model']!=creative.get('model') or rewrite:
         payload['scene_brain']=brain
     if stage.active(creative):
-        finished={done['seg']:done['source_key'] for done in (getattr(ctx,'r',{}).get('LEMO_RENDER') or {}).get('scenes',[])}
-        shared=next((finished[shot['seg']] for shot in selection['plan']['scenes'] if shot['seg'] in finished and shot['seg']!=scene['seg']),None)
-        payload=world.request(payload,selection['plan'],brain,shared)
+        payload=world.request(payload,selection['plan'],brain,shared_source(ctx,scene['seg']))
     return brain,references,spec,payload
 
 
@@ -263,16 +264,31 @@ beside its neighbors. Lines break at spaces first: put a space between the phras
     return prompt
 
 
+def drawn_sources(ctx):
+    """The code of every scene of this clip that needs no new drawing, in the order of the film: its movie is finished, or is only rendered again."""
+    saved=getattr(ctx,'r',{})
+    approved=(saved.get('LEMO_REPAIR') or {}).get('quote') or {}
+    found={seg:key for seg,key in getattr(ctx,'kept_sources',{}).items() if seg not in approved.get('write',[])}
+    found.update({seg:source['source_key'] for seg,source in approved.get('sources',{}).items()})
+    found.update({done['seg']:done['source_key'] for done in (saved.get('LEMO_RENDER') or {}).get('scenes',[])})
+    return {shot['seg']:found[shot['seg']] for shot in ctx.pkg['creative']['selection']['plan']['scenes'] if shot['seg'] in found}
+
+
+def shared_source(ctx, seg):
+    """The code whose world this scene of a one-world story uses. None: no other scene has any, so this one paints the world."""
+    return next((key for other,key in drawn_sources(ctx).items() if other!=seg),None)
+
+
 def shared_scene(ctx, payload):
-    """The finished scene whose world this one shares, as {seg, world, scene}. None: this scene paints the world."""
+    """The drawn scene whose world this one shares, as {seg, world, scene}. None: this scene paints the world."""
     key=payload.get('stage_version') and payload['canonical_source']
     if not key:return None
-    seg=next(done['seg'] for done in ctx.r['LEMO_RENDER']['scenes'] if done['source_key']==key)
+    seg=next(other for other,source in drawn_sources(ctx).items() if source==key)
     return {'seg':seg,**stage.parts(Path(ctx.fetch(key,ctx.path('source','canonical-'+digest(key)+'.html'))).read_text())}
 
 
 def shared_world(ctx, payload):
-    """The code of the world which this scene shares with the finished ones. None: this scene paints it."""
+    """The code of the world which this scene shares with the others. None: this scene paints it."""
     shared=shared_scene(ctx,payload)
     return shared and shared['world']
 
@@ -329,10 +345,11 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
 
 
 def in_progress(ctx, call):
-    """Whether another worker can still receive this answer. No drawing request waits longer than 35 minutes."""
+    """Whether another worker can still receive this answer. It listens for as long as the request may write, and then five minutes to a silent line."""
     if call['status']!='started':return False
-    owner=ctx.db.one("""SELECT id<>%s AND locked_until>now() OR status='CANCELLED' AND %s>now()-interval '35 minutes' AS busy
-                        FROM jobs WHERE id=%s""",(ctx.job['id'],call['updated_at'],call['job_id']))
+    seconds=300+(LONG_SECONDS if (call['usage'] or {}).get('painted_world') else STREAM_SECONDS)
+    owner=ctx.db.one("""SELECT id<>%s AND locked_until>now() OR status='CANCELLED' AND %s>now()-%s*interval '1 second' AS busy
+                        FROM jobs WHERE id=%s""",(ctx.job['id'],call['updated_at'],seconds,call['job_id']))
     return bool(owner['busy'])
 
 

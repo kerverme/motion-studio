@@ -154,9 +154,9 @@ def ask(ctx, brain, asked, generate):
 
 
 def close_request(ctx, key):
-    """Nobody waits for this answer any more. It stays in the ledger with an unknown cost and blocks nothing."""
+    """Nobody waits for this answer any more. It stays in the ledger with an unknown cost, which is that of a world if it was about one, and blocks nothing."""
     ctx.db.q("DELETE FROM creative_cache WHERE cache_key=%s AND result->>'owner'=%s", (key, str(ctx.job['id'])))
-    ctx.db.q("""UPDATE creative_calls SET status='complete',result=%s,usage=NULL,updated_at=now()
+    ctx.db.q("""UPDATE creative_calls SET status='complete',result=%s,usage=CASE WHEN usage ? 'painted_world' THEN '{"painted_world":true}'::jsonb END,updated_at=now()
                 WHERE job_id=%s AND call_key=%s AND status IN ('reserved','started','uncertain')""",
              (Jsonb({'unusable': 'ไม่ได้รับคำตอบการตรวจภาพ'}), ctx.job['id'], key))
 

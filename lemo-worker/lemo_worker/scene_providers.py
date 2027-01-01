@@ -6,6 +6,7 @@ import time
 from html.parser import HTMLParser
 import requests
 from motion_worker.creative_ledger import ProviderBusy, RefusedCall, UnusableReply
+from . import world
 
 SCHEMA = {'type': 'object', 'properties': {'html': {'type': 'string'}, 'description': {'type': 'string'}},
           'required': ['html', 'description'], 'additionalProperties': False}
@@ -137,6 +138,10 @@ def structured_response(ctx, reservation, brain, prompt, references, parse=parse
     limit = output_limit(provider, effort, room)
     parts = content_parts((prompt, *references), claude)
     if claude:
+        alike, now, own = prompt.partition(world.NOW)
+        if now and not room:
+            # Requests that follow each other begin alike here. A scene is rendered in between, so five minutes, the usual time, would be too short.
+            parts[:1] = [{'type': 'text', 'text': alike, 'cache_control': {'type': 'ephemeral', 'ttl': '1h'}}, {'type': 'text', 'text': now + own}]
         url = 'https://api.anthropic.com/v1/messages'
         headers = {'x-api-key': key, 'anthropic-version': '2023-06-01'}
         body = {'model': model, 'max_tokens': limit, 'stream': True, 'output_config': {'format': {'type': 'json_schema', 'schema': SCHEMA}},
@@ -155,7 +160,7 @@ def structured_response(ctx, reservation, brain, prompt, references, parse=parse
             body['generationConfig']['thinkingConfig'] = {'thinkingLevel': effort.upper()}
 
     def save(receipt, usage):
-        ctx.db.q('UPDATE creative_calls SET provider_id=%s,usage=%s WHERE id=%s', (receipt, json.dumps(usage), reservation))
+        ctx.db.q('UPDATE creative_calls SET provider_id=%s,usage=%s WHERE id=%s', (receipt, json.dumps({**usage, 'painted_world': True} if room else usage), reservation))
 
     # Deep reasoning can outlast any single-response timeout. A stream keeps the connection alive
     # and records the receipt before the scene is finished.

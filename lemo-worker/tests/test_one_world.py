@@ -14,11 +14,11 @@ from unittest.mock import patch
 import numpy as np
 from psycopg.types.json import Jsonb
 
-from test_scene_outcomes import CLAUDE
+from test_scene_outcomes import CLAUDE, lost
 from test_scene_providers import claude, stream
 from test_scene_redraw import Versions
 from test_scene_review import RATES, REVIEW
-from lemo_worker import lettering, main, render, stage, world
+from lemo_worker import coding, lettering, main, render, stage, world
 from lemo_worker.typography import VERSION
 from motion_worker.timeline import build_timeline
 
@@ -58,6 +58,7 @@ class OneWorld(Versions):
         self.slow = {}  # Seconds of rendering that the check of a drawing foretells.
         self.empty = set()  # Drawings that show nothing at some moment.
         self.stops = {}  # What the renderer says when it draws the whole scene, for drawings that only pass their check.
+        self.late = set()  # Drawings whose page is not ready in time when the whole scene is drawn.
 
     def narrate(self, package):
         """A voice that speaks evenly. The worker's own functions turn it into words with times."""
@@ -124,6 +125,17 @@ class OneWorld(Versions):
         page = self.renderer.call_args_list[number].args[0]['html']
         return json.JSONDecoder().raw_decode(page, page.index('{"version": "one-world-v1"'))[0]
 
+    def blocks(self, number):
+        """The text of a request before its pictures and questions: one block, or two when Claude keeps the first for the requests after it."""
+        content = self.brain.call_args_list[number].kwargs['json'].get('messages', [{'content': []}])[0]['content']
+        return content[:2 if content and 'cache_control' in content[0] else 1]
+
+    def prompt(self, number):
+        return ''.join(block['text'] for block in self.blocks(number)) or super().prompt(number)
+
+    def asked(self, number=0):
+        return super().asked(number)[len(self.blocks(number)) - 1:]
+
     def limit(self, number):
         return self.brain.call_args_list[number].kwargs['json']['max_tokens']
 
@@ -137,6 +149,12 @@ class OneWorld(Versions):
             self.assertEqual(prompt.count(WORLD), 1)
             # One finished scene shows how this world is used. All later scenes get the same one, so that their requests begin alike.
             self.assertEqual([prompt.count(code(name)) for name in ('S1', 'S2')], [1, 0])
+        # Claude then reads it again at a small part of its price, if it is marked. One hour, because a scene is rendered between two requests.
+        alike, own = self.blocks(1)
+        self.assertEqual(alike, {'type': 'text', 'text': alike['text'], 'cache_control': {'type': 'ephemeral', 'ttl': '1h'}})
+        self.assertEqual(alike, self.blocks(2)[0])
+        self.assertTrue(own['text'].startswith('\nTHE SCENE THAT YOU DRAW NOW') and WORLD in alike['text'])
+        self.assertEqual(len(self.blocks(0)), 1)  # Only its own check begins like the opening request. A mark would save nothing.
         # The opening request pays for two scripts, so it may write more. Every other request keeps its limit.
         self.assertEqual([self.limit(i) for i in range(3)], [92000, 40000, 40000])
         self.assertEqual(self.rendered(), ['S1', 'S2', 'S3'])
@@ -197,6 +215,7 @@ class OneWorld(Versions):
         # An answer with only the world keeps the scene, and every later scene stands in the corrected world.
         self.assertEqual(self.source('s1'), {'world': MENDED, 'scene': code('S1')})
         self.assertIn(MENDED, self.prompt(2))
+        self.assertEqual(len({self.blocks(i)[0]['text'] for i in range(2, 6)}), 1, 'the checks of later scenes begin like their drawing requests')
         # It also sees how the finished scene uses this world.
         self.assertIn('Scene s1 of this film, finished in that world', self.prompt(2))
         self.assertIn(code('S1'), self.prompt(2))
@@ -255,6 +274,8 @@ class OneWorld(Versions):
         if self.name(spec) in self.broken:
             raise render.SceneFailed('Sandbox render failed', 'granny is not defined')
         times = re.search(r'const times = (\[[^\]]*\])', spec['html'])
+        if not times and self.name(spec) in self.late:
+            raise render.SceneStartupTimeout('ฉากเริ่มวาดภาพไม่ทันเวลาที่ renderer กำหนด', 'window.READY was not true')
         if not times and self.name(spec) in self.stops:
             raise render.SceneFailed('Sandbox render failed', self.stops[self.name(spec)])
         super().movie(spec, path)
@@ -299,6 +320,40 @@ class OneWorld(Versions):
         # $1.00 for an answer that was cut off and $0.80 for the world. A scene as dear as the lost answer would be too much.
         self.clip(billed(claude('{', 'max_tokens'), 50000), answer('S1', WORLD, tokens=40000), answer('S2', tokens=5000), answer('S3', tokens=5000),
                   drawing_rates=self.PRICE)
+
+    def test_a_lost_check_of_the_world_takes_no_check_from_the_scenes(self):
+        # $0.68 for the world and, as nobody knows, as much for the lost answer about it. As the price of a scene it would leave nothing for a check.
+        self.clip(answer('S1', WORLD, tokens=34000), lost(), answer('S2', tokens=5000), answer(tokens=5000), answer('S3', tokens=5000), answer(tokens=5000),
+                  scene_review=REVIEW, drawing_rates=self.PRICE)
+        self.assertEqual(self.verdicts(), {'s1': 'skipped', 's2': 'kept', 's3': 'kept'})
+
+    def test_an_answer_about_the_world_is_awaited_as_long_as_it_may_take(self):
+        # Studio listens to the painter of the world for 45 minutes and to every other one for 30, and then up to five minutes to a silent line.
+        self.begin()
+        self.db.q("UPDATE jobs SET status='CANCELLED',locked_until=NULL WHERE id=%s", (self.job,))
+        ctx = SimpleNamespace(db=self.db, job={'id': self.job})
+        for usage, minutes, awaited in (({'painted_world': True}, 48, True), ({'painted_world': True}, 52, False), (None, 33, True), (None, 37, False)):
+            call = self.db.one("""INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,status,reserved_usd,usage,updated_at)
+                VALUES(%s,%s,'anthropic','claude-opus-5-6','coding','x','started',.2,%s,now()-%s*interval '1 minute') RETURNING *""",
+                               (self.job, f'waiting-{minutes}', usage and Jsonb(usage), minutes))
+            self.assertEqual(coding.in_progress(ctx, call), awaited, (usage, minutes))
+
+    def test_a_request_that_paints_the_world_says_so_from_its_start(self):
+        # Another worker may have to tell how long it can still take.
+        self.begin()
+        seen = []
+        def connected(*_, **__):
+            seen.append(self.drawing()[-1]['usage'])
+            return lost()
+        self.brain.side_effect = connected
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.assertEqual(seen, [{'painted_world': True}])
+        self.assertEqual(self.drawing()[-1]['usage'].get('painted_world'), True)
+
+    def test_a_beginning_that_claude_keeps_for_an_hour_counts_with_its_price(self):
+        # The server writes the dearest price of input into the approval: 1.25 times the plain one, for what is kept for five minutes. An hour costs twice the plain one.
+        usage = {'input_tokens': 1000, 'cache_creation_input_tokens': 30000, 'cache_creation': {'ephemeral_1h_input_tokens': 30000}, 'output_tokens': 1000}
+        self.assertAlmostEqual(coding.request_cost({'status': 'complete', 'actual_usd': None, 'usage': usage}, {'input': 5, 'output': 20}), (1000 * 5 + 30000 * 8 + 1000 * 20) / 1e6)
 
     def test_dear_scenes_still_stop_the_film_and_one_approval_finishes_it(self):
         self.begin(drawing_rates=self.PRICE)
@@ -356,6 +411,60 @@ class OneWorld(Versions):
         self.assertTrue(any(NOTE in text for text in self.asked()))
         self.assertEqual(self.source('s1'), {'world': WORLD, 'scene': code('NEW')})
         self.assertEqual(self.rendered(), ['NEW'])
+
+    def slower(self):
+        """The owner wants another first picture, and a slower voice: no other scene of this version is finished when that one is drawn."""
+        self.finished()
+        self.pace = .04
+        self.version(self.ask('s1', note=NOTE))
+
+    def test_a_new_first_scene_keeps_the_world_of_scenes_that_are_only_rendered_again(self):
+        self.slower()
+        self.produce(answer('NEW', MENDED))
+        self.assertIn('html holds exactly one script', self.prompt(0))
+        self.assertEqual([self.prompt(0).count(text) for text in (WORLD, code('S2'))], [1, 1])
+        self.assertEqual(self.limit(0), 40000)
+        self.assertEqual({self.source(seg)['world'] for seg in ('s1', 's2', 's3')}, {WORLD})
+        self.assertEqual(self.rendered(), ['NEW', 'S2', 'S3'])
+
+    def test_such_a_first_scene_keeps_that_world_when_it_has_to_be_repaired(self):
+        self.slower()
+        self.stops = {'NEW': 'rendering took longer than 300 seconds'}
+        self.brain.side_effect = [answer('NEW'), answer('NEW2', MENDED)]
+        self.assertEqual(self.work()['status'], 'FAILED')
+        self.stop_second()
+        report = self.recalculate(self.inspect(), rewrite=['s1'])
+        quote = report['quote']
+        self.assertEqual((quote['write'], sorted(quote['sources']), quote['reused']), (['s1'], ['s2', 's3'], []))
+        self.assertEqual(quote['rewrite_sources']['s1']['stopped'], world.stopped('rendering took longer than 300 seconds', False))
+        self.approve(report)
+        row = self.work()
+        self.assertEqual(row['status'], 'READY_TO_POST', row['error'])
+        self.assertIn('html holds exactly one script', self.prompt(1))
+        self.assertEqual({self.source(seg)['world'] for seg in ('s1', 's2', 's3')}, {WORLD})
+        self.assertEqual(self.rendered(), ['NEW', 'NEW2', 'S2', 'S3'])
+
+    def test_a_page_that_starts_too_late_is_returned_with_what_its_painter_can_do(self):
+        # Layers are painted with the first frame. Before that only runs what stands outside of every function.
+        for late, answers, told, silent in (
+                ('S1', [answer('S1', WORLD), answer('S1B', MENDED), answer('S2'), answer('S3')], 'move that work into paint', 'The world script stays as it is'),
+                ('S2', [answer('S1', WORLD), answer('S2'), answer('S2B'), answer('S3')], 'The world script stays as it is', 'move that work into paint')):
+            with self.subTest(late):
+                self.late = {late}
+                self.begin()
+                self.brain.reset_mock()
+                self.renderer.reset_mock()
+                self.brain.side_effect = answers
+                self.assertEqual(self.work()['status'], 'FAILED')
+                self.stop_second()
+                self.approve(self.inspect())
+                row = self.work()
+                self.assertEqual(row['status'], 'READY_TO_POST', row['error'])
+                prompt = self.prompt(1 if late == 'S1' else 2)
+                self.assertIn('Studio could not render the previous version: the page was not ready after 15 seconds. Until then only code outside of every function runs', prompt)
+                self.assertIn(told, prompt)
+                self.assertNotIn(silent, prompt)
+                self.assertEqual(len({self.source(seg)['world'] for seg in ('s1', 's2', 's3')}), 1)
 
     def test_words_silence_sound_and_cuts_change_no_picture(self):
         self.finished()

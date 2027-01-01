@@ -194,11 +194,11 @@ test('the repair of a story in one world is priced like its scenes, unless it pa
       :{data:[{id:'claude-sonnet-4-6'}],has_more:false});
     const brain={provider:'anthropic' as const,model:'claude-sonnet-4-6',reasoning:'high' as const},revision='d'.repeat(64);
     // The price of one request in the quote, as `drawing_costs` in lemo-worker/lemo_worker/coding.py expects it. Each call: output tokens, whether it painted the world, and what is known to be billed.
-    const price=async(calls:[tokens:number,world:boolean,usd?:number][],{write=['s2'],finished=['s1'],staged=true}:{write?:string[];finished?:string[];staged?:boolean}={})=>{
+    const price=async(calls:[tokens:number,world:boolean,usd?:number][],{write=['s2'],finished=['s1'],kept=[],staged=true}:{write?:string[];finished?:string[];kept?:string[];staged?:boolean}={})=>{
       const id=randomUUID(),plan={scenes:[{seg:'s1'},{seg:'s2'}]};
       await pool.query("INSERT INTO jobs(id,kind,status,package,stage_results) VALUES($1,'lemo','FAILED',$2,$3)",[id,
         JSON.stringify({creative:{engine:'lemo',max_usd:10,scene_brain:brain,...(staged?{stage_version:'one-world-v1'}:{}),selection:{plan}}}),
-        JSON.stringify({LEMO_RENDER:{scenes:finished.map(seg=>({seg}))},LEMO_RECOVERY:{state:'awaiting_approval',revision,quote:{brain,write,render:write,sources:{},replaces:{},reused:finished,
+        JSON.stringify({LEMO_RENDER:{scenes:finished.map(seg=>({seg}))},LEMO_RECOVERY:{state:'awaiting_approval',revision,quote:{brain,write,render:[...write,...kept],sources:Object.fromEntries(kept.map(seg=>[seg,{source_key:seg}])),replaces:{},reused:finished,
           render_identities:['a'],allocations:{compute:.3,coding:.02},coding_cap_per_scene:.01,render_cap_per_scene:.1,composition_cap:.2,max_usd:.32,compose:true,scene_review:{version:1}}}})]);
       for(const [output_tokens,painted_world,usd] of calls)await pool.query(`INSERT INTO creative_calls(job_id,call_key,provider,model,category,request_hash,reserved_usd,actual_usd,status,usage)
         VALUES($1,$2,'anthropic','claude-sonnet-4-6','coding','fixture',.1,$3,'complete',$4)`,[id,randomUUID(),usd??null,JSON.stringify({output_tokens,...(painted_world?{painted_world}:{})})]);
@@ -206,6 +206,7 @@ test('the repair of a story in one world is priced like its scenes, unless it pa
     };
     assert.equal(await price([[60_000,true],[10_000,false],[8_000,false]]),.15,'The world is there, so the dearest scene counts');
     assert.equal(await price([[60_000,true],[10_000,false]],{write:['s1','s2'],finished:[]}),.9,'The repair paints the world again');
+    assert.equal(await price([[60_000,true],[10_000,false]],{write:['s1'],finished:[],kept:['s2']}),.15,'A scene that is only rendered again brings the world');
     assert.equal(await price([[60_000,true]]),.45,'No scene has come back yet: half of the world');
     // The worker leaves out what cost nothing and what nobody knows. Such a request says nothing about the next one.
     assert.equal(await price([[60_000,true],[10_000,false,0]]),.45);assert.equal(await price([[60_000,true],[0,false]]),.45);
