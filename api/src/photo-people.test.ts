@@ -6,6 +6,7 @@ import {Hono} from 'hono';
 import {FALLBACK_MODELS} from './openai-models.js';
 import {releaseGates} from './creative.js';
 import {STAGE_VERSION} from './one-world.js';
+import {removeStudioItems} from './studio-removal.js';
 import {peopleProblems} from './photo-people.js';
 
 process.env.MOTION_LLM_PROVIDER='openai';process.env.OPENAI_API_KEY='mock-key';process.env.OPENAI_BASE_URL='https://planner-fixture.invalid';
@@ -51,6 +52,13 @@ const board=(change=(_b:any)=>{})=>{
       continuity:{from:'ไหมอยู่ในตะกร้า',to:'ไหมเหลือน้อยลง'},subjects:[{id:'yarn',description:'ก้อนไหมพรมสีแดง'}],
       motion_beats:[{start:0,end:.5,action:'ยายหยิบไม้นิต',purpose:'เริ่มลงมือถัก'},{start:.5,end:1,action:'เส้นไหมตึงขึ้น',purpose:'ไหมในตะกร้าน้อยลง'}]}))});
   change(b);return b;
+};
+/** The same in the other form of Lemo, with these people in the first two shots. */
+const {creative:direction}=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/dream.json',import.meta.url),'utf8'));
+const usualBoard=(people:string[])=>{
+  const script=[['hook',40],['info',90],['rehook',60],['payoff',60],['rehook',60],['cta',60]].map(([beat,n],i)=>({id:'s'+(i+1),beat,text:'ก'.repeat(Number(n))}));
+  return {...board(),script,shots:script.map((s,i)=>({...board().shots[0],seg:s.id,characters:i<2?people:[]})),
+    creative:{...direction,scenes:script.map(s=>({...direction.scenes[0],seg:s.id,characters:[],sound:{decision:'silence',reason:'No effect is needed.',cues:[]}}))}};
 };
 const metadata={title_th:'ไหมพรมก้อนสุดท้าย',angle:'เรื่องสมมติของยาย',sources:[],claims:[{text:'เรื่องนี้เป็นเหตุการณ์สมมติ',kind:'assumption',source_ids:[]}],captions:{}};
 const photo=(what:string)=>'data:image/jpeg;base64,'+Buffer.from('invented picture of '+what).toString('base64');
@@ -121,12 +129,8 @@ test('a plan without the person whom the owner chose from a photo goes back, in 
   assert.equal(left.status,'ready',left.error);
   assert.deepEqual((await view('/app/api/studio/drafts/'+left.id)).story_notes,['ตัวละครจากรูป “ลุงชัย” ไม่อยู่ในฉากไหนเลย ควรอยู่อย่างน้อย 3 ฉาก']);
   // The other form of Lemo has the same rule.
-  const {creative:direction}=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/dream.json',import.meta.url),'utf8'));
-  const usual=(people:string[])=>{const script=[['hook',40],['info',90],['rehook',60],['payoff',60],['rehook',60],['cta',60]].map(([beat,n],i)=>({id:'s'+(i+1),beat,text:'ก'.repeat(Number(n))}));
-    return {...board(),script,shots:script.map((s,i)=>({...board().shots[0],seg:s.id,characters:i<2?people:[]})),
-      creative:{...direction,scenes:script.map(s=>({...direction.scenes[0],seg:s.id,characters:[],sound:{decision:'silence',reason:'No effect is needed.',cues:[]}}))}};};
   const other=await write(await create([uncle],{creative:{engine:'lemo'}}),[
-    body=>{assert.match(told(body),/at least a third of the shots/);assert.doesNotMatch(told(body),/spot of its own/);return ['plan_story',usual([])];},
+    body=>{assert.match(told(body),/at least a third of the shots/);assert.doesNotMatch(told(body),/spot of its own/);return ['plan_story',usualBoard([])];},
     body=>{assert.match(answers(body)[0],/ลุงชัย.*none of 6.*at least 2/);return ['revise_story',{segments:['s1','s2'].map(seg=>({seg,characters:['ลุงชัย']}))}];},
     body=>{assert.equal(JSON.parse(answers(body)[1]).status,'saved');return submit(body);}]);
   assert.equal(other.status,'ready',other.error);
@@ -178,9 +182,17 @@ test('an order can go on with a finished clip of the same person, and the page g
   const redraw=await send('/app/api/creative/'+first.id+'/regenerate-scene',{seg:'s7',note:'ให้ยิ้ม'}),copy=((await redraw.json()) as any).id;
   const version=await approve(copy);assert.deepEqual(await offered(),[first.id],'A version in production is not finished');
   await finish(version.job,++episodes);assert.deepEqual(await offered(),[copy]);
+  const making=await written([grandma],{topic:'ยายมะลิที่กำลังผลิต'},change);await approve(making);
+  const usual=await clip([grandma],{topic:'ยายมะลิแบบปกติ',creative:{engine:'lemo'}},b=>Object.assign(b,usualBoard(['ยายมะลิ'])));
+  for(const no of [making,usual.id])assert.match(await refused([grandma],{continues:no}),/^ตอนที่เลือกไว้ยังผลิตไม่เสร็จหรือถูกลบแล้ว/);
+  assert.deepEqual(await offered(),[copy]);
   const second=await named([grandma,child]);assert.deepEqual(await offered(),[second.id,copy],'The newest first');
-  await query("UPDATE episodes SET ui_status='deleted' WHERE id=(SELECT episode_id FROM drafts WHERE id=$1)",[second.id]);assert.deepEqual(await offered(),[copy]);
-  await query("UPDATE drafts SET removed_at=now(),status='discarded' WHERE id=$1",[copy]);assert.deepEqual(await offered(),[first.id]);
+  const gone=(id:string)=>query("UPDATE episodes SET ui_status='deleted' WHERE id=(SELECT episode_id FROM drafts WHERE id=$1)",[id]);
+  await gone(second.id);assert.deepEqual(await offered(),[copy]);
+  // The owner tidies the list of drafts. The clip stays in the library, and so does its story.
+  assert.deepEqual(await removeStudioItems({connect:async()=>({query,release(){}})} as any,{draft_ids:[copy],job_ids:[],confirm:true}),{ok:true});
+  assert.deepEqual(await offered(),[copy]);assert.equal((await row(await create([grandma],{continues:copy}))).characters[0].after,copy);
+  await gone(copy);assert.deepEqual(await offered(),[first.id]);
 });
 
 test('the writer hears what happened in the earlier clip, and the series does not count the name again',async()=>{
@@ -200,6 +212,7 @@ test('the writer hears what happened in the earlier clip, and the series does no
   const rewrite=async(id:string,body:any)=>{const r=await send('/app/api/studio/drafts/'+id+'/rewrite',body),answer:any=await r.json();assert.equal(r.status,201,JSON.stringify(answer));return answer.id as string;};
   const once=await rewrite(third,{note:'ให้ตลกขึ้น'});assert.match((await asked(once)).said,/THE STORY SO FAR/);
   const usual=await rewrite(once,{creative:{story_form:null,mode:'auto'}});assert.doesNotMatch((await asked(usual)).said,/THE STORY SO FAR/);
+  assert.equal((await view('/app/api/studio/drafts/'+usual)).continues,undefined);
   const back=await rewrite(usual,{creative:{story_form:'one_world'}});
   await query("UPDATE episodes SET ui_status='deleted' WHERE id=(SELECT episode_id FROM drafts WHERE id=$1)",[second.id]);
   const without=await asked(back);assert.doesNotMatch(without.said,/THE STORY SO FAR/);assert.match(without.rules,/Segment 1 asks คนชื่อ X/);
@@ -243,6 +256,8 @@ test('a person of whom only a small old picture is stored is drawn after it, and
   const late=await order();
   await query('UPDATE characters SET reference_image=$2 WHERE id=$1',[old,photo('ยายเก่า ภาพใหญ่')]);
   assert.deepEqual(await listed(),{photo:true,redrawn:[old]});
+  await query('DELETE FROM creative_job_references WHERE job_id=$1',[first.job]);
+  assert.deepEqual(await listed(),{photo:true,redrawn:[old]},'A clip from before this release had no photo of that person');
   assert.ok(!('earlier' in (await approve(late)).creative),'A new photo means another look');
   // Who was removed from the list since then still looks like in that clip: there is nothing else to draw from.
   await query('UPDATE characters SET reference_image=NULL WHERE id=$1',[old]);

@@ -44,9 +44,10 @@ export const worldPeople = (names: string[]) => `${names[0]} is the main person 
 /** The same rule for every other Lemo clip, after the sentences about their looks. */
 export const PEOPLE_ACT = ' Let each of them act in at least a third of the shots and name them there, spelled exactly like this, in characters.';
 
-// A finished short story in one world with people from photos, unless the owner deleted it.
+// A finished short story in one world with people from photos, unless the owner deleted it. The clip counts and not the card of its
+// draft: when the owner tidies the list of drafts, finished clips stay in the library.
 const FINISHED = `drafts d JOIN jobs j ON j.id=d.job_id LEFT JOIN episodes e ON e.id=d.episode_id
-  WHERE d.status='submitted' AND d.removed_at IS NULL AND j.status='READY_TO_POST' AND COALESCE(e.ui_status,'')<>'deleted'
+  WHERE j.status='READY_TO_POST' AND COALESCE(e.ui_status,'')<>'deleted'
     AND d.creative->'settings'->>'story_form'='one_world' AND jsonb_typeof(d.characters)='array' AND d.characters<>'[]'::jsonb`;
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 
