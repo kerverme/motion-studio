@@ -5,7 +5,7 @@ from typing import NamedTuple
 import requests
 from psycopg.types.json import Jsonb
 from motion_worker.creative_ledger import cache_key, cached_call, digest, inspect_cache, resume_call, AmbiguousCall, CallInProgress, RefusedCall, UnusableReply
-from .previous import redraw_request
+from .previous import redraw_request, stored
 from .scene_providers import LONG_SECONDS, SCHEMA, STREAM_SECONDS, check_accepted, output_limit, parse_scene, scene_brain, structured_response, usable, validate_source
 from .catalog import style_spec, style_library, LOCK
 from .typography import LEGACY_VERSION, ROLES_VERSION, VERSION
@@ -219,7 +219,21 @@ def scene_request(ctx, scene, duration, attempt=0, error=None, spent=None):
         payload['scene_brain']=brain
     if stage.active(creative):
         payload=world.request(payload,selection['plan'],brain,shared_source(ctx,scene['seg']))
+        # Only the scene that paints the world needs the people of an earlier clip. All others find them in that world.
+        if creative.get('earlier') and not payload['canonical_source']:payload['earlier']=creative['earlier']
     return brain,references,spec,payload
+
+
+def photos(references):
+    """The photos of a request, each below the name of its person, so that nobody has to guess who is who."""
+    return [part for photo in references for part in (f"Photo of {photo['name']}. Take only the person from it.",photo)]
+
+
+def earlier_world(ctx, payload):
+    """The code in which an earlier clip of the owner drew the same people. Empty when this scene needs none or its file is gone."""
+    key=(payload.get('earlier') or {}).get('source_key')
+    if not key or not stored(ctx,key):return ''
+    return stage.parts(Path(ctx.fetch(key,ctx.path('source','earlier-'+digest(key)+'.html'))).read_text()).get('world','')
 
 
 def scene_prompt(ctx, spec, payload):
@@ -234,7 +248,8 @@ def scene_prompt(ctx, spec, payload):
         previous=Path(ctx.fetch(repair['source_key'],local)).read_text()[:600000]
     if payload.get('stage_version'):
         shared=shared_scene(ctx,payload)
-        return world.prompt(payload,spec,shared and shared['world'],previous,shared and (shared['seg'],shared['scene']),stage.timed(ctx,payload['scene']['seg']))
+        return world.prompt(payload,spec,shared and shared['world'],previous,shared and (shared['seg'],shared['scene']),stage.timed(ctx,payload['scene']['seg']),
+                            earlier_world(ctx,payload))
     canonical_code=''
     canonical=payload['canonical_source']
     if canonical:
@@ -252,6 +267,9 @@ For a match cut align the outgoing anchor with the next opening and the incoming
 ending (same normalized position, scale, palette and direction of movement). Keep labels off that anchor.
 Place data marks on quiet, contrasting ground. Mask busy textures behind charts and key props.
 Keep Thai marks within the safe area and leave separation between text, faces and chart annotations.'''
+    if payload['references']:
+        prompt += world.people(payload,None) + ('''Where the canonical first scene draws this person already, take over that drawing unchanged: the same face in every scene counts more than a better one.
+''' if canonical else '')
     if payload['delivery']['typography'] == VERSION:
         prompt += '''
 Never guess how large a text will be: the runtime raises every size to its role floor. Before you draw a tag, sign,
@@ -334,8 +352,10 @@ def generate_scene(ctx, scene, duration, attempt=0, error=None, *, inspect_only=
             if paid:return paid
     # Reading the earlier movie can fail, so it happens before the request is reserved.
     redraw=[] if inspect_only else redraw_request(ctx,payload['repair'])
+    if payload.get('earlier') and not inspect_only and not earlier_world(ctx,payload):
+        ctx.db.event(ctx.job['id'],f"ฉาก {scene['seg']}: หาภาพวาดตัวละครจากตอนก่อนไม่พบ จึงวาด {' กับ '.join(payload['earlier']['people'])} จากรูปใหม่",None,'warn')
     def generate(reservation):
-        code,usage,response_id=response(ctx,reservation,partial(scene_prompt,ctx,spec,payload),[*references,*redraw],room=room(payload))
+        code,usage,response_id=response(ctx,reservation,partial(scene_prompt,ctx,spec,payload),[*photos(references),*redraw],room=room(payload))
         code={**code,'html':usable(brain['provider'],partial(complete,ctx,payload),code['html'],usage,response_id)}
         key=save_source(ctx,scene,brain,payload,code)
         return {'source_key':key,'description':code['description'],'usage':usage,'provider_id':response_id,'asset_keys':[key],'provenance':provenance(brain,spec,references)}

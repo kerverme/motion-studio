@@ -289,6 +289,8 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .charnew img{width:64px;height:64px;border-radius:12px;object-fit:cover}
 .charnew input[type=text]{padding:9px 12px;border-radius:var(--r-md);border:1px solid var(--line);background:var(--raised);width:180px}
 
+.story-before{display:grid;gap:6px}
+
 /* studio */
 .tv-form{max-width:940px}
 .tv-panel{background:var(--surface);border:1px solid var(--line);border-radius:var(--r-lg);padding:22px;display:flex;flex-direction:column;gap:18px}
@@ -789,7 +791,7 @@ async function load(quiet,timer){
     if (S.view==='create'){
       const [st, dr, e, ch] = await Promise.all([api('/app/api/studio/status'), api('/app/api/studio/drafts'), api('/app/api/episodes?tab=ready'), api('/app/api/studio/characters')]);
       if(late(seq))return;
-      CHARS = ch.characters||[]; S.formats=st.formats; S.counts={...e.counts, create: dr.drafts.filter(needsOwner).length||null}; frame(); studio(st, dr.drafts);
+      CHARS = ch.characters||[]; STORIES = ch.episodes||[]; S.formats=st.formats; S.counts={...e.counts, create: dr.drafts.filter(needsOwner).length||null}; frame(); studio(st, dr.drafts);
       if(rows!==draftRefresh)listAgain();   // a window was closed meanwhile: these drafts are older than what it showed
     } else if (S.view==='text_video'){
       const [cfg, plans] = await Promise.all([api('/app/api/text-video/config'),api('/app/api/text-video/plans')]);if(late(seq))return;frame();renderTextVideo(cfg,plans.plans);
@@ -1106,6 +1108,8 @@ const TPL = {custom:'ภาพที่โค้ดวาดเฉพาะเ�
 const IDEAS = ['ถ้าคนไทยทุกคนเลิกดื่มชานมไข่มุก 1 ปี จะเกิดอะไรขึ้น?','ถ้ากรุงเทพฯ ไม่มีรถติดเลย 1 วัน เราจะได้เวลาคืนกี่ชั่วโมง?','ถ้าคนไทยนอนครบ 8 ชั่วโมงทุกคน จะเกิดอะไรขึ้น?'];
 // every clip opens with "คนชื่อ X ในประเทศไทย มีกี่คน" and then follows the story (owner's default)
 const openerTopic = (name, story) => name ? ('คนชื่อ '+name+' ในประเทศไทย มีกี่คน'+(story ? ' แล้วต่อด้วยเรื่อง: '+story : '')) : story;
+// The next clip about the same person. Viewers have heard the count.
+const nextTopic = (name, story) => 'คนชื่อ '+name+' ตอนต่อไป'+(story ? ': '+story : '');
 const hhmm = d => new Date(d).toLocaleTimeString('th-TH',{hour:'2-digit',minute:'2-digit'});
 function draftState(d){
   if (d.status==='submitted'){
@@ -1190,13 +1194,16 @@ async function photoBackdrop(file, box){
 const rgbCss = a => Array.isArray(a)&&a.length>=3 ? 'rgb('+a.slice(0,3).join(',')+')' : '#ccc';
 const HAIR_TH = {helmet:'ทรงบอบหน้าม้า',short:'ผมสั้น',spiky:'ผมตั้ง',side_part:'ผมแสกข้าง',curly:'ผมหยิก',bald:'ศีรษะล้าน',long:'ผมยาว',bob:'ผมบ๊อบ',ponytail:'ผมมัดหาง',bun:'ผมจุก'};
 const TOP_TH = {blazer:'สูท/เบลเซอร์',tshirt:'เสื้อยืด',hoodie:'ฮู้ด',shirt:'เสื้อเชิ้ต',dress:'ชุดเดรส'};
-let CHARS = [];
+let CHARS = [], STORIES = [];   // STORIES: finished clips with which a story of these people can go on
 function selectedChars(){ try{ return JSON.parse(localStorage.getItem('ms.chars')||'[]').filter(id=>CHARS.some(c=>c.id===id)); }catch{ return []; } }
 function setSelectedChars(a){ try{ localStorage.setItem('ms.chars', JSON.stringify(a)); }catch{} }
 
-function characterPanel(){
+/** `below` stands under the people. The panel says "people" when they are others. */
+function characterPanel(below){
   const wrap = h('div',{class:'chars'});
+  // A photo that was not saved yet. It is `busy` while it is analysed, and the people can be drawn again meanwhile, also in another panel when the tab is.
   const pend = S.charNew || (S.charNew = {});
+  S.charDraw = draw;
   function draw(){
     const sel = selectedChars();
     const list = CHARS.length ? h('div',{class:'charlist'}, CHARS.map(c=>{
@@ -1204,34 +1211,82 @@ function characterPanel(){
       return h('div',{class:'char'+(on?' on':''),role:'checkbox','aria-checked':String(on),tabindex:'0',title:[HAIR_TH[l.hairstyle],TOP_TH[l.top],l.glasses&&l.glasses!=='none'?'แว่น':''].filter(Boolean).join(' · '),
           on:{click:()=>toggle(c.id),keydown:e=>{ if(e.key===' '||e.key==='Enter'){ e.preventDefault(); toggle(c.id); } }}},
         c.thumb ? h('img',{src:c.thumb,alt:''}) : h('div',{class:'ph'}),
-        h('div',{}, h('b',{},c.name+(c.has_backdrop?' · มีฉากหลัง':'')), h('div',{class:'sw','aria-hidden':'true'}, [l.skin,l.hair_color,l.top_color,l.bottom_color].map(v=>h('i',{style:'background:'+rgbCss(v)})))),
-        h('button',{class:'btn quiet',on:{click:e=>{ e.stopPropagation(); const up=h('input',{type:'file',accept:'image/jpeg,image/png,image/webp',on:{change:async ev=>{ const f=ev.target.files[0]; if(!f)return; try{ pend.editId=c.id; pend.name=c.name; pend.image=await shrinkImage(f,1024,.85); pend.thumb=await shrinkImage(f,120,.8); pend.pixels=await pixelGrid(f); draw(); }catch(x){ toast(x.message); } }}}); up.click(); }}},'อัปเดตรูป'),
+        h('div',{}, h('b',{},c.name+(c.has_backdrop?' · มีฉากหลัง':'')+(c.has_photo===false?' · มีแค่รูปย่อ':'')), h('div',{class:'sw','aria-hidden':'true'}, [l.skin,l.hair_color,l.top_color,l.bottom_color].map(v=>h('i',{style:'background:'+rgbCss(v)})))),
+        h('button',{class:'btn quiet',disabled:pend.busy,on:{click:e=>{ e.stopPropagation(); const up=h('input',{type:'file',accept:'image/jpeg,image/png,image/webp',on:{change:async ev=>{ const f=ev.target.files[0]; if(!f)return; try{ pend.editId=c.id; pend.name=c.name; pend.error=''; pend.image=await shrinkImage(f,1024,.85); pend.thumb=await shrinkImage(f,120,.8); pend.pixels=await pixelGrid(f); draw(); }catch(x){ toast(x.message); } }}}); up.click(); }}},'อัปเดตรูป'),
         h('button',{class:'x','aria-label':'ลบ '+c.name,on:{click:async e=>{ e.stopPropagation(); try{ await api('/app/api/studio/characters/'+c.id,{method:'DELETE'}); CHARS=CHARS.filter(x=>x.id!==c.id); setSelectedChars(selectedChars()); draw(); }catch(x){ toast(x.message); } }}},'ลบ'));
     })) : h('div',{class:'hint'},'ยังไม่มีตัวละคร อัปโหลดรูปคนที่ต้องการให้เป็นตัวละครในคลิป');
     const file = h('input',{type:'file',accept:'image/jpeg,image/png,image/webp',hidden:true,on:{change:async e=>{
-      const f=e.target.files[0]; if(!f) return; err.textContent='';
+      const f=e.target.files[0]; if(!f) return; err.textContent=pend.error='';
       try{ pend.file = f; pend.image = await shrinkImage(f,1024,.85); pend.thumb = await shrinkImage(f,120,.8); pend.pixels = await pixelGrid(f); if(!pend.name) pend.name=''; draw(); }catch(x){ err.textContent=x.message; } }}});
-    const err = h('div',{class:'err',role:'alert'});
-    let nm, mk;
+    const err = h('div',{class:'err',role:'alert'},pend.error);
+    let nm;
     const form = pend.image ? h('div',{class:'charnew'},
       h('img',{src:pend.thumb,alt:'รูปที่เลือก'}),
-      nm = h('input',{type:'text',maxlength:20,disabled:!!pend.editId,placeholder:'ชื่อตัวละคร',value:pend.name||'','aria-label':'ชื่อตัวละคร',on:{input:e=>{ pend.name=e.target.value; }}}),
-      mk = h('button',{class:'btn primary',on:{click:async()=>{
-        err.textContent=''; if(!(pend.name||'').trim()){ err.textContent='ตั้งชื่อตัวละครก่อน'; nm.focus(); return; }
-        mk.disabled=true; mk.textContent='กำลังวิเคราะห์รูป…';
+      nm = h('input',{type:'text',maxlength:20,disabled:pend.busy||!!pend.editId,placeholder:'ชื่อตัวละคร',value:pend.name||'','aria-label':'ชื่อตัวละคร',on:{input:e=>{ pend.name=e.target.value; }}}),
+      h('button',{class:'btn primary',disabled:pend.busy,on:{click:async()=>{
+        if(!(pend.name||'').trim()){ err.textContent='ตั้งชื่อตัวละครก่อน'; nm.focus(); return; }
+        pend.error=''; pend.busy=true; draw();
         try{ const r=await api('/app/api/studio/characters'+(pend.editId?'/'+pend.editId+'/reference':''),{method:pend.editId?'PUT':'POST',body:JSON.stringify({name:pend.name,image:pend.image,thumb:pend.thumb,pixels:pend.pixels})});
-          CHARS=[r.character,...CHARS.filter(x=>x.id!==r.character.id)]; setSelectedChars([...new Set([...selectedChars(),r.character.id])].slice(-3)); S.charNew={}; Object.keys(pend).forEach(k=>delete pend[k]); toast('บันทึกรูปอ้างอิง '+r.character.name+' แล้ว'); draw(); }
-        catch(x){ err.textContent=x.message; mk.disabled=false; mk.textContent='สร้างตัวละคร'; } }}},pend.editId?'อัปเดตรูปอ้างอิง':'สร้างตัวละคร'),
-      h('button',{class:'btn quiet',on:{click:()=>{ Object.keys(pend).forEach(k=>delete pend[k]); draw(); }}},'ยกเลิก'))
+          CHARS=[r.character,...CHARS.filter(x=>x.id!==r.character.id)]; STORIES=[];
+          try{ ({characters:CHARS,episodes:STORIES=[]}=await api('/app/api/studio/characters')); }catch{}   // the server knows which clips have this person, and with which photo
+          setSelectedChars([...new Set([...selectedChars(),r.character.id])].slice(-3)); clear(); toast('บันทึกรูปอ้างอิง '+r.character.name+' แล้ว'); }
+        catch(x){ pend.error=x.message; pend.busy=false; }
+        S.charDraw(); }}},pend.busy?'กำลังวิเคราะห์รูป…':pend.editId?'อัปเดตรูปอ้างอิง':'สร้างตัวละคร'),
+      h('button',{class:'btn quiet',disabled:pend.busy,on:{click:()=>{ clear(); draw(); }}},'ยกเลิก'))
       : h('div',{class:'row',style:'justify-content:flex-start'}, h('button',{class:'btn',on:{click:()=>file.click()}},'+ อัปโหลดรูปเป็นตัวละคร'), file);
     put(wrap, h('h3',{},'ตัวละครจากรูป'),
       h('div',{class:'hint'},'ระบบเก็บรูปอ้างอิงและส่งให้ AI ที่เชื่อมอยู่ดูตอนออกแบบใบหน้า รูปร่าง และเสื้อผ้าของตัวละคร แล้ววาดฉากใหม่ตามบทก่อนประกอบคลิป ความเหมือนเป็นภาพวาดตีความตามรูป ไม่รับประกันเหมือนทุกจุด · ตัวละครเก่าที่มีเพียงรูปย่อจะเก็บรายละเอียดได้น้อยกว่า · เลือกได้สูงสุด 3 คนต่อคลิป'),
-      list, form, err);
+      list, form, err, below);
+    wrap.dispatchEvent(new Event('people'));
   }
+  function clear(){ Object.keys(pend).forEach(k=>delete pend[k]); }
   function toggle(id){ let a=selectedChars(); a = a.includes(id) ? a.filter(x=>x!==id) : [...a,id].slice(-3); setSelectedChars(a); draw(); }
   draw();
   return wrap;
 }
+const quoted=names=>names.map(name=>'“'+name+'”').join(' และ ');
+/** Lemo, a short story in one world: the finished clip with which the story of the chosen people goes on. That is the newest one with most
+ *  of them, unless the owner chooses another one or begins anew. The name of another hero begins another story. `redraw`: the clip whose
+ *  drawing of these people the owner does not want again. */
+function earlierPicker(asked,redraw){
+  let clips=[],hero='';
+  const select=h('select',{class:'field','aria-label':'เล่าต่อจากตอนก่อน'}),hint=h('div',{class:'hint','aria-live':'polite'});
+  const anew=h('input',{type:'checkbox'}),choice=h('label',{class:'check'},anew,h('span',{},'วาดหน้าใหม่ตามรูป (ถ้าตอนนั้นวาดไม่เหมือน)'));
+  const node=h('div',{class:'story-before',hidden:true},h('label',{class:'sub'},'เล่าต่อจากตอนก่อน',select),choice,hint);
+  select.addEventListener('change',()=>{asked=select.value;});
+  anew.addEventListener('change',()=>{redraw=anew.checked?select.value:null;});
+  const chosen=()=>clips.find(clip=>clip.id===select.value),alike=(a,b)=>a.endsWith(b)||b.endsWith(a);
+  // Whom the next clip is about, and whether the series has asked for the number of this name.
+  const next=()=>{const clip=chosen(),name=clip&&(hero||clip.lead);return clip&&{name,counted:clip.counted.includes(name)};};
+  const show=(ids,{hero:typed,series,ownStyle})=>{
+    hero=typed;
+    // Two older cards can have one name. They are one person, and the card that was chosen first counts.
+    const called=id=>CHARS.find(person=>person.id===id).name,same=id=>called(id).toLowerCase(),one=ids.filter((id,i)=>ids.findIndex(other=>same(other)===same(id))===i);
+    const names=from=>from.filter(id=>one.includes(id)).map(called),all=names(one);
+    // Whoever it was about leads the next part too, unless that person is from a photo and not chosen now. The series may have called ลุงชัย only ชัย.
+    // That name goes on, unless it fits somebody else who is chosen: then the one of the photo tells who is meant.
+    const lead=(was,back)=>!was||was.photo&&!all.includes(was.photo)?back[0]:was.photo&&all.some(name=>name!==was.photo&&alike(name,was.name))?was.photo:was.name;
+    clips=STORIES.map(clip=>{const back=names(clip.people);return {...clip,back,redrawn:names(clip.redrawn),lead:lead(clip.hero,back)};}).filter(clip=>clip.back.length);
+    node.hidden=!clips.length;
+    put(select,h('option',{value:'new'},'เริ่มเรื่องใหม่ · วาดจากรูป'),clips.map(clip=>h('option',{value:clip.id},[clip.number&&epTag(clip.number),clip.title,new Date(clip.made_at).toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'2-digit'})].filter(Boolean).join(' · '))));
+    // ชัย may be ลุงชัย from the photo. Whether พี่ชัย is one of those whom the series called only ชัย, nobody knows.
+    const own=clip=>!hero||clip.counted.includes(hero)||clip.back.some(name=>alike(name,hero)),usual=clips.filter(own).sort((a,b)=>b.back.length-a.back.length)[0];
+    select.value=asked==='new'||clips.some(clip=>clip.id===asked)?asked:usual?usual.id:'new';
+    const clip=chosen(),drawn=clip?clip.back.filter(name=>!clip.redrawn.includes(name)):[],others=clip?all.filter(name=>!clip.back.includes(name)):[];
+    choice.hidden=!drawn.length;anew.checked=!!clip&&redraw===clip.id;
+    put(hint,(!clip?['วาดตัวละครจากรูปใหม่ หน้าตาจึงอาจไม่เหมือนคลิปก่อน']:[
+      !drawn.length?'':anew.checked?quoted(drawn)+' วาดใหม่ตามรูป ตามที่คุณเลือก'+(ownStyle?'':' สไตล์ภาพเหมือนตอนนั้น')
+        :'ใช้ตัวละคร '+quoted(drawn)+' ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา'+(ownStyle?'และเสื้อผ้าเหมือนเดิม แต่วาดด้วยสไตล์ที่คุณเลือก':' เสื้อผ้า และสไตล์ภาพเหมือนเดิม'),
+      clip.redrawn.length?quoted(clip.redrawn)+' วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น':'',
+      others.length?quoted(others)+' วาดจากรูป เพราะไม่ได้อยู่ในตอนนั้น':'',
+      'สมองเขียนบทรู้ว่าตอนนั้นเกิดอะไรขึ้น แล้วเล่าเรื่องใหม่ต่อจากนั้น'+(!series?'':next().counted?' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ':' โดยเปิดด้วยคำถามจำนวนคนชื่อ “'+next().name+'” เพราะตอนนั้นไม่ได้ถาม'),
+      own(clip)?'':'ช่องชื่อตัวเอกเขียนว่า “'+hero+'” แต่ตอนนั้นใช้ชื่อ “'+clip.lead+'” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน']).filter(Boolean).map(text=>h('div',{},text)));
+  };
+  return {node,select,anew,chosen,next,show};
+}
+/** A draft that goes on with an earlier clip, and who is drawn from the photo again. */
+const goesOn=({continues:before})=>before?h('p',{class:'sub',style:'margin:0'},'เล่าต่อจาก '+(before.number?epTag(before.number)+' ':'')+'“'+before.title+'” · '+
+  (!before.redrawn.length?'ใช้ตัวละครที่วาดไว้ในตอนนั้น':quoted(before.redrawn)+(before.anew?' วาดใหม่ตามรูป ตามที่คุณเลือก':' วาดจากรูปใหม่ เพราะรูปหรือคลิปนั้นเปลี่ยนไปหรือถูกลบแล้ว'))):'';
 
 
 /* ---------- visual style picker (all styles are drawn by code in the worker; no image generation) ---------- */
@@ -1448,6 +1503,7 @@ function lengthRewrite(d,close,settings=()=>d.creative.settings,unsaved=''){
   // What the new form cannot take along from this draft is left to the brain, and the owner reads that before the press.
   const style=h('p',{class:'sub',hidden:true},'แนวภาพที่เลือกไว้ใช้กับรูปแบบนี้ไม่ได้ AI จะเลือกแนวภาพที่เหมาะกับเรื่องให้');
   const people=h('p',{class:'sub',hidden:true},'รูปแบบนี้ใช้ตัวละครตามเนื้อเรื่อง ไม่ใช้ตัวละครหลักเดียวกันทุกฉาก');
+  const begins=h('p',{class:'sub',hidden:true},'รูปแบบนี้เล่าต่อจากตอนก่อนไม่ได้ ร่างใหม่จะเป็นเรื่องใหม่ และวาดตัวละครจากรูป');
   const unfit=s=>!!form.chosen()&&s.mode==='manual'&&!form.chosen().styles.includes(s.manual_style);
   const retold=s=>told()?{...s,story_form:form.select.value||null,...(unfit(s)?{mode:'auto',locked:false}:{})}:s;
   const button=h('button',{type:'button',class:'btn',disabled:true,on:{click:async()=>{
@@ -1460,12 +1516,12 @@ function lengthRewrite(d,close,settings=()=>d.creative.settings,unsaved=''){
   const show=()=>{
     button.disabled=!changed();
     let now=d.creative?.settings;try{now=settings();}catch{}   // a field that is being corrected
-    style.hidden=!told()||!unfit(now||{});people.hidden=!told()||!form.chosen()||!d.recurring_character;
+    style.hidden=!told()||!unfit(now||{});people.hidden=!told()||!form.chosen()||!d.recurring_character;begins.hidden=!d.continues||form.chosen()?.id==='one_world';
   };
   for(const select of selects)select.addEventListener('change',show);
   return h('details',{class:'length-change'},h('summary',{},form.known?'สั่งเขียนใหม่ด้วยความยาวหรือรูปแบบเรื่องอื่น':'สั่งเขียนใหม่ด้วยความยาวอื่น'),
     h('p',{class:'sub'},(form.known?'ความยาวหรือรูปแบบใหม่':'ความยาวใหม่')+'ต้องเขียนบทและวาดใหม่ทั้งหมด มีค่าใช้จ่าย LLM เพิ่ม และร่างใหม่จะแทนที่ร่างนี้'),
-    rewriteTerms(d),form.known?h('div',{class:'clip-form'},h('label',{class:'sub'},'รูปแบบเรื่อง',form.select),form.hint,style,people):'',length.node,unsaved,h('div',{},button),error);
+    rewriteTerms(d),form.known?h('div',{class:'clip-form'},h('label',{class:'sub'},'รูปแบบเรื่อง',form.select),form.hint,style,people,begins):'',length.node,unsaved,h('div',{},button),error);
 }
 
 const removalSelections = {create:new Set(), working:new Set()}, removalShown = {};
@@ -1586,9 +1642,10 @@ function studio(st, drafts){
   const sourcePanel=h('label',{class:'sub'},'เนื้อหาหรือลิงก์อ้างอิง (ไม่บังคับ)',sourceText,sourceCount,sourceError,
     h('span',{style:'display:block;margin-top:5px'},'เก็บต้นฉบับครบ · เลือกประเด็นที่จะเล่าในช่องหัวข้อ หากเนื้อหามีหลายเรื่อง ควรแยกเป็นหลายคลิป'),
     h('span',{style:'display:block;margin-top:5px'},'สรุปจาก NotebookLM ยังไม่ใช่ต้นฉบับที่ตรวจสอบแล้ว ใส่ URL งานวิจัยหรือบทความต้นทางเพิ่มได้ โดยเฉพาะข้อมูลสุขภาพ'));
+  const keptField=key=>{try{return sessionStorage.getItem(key)||'';}catch{return '';}};
   const useChars=h('input',{type:'checkbox','aria-label':'ใช้ตัวละครจากรูปในเรื่องทั่วไป'});
   const charChoice=h('label',{class:'check'},useChars,h('span',{},'ใช้ตัวละครจากรูป (ไม่บังคับ)'));
-  const charsPanel=characterPanel();
+  const earlier=earlierPicker(keptField('ms.continues'),keptField('ms.anew')),charsPanel=characterPanel(earlier.node);
   const recurringCharacter=h('input',{type:'checkbox','aria-label':'ใช้ตัวละครหลักเดียวกันทุกฉาก','aria-describedby':'recurring-character-default'});
   try{recurringCharacter.checked=localStorage.getItem('ms.recurring_character_context')==='true';}catch{}
   recurringCharacter.addEventListener('change',()=>{try{localStorage.setItem('ms.recurring_character_context',String(recurringCharacter.checked));}catch{}});
@@ -1598,7 +1655,7 @@ function studio(st, drafts){
     h('label',{class:'check'},recurringCharacter,h('span',{},'ใช้ตัวละครหลักเดียวกันทุกฉาก (ไม่บังคับ)')),recurringRefused,
     h('div',{class:'hint'},'หากเปิด “ใช้ตัวละครจากรูป” ระบบจะใช้รูปที่เลือกเป็นอ้างอิงสำหรับตัวละครที่เกี่ยวข้องในเรื่อง'),
     h('div',{class:'hint'},'เมื่อเปิดใช้ตัวละครหลักเดียวกันทุกฉากและให้ AI เลือกสไตล์ภาพ ระบบจะใช้การ์ตูนเส้นเรียบ คุณยังเลือกสไตล์ภาพอื่นเองได้'));
-  const heroName = h('input',{class:'field',maxlength:14,'aria-label':'ชื่อตัวเอก',placeholder:'เช่น แบงค์ (ว่างไว้ให้ AI เลือกชื่อ)',style:'max-width:260px'});
+  const heroName = h('input',{class:'field','aria-label':'ชื่อตัวเอก',style:'max-width:260px'});
   try{ heroName.value = sessionStorage.getItem('ms.hero')||''; }catch{}
   heroName.addEventListener('input',()=>{ try{ sessionStorage.setItem('ms.hero',heroName.value); }catch{} });
   const topic = h('textarea',{class:'topic',rows:2,maxlength:360,'aria-label':'เรื่องที่จะเล่าต่อ',placeholder:'เรื่องที่จะเล่าต่อจากคำถามชื่อ เช่น ถ้าคนไทยทุกคนเลิกกินน้ำตาล 1 เดือน จะเกิดอะไรขึ้น? (ว่างไว้ให้ AI เลือกเรื่อง)'});
@@ -1642,7 +1699,6 @@ function studio(st, drafts){
   const creativeMode=h('select',{class:'field','aria-label':'การเลือกสไตล์'},h('option',{value:'auto'},'Auto — AI Director'),h('option',{value:'manual'},'Manual — เลือกเอง'));
   const creativeStyle=h('select',{class:'field','aria-label':'สไตล์ Lemo',hidden:true},lemoStyleOptions(st.creative?.styles||[]));
   creativeMode.addEventListener('change',()=>creativeStyle.hidden=creativeMode.value!=='manual');
-  const keptField=key=>{try{return sessionStorage.getItem(key)||'';}catch{return '';}};
   const form=formPicker(st.creative?.story_forms,keptField('ms.story_form')),englishLine=englishTick(keptField('ms.english_line')!=='false'),english=englishLine.querySelector('input');
   // Only Lemo tells a story in another form than the usual one.
   const toldAs=()=>engineSel.value==='lemo'?form.chosen():undefined;
@@ -1713,18 +1769,37 @@ function studio(st, drafts){
     h('label',{},'เพดานค่าใช้จ่ายของร่างนี้ (USD)',spendCap,spendCapThb),
     h('small',{id:'spend-cap-help'},'ไม่บังคับ · รวมค้นข้อมูล เขียนบท วาดฉาก ซ่อมฉาก ลองใหม่และเขียนใหม่ของร่างนี้ · ระบบจองยอดสูงสุดของแต่ละคำขอก่อนส่ง และไม่ส่งคำขอที่อาจทำให้เกินเพดาน · ตั้งได้ตอนสร้างร่างเท่านั้น'));
   const err = h('div',{class:'err',role:'alert'});
+  // The topic as it is ordered. Who is known from an earlier clip is its hero, also while the field for the name is empty.
+  const storyTopic=()=>{
+    const story=topic.value.trim(),before=earlier.next(),name=before?before.name:heroName.value.trim();
+    return modeSel.value==='general'?story:before?.counted?nextTopic(name,story):openerTopic(name,story);
+  };
   const go = h('button',{class:'btn primary',disabled:!ready,on:{click:async()=>{
-    err.textContent=inputProblem();if(err.textContent)return; const general=modeSel.value==='general'; const t=general?(topic.value.trim()||sourceText.value.trim().slice(0,120)):openerTopic(heroName.value.trim(), topic.value.trim()); if (t.length<4){ err.textContent=general?'พิมพ์หัวข้อหรือเนื้อหาอย่างน้อย 4 ตัวอักษร':'ใส่ชื่อตัวเอก หรือพิมพ์เรื่องที่จะเล่าอย่างน้อย 4 ตัวอักษร'; topic.focus(); return; }
+    err.textContent=inputProblem();if(err.textContent)return; const general=modeSel.value==='general'; const t=storyTopic()||(general?sourceText.value.trim().slice(0,120):''); if (t.length<4){ err.textContent=general?'พิมพ์หัวข้อหรือเนื้อหาอย่างน้อย 4 ตัวอักษร':'ใส่ชื่อตัวเอก หรือพิมพ์เรื่องที่จะเล่าอย่างน้อย 4 ตัวอักษร'; topic.focus(); return; }
     go.disabled=true; go.textContent='กำลังส่ง…';
     try{ const creative=creativeInput(),writer=creative.writing_brain,classicBrains=creative.engine==='classic'?classicPicker.value():undefined;
       if(isParallax()&&!parallaxConfig)throw Error('รอตรวจความพร้อมของ Parallax ก่อนเริ่มงาน');
       const parallax=isParallax()?parallaxConfig.value(creative):undefined;
-      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked&&!toldAs(),presenter_kind:'context',note:note.value,auto_produce:auto.checked,target_seconds:isParallax()?undefined:clip.chosen()?.seconds,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
-      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); sessionStorage.removeItem('ms.spend_cap'); sessionStorage.removeItem('ms.target_seconds'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
+      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked&&!toldAs(),presenter_kind:'context',note:note.value,auto_produce:auto.checked,target_seconds:isParallax()?undefined:clip.chosen()?.seconds,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),continues:earlier.chosen()?.id,anew:earlier.anew.checked||undefined,style:selectedStyle(),music_mode:selectedMusic()});
+      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); sessionStorage.removeItem('ms.spend_cap'); sessionStorage.removeItem('ms.target_seconds'); sessionStorage.removeItem('ms.continues'); sessionStorage.removeItem('ms.anew'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
     catch(x){ err.textContent=x.message; go.disabled=false; go.textContent=startLabel(); } }}},'เริ่มค้นและเขียน');
   const heroGroup=h('label',{class:'sub'},'ชื่อตัวเอก ',heroName);
   const modeHint=h('div',{class:'sub'});
-  const changeMode=()=>{const general=modeSel.value==='general';heroGroup.hidden=general;sourcePanel.hidden=!general;charChoice.hidden=!general;recurringPanel.hidden=!general;charsPanel.hidden=general&&!useChars.checked;topic.setAttribute('aria-label',general?'หัวข้อเรื่อง':'เรื่องที่จะเล่าต่อ');topic.placeholder=general?'หัวข้อหรือสิ่งที่อยากเล่า เช่น มอร์นิ่งรูทีนช่วยให้ตื่นสดชื่นอย่างไร':'เรื่องที่จะเล่าต่อจากคำถามชื่อ';modeHint.textContent=general?'เปิดเรื่องตามหัวข้อ วาดฉาก สิ่งของ หรือภาพอธิบายตามบท ไม่ต้องกรอกชื่อตัวเอก':'เปิดด้วย “คนชื่อ … ในประเทศไทย มีกี่คน” และใช้ตัวเอกบนปก';try{sessionStorage.setItem('ms.story_mode',modeSel.value);}catch{}};
+  // Only a short story in one world goes on with an earlier clip. Then the series does not ask for the same name again.
+  const showEarlier=()=>{
+    const general=modeSel.value==='general';
+    earlier.show(toldAs()?.id==='one_world'&&(!general||useChars.checked)?selectedChars():[],{hero:general?'':heroName.value.trim(),series:!general,ownStyle:creativeMode.value==='manual'});
+    const next=!general&&earlier.next();
+    heroName.maxLength=engineSel.value==='lemo'?20:14;   // like the name of a person from a photo; the cover of Classic has room for 14 letters
+    heroName.placeholder=next?next.name+' (จากตอนก่อน)':'เช่น แบงค์ (ว่างไว้ให้ AI เลือกชื่อ)';
+    topic.placeholder=general?'หัวข้อหรือสิ่งที่อยากเล่า เช่น มอร์นิ่งรูทีนช่วยให้ตื่นสดชื่นอย่างไร':next?'ตอนต่อไปเกิดอะไรขึ้น (ว่างไว้ให้ AI คิดต่อ)':'เรื่องที่จะเล่าต่อจากคำถามชื่อ';
+    modeHint.textContent=general?'เปิดเรื่องตามหัวข้อ วาดฉาก สิ่งของ หรือภาพอธิบายตามบท ไม่ต้องกรอกชื่อตัวเอก':next?'เล่าตอนต่อไปของ “'+next.name+'” '+(next.counted?'จึงไม่เปิดด้วยคำถามจำนวนคนซ้ำ':'โดยเปิดด้วย “คนชื่อ '+next.name+' ในประเทศไทย มีกี่คน” เพราะตอนนั้นไม่ได้ถามชื่อนี้'):'เปิดด้วย “คนชื่อ … ในประเทศไทย มีกี่คน” และใช้ตัวเอกบนปก';
+  };
+  charsPanel.addEventListener('people',showEarlier);heroName.addEventListener('input',showEarlier);
+  for(const select of [engineSel,form.select,creativeMode])select.addEventListener('change',showEarlier);
+  earlier.select.addEventListener('change',()=>{try{sessionStorage.setItem('ms.continues',earlier.select.value);}catch{}showEarlier();});
+  earlier.anew.addEventListener('change',()=>{try{sessionStorage.setItem('ms.anew',earlier.anew.checked?earlier.select.value:'');}catch{}showEarlier();});
+  const changeMode=()=>{const general=modeSel.value==='general';heroGroup.hidden=general;sourcePanel.hidden=!general;charChoice.hidden=!general;recurringPanel.hidden=!general;charsPanel.hidden=general&&!useChars.checked;topic.setAttribute('aria-label',general?'หัวข้อเรื่อง':'เรื่องที่จะเล่าต่อ');showEarlier();try{sessionStorage.setItem('ms.story_mode',modeSel.value);}catch{}};
   modeSel.addEventListener('change',changeMode);useChars.addEventListener('change',changeMode);changeMode();
   let topicSelection=null;try{topicSelection=JSON.parse(sessionStorage.getItem('ms.topic_selection')||'null');}catch{}
   const selectionNote=h('div',{class:'sub','aria-live':'polite'});
@@ -1802,7 +1877,7 @@ function studio(st, drafts){
   const previewSlot='ms.narration_preview_pending',previewResultSlot='ms.narration_preview_result';
   const readPreviewStore=key=>{try{return JSON.parse(localStorage.getItem(key)||'null');}catch{return null;}};
   const savePreviewStore=(key,value)=>{try{if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,JSON.stringify(value));return true;}catch{return false;}};
-  const previewInput=()=>({topic:modeSel.value==='general'?topic.value.trim():openerTopic(heroName.value.trim(),topic.value.trim()),source_text:modeSel.value==='general'?sourceText.value:'',note:note.value,story_mode:modeSel.value,narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',...(({model,reasoning})=>({model,reasoning}))(classicPicker.textBrain(st.model))});
+  const previewInput=()=>({topic:storyTopic(),source_text:modeSel.value==='general'?sourceText.value:'',note:note.value,story_mode:modeSel.value,narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',...(({model,reasoning})=>({model,reasoning}))(classicPicker.textBrain(st.model))});
   const previewKey=x=>JSON.stringify({topic:x.topic,source_text:x.source_text,note:x.note,story_mode:x.story_mode,narration_style:x.narration_style,narration_custom:x.narration_custom,model:x.model,reasoning:x.reasoning});
   let previewing=false,previewResult=readPreviewStore(previewResultSlot);
   const previewStatus=h('div',{class:'sub',role:'status','aria-live':'polite'}),previewError=h('div',{class:'err',role:'alert'}),previewOutput=h('div',{'aria-label':'ตัวอย่างการเล่าจาก AI'});
@@ -1849,7 +1924,7 @@ function studio(st, drafts){
     finally{previewing=false;previewBtn.disabled=!previewEnabled;previewBtn.textContent='ดูตัวอย่างการเล่า';}
   }
   [topic,sourceText,note,heroName,narrationCustom].forEach(el=>el.addEventListener('input',drawPreview));
-  [modeSel,narrationSel].forEach(el=>el.addEventListener('change',drawPreview));
+  [modeSel,narrationSel,engineSel,form.select,earlier.select].forEach(el=>el.addEventListener('change',drawPreview));charsPanel.addEventListener('people',drawPreview);
   classicPicker.onChange(()=>{showPreviewBrain();drawPreview();});showPreviewBrain();
   drawPreview();const oldPreview=readPreviewStore(previewSlot);if(oldPreview)setTimeout(()=>{if(narrationPanel.isConnected)void getPreview(oldPreview);},0);
   const classicStylePanel=stylePanel();const updateEnginePanel=()=>classicStylePanel.hidden=engineSel.value!=='classic';engineSel.addEventListener('change',updateEnginePanel);updateEnginePanel();
@@ -2644,7 +2719,7 @@ async function creativeDraftView(body,d,refresh,close){
   const production=h('section',{class:'chars','aria-label':d.job_id?'ติดตามงาน Lemo':'ยืนยันการผลิต Lemo'});
   const runs=h('p',{class:'sub'},'Lemo Creative Motion'+(storyForm(d)?' · '+storyForm(d):'')+clipRuns(d));
   if(d.job_id){
-    put(body,title,runs,production);lemoJobTracker(production,d,close);
+    put(body,title,runs,goesOn(d),production);lemoJobTracker(production,d,close);
     if(!d.creative.selection?.plan||!d.storyboard?.script||!d.draft)return;
   }
   const creative=d.creative,selection=creative.selection,plan=structuredClone(selection.plan),script=structuredClone(d.storyboard.script);
@@ -2665,7 +2740,7 @@ async function creativeDraftView(body,d,refresh,close){
   editor.addEventListener('input',markEdited);
   editor.addEventListener('change',markEdited);
   if(d.job_id)body.append(status,details,err);
-  else put(body,title,runs,lengthNotice(d),storyNotes(d),production,status,details,editable&&!d.rewrite_refusal?lengthRewrite(d,close,shownSettings,unsaved):'',err);
+  else put(body,title,runs,goesOn(d),lengthNotice(d),storyNotes(d),production,status,details,editable&&!d.rewrite_refusal?lengthRewrite(d,close,shownSettings,unsaved):'',err);
   const savedWriter=settings.writing_brain||{provider:d.model?.startsWith('claude-')?'anthropic':'openai',model:d.model,reasoning:d.reasoning||(d.model?.startsWith('claude-')?'auto':'medium')};
   const savedDrawing=settings.scene_brain||{provider:'openai',model:d.model};
   const sceneBrain=lemoBrains({review:true,mode:settings.brain_mode,writing:savedWriter,
@@ -2995,7 +3070,7 @@ function openDraft(id){
     function render(d){
       const dr = d.draft;
       const presenterLabel=d.has_character_reference?'ตัวละครจากรูปที่เลือก':d.presenter_kind==='context'?'ตัวละครตามเนื้อเรื่อง':d.presenter_kind==='cat'?'แมวการ์ตูน':'ตัวละครตามร่างเดิม';
-      const head = [h('p',{class:'sub',style:'margin:0'},'หัวข้อ: '+d.topic+(d.note?' · แนวทาง: '+d.note:'')),h('p',{class:'sub',style:'margin:0'},'สไตล์การเล่า: '+narrationLabel(d.narration_style||'standard')+(d.narration_style==='custom'&&d.narration_custom?' · '+d.narration_custom:'')),d.story_mode==='general'?h('p',{class:'sub',style:'margin:0'},d.recurring_character?'ตัวละครหลักเดียวกันทุกฉาก: เปิด · '+presenterLabel:'ตัวละคร: '+(d.has_character_reference?'ใช้รูปที่เลือกเป็นอ้างอิงตามบท':'ตามเนื้อเรื่อง · วาดตัวอย่างตาม storyboard')):'',d.source_text?h('details',{},h('summary',{},'เนื้อหาต้นทางที่เก็บไว้ ('+d.source_text.length.toLocaleString('th-TH')+' ตัวอักษร)'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font:inherit;font-size:13px'},d.source_text)):'' ];
+      const head = [h('p',{class:'sub',style:'margin:0'},'หัวข้อ: '+d.topic+(d.note?' · แนวทาง: '+d.note:'')),h('p',{class:'sub',style:'margin:0'},'สไตล์การเล่า: '+narrationLabel(d.narration_style||'standard')+(d.narration_style==='custom'&&d.narration_custom?' · '+d.narration_custom:'')),d.story_mode==='general'?h('p',{class:'sub',style:'margin:0'},d.recurring_character?'ตัวละครหลักเดียวกันทุกฉาก: เปิด · '+presenterLabel:'ตัวละคร: '+(d.has_character_reference?'ใช้รูปที่เลือกเป็นอ้างอิงตามบท':'ตามเนื้อเรื่อง · วาดตัวอย่างตาม storyboard')):'',goesOn(d),d.source_text?h('details',{},h('summary',{},'เนื้อหาต้นทางที่เก็บไว้ ('+d.source_text.length.toLocaleString('th-TH')+' ตัวอักษร)'),h('pre',{style:'white-space:pre-wrap;overflow-wrap:anywhere;max-height:320px;overflow:auto;font:inherit;font-size:13px'},d.source_text)):'' ];
       if (!dr || ['failed','queued','researching','writing'].includes(d.status)){
         const receipt=d.status==='failed' && d.legacy_resume;
         const savedArt=d.status==='failed' && !d.uncertain_planner_charge && (!d.creative?.engine || d.creative.engine==='classic') && d.storyboard && d.scene_progress?.total>0 && d.scene_progress.done===d.scene_progress.total;

@@ -33,6 +33,8 @@ COST = -99
 EMPTY = (.82, .88)
 # And the time at which it shows every actor of the world side by side.
 ACTORS = -50
+# In a film with people from photos, the time at which it shows the head of every person large enough to compare it with the photo.
+HEADS = -60
 # What the plan says about words, sound and cuts. Studio makes those itself, so no picture depends on them.
 SILENT = ('sound', 'lettering', 'hush', 'rest', 'transition')
 

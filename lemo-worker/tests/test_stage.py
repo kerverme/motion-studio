@@ -20,6 +20,7 @@ STORY = json.loads((Path(__file__).parent / 'fixtures' / 'one-world.json').read_
 PLAN = STORY['creative']
 WORLD = "Stage.world({finish: 'crayon', layers: [{depth: 1, paint(c, k) {}}]});"
 SCENE = "Stage.scene({cast: s => []});"
+PEOPLE = [{'name': name, 'look': {'glasses': 'round'}, 'hash': 'hash of ' + name} for name in ('ตั้ม', 'มะลิ')]
 
 
 def voice(script, rate=10.5):
@@ -319,15 +320,70 @@ class Request(unittest.TestCase):
         # A provider bills the beginning that a request shares with an earlier one at a small part of its price.
         shots, texts = [{'seg': line['id'], 'visual': f'ภาพของฉาก {line["id"]}'} for line in STORY['script']], []
         for i in (2, 3):
-            texts.append(world.prompt({**self.payload(i=i, shared='code/one.html', storyboard=shots), 'duration': 5 + i}, 'GUIDE', WORLD, beside=('s1', SCENE)))
+            texts.append(world.prompt({**self.payload(i=i, shared='code/one.html', storyboard=shots, references=PEOPLE), 'duration': 5 + i}, 'GUIDE', WORLD, beside=('s1', SCENE)))
         same = os.path.commonprefix(texts)
-        for part in ('== HOW TO PAINT ==', '== SPEED ==', 'exactly one script', 'GUIDE', '"camera_of_the_whole_film"', WORLD, SCENE):
+        for part in ('== HOW TO PAINT ==', '== SPEED ==', 'exactly one script', '== THE PEOPLE IN THE PHOTOS ==', 'GUIDE', '"camera_of_the_whole_film"', WORLD, SCENE):
             self.assertIn(part, same)
         for i, text in zip((2, 3), texts):
             own = text[len(same):]
             self.assertLess(len(own), 3000)
             for fact in (f'ภาพของฉาก s{i + 1}', f'"frames": {(5 + i) * 30}', f'"seconds": {5 + i}'):
                 self.assertIn(fact, own)
+
+    def test_the_person_of_a_photo_is_drawn_after_the_photo(self):
+        text = world.prompt(self.payload(references=PEOPLE), 'GUIDE OF THE STYLE')
+        told = text[text.index('== THE PEOPLE IN THE PHOTOS =='):text.index('GUIDE OF THE STYLE')]  # The guide gives way to all that stands above it.
+        for fact in ('photo of ตั้ม and of มะลิ.', 'exactly this person', 'outline of face and jaw', 'the five strongest', 'never fall back to an average face', 'from behind', 'unless the plan says otherwise',
+                     'the photo counts', 'Never trace'):
+            self.assertIn(fact, told)
+        # Nothing else changes: an answer that was paid for is found by the same request, and a film without a photo is asked as before.
+        self.assertEqual(self.payload(references=PEOPLE), {**self.payload(), 'references': PEOPLE})
+        self.assertNotIn('PHOTO', world.prompt(self.payload(), 'GUIDE'))
+        self.assertNotIn('PHOTO', world.prompt(self.payload(i=3, shared='code/one.html'), 'GUIDE', WORLD))
+
+    def test_a_person_from_an_earlier_film_is_taken_over_from_its_code(self):
+        before = "Stage.world({layers: [], actors: {tum(c, p, s) {}}});"
+        given = {**self.payload(references=PEOPLE), 'earlier': {'source_key': 'code/before.html', 'style': 'crayon-book', 'people': ['ตั้ม']}}
+        text = world.prompt(given, 'GUIDE', before=before)
+        told = text[text.index('== THE SAME PEOPLE AS BEFORE =='):text.index('GUIDE', text.index('== THE SAME PEOPLE AS BEFORE =='))]
+        for fact in ('ตั้ม already appeared', 'the same face, hair, build, clothes and way of walking', 'more than the photo', 'whom this plan names again stay as they were too', 'Take nothing else'):
+            self.assertIn(fact, told)
+        self.assertNotIn('another style', told)
+        self.assertEqual(text.count(before), 1)
+        # Who was not in that film is drawn after the photo, and so is everybody when its code cannot be found.
+        self.assertIn('photo of มะลิ.', text)
+        self.assertNotIn('photo of ตั้ม', text)
+        alone = world.prompt(given, 'GUIDE')
+        self.assertIn('photo of ตั้ม and of มะลิ.', alone)
+        self.assertNotIn('THE SAME PEOPLE AS BEFORE', alone)
+        # Somebody of that film whose photo was replaced looks like the new one, although the code shows the old look.
+        self.assertRegex(told, 'stay as they were too, except มะลิ: .*the photo counts')
+        self.assertNotIn('except', world.people({**given, 'references': PEOPLE[:1]}, None, before))
+        # Who has no photo any more looks like in that film all the same.
+        bare = world.prompt({**given, 'references': []}, 'GUIDE', before=before)
+        self.assertIn('ตั้ม already appeared', bare)
+        self.assertNotIn('THE PEOPLE IN THE PHOTOS', bare)
+        # A film in another style keeps the person, not the material.
+        self.assertIn('another style', world.prompt({**given, 'style': 'sumi-e'}, 'GUIDE', before=before))
+
+    def test_the_check_compares_each_person_with_what_they_were_drawn_from(self):
+        plain = world.question(True)
+        self.assertNotIn('photo', plain)
+        text = world.question(True, None, ['ตั้ม', 'มะลิ'])
+        self.assertRegex(text, r'ตั้ม and มะลิ: compare .* with the photo')
+        self.assertEqual(text.split('1. ')[0], plain.split('1. ')[0])
+        text = world.question(True, 'ใหญ่กว่านี้', ['มะลิ'], ['ตั้ม'])
+        self.assertRegex(text, r'มะลิ: compare .* with the photo')
+        self.assertRegex(text, r'ตั้ม: compare .* with the code of the earlier film')
+        numbers = [int(number) for number in re.findall(r'(?m)^(\d+)\. ', text)]
+        self.assertEqual(numbers, [*range(1, len(numbers) + 1)])
+
+    def test_a_later_scene_uses_the_person_who_is_painted_already(self):
+        text = world.prompt(self.payload(i=3, shared='code/one.html', references=PEOPLE[:1]), 'GUIDE', WORLD)
+        told = text[text.index('== THE PEOPLE IN THE PHOTOS =='):text.index('GUIDE', text.index('== THE PEOPLE IN THE PHOTOS =='))]
+        self.assertIn('photo of ตั้ม.', told)
+        self.assertIn('use that actor as it is', told)
+        self.assertNotIn('the five strongest', text)
 
     def test_the_first_scene_reads_every_shot_and_a_later_one_its_own(self):
         shots = [{'seg': line['id'], 'visual': f'ภาพของฉาก {line["id"]}'} for line in STORY['script']]

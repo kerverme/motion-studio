@@ -17,7 +17,8 @@ from motion_worker.creative_ledger import AmbiguousCall, RefusedCall, UnusableRe
 from motion_worker.db import ClaimLost
 from . import stage, typography, world
 from .activity import record_activity
-from .coding import SCENE_SHARE, approval, attempt_cap, attempts, complete, drawing_costs, response, room, save_source, scene_prompt, scene_request
+from .coding import (SCENE_SHARE, approval, attempt_cap, attempts, complete, drawing_costs, earlier_world, photos, response, room, save_source, scene_prompt,
+                     scene_request)
 from .previous import redraw_request
 from .render import ExecutorTemporarilyUnavailable, SceneFailed, executor_tls, render_request
 from .scene_providers import ProviderBusy, parse_review, usable
@@ -42,7 +43,6 @@ Go through every frame and compare it with the one before it. These are defects:
 # What to do about a scene that stopped, and about one that takes too long.
 REPAIR = {'error': 'Return the complete corrected document in html.',
           'slow': 'draw static layers once on an offscreen canvas, avoid blur and filters, and return the corrected document.'}
-REQUESTED = '\n8. The change the clip owner asked for is missing, incomplete or visible only part of the time.'
 ANSWER = '''
 Something you would merely draw differently today is not a defect.
 
@@ -58,6 +58,11 @@ def final_source(ctx, seg, identity, source):
     if (saved.get('identity'), saved.get('written')) == (identity, source['source_key']):
         return {**source, 'source_key': saved['source_key']}
     return None
+
+
+def begun(ctx, brain, asked):
+    """Whether this check was asked before it showed the heads. It goes on as the same request, so that nobody pays for it twice."""
+    return ctx.db.one('SELECT 1 FROM creative_calls WHERE call_key=%s', (cache_key('coding', brain['model'], asked),))
 
 
 def reviewed_scene(ctx, scene, duration, identity, source, segment, start, render):
@@ -79,6 +84,9 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
         views = stage.views(plan, next(shot for shot in plan['scenes'] if shot['seg'] == seg))
         times = times + [-1 - i for i in range(len(views))] + [stage.ACTORS]
     asked = {**written, 'attempt': 1, 'review': {'version': VERSION, 'source_key': source['source_key'], 'times': times}}
+    if opening and (references or written.get('earlier')) and not begun(ctx, brain, asked):
+        times = [*times, stage.HEADS]
+        asked['review'] = {**asked['review'], 'times': times}
     key = cache_key('coding', brain['model'], asked)
     answer = earlier(ctx, 'coding', brain['model'], asked)
     # A scene that another version of this clip paid for keeps the outcome it had there. It never costs anything again.
@@ -87,12 +95,15 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
     entry = {'identity': identity, 'written': source['source_key'], 'source_key': source['source_key']}
     html, repair = read_source(ctx, source['source_key']), written['repair'] or {}
     note = repair.get('note')
-    text = world.question(opening, note) if staged else QUESTION + (REQUESTED if note else '') + ANSWER
+    # Later scenes take a person from the code of the first one. There the same face counts more than a better one.
+    people = ((), ()) if written['canonical_source'] else world.photographed(written, earlier_world(ctx, written))
+    text = world.question(opening, note, *people) if staged else QUESTION + ''.join(
+        f'\n{i}. {defect}' for i, defect in enumerate([*world.likeness(*people), *([world.REQUESTED] if note else [])], 8)) + ANSWER
     look = partial(proof, ctx, seg, times=times, duration=duration, render=render, opening=opening)
 
     def generate(reservation):
         reply, usage, receipt = response(ctx, reservation, partial(scene_prompt, ctx, spec, written),
-                                         [*references, *redraw, *question(text, world.scripts(html, opening) if staged else html,
+                                         [*photos(references), *redraw, *question(text, world.scripts(html, opening) if staged else html,
                                                                          before, times, duration, segment, start, views, world.repair(opening) if staged else REPAIR, events)], parse_review, room(written))
         result = {'source_key': source['source_key'], 'description': reply['description'].strip()[:600], 'usage': usage,
                   'provider_id': receipt, 'asset_keys': [], 'before': {k: before[k] for k in ('error', 'slow', 'blank')}}
@@ -277,7 +288,7 @@ def question(text, source, before, times, duration, segment, start, views=(), re
         return parts + ['Studio could not render this scene: ' + before['error'] + '\n' + repair['error']]
     for i, (moment, path) in enumerate(zip(times, before['frames'])):
         if moment < 0:
-            parts += [world.LINE_UP if moment == stage.ACTORS else world.view(views[-1 - moment]), picture(path)]
+            parts += [{stage.ACTORS: world.LINE_UP, stage.HEADS: world.HEADS}.get(moment) or world.view(views[-1 - moment]), picture(path)]
             continue
         spoken = next((phrase['text'] for phrase in segment.get('phrases') or [] if phrase['s'] <= start + moment < phrase['e']), None)
         act = next((f', {moment - begin:.1f} s after s.event({n}) began' for n, begin in reversed([*enumerate(events)]) if 0 <= moment - begin < 1), '')

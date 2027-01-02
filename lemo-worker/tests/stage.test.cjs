@@ -452,6 +452,26 @@ test('the full render stops when something is missing for more than twelve frame
   await assert.rejects(run(await film(.6)), /Actor "ball": no such joint/);
 });
 
+test('the check of a world with people from photos shows every head alone and large', async t => {
+  // One head stands on the joints as they are, one in a picture that the actor made smaller, and the third actor is no person.
+  const person = (color, size) => `(c, p, s) => { c.scale(${size}, ${size}); const b = s.body({h: 300}); b.legs.forEach(leg => s.limb(c, '#203040', leg, 30, 20)); s.limb(c, '#203040', [b.hip, b.neck], 60); s.oval(c, '${color}', ...b.head, b.r); }`;
+  const world = `Stage.world({layers: [${GROUND}], actors: {tall: ${person('#ff00ff', 1)}, ball: {flat: true, draw(c, p, s) { s.oval(c, '#ffff00', 0, 0, 40); }}, small: ${person('#00ffff', .5)}}});`;
+  const check = await stage(t, {world, proof: true, survey: []});
+  const [tall, small, figure] = [await check.find(-60, [255, 0, 255]), await check.find(-60, [0, 255, 255]), await check.find(-50, [255, 0, 255])];
+  for (const [head, y] of [[tall, 480], [small, 1440]]) assert.ok(Math.abs(head.x - 540) < 20 && Math.abs(head.y - y) < 60 && head.right - head.left > 420, JSON.stringify(head));
+  assert.ok(tall.n > 9 * figure.n, `${tall.n} ${figure.n}`);
+  assert.equal((await check.find(-60, [255, 255, 0])).n, 0);
+  await check.render(1);
+  // Of several people in one actor the largest, wherever it stands. One that fails without a pose is missing.
+  const family = `{family(c, p, s) { for (const [x, h, color] of [[-300, 90, '#00ffff'], [200, 300, '#ff00ff'], [380, 120, '#00ffff']]) {
+    c.save(); c.translate(x, -50); const b = s.body({h}); s.oval(c, color, ...b.head, b.r); c.restore(); } }, broken(c, p) { p.hands[0].push(1); }}`;
+  const several = await stage(t, {world: `Stage.world({layers: [${GROUND}], actors: ${family}});`, proof: true, survey: []}), mother = await several.find(-60, [255, 0, 255]);
+  assert.ok(Math.abs(mother.x - 540) < 20 && Math.abs(mother.y - 960) < 30 && mother.right - mother.left > 420, JSON.stringify(mother));
+  // Nobody of this world stands on joints: an empty picture, not an error.
+  const empty = await stage(t, {proof: true, survey: []});
+  await empty.render(-60); await empty.render(1);
+});
+
 test('the check of the opening scene shows every actor of the world once, also one that no scene has used yet', async t => {
   const actors = `{square(c) { c.fillStyle = '#ff00ff'; c.fillRect(-20, -40, 40, 40); }, tiny: {flat: true, draw(c, p, s) { s.oval(c, '#00ffff', 500, -500, 12); }}, glowing: {shine(c) { c.fillRect(0, 0, 9, 9); }},
     broken(c, p) { c.fillStyle = '#ffff00'; c.fillRect(-20, -40, 40, 40); p.hands[0].push(1); }, hidden() {}, huge: {flat: true, draw(c) { c.fillStyle = '#0000ff'; c.fillRect(-3000, -3000, 6000, 6000); }}}`;
