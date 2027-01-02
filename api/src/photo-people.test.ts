@@ -355,7 +355,14 @@ test('whom an earlier clip asked about is known whatever stands behind the name'
   assert.equal(await about(pair,'คนชื่อบีมีกี่คน','มีคนชื่อบีมมาช่วยนับ'),'บี');
   assert.equal(await about(both,'คนชื่อมินถามว่า คนชื่อมะลิมีกี่คน'),'มะลิ');
   for(const asks of ['คนชื่อมะลิเมืองไทยมีเท่าไร','คนชื่อมะลิเยอะแค่ไหน'])assert.equal(await about(both,'มีคนชื่อมินเดินมา',asks),'มะลิ',asks);
-  assert.equal(await about(both,'คนชื่อมินเยอะไหมนะ','อีกคนชื่อมะลิ ขายดอกไม้'),'มิน','No number is asked for, so the first one counts');
+  // "คนชื่อนี้" means whoever was named before.
+  for(const again of ['นี้','เดียวกัน','ซ้ำกับเขา','แบบนี้','อย่างนี้'])assert.equal(await about(both,`มีคนชื่อมินยืนรอรถ คนชื่อ${again}มีกี่คน`,'อีกคนชื่อมะลิ ขายดอกไม้'),'มิน',again);
+  // The number can stand in front of the name, and other words can ask for it. Then the first one counts, whatever the story counts later.
+  for(const asks of ['ในไทยมีกี่คนชื่อมิน','คนชื่อมินเยอะไหมนะ'])for(const later of ['ขายดอกไม้','มาได้ไม่กี่วัน','มาเกี่ยวข้าว'])
+    assert.equal(await about(both,asks,'อีกคนชื่อมะลิ '+later,'ไม่รู้ว่ารอนานแค่ไหน'),'มิน',asks+' '+later);
+  for(const line of ['คนที่ชื่อว่ามินมีกี่คน','คนชื่อว่า มิน มีกี่คน'])assert.equal(await about(both,line),'มิน',line);
+  assert.equal(await about(both,'คนชื่อมินมีกี่คน','แล้วคนชื่อมะลิล่ะ มีกี่คน'),'มิน','The first question counts');
+  assert.equal(await about(both,'คนชื่อแบงค์มีกี่คน มินอยากรู้'),undefined,'It asks for somebody in no photo');
   await query("UPDATE drafts SET topic='คนชื่อ มิน ในประเทศไทย มีกี่คน' WHERE id=$1",[both.id]);
   assert.equal(await about(both,'อีกคนชื่อมะลิ ขายดอกไม้'),'มิน','The name in the topic counts first');
 });

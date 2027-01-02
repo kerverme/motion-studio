@@ -97,14 +97,16 @@ async function finished(db: Query, id: unknown): Promise<Clip | undefined> {
 /** Whom a clip of the series is about, and for whose number it asked. Without a name in the topic the question says how the writer calls one of its people. */
 function hero({story_mode, topic, characters, acting, script}: Clip) {
   if (story_mode !== 'name_story') return;
-  // What the words say behind each "คนชื่อ". The question asks for a number, the others may only introduce somebody.
-  const places = script.join(' ').split(/คน(?:ที่)?ชื่อ/).slice(1), asked = places.find(words => /กี่|เท่าไ|แค่ไหน/.test(words)) ?? places[0] ?? '';
+  // What each segment says behind "คนชื่อ", but not behind "คนชื่อนี้": that is whoever was named before. Where it says a number word, that
+  // is the question, and other places may only introduce somebody. Without one the first place counts.
+  const places = script.flatMap(words => words.split(/คน(?:ที่)?ชื่อ(?!นี้|เดียวกัน|ซ้ำ|แบบนี้|อย่างนี้)/).slice(1));
+  const asked = places.find(words => /(?<!เ|ไม่)กี่|เท่าไ|แค่ไหน/.test(words)) ?? places[0] ?? '';
   // Thai has no gaps between words, so anything can stand behind the name of somebody from a photo. But no word begins with a vowel or
   // a tone that belongs to the letter before it, and ต้น is not meant in "คนชื่อต้นข้าวมีกี่คน" when a ต้นข้าว acts in that clip.
   const whole = '(?![\\p{M}ะาำ\\p{Script=Latin}])';
   const isAsked = (name: string) => {
     const longer = Array.from(acting.join('\n').matchAll(new RegExp(`${literally(name)}(${LETTER}+?)(?=${END})`, 'gu')), ([, rest]) => `(?!${rest}${whole})`);
-    return new RegExp(`^${GAP}*${literally(name).replace(/\s+/g, '\\s*')}${whole}${longer.join('')}`, 'u').test(asked);
+    return new RegExp(`^(?:ว่า|${GAP})*${literally(name).replace(/\s+/g, '\\s*')}${whole}${longer.join('')}`, 'u').test(asked);
   };
   const [first] = characters.map(({name}) => name).filter(isAsked).sort((a, b) => b.length - a.length);
   const other = new RegExp(`^${GAP}*(.+?)(?:${GAP}|ใน|ทั่ว|ทั้ง|ที่|มีกี่|กี่คน)`, 'u').exec(asked)?.[1];
