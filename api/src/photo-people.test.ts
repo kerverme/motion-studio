@@ -150,7 +150,7 @@ test('a face that the camera never comes near is a point for the writer and the 
 test('the writer of a story in one world makes the chosen person the main one and shows the face from close by',async()=>{
   const grandma=await person('ยายแก้ว'),child=await person('หลานแก้ว');
   const {said}=await asked(await create([grandma,child]));
-  assert.match(said,/Required characters \(reference images follow\).*"name":"ยายแก้ว"/);assert.match(said,/ยายแก้ว is the main person of this story/);assert.match(said,/spelled exactly like this, in characters/);
+  assert.match(said,/Required characters \(reference images follow\).*"name":"ยายแก้ว"/);assert.match(said,/ยายแก้ว is the main person of this story, unless the topic names somebody else, and acts/);assert.match(said,/spelled exactly like this, in characters/);
   assert.match(said,/creative\.identity\.characters describes them as the photo shows them/);assert.match(said,/face a spot of its own.*within the first two scenes/);
   const without=(await asked(await create([]))).said;
   assert.doesNotMatch(without,/photo|Required characters/,'A story without a photo is written as before');

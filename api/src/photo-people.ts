@@ -36,7 +36,7 @@ export function peopleProblems(people: Chosen[], {shots = [], creative}: Board):
 }
 
 /** What the writer of a story in one world is told about them, below their looks. */
-export const worldPeople = (names: string[]) => `${names[0]} is the main person of this story and acts on the thing that carries the idea.${names.length > 1 ? ' The others have a part that changes what happens.' : ''}
+export const worldPeople = (names: string[]) => `${names[0]} is the main person of this story, unless the topic names somebody else, and acts on the thing that carries the idea.${names.length > 1 ? ' The others have a part that changes what happens.' : ''}
 - Each of them acts in at least a third of the scenes and is named there, spelled exactly like this, in characters of the shot and of its creative scene.
 - creative.identity.characters describes them as the photo shows them: outline of the face, hair, brows, glasses or beard, age, build, and the clothes with their colors. Nobody becomes younger, slimmer or prettier than in the photo.
 - Whoever knows them should recognize them at once. Give each face a spot of its own at its own height, and let the camera go there within the first two scenes and once more later, with a zoom of about 1 / person, at most 5. From behind, from far away or as a hand alone nobody can tell who it is.
