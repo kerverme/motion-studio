@@ -30,6 +30,7 @@ import { PgSpendStore, SpendGuard, SpendCapError, firecrawlUsdPerCredit, guarded
 import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchEvidence, webObservedAt, type Seen, type SourceVerification, type WebEvidence } from './source-evidence.js';
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
 import { WORLD_SCENE_SECS, isWorld, recentWorlds, storyForms, worldAnswer, worldFeedback, worldInstructions, worldNotes, worldProblems, worldRests, worldSounds } from './one-world.js';
+import { PEOPLE_ACT, finishedStories, goOn, goesOn, peopleProblems, storySoFar, worldPeople, type Chosen } from './photo-people.js';
 import { HOOK_CHARS, HOOK_SECS, LEMO_CPS, MAX_STORY_RETURNS, REHOOK_SECS, STORY_LIMITS, storyFeedback, storyNotes, storyProblems, type StoryProblem } from './story-gate.js';
 import { draftRequest } from './draft-request.js';
 import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS, REVIEW_NOTICE, shownError, waitsForReview, withReviewNotice } from './studio-draft-queries.js';
@@ -262,7 +263,7 @@ function sceneRepairPrompt(repairs: { seg: string; problem: string }[]) {
 // role-aware request shape below; older drafts and the Lemo writer keep the base requests unchanged.
 // target_seconds: the clip length that the owner chose, unless it is the default. It is part of the run, so a restart keeps it.
 // world: the draft is a short story in one world, which has its own instructions, plan and checks.
-type Active = { planner?:BrainProvider; brains?: boolean; target_seconds?: number; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean; parallax?: boolean; world?: boolean };
+type Active = { planner?:BrainProvider; brains?: boolean; target_seconds?: number; fc: boolean; ws: boolean; drawing?: boolean; drawingEffort?:string; searches?: number; source?: boolean; creative?: boolean; lemo?: boolean; parallax?: boolean; world?: boolean; again?: boolean };
 /** Everything without which Studio refuses the storyboard of a story in one world. Its rules ask for a few words per field, so the tool says how few. */
 const worldStoryboard = ({shots, ...rest}: any) => {
   const {visual, action, camera, characters} = (TOOLS.find(t => t.name === 'revise_story')!.input_schema as any).properties.segments.items.properties;
@@ -522,7 +523,7 @@ export const plannerAdapters = { openai: openaiConversation, anthropic: anthropi
 
 /** The instructions of a one-minute clip, fitted to the length that the owner chose. A story in one world has its own. */
 export const systemPrompt = (a: Active, mode: 'name_story' | 'general' = 'name_story', directionVersion:0|1=0, visualVersion:0|1=0) =>
-  a.world ? worldInstructions({series: SERIES_TAG, today: `${todayIso()} (Thai year ${nowBkk().getUTCFullYear() + 543})`, length: clipLength(a.target_seconds), research: researchRule(), opening: mode === 'general' ? '' : WORLD_NAME_STORY}) :
+  a.world ? worldInstructions({series: SERIES_TAG, today: `${todayIso()} (Thai year ${nowBkk().getUTCFullYear() + 543})`, length: clipLength(a.target_seconds), research: researchRule(), opening: mode === 'general' ? '' : a.again ? WORLD_NAME_AGAIN : WORLD_NAME_STORY, counted: !a.again}) :
   fitPrompt(oneMinuteInstructions(a, mode, directionVersion, visualVersion), clipLength(a.target_seconds), a.lemo ? 'lemo' : 'classic');
 function researchRule() {
   const ce = nowBkk().getUTCFullYear(), be = ce + 543;
@@ -539,7 +540,10 @@ function researchRule() {
 }
 // The best clip answers an uncounted nickname this way. Ending on "nobody knows" gives viewers no answer at all.
 const UNCOUNTED_NAME = `If nobody publishes a count (nicknames are not registered), say so in one phrase and give ONE assumption with simple arithmetic from a sourced population figure ("สมมติเล่นๆ ถ้าคนไทยทุกหนึ่งพันคน มี X หนึ่งคน"): say "สมมติ" in the narration and on screen and record it as a claim of kind "assumption". Then let viewers guess a related figure you can cite, reveal it as the payoff (or use the payoff of the requested story) and close by asking for a friend's name. "Unknown" is never the payoff.`;
-const WORLD_NAME_STORY = `- THE NAME: this series asks how many people carry a name. The main person of the story has the requested name X. Segment 1 asks คนชื่อ X ในประเทศไทย มีกี่คน from inside the world, where somebody has a reason to ask it, and the answer belongs to the story that follows. Studio refuses a plan of this series with a shot that names nobody: every shot names X or another person of the story in characters, also where only their hand, their cup or their empty chair is seen. Use the newest official count when one exists and name its year; never present an invented count as fact. ${UNCOUNTED_NAME}`;
+const NAMED_SHOTS = 'Studio refuses a plan of this series with a shot that names nobody: every shot names X or another person of the story in characters, also where only their hand, their cup or their empty chair is seen.';
+// The next film about the same person. Viewers have heard the count.
+const WORLD_NAME_AGAIN = `- THE NAME: this series tells stories of people who carry a name, and the main person has the requested name X. An earlier film has asked already how many people are called X. Do not ask or count again, also where the topic still holds that question: only what follows it there is the story. Segment 1 says the name X in the middle of the new situation. ${NAMED_SHOTS}`;
+const WORLD_NAME_STORY = `- THE NAME: this series asks how many people carry a name. The main person of the story has the requested name X. Segment 1 asks คนชื่อ X ในประเทศไทย มีกี่คน from inside the world, where somebody has a reason to ask it, and the answer belongs to the story that follows. ${NAMED_SHOTS} Use the newest official count when one exists and name its year; never present an invented count as fact. ${UNCOUNTED_NAME}`;
 function oneMinuteInstructions(a: Active, mode: 'name_story' | 'general', directionVersion:0|1, visualVersion:0|1) {
   const be = nowBkk().getUTCFullYear() + 543;
   const research = researchRule();
@@ -1303,7 +1307,7 @@ export async function analyzePhoto(dataUrl: string, gridB64?: string): Promise<P
 }
 
 // The owner's photo characters are forced into the draft's cast with exactly their stored look.
-type ReqChar = { id?: string; name: string; look: Look };
+type ReqChar = Chosen & { look: Look };
 export function applyCast(d: DraftT, req: ReqChar[]): DraftT {
   if (!req?.length) return d.storyboard ? {...d, cast:d.cast.map(({backdrop,...c})=>c)} : d;
   const names = new Set(req.map((r) => r.name));
@@ -1573,7 +1577,8 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const reqChars: ReqChar[] = Array.isArray(row.characters) ? row.characters : [];
     if (reqChars.length) {
       userText += `\n\nRequired characters (reference images follow): ${reqChars.map(c => JSON.stringify({name:c.name,look:((({backdrop,...look})=>look)(c.look))})).join('\n')}. ` +
-        (active.lemo ? 'Preserve their identity, look and clothing in the creative identity and in the appropriate shot descriptions. Ignore old backdrops; choose locations from the story.' :
+        (active.world ? worldPeople(reqChars.map(c => c.name)) :
+          active.lemo ? 'Preserve their identity, look and clothing in the creative identity and in the appropriate shot descriptions. Ignore old backdrops; choose locations from the story.' + (active.parallax ? '' : PEOPLE_ACT) :
           'Make these the first cast members in this order. Draw their actual visible features in portrait_code; every scene is custom. Show each in at least a third of the shots. Ignore any old backdrop; draw locations from the story.');
     }
     const recent = await recentEpisodes(db,id);
@@ -1584,7 +1589,11 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     userText += recent.length
       ? `\n\nRecent episodes, newest first — ${directionVersion===1?'use for inspiration without breaking this story’s causal continuity':'use a different format than the last two and do not repeat a scene sequence'}:\n${recent.map((r) => `- "${r.title}" | format: ${r.format || 'classic quiz'} | style: ${r.style} | music: ${r.music || '-'} | scenes: ${r.types.join(' > ')}`).join('\n')}`
       : `\n\nEarlier episodes used the classic order hook > number > myth > quiz > reveal > close; choose a different format.`;
-    if (active.world) userText += await recentWorlds(db, researchJob, row.topic);
+    if (active.world) {
+      const before = await storySoFar(db, reqChars);
+      if (before) active.again = true;
+      userText += before + await recentWorlds(db, researchJob, row.topic);
+    }
     const model = row.model && MODEL_RE.test(row.model) ? row.model : MODEL;
     const effort = useEffort ?? REASONING;
     const narration = parseNarration(row);
@@ -1628,9 +1637,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let artwork: ArtworkState = saved?.artwork ?? row.artwork ?? emptyArtwork();
     let sceneRepairs: ReturnType<typeof sceneRenderRepairs> = saved?.sceneRepairs ?? sceneRenderRepairs(row.problems, artwork);
     const lengthOf = (script: StoryboardT['script'], rests = 0) => lengthProblem(length, script, active.lemo ? 'lemo' : 'classic', rests);
-    const storyChecks = ({script, creative}: StoryboardT): StoryProblem[] => {
+    const storyChecks = ({script, creative, shots}: StoryboardT): StoryProblem[] => {
       const off = lengthOf(script, active.world ? worldRests(creative) : 0);
-      return [...(off ? [off] : []), ...(active.world ? storyProblems(script, WORLD_SCENE_SECS) : active.lemo ? storyProblems(script) : retentionProblems(script)), ...(active.world && creative ? worldProblems(creative, script) : [])];
+      return [...(off ? [off] : []), ...(active.world ? storyProblems(script, WORLD_SCENE_SECS) : active.lemo ? storyProblems(script) : retentionProblems(script)), ...(active.world && creative ? worldProblems(creative, script) : []),
+        ...(active.lemo && !active.parallax ? peopleProblems(reqChars, {shots, creative}) : [])];
     };
     // The run before this one stopped because of the length and drew nothing: this one begins with the repair of that script.
     const unfitted = !saved && !active.lemo && !!storyboard && !artwork.scenes.length && !!lengthOf(storyboard.script)?.hard;
@@ -2547,7 +2557,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
 
   app.get('/app/api/studio/characters', g, async (c) => {
     const r = await pool.query('SELECT id, name, look, thumb, created_at, (backdrop IS NOT NULL) AS has_backdrop FROM characters ORDER BY created_at DESC LIMIT 60');
-    return c.json({ characters: r.rows });
+    return c.json({ characters: r.rows, episodes: await finishedStories(pool) });
   });
 
   app.post('/app/api/studio/characters', g, async (c) => {
@@ -2659,13 +2669,15 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const refusal = await refusalView(r), open = !refusal || engine === 'lemo' || !r.creative && !dr?.storyboard;
     const notice = script.length && r.status === 'ready' ? lengthNotice(clipLength(r.target_seconds), script, engine, open, rests) : null;
     // The weak points of a story in one world are no reason to refuse it. The owner reads them before the approval.
-    const notes = script.length && r.status === 'ready' && isWorld(r.creative?.settings) && plan?.world ? {story_notes: worldNotes(plan, lines)} : {};
+    const people = engine === 'lemo' && !r.creative.parallax ? peopleProblems(r.characters ?? [], r.storyboard ?? {}).map(problem => problem.th) : [], world = isWorld(r.creative?.settings) && plan?.world;
+    const notes = script.length && r.status === 'ready' && (world || people.length) ? {story_notes: [...(world ? worldNotes(plan, lines) : []), ...people]} : {};
+    const continues = await goesOn(pool, r);
     let costs=r.job_status==='READY_TO_POST'?(await costsByJob(pool,[r.job_id])).get(r.job_id):undefined;
     if(!r.creative&&r.status==='ready'&&r.draft){
       const parsed=Draft.safeParse(r.draft);
       if(parsed.success)costs=legacyQuote(r,buildPackage(r.topic,parsed.data,r.draft.research_seen||[]));
     }
-    return c.json({ ...summary(r),estimated_seconds:estimated,length_notice:notice,...notes,...(r.creative?.parallax?{}:{clip_lengths:lengthOptions(ONE_MINUTE_LIMITS)}),...(r.creative?.engine==='lemo'&&!r.creative.parallax?{story_forms:storyForms(lemoStyles())}:{}),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
+    return c.json({ ...summary(r),estimated_seconds:estimated,length_notice:notice,...notes,...(continues?{continues}:{}),...(r.creative?.parallax?{}:{clip_lengths:lengthOptions(ONE_MINUTE_LIMITS)}),...(r.creative?.engine==='lemo'&&!r.creative.parallax?{story_forms:storyForms(lemoStyles())}:{}),costs,uncertain_planner_charge:needsFreshPlannerConsent(r),legacy_resume:PROVIDER==='openai'?legacyPlannerReceipt(r):null,creative:r.creative,storyboard:r.storyboard, log: r.log, draft: dr, movements: motionLabels(dr?.scenes), problems: r.problems, usage: r.usage, model: r.model, reasoning: r.reasoning, job_error: r.job_error ?? null,
       brain_labels: draftBrainLabels(r),
       research_budget: env.FIRECRAWL_API_KEY ? await new PgResearchBudget(pool).snapshot(r.research_job_id || r.id) : null, spend: await spendView(r),
       rewrite_refusal: refusal, research: r.research, story_mode: r.story_mode || 'name_story', source_text:r.source_text || '' });
@@ -2886,18 +2898,23 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     }
     const ids: string[] = (Array.isArray(b.characters) ? b.characters : []).map(String).filter(isId).slice(0, 3);
     const chars = ids.length ? (await pool.query('SELECT id, name, look, backdrop FROM characters WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids])).rows.map((x: any) => ({ id: x.id, name: x.name, look: x.backdrop ? { ...x.look, backdrop: x.backdrop } : x.look })) : [];
+    let before: Awaited<ReturnType<typeof goOn>> | null = null;
+    if (b.continues !== undefined && b.continues !== null) {
+      try { before = await goOn(pool, b.continues, creative?.settings, chars); creative.settings = before.settings; }
+      catch (e) { return c.json({error: e instanceof Error ? e.message : String(e)}, 422); }
+    }
     const style = typeof b.style === 'string' && (STYLES[b.style] || b.style==='auto') ? b.style : 'classic';
     const musicMode = b.music_mode === 'ai' ? 'ai' : 'default';
     let trendContext;
     try{trendContext=await selectedContext(pool,b.topic_selection,topic,storyMode==='name_story');}catch(e){return c.json({error:e instanceof Error?e.message:'invalid topic selection'},422);}
     const r = await pool.query('INSERT INTO drafts (topic, note, auto_produce, model, reasoning, characters, style, music_mode, story_mode, source_text, request_key, request_hash, narration_style, narration_custom, recurring_character, presenter_kind, director_version, presentation_version, creative, trend_context, research_job_id, target_seconds) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,COALESCE($21::uuid,gen_random_uuid()),$22) ON CONFLICT (request_key) DO NOTHING RETURNING id',
-      [topic, String(b.note || '').trim().slice(0, 1000) || null, creative?false:!!b.auto_produce, model, writing||PROVIDER === 'openai' ? reasoning : null, JSON.stringify(chars), style, musicMode, storyMode, sourceText || null, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, 1, creative?.engine==='lemo'?0:1, creative?JSON.stringify(creative):null,trendContext?JSON.stringify(trendContext):null,trendContext?.research_job_id||null,targetSeconds]);
+      [topic, String(b.note || '').trim().slice(0, 1000) || null, creative?false:!!b.auto_produce, model, writing||PROVIDER === 'openai' ? reasoning : null, JSON.stringify(before?.people ?? chars), style, musicMode, storyMode, sourceText || null, request.key, request.hash, narration.narration_style, narration.narration_custom, recurringCharacter, presenterKind, 1, creative?.engine==='lemo'?0:1, creative?JSON.stringify(creative):null,trendContext?JSON.stringify(trendContext):null,trendContext?.research_job_id||null,targetSeconds]);
     if (!r.rows.length) {
       const old = (await pool.query('SELECT id, request_hash FROM drafts WHERE request_key=$1',[request.key])).rows[0];
       return old?.request_hash === request.hash ? c.json({id:old.id},201) : c.json({error:'idempotency-key already used for different input'},409);
     }
     if(trendContext?.trend_ids.length)await pool.query('UPDATE trend_sources SET used_in_studio=true,created_topic=$2,notion_synced_at=NULL WHERE id=ANY($1::uuid[])',[trendContext.trend_ids,topic]);
-    await log(r.rows[0].id, 'รับหัวข้อแล้ว รอคิว');
+    await log(r.rows[0].id, 'รับหัวข้อแล้ว รอคิว' + (before ? ` · เล่าต่อจาก “${before.title}”` : ''));
     pump();
     return c.json({ id: r.rows[0].id }, 201);
   });

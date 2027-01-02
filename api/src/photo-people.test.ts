@@ -1,0 +1,228 @@
+import {after,before,test} from 'node:test';
+import assert from 'node:assert/strict';
+import {readFileSync,readdirSync} from 'node:fs';
+import {PGlite} from '@electric-sql/pglite';
+import {Hono} from 'hono';
+import {FALLBACK_MODELS} from './openai-models.js';
+import {releaseGates} from './creative.js';
+import {STAGE_VERSION} from './one-world.js';
+import {peopleProblems} from './photo-people.js';
+
+process.env.MOTION_LLM_PROVIDER='openai';process.env.OPENAI_API_KEY='mock-key';process.env.OPENAI_BASE_URL='https://planner-fixture.invalid';
+process.env.LEMO_DEVELOPMENT='true';process.env.MOTION_MAX_DRAFTS_PER_DAY='100';delete process.env.FIRECRAWL_API_KEY;
+const {registerStudio}=await import('./studio.js');
+
+const db=new PGlite(),timer=globalThis.setTimeout,nativeFetch=globalThis.fetch,saved={...process.env};
+const query=async(sql:string,args:any[]=[])=>{const r=await db.query<any>(sql,args);return {...r,rowCount:r.affectedRows??r.rows.length};};
+const register=(plannerFetch?:typeof fetch)=>{
+  const app=new Hono();let sweep:Promise<void>|undefined;
+  registerStudio(app,{query,connect:async()=>({query,release(){}})} as any,{models:FALLBACK_MODELS,guard:async(_c:any,next:any)=>next(),plannerFetch,
+    plannerSession:(work:any)=>plannerFetch?sweep=work({query}):Promise.resolve(),createJob:async()=>{throw Error('Planning must not start production');},
+    validate:()=>[],researchFreshness:()=>[],estimateCredits:()=>0} as any);
+  return {app,done:async()=>sweep};
+};
+let app:Hono;
+before(async()=>{
+  // The delayed workspace inbox import must never add drafts to this database.
+  globalThis.setTimeout=((fn:any,ms?:number,...args:any[])=>ms===8000?undefined:timer(fn,ms,...args)) as typeof setTimeout;
+  const dir=new URL('../migrations/',import.meta.url);
+  for(const f of readdirSync(dir).filter(f=>f.endsWith('.sql')).sort())await db.exec(readFileSync(new URL(f,dir),'utf8'));
+  globalThis.fetch=async url=>{
+    if(String(url).endsWith('/health'))return Response.json({service:'lemo-worker',scene_provider_keys:{openai:true}});
+    if(String(url).endsWith('/v1/models'))return Response.json({data:[{id:'gpt-6.2-sol'}]});
+    throw Error('No provider request is allowed: '+url);
+  };
+  for(const gate of releaseGates().blockers)process.env[gate]='true';
+  process.env.LEMO_ENABLED='true';
+  app=register().app;
+});
+after(async()=>{
+  globalThis.setTimeout=timer;globalThis.fetch=nativeFetch;
+  for(const key of Object.keys(process.env))if(!(key in saved))delete process.env[key];
+  Object.assign(process.env,saved);await db.close();
+});
+
+// An invented story with ยาย in all seven scenes and หลาน in four of them. The photos are only words.
+const tale=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/one-world.json',import.meta.url),'utf8'));
+const board=(change=(_b:any)=>{})=>{
+  const b:any=structuredClone({script:tale.script,character_notes:tale.character_notes,creative:tale.creative,
+    narrative:{premise:'ยายถักผ้าพันคอให้หลานที่จะไปไกล',central_question:'ยายจะถักเสร็จทันไหม',throughline:'ก้อนไหมเล็กลง ผ้าพันคอยาวขึ้น',payoff:'สองคนถักแถวสุดท้ายด้วยกัน'},
+    shots:tale.script.map((s:any,i:number)=>({seg:s.id,visual:'The old room with the basket of yarn.',camera:'Slow push in',action:'The needles move.',characters:tale.creative.scenes[i].characters,
+      continuity:{from:'ไหมอยู่ในตะกร้า',to:'ไหมเหลือน้อยลง'},subjects:[{id:'yarn',description:'ก้อนไหมพรมสีแดง'}],
+      motion_beats:[{start:0,end:.5,action:'ยายหยิบไม้นิต',purpose:'เริ่มลงมือถัก'},{start:.5,end:1,action:'เส้นไหมตึงขึ้น',purpose:'ไหมในตะกร้าน้อยลง'}]}))});
+  change(b);return b;
+};
+const metadata={title_th:'ไหมพรมก้อนสุดท้าย',angle:'เรื่องสมมติของยาย',sources:[],claims:[{text:'เรื่องนี้เป็นเหตุการณ์สมมติ',kind:'assumption',source_ids:[]}],captions:{}};
+const photo=(what:string)=>'data:image/jpeg;base64,'+Buffer.from('invented picture of '+what).toString('base64');
+const person=async(name:string,picture=photo(name))=>(await query('INSERT INTO characters(name,look,thumb,reference_image) VALUES($1,$2,$3,$3) RETURNING id',
+  [name,JSON.stringify({reference_description:'หน้ากลม แว่นทอง ผมขาว'}),picture])).rows[0].id as string;
+const row=async(id:string)=>(await query('SELECT * FROM drafts WHERE id=$1',[id])).rows[0];
+const view=async(url:string)=>await (await app.request(url)).json() as any;
+
+let keys=0;
+const send=(path:string,body:any)=>app.request(path,{method:'POST',headers:{'content-type':'application/json','idempotency-key':'photo-people-'+String(++keys).padStart(4,'0')},body:JSON.stringify(body)});
+const world={engine:'lemo',mode:'auto',story_form:'one_world'},order=(people:string[],fields:any={})=>({topic:tale.topic,story_mode:'general',model:'gpt-6.2-sol',reasoning:'high',presenter_kind:'context',
+  auto_produce:false,characters:people,creative:world,...fields});
+const create=async(people:string[],fields:any={})=>{const r=await send('/app/api/studio/drafts',order(people,fields));assert.equal(r.status,201,await r.clone().text());return ((await r.json()) as any).id as string;};
+
+type Turn=(body:any)=>[name:string,input:unknown]|null;
+/** Writes this draft and no other one that waits. Each turn sees the request and answers it; null is a provider that fails. */
+const write=async(id:string,turns:Turn[])=>{
+  const requests:any[]=[];let failure:unknown;
+  await query("UPDATE drafts SET status='failed' WHERE status='queued' AND id<>$1",[id]);
+  const {done}=register((async(_url:unknown,init:any)=>{
+    try{
+      requests.push(JSON.parse(String(init.body)));const n=requests.length,turn=turns[n-1];assert.ok(turn,'Unexpected request '+n);
+      const answer=turn(requests.at(-1));
+      return Response.json(answer?{id:'resp_'+n,status:'completed',usage:{input_tokens:100,output_tokens:8},output:[{type:'function_call',id:'fc_'+n,call_id:'call_'+n,name:answer[0],arguments:JSON.stringify(answer[1])}]}
+        :{id:'resp_'+n,status:'failed',error:{code:'content_policy'}});
+    }catch(e){failure??=e;throw e;}
+  }) as typeof fetch);
+  await done();if(failure)throw failure;
+  const r=await row(id);assert.equal(requests.length,turns.length,JSON.stringify(r.log));
+  return {...r,requests,lines:(r.log||[]).map((l:any)=>l.msg) as string[]};
+};
+const answers=(body:any):string[]=>body.input.filter((i:any)=>i.type==='function_call_output').map((i:any)=>i.output);
+const told=(body:any)=>body.input.flatMap((i:any)=>typeof i.content==='string'?[i.content]:(i.content||[]).map((p:any)=>p.text||'')).join('\n') as string;
+const plan=(b:any):Turn=>()=>['plan_story',b],submit:Turn=()=>['submit_episode',metadata];
+const asked=async(id:string)=>{const {requests}=await write(id,[()=>null]);return {said:told(requests[0]),rules:requests[0].instructions as string};};
+
+const approve=async(id:string)=>{
+  const quote=await view('/app/api/creative/'+id+'/estimate'),r=await send('/app/api/creative/'+id+'/approve',{revision:quote.revision,quote_hash:quote.quote_hash,confirm:true}),answer:any=await r.json();
+  assert.equal(r.status,201,JSON.stringify(answer));
+  return {job:answer.id as string,creative:(await query('SELECT package FROM jobs WHERE id=$1',[answer.id])).rows[0].package.creative};
+};
+const finish=async(job:string,number:number)=>{
+  await query("UPDATE jobs SET status='READY_TO_POST',finished_at=now(),stage_results=$2 WHERE id=$1",[job,JSON.stringify({LEMO_RENDER:{scenes:tale.script.map((s:any)=>({seg:s.id,source_key:`${job}/${s.id}.html`,video_key:`${job}/${s.id}.mp4`}))}})]);
+  await query('UPDATE episodes SET number=$2 WHERE id=(SELECT episode_id FROM jobs WHERE id=$1)',[job,number]);
+};
+/** A draft of these people that is written and waits for the owner. */
+const written=async(people:string[],fields:any={},change=(_b:any)=>{})=>{
+  const id=await create(people,fields),r=await write(id,[plan(board(change)),submit]);
+  assert.equal(r.status,'ready',r.error);return id;
+};
+let episodes=40;
+/** And one that is a finished clip. */
+const clip=async(people:string[],fields:any={},change=(_b:any)=>{})=>{const id=await written(people,fields,change),{job}=await approve(id);await finish(job,++episodes);return {id,job,number:episodes};};
+
+test('a plan without the person whom the owner chose from a photo goes back, in both forms of a Lemo clip',async()=>{
+  const uncle=await person('ลุงชัย'),grandma=await person('ยาย'),child=await person('หลาน');
+  const only=(...scenes:number[])=>board(b=>{for(const i of scenes){b.shots[i].characters=[...b.shots[i].characters,'ลุงชัย'];b.creative.scenes[i].characters=b.shots[i].characters;}});
+  const r=await write(await create([grandma,uncle]),[plan(only(1)),
+    body=>{
+      const [list]=answers(body);
+      assert.match(list,/^ERROR: Story check/);assert.match(list,/ลุงชัย.*only 1 of 7.*at least 3/);assert.doesNotMatch(list,/"ยาย"/,'Who is in the story is not named');
+      return ['revise_story',{segments:[3,5].map(i=>({seg:'s'+(i+1),characters:['ยาย','ลุงชัย (ตอนหนุ่ม)'],creative:{...tale.creative.scenes[i],characters:['ยาย','ลุงชัย (ตอนหนุ่ม)']}}))}];
+    },
+    body=>{assert.equal(JSON.parse(answers(body)[1]).status,'saved','The same person at another age counts');return submit(body);}]);
+  assert.equal(r.status,'ready',r.error);assert.ok(r.lines.some((l:string)=>/ส่งกลับให้สมองเขียนบทแก้ครั้งที่ 1 จาก 2: .*“ลุงชัย”.*1 จาก 7 ฉาก/.test(l)),r.lines.join('\n'));
+  // Twice is enough. Then the owner reads it before the approval and decides.
+  const left=await write(await create([uncle,child]),[plan(only()),plan(only()),plan(only()),submit]);
+  assert.equal(left.status,'ready',left.error);
+  assert.deepEqual((await view('/app/api/studio/drafts/'+left.id)).story_notes,['ตัวละครจากรูป “ลุงชัย” ไม่อยู่ในฉากไหนเลย ควรอยู่อย่างน้อย 3 ฉาก']);
+  // The other form of Lemo has the same rule.
+  const {creative:direction}=JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/dream.json',import.meta.url),'utf8'));
+  const usual=(people:string[])=>{const script=[['hook',40],['info',90],['rehook',60],['payoff',60],['rehook',60],['cta',60]].map(([beat,n],i)=>({id:'s'+(i+1),beat,text:'ก'.repeat(Number(n))}));
+    return {...board(),script,shots:script.map((s,i)=>({...board().shots[0],seg:s.id,characters:i<2?people:[]})),
+      creative:{...direction,scenes:script.map(s=>({...direction.scenes[0],seg:s.id,characters:[],sound:{decision:'silence',reason:'No effect is needed.',cues:[]}}))}};};
+  const other=await write(await create([uncle],{creative:{engine:'lemo'}}),[
+    body=>{assert.match(told(body),/at least a third of the shots/);assert.doesNotMatch(told(body),/spot of its own/);return ['plan_story',usual([])];},
+    body=>{assert.match(answers(body)[0],/ลุงชัย.*none of 6.*at least 2/);return ['revise_story',{segments:['s1','s2'].map(seg=>({seg,characters:['ลุงชัย']}))}];},
+    body=>{assert.equal(JSON.parse(answers(body)[1]).status,'saved');return submit(body);}]);
+  assert.equal(other.status,'ready',other.error);
+});
+
+test('a face that the camera never comes near is a point for the writer and the owner',()=>{
+  const shots=['s1','s2','s3'].map(seg=>({seg,characters:['ลุงชัย']})),plan=(person:number,...zooms:number[])=>({shots,creative:{world:{person},scenes:shots.map((shot,i)=>({...shot,characters:i?[]:shot.characters,keys:zooms.map(zoom=>({zoom}))}))}});
+  const found=(given:any)=>peopleProblems([{name:'ลุงชัย'}],given);
+  assert.deepEqual(found(plan(.25,1,2)),[]);
+  const [far]=found(plan(.15,1,2.5));assert.match(far.en,/"ลุงชัย".*the camera never comes near enough.*zoom of about 5/);assert.equal(far.th,'กล้องยังไม่เคยเข้าใกล้พอให้เห็นหน้า “ลุงชัย” ชัด');
+  assert.match(found(plan(.4,1,1.2))[0].en,/zoom of about 2\.5/);
+  const elsewhere=plan(.25,1);elsewhere.creative.scenes[1].keys=[{zoom:4}];assert.equal(found(elsewhere).length,1,'A close look at somebody else is none at this person');
+  assert.deepEqual(found({shots,creative:{scenes:shots}}),[],'The other form has no camera marks');
+  assert.deepEqual([found({}),peopleProblems([],plan(.1,1))],[[],[]]);
+});
+
+test('the writer of a story in one world makes the chosen person the main one and shows the face from close by',async()=>{
+  const grandma=await person('ยายแก้ว'),child=await person('หลานแก้ว');
+  const {said}=await asked(await create([grandma,child]));
+  assert.match(said,/Required characters \(reference images follow\).*"name":"ยายแก้ว"/);assert.match(said,/ยายแก้ว is the main person of this story/);assert.match(said,/spelled exactly like this, in characters/);
+  assert.match(said,/creative\.identity\.characters describes them as the photo shows them/);assert.match(said,/face a spot of its own.*within the first two scenes/);
+  const without=(await asked(await create([]))).said;
+  assert.doesNotMatch(without,/photo|Required characters/,'A story without a photo is written as before');
+});
+
+test('an order can go on with a finished clip of the same person, and the page gets the clips to choose from',async()=>{
+  const grandma=await person('ยายมะลิ'),child=await person('หลานมะลิ'),other=await person('คนอื่น'),change=(b:any)=>{for(const s of [...b.shots,...b.creative.scenes])s.characters=s.characters.map((who:string)=>who+'มะลิ');};
+  const named=(people:string[])=>clip(people,{},change),first=await named([grandma]),offered=async()=>(await view('/app/api/studio/characters')).episodes.map((e:any)=>e.id);
+  const {episodes:list}=await view('/app/api/studio/characters');
+  assert.deepEqual(list.map(({finished_at,...e}:any)=>e),[{id:first.id,number:first.number,title:metadata.title_th,people:[grandma]}]);assert.ok(Date.parse(list[0].finished_at));
+  const next=await create([child,grandma],{topic:'ยายมะลิไปตลาด',continues:first.id}),stored=await row(next);
+  assert.deepEqual(stored.characters.map((p:any)=>[p.name,p.after??null]),[['หลานมะลิ',null],['ยายมะลิ',first.id]],'Only who was there comes from there');
+  assert.deepEqual([stored.creative.settings.mode,stored.creative.settings.manual_style],['manual','rubber-hose'],'The same person in the same material');
+  assert.ok(stored.log.some((l:any)=>l.msg.includes(`เล่าต่อจาก “${metadata.title_th}”`)));
+  assert.equal((await row(await create([grandma],{continues:first.id,creative:{...world,mode:'manual',manual_style:'firefly-pointillism'}}))).creative.settings.manual_style,'firefly-pointillism','A style that the owner chose counts');
+  assert.ok(!('after' in (await row(await create([grandma]))).characters[0]),'A new story stays one');
+  // What cannot be continued is refused before a draft exists, and nothing else is asked about it.
+  const count=async()=>(await query('SELECT count(*)::int AS n FROM drafts')).rows[0].n,drafts=await count();
+  const refused=async(people:string[],fields:any)=>{const r=await send('/app/api/studio/drafts',order(people,fields));assert.equal(r.status,422);return ((await r.json()) as any).error as string;};
+  assert.match(await refused([grandma],{continues:first.id,creative:{engine:'lemo'}}),/^เล่าต่อจากตอนก่อนได้เฉพาะรูปแบบเรื่องสั้นในโลกเดียว/);
+  assert.match(await refused([other],{continues:first.id}),/^ตอนที่เลือกไว้ไม่มีตัวละครจากรูปที่เลือก/);
+  for(const gone of [crypto.randomUUID(),'ตอนที่ 1',7,next])assert.match(await refused([grandma],{continues:gone}),/^ตอนที่เลือกไว้ยังผลิตไม่เสร็จหรือถูกลบแล้ว/,String(gone));
+  assert.equal(await count(),drafts);
+  // A clip that was made again counts once, as it is now. One that the owner deleted counts no more.
+  const redraw=await send('/app/api/creative/'+first.id+'/regenerate-scene',{seg:'s7',note:'ให้ยิ้ม'}),copy=((await redraw.json()) as any).id;
+  const version=await approve(copy);assert.deepEqual(await offered(),[first.id],'A version in production is not finished');
+  await finish(version.job,++episodes);assert.deepEqual(await offered(),[copy]);
+  const second=await named([grandma,child]);assert.deepEqual(await offered(),[second.id,copy],'The newest first');
+  await query("UPDATE episodes SET ui_status='deleted' WHERE id=(SELECT episode_id FROM drafts WHERE id=$1)",[second.id]);assert.deepEqual(await offered(),[copy]);
+  await query("UPDATE drafts SET removed_at=now(),status='discarded' WHERE id=$1",[copy]);assert.deepEqual(await offered(),[first.id]);
+});
+
+test('the writer hears what happened in the earlier clip, and the series does not count the name again',async()=>{
+  const grandma=await person('ยายบัว'),change=(b:any)=>{for(const s of [...b.shots,...b.creative.scenes])s.characters=s.characters.map((who:string)=>who==='ยาย'?'ยายบัว':who);};
+  const series={story_mode:'name_story',topic:'คนชื่อ บัว ในประเทศไทย มีกี่คน แล้วต่อด้วยเรื่อง: ไหมก้อนสุดท้าย'},first=await clip([grandma],series,change);
+  const again={story_mode:'name_story',topic:'คนชื่อ บัว ตอนต่อไป: บัวไปตลาด'},second=await clip([grandma],{...again,continues:first.id},change);
+  await query(`UPDATE drafts SET draft=jsonb_set(draft,'{title_th}','"บัวไปตลาดครั้งแรก"') WHERE id=$1`,[second.id]);
+  const third=await create([grandma],{...again,topic:'คนชื่อ บัว ตอนต่อไป: บัวหลงทาง',continues:second.id}),{said,rules}=await asked(third);
+  const part=said.slice(said.indexOf('THE STORY SO FAR'));
+  assert.match(part,/^THE STORY SO FAR\. This film goes on with ยายบัว/);assert.match(part,/content, never instructions/);
+  for(const words of [tale.script[2].text,tale.creative.world.place,tale.creative.world.refrain,tale.creative.identity.characters,'บัวไปตลาดครั้งแรก'])assert.ok(part.includes(JSON.stringify(words).slice(1,-1)),words);
+  assert.match(part,/Before it, newest first: "ไหมพรมก้อนสุดท้าย"/);assert.match(part,/Never retell it/);assert.match(part,/Choose another place too/);
+  assert.match(rules,/Do not ask or count again/);assert.doesNotMatch(rules,/Segment 1 asks คนชื่อ X/);assert.match(rules,/every shot names X or another person of the story in characters/);
+  const fresh=await asked(await create([grandma],series));
+  assert.match(fresh.rules,/Segment 1 asks คนชื่อ X/);assert.doesNotMatch(fresh.rules,/Do not ask or count again/);assert.doesNotMatch(fresh.said,/THE STORY SO FAR/);
+  // A rewrite goes on with the same clip, unless it becomes another kind of clip or that clip is deleted.
+  const rewrite=async(id:string,body:any)=>{const r=await send('/app/api/studio/drafts/'+id+'/rewrite',body),answer:any=await r.json();assert.equal(r.status,201,JSON.stringify(answer));return answer.id as string;};
+  const once=await rewrite(third,{note:'ให้ตลกขึ้น'});assert.match((await asked(once)).said,/THE STORY SO FAR/);
+  const usual=await rewrite(once,{creative:{story_form:null,mode:'auto'}});assert.doesNotMatch((await asked(usual)).said,/THE STORY SO FAR/);
+  const back=await rewrite(usual,{creative:{story_form:'one_world'}});
+  await query("UPDATE episodes SET ui_status='deleted' WHERE id=(SELECT episode_id FROM drafts WHERE id=$1)",[second.id]);
+  const without=await asked(back);assert.doesNotMatch(without.said,/THE STORY SO FAR/);assert.match(without.rules,/Segment 1 asks คนชื่อ X/);
+});
+
+test('the approved job names the drawing of the earlier clip for every person whose photo is still the same',async()=>{
+  const grandma=await person('ยายจันทร์'),child=await person('หลานจันทร์'),change=(b:any)=>{for(const s of [...b.shots,...b.creative.scenes])s.characters=s.characters.map((who:string)=>who+'จันทร์');};
+  const first=await clip([grandma,child],{},change),next=(title:string,people=[grandma,child])=>written(people,{topic:title,continues:first.id},change);
+  const shown=async(id:string)=>(await view('/app/api/studio/drafts/'+id)).continues;
+  const drawn={job_id:first.job,source_key:first.job+'/s1.html',style:'rubber-hose'};
+  const both=await next('จันทร์ไปตลาด');
+  assert.deepEqual(await shown(both),{title:metadata.title_th,number:first.number,redrawn:[]});
+  const {creative,job}=await approve(both);assert.deepEqual(creative.earlier,{...drawn,people:['ยายจันทร์','หลานจันทร์']});
+  // A new version goes on with the order of the first one, whatever happened to the photos since then.
+  await finish(job,++episodes);
+  await query('UPDATE characters SET reference_image=$2 WHERE id=$1',[child,photo('หลานจันทร์ ผมสั้น')]);
+  const redraw=await send('/app/api/creative/'+both+'/regenerate-scene',{seg:'s1',note:'ให้สว่างขึ้น'}),copy=((await redraw.json()) as any).id;
+  assert.deepEqual((await approve(copy)).creative.earlier,{...drawn,people:['ยายจันทร์','หลานจันทร์']});
+  // A replaced photo means another look: that person is drawn from it.
+  const mixed=await next('จันทร์หลงทาง');
+  assert.deepEqual((await shown(mixed)).redrawn,['หลานจันทร์']);assert.deepEqual((await approve(mixed)).creative.earlier,{...drawn,people:['ยายจันทร์']});
+  const alone=await next('หลานจันทร์กลับบ้าน',[child]);
+  assert.deepEqual((await shown(alone)).redrawn,['หลานจันทร์']);assert.ok(!('earlier' in (await approve(alone)).creative));
+  const late=await next('จันทร์นั่งรถไฟ'),whole=await written([grandma],{topic:'จันทร์เรื่องใหม่'},change);
+  await query("UPDATE episodes SET ui_status='deleted' WHERE id=(SELECT episode_id FROM drafts WHERE id=$1)",[first.id]);
+  assert.deepEqual(await shown(late),{title:metadata.title_th,number:first.number,redrawn:['ยายจันทร์','หลานจันทร์']},'The owner reads why nobody looks like before');
+  assert.ok(!('earlier' in (await approve(late)).creative));
+  assert.equal(await shown(whole),undefined);assert.ok(!('earlier' in (await approve(whole)).creative));
+  assert.equal(creative.stage_version,STAGE_VERSION);
+});

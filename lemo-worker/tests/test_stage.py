@@ -346,7 +346,7 @@ class Request(unittest.TestCase):
         given = {**self.payload(references=PEOPLE), 'earlier': {'source_key': 'code/before.html', 'style': 'crayon-book', 'people': ['ตั้ม']}}
         text = world.prompt(given, 'GUIDE', before=before)
         told = text[text.index('== THE SAME PEOPLE AS BEFORE =='):text.index('GUIDE', text.index('== THE SAME PEOPLE AS BEFORE =='))]
-        for fact in ('ตั้ม already appeared', 'the same face, hair, build, clothes and way of walking', 'more than the photo', 'Take nothing else'):
+        for fact in ('ตั้ม already appeared', 'the same face, hair, build, clothes and way of walking', 'more than the photo', 'whom this plan names again stay as they were too', 'Take nothing else'):
             self.assertIn(fact, told)
         self.assertNotIn('another style', told)
         self.assertEqual(text.count(before), 1)

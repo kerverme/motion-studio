@@ -100,7 +100,7 @@ The owner of this film attached a photo of {names}. This person is painted in th
 
 EARLIER = '''
 == THE SAME PEOPLE AS BEFORE ==
-{names} already appeared in an earlier film of this owner, and viewers should meet the same person again. The source of the world of that film follows after the plan. Take over from it how {names} is drawn: the same face, hair, build, clothes and way of walking, in the same colors. That drawing counts more than the photo. Fit it to the size of people in this world and add the poses and views that this plan needs. What the plan changes (older, younger, other clothes) changes only that. Take nothing else from that code: this film has a place, things and other people of its own.{style}
+{names} already appeared in an earlier film of this owner, and viewers should meet the same person again. The source of the world of that film follows after the plan. Take over from it how {names} is drawn: the same face, hair, build, clothes and way of walking, in the same colors. That drawing counts more than the photo. Fit it to the size of people in this world and add the poses and views that this plan needs. What the plan changes (older, younger, other clothes) changes only that. Other people of that film whom this plan names again stay as they were too. Take nothing else from that code: this film has a place and things of its own.{style}
 '''
 OTHER_STYLE = ' That film was made in another style: keep the person, and draw them in the material of this one.'
 
