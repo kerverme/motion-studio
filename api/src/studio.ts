@@ -30,7 +30,7 @@ import { PgSpendStore, SpendGuard, SpendCapError, firecrawlUsdPerCredit, guarded
 import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchEvidence, webObservedAt, type Seen, type SourceVerification, type WebEvidence } from './source-evidence.js';
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
 import { WORLD_SCENE_SECS, isWorld, recentWorlds, storyForms, worldAnswer, worldFeedback, worldInstructions, worldNotes, worldProblems, worldRests, worldSounds } from './one-world.js';
-import { PEOPLE_ACT, finishedStories, goOn, goesOn, mainFirst, peopleProblems, storySoFar, worldPeople, type Chosen } from './photo-people.js';
+import { CARD, PEOPLE_ACT, eachOnce, finishedStories, goOn, goesOn, mainFirst, peopleProblems, storySoFar, worldPeople, type Chosen } from './photo-people.js';
 import { HOOK_CHARS, HOOK_SECS, LEMO_CPS, MAX_STORY_RETURNS, REHOOK_SECS, STORY_LIMITS, storyFeedback, storyNotes, storyProblems, type StoryProblem } from './story-gate.js';
 import { draftRequest } from './draft-request.js';
 import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS, REVIEW_NOTICE, shownError, waitsForReview, withReviewNotice } from './studio-draft-queries.js';
@@ -1627,7 +1627,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     };
     // Load originals only for the LLM, never include them in the public episode package.
     for (const c of saved ? [] : reqChars) {
-      const ref = c.id ? (await db.query('SELECT reference_image, thumb FROM characters WHERE id=$1', [c.id])).rows[0] : null;
+      const ref = (await db.query(`SELECT reference_image, thumb FROM ${CARD('$1', '$2')}`, [c.name, c.id ?? null])).rows[0];
       const photo = ref?.reference_image || ref?.thumb;
       if (photo) conv.show(`Reference for ${c.name}. Use only as visual reference for their bespoke face and body. ${ref.reference_image ? '' : 'Only a small legacy thumbnail is available: likeness is limited; do not invent hidden details.'}`, [photo]);
       else await log(id, `ไม่มีรูปอ้างอิงของ ${c.name} แล้ว ใช้รายละเอียดลักษณะที่บันทึกไว้`);
@@ -1722,7 +1722,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       drawState = {provider: drawer.provider, model: drawer.model, instructions: baseInstructions + DRAWER_BRAIN_NOTE, history: []};
       const created = converse(drawer, drawState.instructions, drawState.history, 'draw-main', drawer.reasoning, 'drawing');
       for (const c of reqChars) {
-        const ref = c.id ? (await db.query('SELECT reference_image, thumb FROM characters WHERE id=$1', [c.id])).rows[0] : null;
+        const ref = (await db.query(`SELECT reference_image, thumb FROM ${CARD('$1', '$2')}`, [c.name, c.id ?? null])).rows[0];
         const photo = ref?.reference_image || ref?.thumb;
         if (photo) created.show(`Reference for ${c.name}. Use only as visual reference for their bespoke face and body. ${ref.reference_image ? '' : 'Only a small legacy thumbnail is available: likeness is limited; do not invent hidden details.'}`, [photo]);
       }
@@ -2571,7 +2571,10 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     let res: PhotoResult;
     try { res = await analyzePhoto(image, typeof b.pixels === 'string' && b.pixels.length < 40_000 ? b.pixels : undefined); } catch (e) { return c.json({ error: e instanceof Error ? e.message : String(e) }, 422); }
     const thumb = typeof b.thumb === 'string' && /^data:image\/jpeg;base64,/.test(b.thumb) && b.thumb.length < 60_000 ? b.thumb : null;
-    const r = await pool.query('INSERT INTO characters (name, look, thumb, reference_image) VALUES ($1,$2,$3,$4) RETURNING id, name, look, thumb, created_at', [name, JSON.stringify(res.look), thumb, image]);
+    // The analysis takes long enough for a second order of the same name.
+    const r = await pool.query(`INSERT INTO characters (name, look, thumb, reference_image) SELECT $1::text,$2::jsonb,$3::text,$4::text
+      WHERE NOT EXISTS (SELECT 1 FROM characters WHERE lower(name)=lower($1)) RETURNING id, name, look, thumb, created_at`, [name, JSON.stringify(res.look), thumb, image]);
+    if (!r.rows.length) return c.json({ error: 'มีตัวละครชื่อนี้แล้ว' }, 409);
     return c.json({ character: r.rows[0], person_box: res.person_box }, 201);
   });
 
@@ -2897,7 +2900,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       if(creative?.engine==='classic')creative.drawing_reasoning=b.drawing_reasoning??drawingDefault(PROVIDER,model);
     }
     const ids: string[] = (Array.isArray(b.characters) ? b.characters : []).map(String).filter(isId).slice(0, 3);
-    const chars = ids.length ? (await pool.query('SELECT id, name, look, backdrop FROM characters WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids])).rows.map((x: any) => ({ id: x.id, name: x.name, look: x.backdrop ? { ...x.look, backdrop: x.backdrop } : x.look })) : [];
+    const chars = ids.length ? eachOnce((await pool.query('SELECT id, name, look, backdrop FROM characters WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids])).rows.map((x: any) => ({ id: x.id, name: x.name, look: x.backdrop ? { ...x.look, backdrop: x.backdrop } : x.look }))) : [];
     let before: Awaited<ReturnType<typeof goOn>> | null = null;
     if (b.continues !== undefined && b.continues !== null) {
       try { before = await goOn(pool, {id: b.continues, anew: b.anew === true}, creative?.settings, chars); creative.settings = before.settings; }

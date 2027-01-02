@@ -10,7 +10,7 @@ import {removeStudioItems} from './studio-removal.js';
 import {peopleProblems} from './photo-people.js';
 
 process.env.MOTION_LLM_PROVIDER='openai';process.env.OPENAI_API_KEY='mock-key';process.env.OPENAI_BASE_URL='https://planner-fixture.invalid';
-process.env.LEMO_DEVELOPMENT='true';process.env.MOTION_MAX_DRAFTS_PER_DAY='100';delete process.env.FIRECRAWL_API_KEY;
+process.env.LEMO_DEVELOPMENT='true';process.env.MOTION_MAX_DRAFTS_PER_DAY='400';delete process.env.FIRECRAWL_API_KEY;
 const {registerStudio}=await import('./studio.js');
 
 const db=new PGlite(),timer=globalThis.setTimeout,nativeFetch=globalThis.fetch,saved={...process.env};
@@ -96,6 +96,10 @@ const answers=(body:any):string[]=>body.input.filter((i:any)=>i.type==='function
 const told=(body:any)=>body.input.flatMap((i:any)=>typeof i.content==='string'?[i.content]:(i.content||[]).map((p:any)=>p.text||'')).join('\n') as string;
 const plan=(b:any):Turn=>()=>['plan_story',b],submit:Turn=()=>['submit_episode',metadata];
 const asked=async(id:string)=>{const {requests}=await write(id,[()=>null]);return {said:told(requests[0]),rules:requests[0].instructions as string};};
+/** The photos that the brain sees, and those that an approved job keeps for the drawings. */
+const seen=(body:any)=>body.input.flatMap((i:any)=>Array.isArray(i.content)?i.content:[]).filter((p:any)=>p.type==='input_image').map((p:any)=>p.image_url) as string[];
+const photos=async(job:string)=>(await query('SELECT name,reference_image FROM creative_job_references WHERE job_id=$1 ORDER BY reference_image',[job])).rows;
+const listed=async(id:string)=>(await view('/app/api/studio/characters')).episodes.find((e:any)=>e.id===id);
 
 const approve=async(id:string)=>{
   const quote=await view('/app/api/creative/'+id+'/estimate'),r=await send('/app/api/creative/'+id+'/approve',{revision:quote.revision,quote_hash:quote.quote_hash,confirm:true}),answer:any=await r.json();
@@ -289,26 +293,49 @@ test('the series asks for a name that no earlier clip has counted',async()=>{
 
 test('the series may call a person otherwise than the photo is named',async()=>{
   const uncle=await person('ลุงโต้ง'),aunt=await person('ป้าโต้งหญิง'),change=renamed({ยาย:'ลุงโต้ง',หลาน:'ป้าโต้งหญิง'}),series=(topic:string,more:any={})=>({story_mode:'name_story',topic,...more});
-  const listed=async(id:string)=>{const {people,hero,counted}=(await view('/app/api/studio/characters')).episodes.find((e:any)=>e.id===id);return {people,hero,counted};};
+  const about=async(id:string)=>{const {people,hero,counted}=await listed(id);return {people,hero,counted};},tong={name:'โต้ง',photo:'ลุงโต้ง'};
   const writer=async(topic:string,continues?:string)=>{const {said,rules}=await asked(await create([aunt,uncle],series(topic,{continues})));return [/(\S+) is the main person/.exec(said)![1],/Do not ask or count again/.test(rules)];};
   // ลุงโต้ง is called โต้ง. He is the hero, also when somebody else was ticked first or acts in the rest of the topic.
   const asks='คนชื่อ โต้ง ในประเทศไทย มีกี่คน แล้วต่อด้วยเรื่อง: ป้าโต้งหญิงทำขนม';
   assert.deepEqual(await writer(asks),['ลุงโต้ง',false]);
   const first=await clip([aunt,uncle],series(asks),change);
-  assert.deepEqual(await listed(first.id),{people:[uncle,aunt],hero:'โต้ง',counted:['โต้ง','ลุงโต้ง']});
+  assert.deepEqual(await about(first.id),{people:[uncle,aunt],hero:tong,counted:['โต้ง','ลุงโต้ง']});
   for(const name of ['โต้ง','ลุงโต้ง'])assert.deepEqual(await writer(`คนชื่อ ${name} ตอนต่อไป`,first.id),['ลุงโต้ง',true],name);
   assert.deepEqual(await writer('คนชื่อ ป้าโต้งหญิง ตอนต่อไป',first.id),['ป้าโต้งหญิง',false],'Her name was not asked for');
   assert.deepEqual(await writer('วันที่ฝนตกทั้งวัน',first.id),['ลุงโต้ง',true],'Nobody else is named, so it is still about him');
   // A later part outside the series has no hero of its own.
   const outside=await clip([aunt,uncle],{topic:'ไปทะเลกัน',continues:first.id},change);
-  assert.deepEqual(await listed(outside.id),{people:[uncle,aunt],hero:undefined,counted:['โต้ง','ลุงโต้ง']});
+  assert.deepEqual(await about(outside.id),{people:[uncle,aunt],hero:undefined,counted:['โต้ง','ลุงโต้ง']});
   // The writer chose how to call him, and only the question tells it.
-  const free=await clip([aunt,uncle],series('วันแรกที่ตลาด'),change),says=(line:string)=>query(`UPDATE drafts SET draft=jsonb_set(draft,'{script,0,text}',to_jsonb($2::text)) WHERE id=$1`,[free.id,line]);
-  assert.deepEqual((await listed(free.id)),{people:[aunt,uncle],hero:undefined,counted:[]});
-  for(const line of ['คนชื่อโต้ง ในประเทศไทย มีกี่คนนะ','รู้ไหม คนชื่อ โต้ง มีกี่คนในไทย','มีคนชื่อโต้งกี่คนกัน','คนชื่อ “โต้ง” ทั่วประเทศ มีเท่าไร']){await says(line);assert.deepEqual(await listed(free.id),{people:[uncle,aunt],hero:'โต้ง',counted:['โต้ง','ลุงโต้ง']},line);}
-  await says('คนชื่อ ป้าโต้งหญิง เมืองไทยมีเท่าไร');assert.deepEqual(await listed(free.id),{people:[aunt,uncle],hero:'ป้าโต้งหญิง',counted:['ป้าโต้งหญิง']});
+  const free=await clip([aunt,uncle],series('วันแรกที่ตลาด'),change),says=(line:string)=>query(`UPDATE drafts SET draft=jsonb_set(draft,'{script}',jsonb_build_array(jsonb_build_object('text',$2::text))) WHERE id=$1`,[free.id,line]);
+  assert.deepEqual((await about(free.id)),{people:[aunt,uncle],hero:undefined,counted:[]});
+  for(const line of ['คนชื่อโต้ง ในประเทศไทย มีกี่คนนะ','คนชื่อโต้งมีกี่คนในไทย','รู้ไหม คนชื่อ โต้ง มีกี่คนในไทย','มีคนชื่อโต้งกี่คนกัน','คนชื่อ “โต้ง” ทั่วประเทศ มีเท่าไร','คนชื่อโต้งทั้งประเทศ มีเท่าไร','คนชื่อโต้งที่เมืองไทย มีเท่าไร']){
+    await says(line);assert.deepEqual(await about(free.id),{people:[uncle,aunt],hero:tong,counted:['โต้ง','ลุงโต้ง']},line);
+  }
+  await says('คนชื่อ ป้าโต้งหญิง เมืองไทยมีเท่าไร');assert.deepEqual(await about(free.id),{people:[aunt,uncle],hero:{name:'ป้าโต้งหญิง',photo:'ป้าโต้งหญิง'},counted:['ป้าโต้งหญิง']});
+  for(const line of ['คนชื่อลุงโต้งมีอยู่กี่คน','มีคนชื่อลุงโต้งกี่พันคน','คนชื่อ ลุงโต้ง มีทั้งหมดกี่คน','คนชื่อ“ลุงโต้ง”เยอะแค่ไหน','คนชื่อลุงโต้ง']){await says(line);assert.deepEqual(await about(free.id),{people:[uncle,aunt],hero:{name:'ลุงโต้ง',photo:'ลุงโต้ง'},counted:['ลุงโต้ง']},line);}
   // Somebody who is in no photo is only known when the topic has the name: words alone could be anything.
-  for(const line of ['คนชื่อ แบงค์ ในไทยมีกี่คน','รู้ไหม คนชื่อนี้ในประเทศไทยมีกี่คน']){await says(line);assert.deepEqual(await listed(free.id),{people:[aunt,uncle],hero:undefined,counted:[]},line);}
+  for(const line of ['คนชื่อ แบงค์ ในไทยมีกี่คน','รู้ไหม คนชื่อนี้ในประเทศไทยมีกี่คน','คนชื่อ ลุงโต้งเล็ก ในประเทศไทย มีกี่คน']){await says(line);assert.deepEqual(await about(free.id),{people:[aunt,uncle],hero:undefined,counted:[]},line);}
+  // Of two names that fit the words the longer one is meant, and a space inside a name may be missing there.
+  const pair=[await person('โอม'),await person('โอม (พี่ชาย)')],brothers=await clip(pair,series('วันที่ฝนตก'),renamed({ยาย:'โอม',หลาน:'โอม (พี่ชาย)'}));
+  for(const line of ['คนชื่อ โอม (พี่ชาย) ในประเทศไทย มีกี่คน','คนชื่อ โอม(พี่ชาย) มีกี่คน']){
+    await query(`UPDATE drafts SET draft=jsonb_set(draft,'{script,0,text}',to_jsonb($2::text)) WHERE id=$1`,[brothers.id,line]);assert.deepEqual((await listed(brothers.id)).hero,{name:'โอม (พี่ชาย)',photo:'โอม (พี่ชาย)'},line);
+  }
+  // A hero in no photo. And when a photo is removed, the list still tells whom that clip was about.
+  const friend=await clip([aunt,uncle],series('คนชื่อ บอย ในประเทศไทย มีกี่คน'),change);
+  await query('DELETE FROM characters WHERE id=$1',[uncle]);
+  assert.deepEqual([await about(first.id),await about(friend.id)],[{people:[aunt],hero:tong,counted:['โต้ง','ลุงโต้ง']},{people:[aunt],hero:{name:'บอย'},counted:['บอย']}]);
+});
+
+test('an earlier part counts behind any number of newer stories',async()=>{
+  const nok=await person('ป้านก'),change=renamed({ยาย:'ป้านก'}),first=await clip([nok],{story_mode:'name_story',topic:'คนชื่อ ป้านก ในประเทศไทย มีกี่คน'},change);
+  await query("UPDATE jobs SET created_at=now()-interval '1 year' WHERE id=$1",[first.job]);
+  const more=(await query(`WITH made AS (INSERT INTO jobs(kind,status,package,package_sha256,idempotency_key,created_at) SELECT kind,status,package,package_sha256,'more-'||n,now()-interval '2 days' FROM jobs,generate_series(1,60) n WHERE id=$1 RETURNING id)
+    INSERT INTO drafts(topic,status,story_mode,characters,creative,draft,job_id,created_at) SELECT topic,status,'general',characters,creative,draft,made.id,now()-interval '2 days' FROM drafts,made WHERE drafts.id=$2 RETURNING id`,[first.job,first.id])).rows.map(({id})=>id);
+  try{
+    const next=await clip([nok],{topic:'ป้านกไปทะเล',continues:first.id},change),{episodes}=await view('/app/api/studio/characters');
+    assert.deepEqual([episodes.length,episodes[0].id,episodes.some((e:any)=>e.id===first.id)],[60,next.id,false]);assert.deepEqual(episodes[0].counted,['ป้านก']);
+  }finally{await query('DELETE FROM drafts WHERE id=ANY($1::uuid[])',[more]);}
 });
 
 test('the writer hears when the topic calls the person from a photo otherwise',async()=>{
@@ -322,13 +349,18 @@ test('the writer hears when the topic calls the person from a photo otherwise',a
   // Two people can have such names. Then the exact one counts, and of two that fit the words the longer one.
   const young=await person('หมาน'),niece=await person('หมานตา');
   const {said}=await asked(await create([uncle,young],{story_mode:'name_story',topic:'คนชื่อ หมาน ในประเทศไทย มีกี่คน'}));assert.match(said,/ หมาน is the main person/);assert.doesNotMatch(said,/The topic calls/);
+  // No exact one: the name that fits the longer part is meant, whoever was ticked first. Of two that fit alike it is the first.
+  const called=async(people:string[],hero:string)=>/The topic calls this person (\S+): .*write (\S+) in characters/.exec((await asked(await create(people,{story_mode:'name_story',topic:`คนชื่อ ${hero} ในประเทศไทย มีกี่คน`}))).said)?.slice(1);
+  const aunt=await person('คุณน้าหมาน');
+  for(const people of [[young,uncle],[uncle,young]])assert.deepEqual(await called(people,'คุณลุงหมาน'),['คุณลุงหมาน','ลุงหมาน']);
+  assert.deepEqual([await called([aunt,uncle],'หมาน'),await called([uncle,aunt],'หมาน')],[['หมาน','คุณน้าหมาน'],['หมาน','ลุงหมาน']]);
   const free=await clip([young,niece],{story_mode:'name_story',topic:'วันแรกที่ตลาด'},renamed({ยาย:'หมาน',หลาน:'หมานตา'}));
   await query(`UPDATE drafts SET draft=jsonb_set(draft,'{script,0,text}','"คนชื่อหมานตา ในประเทศไทย มีกี่คน"') WHERE id=$1`,[free.id]);
-  assert.equal((await view('/app/api/studio/characters')).episodes.find((e:any)=>e.id===free.id).hero,'หมานตา');
+  assert.deepEqual((await listed(free.id)).hero,{name:'หมานตา',photo:'หมานตา'});
   // The clip about น้องแหวว is the clip of แหวว, whichever name the next order has.
   const first=await clip([short],{story_mode:'name_story',topic:'คนชื่อ น้องแหวว ในประเทศไทย มีกี่คน'},renamed({ยาย:'แหวว'}));
-  const {hero,counted}=(await view('/app/api/studio/characters')).episodes.find((e:any)=>e.id===first.id);
-  assert.deepEqual([hero,counted],['น้องแหวว',['น้องแหวว','แหวว']]);
+  const {hero,counted}=await listed(first.id);
+  assert.deepEqual([hero,counted],[{name:'น้องแหวว',photo:'แหวว'},['น้องแหวว','แหวว']]);
 });
 
 test('the approved job names the drawing of the earlier clip for every person whose photo is still the same',async()=>{
@@ -392,7 +424,6 @@ test('a person who was removed and uploaded again is known by the name',async()=
   const other=await again(photo('ยายแดง ผมสั้น'));assert.deepEqual(await listed(),{people:[other],redrawn:[other]});
   const draft=await next(other);assert.deepEqual((await view('/app/api/studio/drafts/'+draft)).continues.redrawn,['ยายแดง']);assert.ok(!('earlier' in (await approve(draft)).creative));
   // The same while a draft waits for the approval: the page promises the new picture, and the clip gets it.
-  const photos=async(job:string)=>(await query('SELECT name,reference_image FROM creative_job_references WHERE job_id=$1',[job])).rows;
   const fresh=await written([other],{topic:'ยายแดงไปวัด',continues:first.id,anew:true},change),usual=await next(other),third=photo('ยายแดง รูปที่ชัดกว่า');await again(third);
   for(const id of [fresh,usual]){
     assert.deepEqual((await view('/app/api/studio/drafts/'+id)).continues.redrawn,['ยายแดง']);
@@ -401,9 +432,10 @@ test('a person who was removed and uploaded again is known by the name',async()=
   const back=await next((await again()));await again(third);
   assert.deepEqual((await view('/app/api/studio/drafts/'+back)).continues.redrawn,['ยายแดง'],'Another picture since the order');
   // Small and capital letters make no other person.
-  const episode=async(id:string)=>(await view('/app/api/studio/characters')).episodes.find((e:any)=>e.id===id),old=await person('Mali'),latin=await clip([old],{},renamed({ยาย:'Mali'}));
+  const episode=async(id:string)=>(await view('/app/api/studio/characters')).episodes.find((e:any)=>e.id===id),old=await person('Mali'),latin=await clip([old],{},renamed({ยาย:'Mali'})),about=await clip([old],{story_mode:'name_story',topic:'คนชื่อ Mali ในประเทศไทย มีกี่คน'},renamed({ยาย:'Mali'}));
   await query('DELETE FROM characters WHERE id=$1',[old]);const mali=await person('MALI',photo('Mali')),listedLatin=await episode(latin.id);
   assert.deepEqual([listedLatin.people,listedLatin.redrawn],[[mali],[]]);
+  assert.deepEqual((await episode(about.id)).hero,{name:'Mali',photo:'MALI'},'The name of that clip, and the photo of today');
   assert.deepEqual((await approve(await written([mali],{topic:'Mali ไปตลาด',continues:latin.id},renamed({ยาย:'MALI'})))).creative.earlier.people,['MALI']);
   // The photo of a waiting draft is named like the person in its plan.
   const waits=()=>written([mali],{topic:'Mali ไปวัด',continues:latin.id},renamed({ยาย:'MALI'})),usualLatin=await waits(),newLatin=await waits();
@@ -415,6 +447,60 @@ test('a person who was removed and uploaded again is known by the name',async()=
   const swapped=renamed({ยาย:'ยายดำ',หลาน:'หลานของยายดำ'}),pair=[await person('ยายดำ'),await person('หลานของยายดำ')],mixed=await clip(pair,{},swapped);
   await query('UPDATE characters a SET reference_image=b.reference_image FROM characters b WHERE a.id=ANY($1::uuid[]) AND b.id=ANY($1::uuid[]) AND a.id<>b.id',[pair]);
   assert.deepEqual((await episode(mixed.id)).redrawn,pair);assert.ok(!('earlier' in (await approve(await written(pair,{topic:'ยายดำไปวัด',continues:mixed.id},swapped))).creative));
+});
+
+test('a name is only once among the people, also when its photo is sent twice',async()=>{
+  // The second order comes while the first photo is still being analysed.
+  const offline=globalThis.fetch,waiting:(()=>void)[]=[],upload=()=>send('/app/api/studio/characters',{name:'ตาโต',image:photo('ตาโต')});
+  globalThis.fetch=async()=>{
+    await new Promise<void>(go=>{waiting.push(go);if(waiting.length===2)waiting.forEach(next=>next());});
+    return Response.json({id:'resp_photo',status:'completed',output_text:JSON.stringify({person_visible:true,reference_description:'หน้ากลม'})});
+  };
+  try{
+    const both=await Promise.all([upload(),upload()]),[made,refused]=both.sort((a,b)=>a.status-b.status);
+    assert.deepEqual([made.status,refused.status,await refused.json()],[201,409,{error:'มีตัวละครชื่อนี้แล้ว'}]);
+    const {character}:any=await made.json();assert.deepEqual([character.name,character.look.reference_description],['ตาโต','หน้ากลม']);
+    assert.deepEqual((await view('/app/api/studio/characters')).characters.filter((c:any)=>c.name==='ตาโต').map((c:any)=>c.id),[character.id]);
+  }finally{globalThis.fetch=offline;}
+});
+
+test('two cards with one name from before stop no clip, and the one that was chosen counts',async()=>{
+  const change=renamed({ยาย:'ตาเล็ก'}),pictures=[photo('ตาเล็ก'),photo('ตาเล็ก ใส่หมวก'),photo('ตาเล็ก รูปล่าสุด')].sort(),[older,newer]=[await person('ตาเล็ก',pictures[0]),await person('ตาเล็ก',pictures[1])],shows=(n:number)=>({name:'ตาเล็ก',reference_image:pictures[n]});
+  for(const [n,who] of [older,newer].entries()){
+    const id=await create([who]),r=await write(id,[plan(board(change)),submit]);assert.deepEqual(seen(r.requests[0]),[pictures[n]]);
+    assert.deepEqual(await photos((await approve(id)).job),[shows(n)]);
+  }
+  const first=await clip([older],{},change),next=await written([older],{continues:first.id},change);
+  // Whichever card is ticked for the next clip, the page knows the earlier one. Its photo tells whether the look is still the same.
+  const {people,redrawn}=await listed(first.id);assert.deepEqual([people.sort(),redrawn],[[older,newer].sort(),[newer]]);
+  assert.deepEqual((await approve(next)).creative.earlier.people,['ตาเล็ก']);
+  assert.equal((await approve(await written([newer],{continues:first.id},change))).creative.earlier,undefined);
+  // Both are chosen: that is one person, and the card that was chosen first counts.
+  for(const [n,cards] of [[older,newer],[newer,older]].entries()){
+    const id=await create(cards,{continues:first.id}),r=await write(id,[plan(board(change)),submit]);
+    assert.deepEqual([seen(r.requests[0]),(told(r.requests[0]).match(/"name":"ตาเล็ก"/g)||[]).length],[[pictures[n]],1]);
+    assert.deepEqual((await view('/app/api/studio/drafts/'+id)).continues.redrawn,n?['ตาเล็ก']:[]);
+    assert.deepEqual(await photos((await approve(id)).job),[shows(n)]);
+  }
+  // A draft from before has both of them. One card is removed while another such draft waits.
+  const both=async()=>{const id=await written([older],{},change);await query('UPDATE drafts SET characters=(SELECT jsonb_agg(characters->0||jsonb_build_object($2::text,card)) FROM unnest($3::text[]) card) WHERE id=$1',[id,'id',[older,newer]]);return id;};
+  const [now,later,waits]=[await both(),await both(),await written([older],{},change)];
+  assert.deepEqual(await photos((await approve(now)).job),[shows(0),shows(1)]);
+  await query('DELETE FROM characters WHERE id=$1',[older]);
+  assert.deepEqual(await photos((await approve(later)).job),[shows(1)]);
+  await person('ตาเล็ก',pictures[2]);assert.deepEqual(await photos((await approve(waits)).job),[shows(2)],'The newest one of those who are there');
+});
+
+test('the writer sees the photo of somebody who was uploaded again while the draft waited',async()=>{
+  const name='ยายส้ม',before=await person(name),change=renamed({ยาย:name}),waits=await create([before]),fresh=photo(name+' ภาพใหม่'),missing=`ไม่มีรูปอ้างอิงของ ${name} แล้ว ใช้รายละเอียดลักษณะที่บันทึกไว้`;
+  await query('DELETE FROM characters WHERE id=$1',[before]);const back=await person(name,fresh);
+  const r=await write(waits,[plan(board(change)),submit]);
+  assert.deepEqual([seen(r.requests[0]),r.lines.includes(missing)],[[fresh],false]);
+  // Also in another version of it. Whose photo is gone is described by the look alone, and the log says so.
+  const sent=await send('/app/api/studio/drafts/'+waits+'/rewrite',{note:'ให้สั้นลง'});assert.equal(sent.status,201,await sent.clone().text());
+  assert.deepEqual(seen((await write(((await sent.json()) as any).id,[()=>null])).requests[0]),[fresh]);
+  const last=await create([back]);await query('DELETE FROM characters WHERE id=$1',[back]);
+  const without=await write(last,[()=>null]);assert.deepEqual([seen(without.requests[0]),without.lines.includes(missing)],[[],true]);
 });
 
 test('a story that an idea begins twice does not go on with itself',async()=>{

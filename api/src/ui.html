@@ -1201,7 +1201,9 @@ function setSelectedChars(a){ try{ localStorage.setItem('ms.chars', JSON.stringi
 /** `below` stands under the people. The panel says "people" when they are others. */
 function characterPanel(below){
   const wrap = h('div',{class:'chars'});
+  // A photo that was not saved yet. It is `busy` while it is analysed, and the people can be drawn again meanwhile, also in another panel when the tab is.
   const pend = S.charNew || (S.charNew = {});
+  S.charDraw = draw;
   function draw(){
     const sel = selectedChars();
     const list = CHARS.length ? h('div',{class:'charlist'}, CHARS.map(c=>{
@@ -1210,32 +1212,34 @@ function characterPanel(below){
           on:{click:()=>toggle(c.id),keydown:e=>{ if(e.key===' '||e.key==='Enter'){ e.preventDefault(); toggle(c.id); } }}},
         c.thumb ? h('img',{src:c.thumb,alt:''}) : h('div',{class:'ph'}),
         h('div',{}, h('b',{},c.name+(c.has_backdrop?' · มีฉากหลัง':'')+(c.has_photo===false?' · มีแค่รูปย่อ':'')), h('div',{class:'sw','aria-hidden':'true'}, [l.skin,l.hair_color,l.top_color,l.bottom_color].map(v=>h('i',{style:'background:'+rgbCss(v)})))),
-        h('button',{class:'btn quiet',on:{click:e=>{ e.stopPropagation(); const up=h('input',{type:'file',accept:'image/jpeg,image/png,image/webp',on:{change:async ev=>{ const f=ev.target.files[0]; if(!f)return; try{ pend.editId=c.id; pend.name=c.name; pend.image=await shrinkImage(f,1024,.85); pend.thumb=await shrinkImage(f,120,.8); pend.pixels=await pixelGrid(f); draw(); }catch(x){ toast(x.message); } }}}); up.click(); }}},'อัปเดตรูป'),
+        h('button',{class:'btn quiet',disabled:pend.busy,on:{click:e=>{ e.stopPropagation(); const up=h('input',{type:'file',accept:'image/jpeg,image/png,image/webp',on:{change:async ev=>{ const f=ev.target.files[0]; if(!f)return; try{ pend.editId=c.id; pend.name=c.name; pend.error=''; pend.image=await shrinkImage(f,1024,.85); pend.thumb=await shrinkImage(f,120,.8); pend.pixels=await pixelGrid(f); draw(); }catch(x){ toast(x.message); } }}}); up.click(); }}},'อัปเดตรูป'),
         h('button',{class:'x','aria-label':'ลบ '+c.name,on:{click:async e=>{ e.stopPropagation(); try{ await api('/app/api/studio/characters/'+c.id,{method:'DELETE'}); CHARS=CHARS.filter(x=>x.id!==c.id); setSelectedChars(selectedChars()); draw(); }catch(x){ toast(x.message); } }}},'ลบ'));
     })) : h('div',{class:'hint'},'ยังไม่มีตัวละคร อัปโหลดรูปคนที่ต้องการให้เป็นตัวละครในคลิป');
     const file = h('input',{type:'file',accept:'image/jpeg,image/png,image/webp',hidden:true,on:{change:async e=>{
-      const f=e.target.files[0]; if(!f) return; err.textContent='';
+      const f=e.target.files[0]; if(!f) return; err.textContent=pend.error='';
       try{ pend.file = f; pend.image = await shrinkImage(f,1024,.85); pend.thumb = await shrinkImage(f,120,.8); pend.pixels = await pixelGrid(f); if(!pend.name) pend.name=''; draw(); }catch(x){ err.textContent=x.message; } }}});
-    const err = h('div',{class:'err',role:'alert'});
-    let nm, mk;
+    const err = h('div',{class:'err',role:'alert'},pend.error);
+    let nm;
     const form = pend.image ? h('div',{class:'charnew'},
       h('img',{src:pend.thumb,alt:'รูปที่เลือก'}),
-      nm = h('input',{type:'text',maxlength:20,disabled:!!pend.editId,placeholder:'ชื่อตัวละคร',value:pend.name||'','aria-label':'ชื่อตัวละคร',on:{input:e=>{ pend.name=e.target.value; }}}),
-      mk = h('button',{class:'btn primary',on:{click:async()=>{
-        err.textContent=''; if(!(pend.name||'').trim()){ err.textContent='ตั้งชื่อตัวละครก่อน'; nm.focus(); return; }
-        mk.disabled=true; mk.textContent='กำลังวิเคราะห์รูป…';
+      nm = h('input',{type:'text',maxlength:20,disabled:pend.busy||!!pend.editId,placeholder:'ชื่อตัวละคร',value:pend.name||'','aria-label':'ชื่อตัวละคร',on:{input:e=>{ pend.name=e.target.value; }}}),
+      h('button',{class:'btn primary',disabled:pend.busy,on:{click:async()=>{
+        if(!(pend.name||'').trim()){ err.textContent='ตั้งชื่อตัวละครก่อน'; nm.focus(); return; }
+        pend.error=''; pend.busy=true; draw();
         try{ const r=await api('/app/api/studio/characters'+(pend.editId?'/'+pend.editId+'/reference':''),{method:pend.editId?'PUT':'POST',body:JSON.stringify({name:pend.name,image:pend.image,thumb:pend.thumb,pixels:pend.pixels})});
           CHARS=[r.character,...CHARS.filter(x=>x.id!==r.character.id)]; STORIES=[];
           try{ ({characters:CHARS,episodes:STORIES=[]}=await api('/app/api/studio/characters')); }catch{}   // the server knows which clips have this person, and with which photo
-          setSelectedChars([...new Set([...selectedChars(),r.character.id])].slice(-3)); S.charNew={}; Object.keys(pend).forEach(k=>delete pend[k]); toast('บันทึกรูปอ้างอิง '+r.character.name+' แล้ว'); draw(); }
-        catch(x){ err.textContent=x.message; mk.disabled=false; mk.textContent='สร้างตัวละคร'; } }}},pend.editId?'อัปเดตรูปอ้างอิง':'สร้างตัวละคร'),
-      h('button',{class:'btn quiet',on:{click:()=>{ Object.keys(pend).forEach(k=>delete pend[k]); draw(); }}},'ยกเลิก'))
+          setSelectedChars([...new Set([...selectedChars(),r.character.id])].slice(-3)); clear(); toast('บันทึกรูปอ้างอิง '+r.character.name+' แล้ว'); }
+        catch(x){ pend.error=x.message; pend.busy=false; }
+        S.charDraw(); }}},pend.busy?'กำลังวิเคราะห์รูป…':pend.editId?'อัปเดตรูปอ้างอิง':'สร้างตัวละคร'),
+      h('button',{class:'btn quiet',disabled:pend.busy,on:{click:()=>{ clear(); draw(); }}},'ยกเลิก'))
       : h('div',{class:'row',style:'justify-content:flex-start'}, h('button',{class:'btn',on:{click:()=>file.click()}},'+ อัปโหลดรูปเป็นตัวละคร'), file);
     put(wrap, h('h3',{},'ตัวละครจากรูป'),
       h('div',{class:'hint'},'ระบบเก็บรูปอ้างอิงและส่งให้ AI ที่เชื่อมอยู่ดูตอนออกแบบใบหน้า รูปร่าง และเสื้อผ้าของตัวละคร แล้ววาดฉากใหม่ตามบทก่อนประกอบคลิป ความเหมือนเป็นภาพวาดตีความตามรูป ไม่รับประกันเหมือนทุกจุด · ตัวละครเก่าที่มีเพียงรูปย่อจะเก็บรายละเอียดได้น้อยกว่า · เลือกได้สูงสุด 3 คนต่อคลิป'),
       list, form, err, below);
     wrap.dispatchEvent(new Event('people'));
   }
+  function clear(){ Object.keys(pend).forEach(k=>delete pend[k]); }
   function toggle(id){ let a=selectedChars(); a = a.includes(id) ? a.filter(x=>x!==id) : [...a,id].slice(-3); setSelectedChars(a); draw(); }
   draw();
   return wrap;
@@ -1251,19 +1255,24 @@ function earlierPicker(asked,redraw){
   const node=h('div',{class:'story-before',hidden:true},h('label',{class:'sub'},'เล่าต่อจากตอนก่อน',select),choice,hint);
   select.addEventListener('change',()=>{asked=select.value;});
   anew.addEventListener('change',()=>{redraw=anew.checked?select.value:null;});
-  const chosen=()=>clips.find(clip=>clip.id===select.value);
+  const chosen=()=>clips.find(clip=>clip.id===select.value),alike=(a,b)=>a.endsWith(b)||b.endsWith(a);
   // Whom the next clip is about, and whether the series has asked for the number of this name.
   const next=()=>{const clip=chosen(),name=clip&&(hero||clip.lead);return clip&&{name,counted:clip.counted.includes(name)};};
   const show=(ids,{hero:typed,series,ownStyle})=>{
     hero=typed;
-    const names=from=>from.filter(id=>ids.includes(id)).map(id=>CHARS.find(person=>person.id===id).name);
-    // The series may have called ลุงชัย only ชัย. Whoever it was about leads the next part too, unless that person is from a photo and not chosen now.
-    clips=STORIES.map(clip=>{const back=names(clip.people);return {...clip,back,redrawn:names(clip.redrawn),lead:clip.hero&&ids.includes(clip.people[0])?clip.hero:back[0]};}).filter(clip=>clip.back.length);
+    // Two older cards can have one name. They are one person, and the card that was chosen first counts.
+    const called=id=>CHARS.find(person=>person.id===id).name,one=ids.filter((id,i)=>ids.findIndex(other=>called(other)===called(id))===i);
+    const names=from=>from.filter(id=>one.includes(id)).map(called),all=names(one);
+    // Whoever it was about leads the next part too, unless that person is from a photo and not chosen now. The series may have called ลุงชัย only ชัย.
+    // That name goes on, unless it fits somebody else who is chosen: then the one of the photo tells who is meant.
+    const lead=(was,back)=>!was||was.photo&&!all.includes(was.photo)?back[0]:was.photo&&all.some(name=>name!==was.photo&&alike(name,was.name))?was.photo:was.name;
+    clips=STORIES.map(clip=>{const back=names(clip.people);return {...clip,back,redrawn:names(clip.redrawn),lead:lead(clip.hero,back)};}).filter(clip=>clip.back.length);
     node.hidden=!clips.length;
     put(select,h('option',{value:'new'},'เริ่มเรื่องใหม่ · วาดจากรูป'),clips.map(clip=>h('option',{value:clip.id},[clip.number&&epTag(clip.number),clip.title,new Date(clip.made_at).toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'2-digit'})].filter(Boolean).join(' · '))));
-    const own=clip=>!hero||[...clip.counted,...clip.back].some(name=>name.endsWith(hero)||hero.endsWith(name)),usual=clips.filter(own).sort((a,b)=>b.back.length-a.back.length)[0];
+    // ชัย may be ลุงชัย from the photo. Whether พี่ชัย is one of those whom the series called only ชัย, nobody knows.
+    const own=clip=>!hero||clip.counted.includes(hero)||clip.back.some(name=>alike(name,hero)),usual=clips.filter(own).sort((a,b)=>b.back.length-a.back.length)[0];
     select.value=asked==='new'||clips.some(clip=>clip.id===asked)?asked:usual?usual.id:'new';
-    const clip=chosen(),drawn=clip?clip.back.filter(name=>!clip.redrawn.includes(name)):[],others=clip?names(ids).filter(name=>!clip.back.includes(name)):[];
+    const clip=chosen(),drawn=clip?clip.back.filter(name=>!clip.redrawn.includes(name)):[],others=clip?all.filter(name=>!clip.back.includes(name)):[];
     choice.hidden=!drawn.length;anew.checked=!!clip&&redraw===clip.id;
     put(hint,(!clip?['วาดตัวละครจากรูปใหม่ หน้าตาจึงอาจไม่เหมือนคลิปก่อน']:[
       !drawn.length?'':anew.checked?quoted(drawn)+' วาดใหม่ตามรูป ตามที่คุณเลือก'+(ownStyle?'':' สไตล์ภาพเหมือนตอนนั้น')
@@ -1271,7 +1280,7 @@ function earlierPicker(asked,redraw){
       clip.redrawn.length?quoted(clip.redrawn)+' วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น':'',
       others.length?quoted(others)+' วาดจากรูป เพราะไม่ได้อยู่ในตอนนั้น':'',
       'สมองเขียนบทรู้ว่าตอนนั้นเกิดอะไรขึ้น แล้วเล่าเรื่องใหม่ต่อจากนั้น'+(!series?'':next().counted?' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ':' โดยเปิดด้วยคำถามจำนวนคนชื่อ “'+next().name+'” เพราะตอนนั้นไม่ได้ถาม'),
-      own(clip)?'':'ช่องชื่อตัวเอกเขียนว่า “'+hero+'” แต่ตอนนั้นเป็นเรื่องของ “'+clip.lead+'” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน']).filter(Boolean).map(text=>h('div',{},text)));
+      own(clip)?'':'ช่องชื่อตัวเอกเขียนว่า “'+hero+'” แต่ตอนนั้นใช้ชื่อ “'+clip.lead+'” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน']).filter(Boolean).map(text=>h('div',{},text)));
   };
   return {node,select,anew,chosen,next,show};
 }
@@ -1782,9 +1791,9 @@ function studio(st, drafts){
     earlier.show(toldAs()?.id==='one_world'&&(!general||useChars.checked)?selectedChars():[],{hero:general?'':heroName.value.trim(),series:!general,ownStyle:creativeMode.value==='manual'});
     const next=!general&&earlier.next();
     heroName.maxLength=engineSel.value==='lemo'?20:14;   // like the name of a person from a photo; the cover of Classic has room for 14 letters
-    heroName.placeholder=next?next.name+' (ตัวเอกของตอนก่อน)':'เช่น แบงค์ (ว่างไว้ให้ AI เลือกชื่อ)';
+    heroName.placeholder=next?next.name+' (จากตอนก่อน)':'เช่น แบงค์ (ว่างไว้ให้ AI เลือกชื่อ)';
     topic.placeholder=general?'หัวข้อหรือสิ่งที่อยากเล่า เช่น มอร์นิ่งรูทีนช่วยให้ตื่นสดชื่นอย่างไร':next?'ตอนต่อไปเกิดอะไรขึ้น (ว่างไว้ให้ AI คิดต่อ)':'เรื่องที่จะเล่าต่อจากคำถามชื่อ';
-    modeHint.textContent=general?'เปิดเรื่องตามหัวข้อ วาดฉาก สิ่งของ หรือภาพอธิบายตามบท ไม่ต้องกรอกชื่อตัวเอก':next?'เล่าตอนต่อไปของตัวเอกคนเดิม '+(next.counted?'จึงไม่เปิดด้วยคำถามจำนวนคนซ้ำ':'โดยเปิดด้วย “คนชื่อ '+next.name+' ในประเทศไทย มีกี่คน” เพราะตอนนั้นไม่ได้ถามชื่อนี้'):'เปิดด้วย “คนชื่อ … ในประเทศไทย มีกี่คน” และใช้ตัวเอกบนปก';
+    modeHint.textContent=general?'เปิดเรื่องตามหัวข้อ วาดฉาก สิ่งของ หรือภาพอธิบายตามบท ไม่ต้องกรอกชื่อตัวเอก':next?'เล่าตอนต่อไปของ “'+next.name+'” '+(next.counted?'จึงไม่เปิดด้วยคำถามจำนวนคนซ้ำ':'โดยเปิดด้วย “คนชื่อ '+next.name+' ในประเทศไทย มีกี่คน” เพราะตอนนั้นไม่ได้ถามชื่อนี้'):'เปิดด้วย “คนชื่อ … ในประเทศไทย มีกี่คน” และใช้ตัวเอกบนปก';
   };
   charsPanel.addEventListener('people',showEarlier);heroName.addEventListener('input',showEarlier);
   for(const select of [engineSel,form.select,creativeMode])select.addEventListener('change',showEarlier);

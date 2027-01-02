@@ -13,7 +13,7 @@ import {approveVoice,voiceQuote} from './voice-retry.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 import {MAX_SCENES,clipLength} from './clip-length.js';
 import {LETTERING_VERSION} from './one-world.js';
-import {KNOWN,takenOver} from './photo-people.js';
+import {CARDS,known,takenOver} from './photo-people.js';
 
 // `redraw:false` takes a request back while the new version is not approved yet.
 const SceneRequest=z.object({seg:z.string().min(1).max(100),note:z.string().trim().max(500).optional()}).strict();
@@ -146,8 +146,8 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       if(r.creative.reference_job){
         await cl.query('INSERT INTO creative_job_references(job_id,reference_id,name,look,reference_image,image_hash) SELECT $1,reference_id,name,look,reference_image,image_hash FROM creative_job_references WHERE job_id=$2',[job.id,r.creative.reference_job]);
       }else{
-        // Of a person from the first weeks only a small picture is stored. It is better than none.
-        const refs=(await cl.query(`SELECT c.id,known.name,c.look,COALESCE(c.reference_image,c.thumb) AS reference_image FROM ${KNOWN('$1')}`,[(r.characters||[]).map((x:any)=>x.name)])).rows;
+        // Of a person from the first weeks only a small picture is stored. It is better than none. An older draft can have two cards with one name, and one of them is gone.
+        const refs=(await cl.query(`SELECT DISTINCT ON (c.id) c.id,known.name,c.look,COALESCE(c.reference_image,c.thumb) AS reference_image FROM ${CARDS('$1')}`,[known(r.characters||[])])).rows;
         for(const ref of refs)if(ref.reference_image)await cl.query('INSERT INTO creative_job_references(job_id,reference_id,name,look,reference_image,image_hash) VALUES($1,$2,$3,$4,$5,$6)',[job.id,ref.id,ref.name,ref.look,ref.reference_image,hash(ref.reference_image)]);
       }
       await cl.query('UPDATE creative_approvals SET job_id=$2 WHERE id=$1',[approval.id,job.id]);

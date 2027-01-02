@@ -116,7 +116,8 @@ async function runDraft(options: {story: Story; writing: Brain; drawing: Brain; 
     if (query.startsWith('SELECT removed_at FROM drafts')) return {rows: [{removed_at: null}]};
     if (query.startsWith('SELECT * FROM drafts WHERE id=')) return {rows: [{...row, status, planner_checkpoint: checkpoint}]};
     if (query.startsWith('SELECT id, draft FROM drafts')) return {rows: []};
-    if (query.startsWith('SELECT reference_image, thumb')) return {rows: [{reference_image: PHOTO, thumb: null}]};
+    // The person was removed and uploaded again since the order: only the name still finds the photo.
+    if (query.startsWith('SELECT reference_image, thumb')) return {rows: args.includes(story.hero) ? [{reference_image: PHOTO, thumb: null}] : []};
     if (query.startsWith('INSERT INTO research_jobs') || query.startsWith('INSERT INTO research_web_reads')) return {rows: [], rowCount: 1};
     if (query.startsWith('SELECT result,collected_at FROM research_web_reads')) return {rows: []};
     if (query.startsWith('INSERT INTO art_checks')) {

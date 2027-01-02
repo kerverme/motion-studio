@@ -1222,7 +1222,7 @@ test('In the series about a name the next clip about the same person does not as
   await composer.getByText(remembers+' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ',{exact:true}).waitFor();
   assert.equal(await composer.getByText(/^เปิดด้วย “คนชื่อ/).count(),0,'So nothing promises that question');
   // The chosen person is the hero also when the field for the name is empty, and the field says so.
-  assert.equal(await hero.getAttribute('placeholder'),'ลุงชัย (ตัวเอกของตอนก่อน)');
+  assert.equal(await hero.getAttribute('placeholder'),'ลุงชัย (จากตอนก่อน)');
   await story.fill('ไปหาหมอฟัน');
   assert.deepEqual(await order(),['name_story','คนชื่อ ลุงชัย ตอนต่อไป: ไปหาหมอฟัน','e3']);
   assert.deepEqual(await order(),['name_story','คนชื่อ ลุงชัย ตอนต่อไป','e3'],'The writer finds the next story');
@@ -1234,7 +1234,7 @@ test('In the series about a name the next clip about the same person does not as
   await hero.fill('แบงค์');await story.fill('ลืมกระเป๋าเงิน');
   assert.equal(await from.inputValue(),'new');
   await from.selectOption('e3');
-  await composer.getByText('ช่องชื่อตัวเอกเขียนว่า “แบงค์” แต่ตอนนั้นเป็นเรื่องของ “ลุงชัย” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน',{exact:true}).waitFor();
+  await composer.getByText('ช่องชื่อตัวเอกเขียนว่า “แบงค์” แต่ตอนนั้นใช้ชื่อ “ลุงชัย” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน',{exact:true}).waitFor();
   await from.selectOption('new');
   assert.deepEqual(await order(),['name_story','คนชื่อ แบงค์ ในประเทศไทย มีกี่คน แล้วต่อด้วยเรื่อง: ลืมกระเป๋าเงิน',undefined]);
   await hero.fill('ลุงชัย');
@@ -1249,9 +1249,9 @@ test('The series asks for a name that no earlier clip has counted, and the main 
   // ลุงชัย was uploaded and ticked first. That clip was the story of ป้าแก้ว.
   await choosePeople(page,'p1','p2');
   assert.equal(await by(goOn).inputValue(),'e2');
-  assert.equal(await by('ชื่อตัวเอก').getAttribute('placeholder'),'ป้าแก้ว (ตัวเอกของตอนก่อน)');
+  assert.equal(await by('ชื่อตัวเอก').getAttribute('placeholder'),'ป้าแก้ว (จากตอนก่อน)');
   await composer.getByText(remembers+' โดยเปิดด้วยคำถามจำนวนคนชื่อ “ป้าแก้ว” เพราะตอนนั้นไม่ได้ถาม',{exact:true}).waitFor();
-  await composer.getByText('เล่าตอนต่อไปของตัวเอกคนเดิม โดยเปิดด้วย “คนชื่อ ป้าแก้ว ในประเทศไทย มีกี่คน” เพราะตอนนั้นไม่ได้ถามชื่อนี้',{exact:true}).waitFor();
+  await composer.getByText('เล่าตอนต่อไปของ “ป้าแก้ว” โดยเปิดด้วย “คนชื่อ ป้าแก้ว ในประเทศไทย มีกี่คน” เพราะตอนนั้นไม่ได้ถามชื่อนี้',{exact:true}).waitFor();
   await by('เรื่องที่จะเล่าต่อ').fill('ไปหาหมอฟัน');await controls(page).start.click();await page.locator('.drawer').waitFor();
   const sent=drafts(state)[0].body;
   assert.deepEqual([sent.topic,sent.continues,sent.characters],['คนชื่อ ป้าแก้ว ในประเทศไทย มีกี่คน แล้วต่อด้วยเรื่อง: ไปหาหมอฟัน','e2',['p1','p2']]);
@@ -1266,35 +1266,71 @@ test('The series goes on with the name by which it called the person from the ph
   // The photo is ลุงชัย, and that clip asked how many people are called ชัย. The part before it had asked for มะลิ, who is in no photo.
   // e2 was told outside the series, and e1 was about somebody from no photo.
   const counted=['ชัย','ลุงชัย','มะลิ'];
-  Object.assign(state,withPeople({episodes:[{...episodes[0],people:['p1','p2'],hero:'ชัย',counted},episodes[1],{...episodes[2],hero:'แบงค์',counted:['แบงค์']}]}));
+  Object.assign(state,withPeople({episodes:[{...episodes[0],people:['p1','p2'],hero:{name:'ชัย',photo:'ลุงชัย'},counted},episodes[1],{...episodes[2],people:['p2','p1'],hero:{name:'แบงค์'},counted:['แบงค์']},
+    {...episodes[2],id:'e0',hero:{name:'ชัย',photo:'ลุงชัย'},counted}]}));
   const {page}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true}),hero=by('ชื่อตัวเอก'),from=by(goOn),named=()=>hero.getAttribute('placeholder');
   const again=()=>composer.getByText(remembers+' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ',{exact:true}).isVisible(),asks=name=>composer.getByText(`${remembers} โดยเปิดด้วยคำถามจำนวนคนชื่อ “${name}” เพราะตอนนั้นไม่ได้ถาม`,{exact:true}).isVisible();
   const advice=composer.getByText(/^ช่องชื่อตัวเอกเขียนว่า/);
   await ready(page);
   await by('โหมดการเล่าเรื่อง').selectOption('name_story');await by('Rendering engine').selectOption('lemo');await by('รูปแบบเรื่อง').selectOption('one_world');
   await choosePeople(page,'p1');
-  assert.deepEqual([await from.inputValue(),await named(),await again()],['e3','ชัย (ตัวเอกของตอนก่อน)',true]);
+  assert.deepEqual([await from.inputValue(),await named(),await again()],['e3','ชัย (จากตอนก่อน)',true]);
   // Both names mean this person.
   for(const name of ['ชัย','ลุงชัย']){await hero.fill(name);assert.deepEqual([await from.inputValue(),await again(),await advice.count()],['e3',true,0],name);}
   // So does a longer one. Nobody asked for its number.
   await hero.fill('คุณลุงชัย');assert.deepEqual([await from.inputValue(),await asks('คุณลุงชัย'),await advice.count()],['e3',true,0]);
   await hero.fill('มะลิ');assert.deepEqual([await from.inputValue(),await again(),await advice.count()],['e3',true,0]);
-  await hero.fill('แบงค์');assert.equal(await from.inputValue(),'new');
-  await from.selectOption('e3');
-  await composer.getByText('ช่องชื่อตัวเอกเขียนว่า “แบงค์” แต่ตอนนั้นเป็นเรื่องของ “ชัย” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน',{exact:true}).waitFor();
+  // Nobody can tell whether another uncle is the same person: that begins another story, like the name of somebody else.
+  for(const name of ['พี่ชัย','ชัยวัฒน์','แบงค์']){await hero.fill(name);assert.equal(await from.inputValue(),name==='แบงค์'?'e1':'new',name);}
+  await hero.fill('พี่ชัย');await from.selectOption('e3');
+  await composer.getByText('ช่องชื่อตัวเอกเขียนว่า “พี่ชัย” แต่ตอนนั้นใช้ชื่อ “ชัย” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน',{exact:true}).waitFor();
+  await hero.fill('แบงค์');
+  await composer.getByText('ช่องชื่อตัวเอกเขียนว่า “แบงค์” แต่ตอนนั้นใช้ชื่อ “ชัย” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน',{exact:true}).waitFor();
   // A story outside the series called nobody, and the name of the series is the end of the name of the photo.
   await hero.fill('ชัย');await from.selectOption('e2');
   assert.deepEqual([await asks('ชัย'),await advice.count()],[true,0]);
-  await hero.fill('');assert.equal(await named(),'ลุงชัย (ตัวเอกของตอนก่อน)');
+  await hero.fill('');assert.equal(await named(),'ลุงชัย (จากตอนก่อน)');
   // Without the person from the photo the story is about somebody else who was there.
   await choosePeople(page,'p2');await from.selectOption('e3');
-  assert.deepEqual([await named(),await asks('ป้าแก้ว')],['ป้าแก้ว (ตัวเอกของตอนก่อน)',true]);
-  await from.selectOption('e1');assert.deepEqual([await named(),await again()],['แบงค์ (ตัวเอกของตอนก่อน)',true]);
-  await choosePeople(page,'p1');await from.selectOption('e3');await controls(page).start.click();await page.locator('.drawer').waitFor();
+  assert.deepEqual([await named(),await asks('ป้าแก้ว')],['ป้าแก้ว (จากตอนก่อน)',true]);
+  // A hero in no photo stays the hero, whoever is chosen.
+  for(const who of ['p2','p1']){await choosePeople(page,who);await from.selectOption('e1');assert.deepEqual([await named(),await again()],['แบงค์ (จากตอนก่อน)',true],who);}
+  // ชัย was the hero of e0, and its plan forgot to draw this person. The next story is still about ชัย.
+  await choosePeople(page,'p1','p2');await from.selectOption('e0');assert.deepEqual([await named(),await again()],['ชัย (จากตอนก่อน)',true]);
+  await from.selectOption('e3');await controls(page).start.click();await page.locator('.drawer').waitFor();
   const sent=drafts(state)[0].body;assert.deepEqual([sent.topic,sent.continues],['คนชื่อ ชัย ตอนต่อไป','e3']);
 });
+test('A name of the series that fits another photo as well does not change the main person',async({browser})=>{
+  // That clip called one of them by another name. Since then there is a photo of somebody whom this name fits as well or better.
+  const chai={...people[0],id:'p4',name:'ชัย'};
+  for(const [name,who,other] of [['ชัย',people[0],chai],['คุณลุงชัย',chai,people[0]]]){
+    const state=withPeople({characters:[chai,...people],episodes:[{...episodes[0],people:[who.id],hero:{name,photo:who.name},counted:[name,who.name]}]});
+    const {page,context}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true}),named=()=>by('ชื่อตัวเอก').getAttribute('placeholder');
+    const tick=person=>page.getByRole('checkbox',{name:new RegExp('^'+person.name)}).locator('b').click();
+    await ready(page);
+    await by('โหมดการเล่าเรื่อง').selectOption('name_story');await by('Rendering engine').selectOption('lemo');await by('รูปแบบเรื่อง').selectOption('one_world');
+    await tick(who);assert.equal(await named(),name+' (จากตอนก่อน)');
+    await tick(other);assert.equal(await named(),who.name+' (จากตอนก่อน)');
+    await composer.getByText(`“${other.name}” วาดจากรูป เพราะไม่ได้อยู่ในตอนนั้น`,{exact:true}).waitFor();
+    await controls(page).start.click();await page.locator('.drawer').waitFor();
+    const sent=drafts(state)[0].body;assert.deepEqual([sent.topic,sent.continues],[`คนชื่อ ${who.name} ตอนต่อไป`,'e3']);
+    await context.close();
+  }
+});
+test('Two cards with one name are one person in the texts',async({browser,state})=>{
+  // The second card has another photo than that clip. The one that is chosen first counts.
+  Object.assign(state,withPeople({characters:[...people,{...people[0],id:'p5'}],episodes:[{...episodes[0],people:['p1','p5'],redrawn:['p5']}]}));
+  const {page}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true}),cards=page.getByRole('checkbox',{name:/^ลุงชัย/});
+  await ready(page);
+  await by('Rendering engine').selectOption('lemo');await by('รูปแบบเรื่อง').selectOption('one_world');await by('ใช้ตัวละครจากรูปในเรื่องทั่วไป').check();
+  for(const [order,line] of [[[0,1],'ใช้ตัวละคร “ลุงชัย” ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา เสื้อผ้า และสไตล์ภาพเหมือนเดิม'],[[1,0],'“ลุงชัย” วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น']]){
+    for(const n of order)await cards.nth(n).locator('b').click();
+    assert.deepEqual(await composer.locator('.story-before .hint div').allInnerTexts(),[line,remembers]);
+    for(const n of order)await cards.nth(n).locator('b').click();
+  }
+});
 test('An example of the telling is out of date when other people change the topic of the series',async({browser})=>{
-  const state=withPeople({episodes:[{...episodes[0],people:['p1','p2'],hero:'ชัย',counted:['ชัย','ลุงชัย']}]}),known=state.answer;
+  const state=withPeople({episodes:[{...episodes[0],people:['p1','p2'],hero:{name:'ชัย',photo:'ลุงชัย'},counted:['ชัย','ลุงชัย']}]}),known=state.answer;
   state.status.ai_suggestions=true;
   state.answer=(method,p,body)=>p.includes('/narration-previews')?[{status:'done',model:'gpt-6.2-sol',narration_style:'auto',source_characters:0,example:{text:'ชัยเปิดประตูออกไปอีกครั้ง',notes:[]}}]:known(method,p,body);
   const {page}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true});
@@ -1376,6 +1412,38 @@ test('Somebody who is uploaded again finds the earlier clip at once',async({brow
   await page.getByLabel('ชื่อตัวละคร',{exact:true}).fill('ลุงชัย');await page.getByRole('button',{name:'สร้างตัวละคร',exact:true}).click();
   await until(async()=>await by(goOn).isVisible()&&await by(goOn).inputValue()==='e3','the earlier clip');
   assert.deepEqual(await composer.locator('.story-before .hint div').allInnerTexts(),['“ลุงชัย” วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น',remembers]);
+});
+test('A photo is sent once, also when the people are drawn again while it is analysed',async({browser})=>{
+  for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
+    const state=withPeople(),{page,context}=await open(browser,{width,height,state}),known=state.answer,sent=()=>state.requests.filter(r=>r.method==='POST'&&r.path==='/app/api/studio/characters');
+    const form=page.locator('.charnew'),buttons=()=>form.getByRole('button').evaluateAll(all=>all.map(b=>[b.textContent,b.disabled])),busy=[['กำลังวิเคราะห์รูป…',true],['ยกเลิก',true]];
+    const other=page.getByRole('checkbox',{name:/^ป้าแก้ว/}).getByRole('button',{name:'อัปเดตรูป'});
+    let answer;state.answer=(method,p,body)=>method==='POST'&&p==='/app/api/studio/characters'?new Promise(done=>{answer=done;}):known(method,p,body);
+    const press=async()=>{const before=sent().length;await form.getByRole('button',{name:'สร้างตัวละคร',exact:true}).click();await until(()=>sent().length>before,'the photo');};
+    const begin=async()=>{await ready(page);await page.getByLabel('ใช้ตัวละครจากรูปในเรื่องทั่วไป',{exact:true}).check();};
+    await begin();
+    const chooser=page.waitForEvent('filechooser');
+    await page.getByRole('button',{name:'+ อัปโหลดรูปเป็นตัวละคร'}).click();
+    await (await chooser).setFiles({name:'new.png',mimeType:'image/png',buffer:await page.screenshot({clip:{x:0,y:0,width:48,height:48}})});
+    await page.getByLabel('ชื่อตัวละคร',{exact:true}).fill('ตาโต');await press();
+    await choosePeople(page,'p1');assert.deepEqual([await buttons(),await off(other),await off(page.getByLabel('ชื่อตัวละคร',{exact:true}))],[busy,true,true],'Somebody else is ticked meanwhile');
+    if(output)await page.locator('.composer .chars').filter({has:form}).screenshot({path:path.join(output,name+'-photo-analysed.png'),animations:'disabled'});
+    await page.evaluate(()=>{document.querySelector('.composer').dataset.before='yes';return load();});await page.locator('.composer:not([data-before])').waitFor();
+    await begin();assert.deepEqual(await buttons(),busy,'The tab was drawn anew');
+    // What went wrong is read where the owner looks now, and everything can be sent again.
+    answer([{error:'ไม่เห็นคนในรูป ลองรูปที่เห็นหน้าและลำตัวชัดๆ'},422]);
+    await page.getByRole('alert').getByText('ไม่เห็นคนในรูป ลองรูปที่เห็นหน้าและลำตัวชัดๆ',{exact:true}).waitFor();
+    assert.deepEqual([await buttons(),await off(other),await page.getByLabel('ชื่อตัวละคร',{exact:true}).inputValue()],[[['สร้างตัวละคร',false],['ยกเลิก',false]],false,'ตาโต']);
+    await press();assert.equal(await page.getByText('ไม่เห็นคนในรูป ลองรูปที่เห็นหน้าและลำตัวชัดๆ',{exact:true}).count(),0);
+    await choosePeople(page,'p2');
+    const made={...people[0],id:'p9',name:'ตาโต'};state.answer=(method,p,body)=>p==='/app/api/studio/characters'?[{characters:[made,...people],episodes}]:known(method,p,body);
+    answer([{character:made},201]);
+    await form.waitFor({state:'detached'});
+    assert.deepEqual([sent().map(r=>r.body.name),await page.getByRole('checkbox',{name:/^(ตาโต|ป้าแก้ว)/}).evaluateAll(all=>all.map(c=>c.getAttribute('aria-checked')))],[['ตาโต','ตาโต'],['true','true']]);
+    // The next photo is another order.
+    await other.click({trial:true});await page.getByRole('button',{name:'+ อัปโหลดรูปเป็นตัวละคร'}).waitFor();
+    assert.deepEqual(state.errors,[]);await context.close();
+  }
 });
 test('People who are not used, and a name from the series, leave a story of any topic alone',async({browser,state})=>{
   Object.assign(state,withPeople());

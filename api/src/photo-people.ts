@@ -14,20 +14,29 @@ export type Chosen = {id?: string; name: string; look?: unknown; after?: string;
 export type Earlier = {job_id: string; source_key: string; style: string; people: string[]};
 type Query = {query: (sql: string, args?: any[]) => Promise<{rows: any[]}>};
 
+/** A name as a part of a pattern, and what stands between two words. */
+const literally = (name: string) => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'), GAP = '[^\\p{L}\\p{M}\\p{N}]';
 /** "ลุงชัย (ตอนหนุ่ม)" and "ลุงชัยวัยเด็ก" are ลุงชัย, "ลุงชัยวัฒน์" is somebody else. */
-function isNamed(who: string, name: string) {
-  const exactly = name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-  return new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}])${exactly}($|[^\\p{L}\\p{M}\\p{N}]|ตอน|วัย|สมัย)`, 'u').test(who);
-}
-/** A person is known by the name. Two people on the page never share one, nobody is renamed, and who was removed and uploaded again has it still. */
+const isNamed = (who: string, name: string) => new RegExp(`(^|${GAP})${literally(name)}($|${GAP}|ตอน|วัย|สมัย)`, 'u').test(who);
+/** A person is known by the name. Nobody is renamed, and who was removed and uploaded again has it still. */
 const same = (a: Chosen, b: Chosen) => a.name.toLowerCase() === b.name.toLowerCase();
-/** The same in a query: what is stored of them now, as `c`, with the name by which a draft knows each of them. */
-export const KNOWN = (names: string) => `unnest(${names}::text[]) AS known(name) JOIN characters c ON lower(c.name)=lower(known.name)`;
+/** Two older cards can have one name. They are one person, and the card that was chosen first counts. */
+export const eachOnce = <P extends Chosen>(people: P[]) => people.filter((person, i) => people.findIndex(one => same(one, person)) === i);
+/** What is stored of this person now, for a query: the card that was chosen, or else the newest one. */
+export const CARD = (name: string, id: string) => `characters WHERE lower(name)=lower(${name}) ORDER BY id::text=${id} DESC, created_at DESC LIMIT 1`;
+/** And of all people of a draft, as `c`, with the name by which the draft knows each of them. The query gets them from `known`. */
+export const CARDS = (people: string) => `jsonb_to_recordset(${people}::jsonb) AS known(id text, name text) CROSS JOIN LATERAL (SELECT * FROM ${CARD('known.name', 'known.id')}) c`;
+export const known = (people: Chosen[]) => JSON.stringify(people.map(({id, name}) => ({id, name})));
 /** Whom a topic of the series names. The page begins it with one of these. */
 const named = (topic: string) => /^คนชื่อ (.+?) (?:ในประเทศไทย|ตอนต่อไป)/.exec(topic)?.[1];
 /** One person can have two names: the series calls ลุงชัย only ชัย. */
 const alike = (a: string, b: string) => a.endsWith(b) || b.endsWith(a);
-const called = <P extends Chosen>(people: P[], name?: string) => name ? people.find(person => person.name === name) ?? people.find(person => alike(person.name, name)) : undefined;
+/** Who of them is meant by this name. คุณยายแก้ว is ยายแก้ว, and แก้ว only when nobody fits better. */
+function called<P extends Chosen>(people: P[], name?: string): P | undefined {
+  if (!name) return;
+  const fits = (person: P) => Math.min(person.name.length, name.length);
+  return people.find(person => person.name === name) ?? people.filter(person => alike(person.name, name)).sort((a, b) => fits(b) - fits(a))[0];
+}
 /** The main person first: the hero of the series, whom the topic names, or else whoever is first already. Of two names in one place the longer one is meant. */
 export function mainFirst<P extends Chosen>(people: P[], topic: string, hero = named(topic)): P[] {
   const [first] = people.filter(({name}) => topic.includes(name)).sort((a, b) => topic.indexOf(a.name) - topic.indexOf(b.name) || b.name.length - a.name.length), main = called(people, hero) ?? first;
@@ -88,9 +97,10 @@ async function finished(db: Query, id: unknown): Promise<Clip | undefined> {
 /** Whom a clip of the series is about, and for whose number it asked. Without a name in the topic the question says how the writer calls one of its people. */
 function hero({story_mode, topic, characters, script}: Clip) {
   if (story_mode !== 'name_story') return;
-  const said = script.join('').replace(/[\s“”"]/g, ''), people = characters.map(person => person.name).sort((a, b) => b.length - a.length);
-  const short = /คนชื่อ(.+?)(?:ใน|ทั่ว|ทั้ง|ที่|มีกี่|กี่คน)/.exec(said)?.[1];
-  return named(topic) ?? people.find(name => said.includes('คนชื่อ' + name.replace(/\s/g, ''))) ?? (called(characters, short) && short);
+  // How the name goes on behind "คนชื่อ" is only known of people from photos: ต้น is not meant in "คนชื่อต้นข้าวในประเทศไทย".
+  const asked = (who: string, end: string) => new RegExp(`คนชื่อ${GAP}*(${who})(?:${GAP}|ใน|ทั่ว|ทั้ง|ที่|${end})`, 'u').exec(script.join(' '))?.[1];
+  const people = characters.map(person => person.name).sort((a, b) => b.length - a.length), other = asked('.+?', 'มีกี่|กี่คน');
+  return named(topic) ?? people.find(name => asked(literally(name).replace(/\s+/g, '\\s*'), 'มี|กี่|$')) ?? (called(characters, other) && other);
 }
 /** Who from a photo is seen in this clip, the main person first. */
 const cast = (clip: Clip) => mainFirst(clip.characters, clip.topic, hero(clip)).filter(({name}) => clip.acting.some(who => isNamed(who, name)));
@@ -103,22 +113,23 @@ const earlierPart = (clip: Clip) => clip.characters.find(person => person.after)
 const samePhoto = (size = '') => `lower(r.name)=lower(c.name) AND ${size}(r.reference_image)=${size}(c.reference_image)`;
 
 /** The clips with which a new story can go on, the newest part of a story first, for the people on the page. `redrawn` are those with
- *  another photo since then, `hero` is whom a clip of the series calls so, and `counted` are the names whose number nobody needs to hear again. */
+ *  another photo since then, and `counted` are the names whose number nobody needs to hear again. `hero` is whom a clip of the series is about:
+ *  the name that it uses, and the one of the photo if there is one. */
 export async function finishedStories(db: Query, today: {id: string; name: string; has_photo: boolean}[]) {
   // A part keeps its place when the owner makes another version of it or repairs its words.
   const clips: (Clip & {made_at: string; versions: string[]})[] = (await db.query(`${STORIES}
     SELECT * FROM (SELECT DISTINCT ON (line.story) line.story, ${CLIP} FROM line, ${FINISHED} AND line.id=d.id ORDER BY line.story, j.created_at DESC) AS newest
     JOIN (SELECT line.story, min(j.created_at) AS made_at, jsonb_agg(v.id) AS versions FROM line JOIN drafts v USING (id) JOIN jobs j ON j.id=v.job_id GROUP BY 1) AS versions USING (story)
-    ORDER BY made_at DESC LIMIT 60`)).rows;
+    ORDER BY made_at DESC`)).rows, shown = clips.slice(0, 60);
   // Photos are large. For a list their size tells enough without reading them.
   const unchanged = new Set((await db.query(`SELECT r.job_id, c.id FROM creative_job_references r JOIN characters c ON ${samePhoto('octet_length')} WHERE r.job_id=ANY($1::uuid[])`,
-    [clips.map(clip => clip.job_id)])).rows.map(({job_id, id}) => job_id + id));
+    [shown.map(clip => clip.job_id)])).rows.map(({job_id, id}) => job_id + id));
   const at = new Map(clips.flatMap(clip => clip.versions.map(id => [id, clip] as const)));
-  return clips.map(clip => {
-    const parts: Clip[] = [], people = cast(clip).flatMap(person => today.find(one => same(one, person)) ?? []);
+  return shown.map(clip => {
+    const parts: Clip[] = [], people = cast(clip).flatMap(person => today.filter(one => same(one, person))), name = hero(clip), who = called(clip.characters, name);
     for (let part: Clip | undefined = clip; part && parts.length <= BEFORE; part = at.get(earlierPart(part) ?? '')) parts.push(part);
     return {id: clip.id, number: clip.number, title: clip.title, made_at: clip.made_at, people: people.map(({id}) => id),
-      redrawn: people.filter(({id, has_photo}) => has_photo && !unchanged.has(clip.job_id + id)).map(({id}) => id), hero: hero(clip), counted: counted(parts)};
+      redrawn: people.filter(({id, has_photo}) => has_photo && !unchanged.has(clip.job_id + id)).map(({id}) => id), hero: name && {name, photo: (who && people.find(one => same(one, who)) || who)?.name}, counted: counted(parts)};
   });
 }
 
@@ -170,8 +181,8 @@ async function drawing(db: Query, people: Chosen[]): Promise<Earlier | undefined
   // Every scene of it holds the whole world with its people.
   const job = (await db.query('SELECT id, error, package, stage_results FROM jobs WHERE id=$1', [clip.job_id])).rows[0], scenes = finishedScenes(job);
   const source_key = job.package.creative.selection.plan.scenes.map((scene: Scene) => scenes.get(scene.seg)?.source_key).find(Boolean);
-  const others: string[] = (await db.query(`SELECT known.name FROM ${KNOWN('$2')} WHERE c.reference_image IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM creative_job_references r WHERE r.job_id=$1 AND ${samePhoto()})`, [clip.job_id, wanted.map(person => person.name)])).rows.map(({name}) => name);
+  const others: string[] = (await db.query(`SELECT known.name FROM ${CARDS('$2')} WHERE c.reference_image IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM creative_job_references r WHERE r.job_id=$1 AND ${samePhoto()})`, [clip.job_id, known(wanted)])).rows.map(({name}) => name);
   const names = wanted.filter(person => !others.includes(person.name) && cast(clip).some(one => same(one, person))).map(person => person.name);
   return source_key && names.length ? {job_id: clip.job_id, source_key, style: clip.style, people: names} : undefined;
 }
