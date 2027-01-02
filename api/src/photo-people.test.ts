@@ -406,8 +406,11 @@ test('a person who was removed and uploaded again is known by the name',async()=
   assert.deepEqual([listedLatin.people,listedLatin.redrawn],[[mali],[]]);
   assert.deepEqual((await approve(await written([mali],{topic:'Mali ไปตลาด',continues:latin.id},renamed({ยาย:'MALI'})))).creative.earlier.people,['MALI']);
   // The photo of a waiting draft is named like the person in its plan.
-  const waits=await written([mali],{topic:'Mali ไปวัด',continues:latin.id},renamed({ยาย:'MALI'}));await query('DELETE FROM characters WHERE id=$1',[mali]);await person('mali',photo('Mali'));
-  const kept=await approve(waits);assert.deepEqual([kept.creative.earlier.people,await photos(kept.job)],[['MALI'],[{name:'MALI',reference_image:photo('Mali')}]]);
+  const waits=()=>written([mali],{topic:'Mali ไปวัด',continues:latin.id},renamed({ยาย:'MALI'})),usualLatin=await waits(),newLatin=await waits();
+  await query('DELETE FROM characters WHERE id=$1',[mali]);const small=await person('mali',photo('Mali'));
+  const kept=await approve(usualLatin);assert.deepEqual([kept.creative.earlier.people,await photos(kept.job)],[['MALI'],[{name:'MALI',reference_image:photo('Mali')}]]);
+  await query('UPDATE characters SET reference_image=$2 WHERE id=$1',[small,third]);
+  const replaced=await approve(newLatin);assert.deepEqual([replaced.creative.earlier,await photos(replaced.job)],[undefined,[{name:'MALI',reference_image:third}]]);
   // The pictures of two people were mixed up. After the repair both have another one.
   const swapped=renamed({ยาย:'ยายดำ',หลาน:'หลานของยายดำ'}),pair=[await person('ยายดำ'),await person('หลานของยายดำ')],mixed=await clip(pair,{},swapped);
   await query('UPDATE characters a SET reference_image=b.reference_image FROM characters b WHERE a.id=ANY($1::uuid[]) AND b.id=ANY($1::uuid[]) AND a.id<>b.id',[pair]);
