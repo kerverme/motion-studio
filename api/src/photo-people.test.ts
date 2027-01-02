@@ -157,7 +157,7 @@ test('a face that the camera never comes near is a point for the writer and the 
 
 test('a name inside the name of somebody else is not that person',()=>{
   const seen=(name:string,...characters:string[])=>!peopleProblems([{name}],{shots:[{seg:'s1',characters}]}).length;
-  for(const [name,who] of [['แม่','แม่ค้า'],['ชัย','ลุงชัยวัฒน์'],['ลุงชัย','ลุงชัยวัฒน์'],['ต้น','ต้นข้าว']])assert.ok(!seen(name,who),`${who} is not ${name}`);
+  for(const [name,who] of [['แม่','แม่ค้า'],['ชัย','พิชัย'],['ชัย','ลุงชัยวัฒน์'],['ลุงชัย','ลุงชัยวัฒน์'],['ต้น','ต้นข้าว']])assert.ok(!seen(name,who),`${who} is not ${name}`);
   for(const who of ['ลุงชัย','ลุงชัย (ตอนหนุ่ม)','ลุงชัย, ยืนรอ','คุณ ลุงชัย','ลุงชัยวัยเด็ก','ลุงชัยตอนหนุ่ม','ลุงชัยสมัยเรียน'])assert.ok(seen('ลุงชัย','แม่ค้า',who),who);
   assert.ok(seen('ตั้ม (พี่)','ตั้ม (พี่)'));
 });
@@ -176,6 +176,7 @@ test('the writer of a story in one world makes the chosen person the main one an
   const friend=await person('แก้ว');
   assert.equal(await main([child,grandma],'วันที่ยายแก้วพาหลานแก้วไปตลาด'),'ยายแก้ว');
   assert.equal(await main([friend,child],'หลานแก้วหลงทาง'),'หลานแก้ว');
+  assert.equal(await main([friend,await person('แก้วตา')],'แก้วตาไปโรงเรียน'),'แก้วตา');
   assert.equal(await main([child,grandma],'วันหนึ่งที่ตลาด'),'หลานแก้ว','Nobody is named: the first one that the owner chose');
 });
 
@@ -235,6 +236,12 @@ test('an earlier clip counts only for the people who act in it, and keeps its ma
   assert.equal(alone.status,422);assert.match(((await alone.json()) as any).error,/^ตอนที่เลือกไว้ไม่มีตัวละครจากรูปที่เลือก/);
   const said=async(topic:string)=>/(\S+) is the main person/.exec((await asked(await create([child,grandma],{topic,continues:draft}))).said)![1];
   assert.deepEqual([await said('วันที่ฝนตก'),await said('หลานพิมพ์ออกไปข้างนอก')],['ยายพิมพ์','หลานพิมพ์']);
+  // That clip is written again without one of them while the next one waits. Its newest version counts, and there is nobody to take over.
+  const waits=await written([grandma,child],{topic:'พิมพ์กลับบ้าน',continues:draft},names),shown=async()=>(await view('/app/api/studio/drafts/'+waits)).continues.redrawn;
+  assert.deepEqual(await shown(),[]);
+  const again=((await (await send('/app/api/studio/drafts/'+draft+'/rewrite',{note:'ให้ยายไปคนเดียว'})).json()) as any).id,without=board(renamed({ยาย:'ยายพิมพ์',หลาน:'แมว'}));
+  assert.equal((await write(again,[plan(without),plan(without),plan(without),submit])).status,'ready');await finish((await approve(again)).job,++episodes);
+  assert.deepEqual(await shown(),['หลานพิมพ์']);assert.deepEqual((await approve(waits)).creative.earlier.people,['ยายพิมพ์']);
 });
 
 test('the writer hears what happened in the earlier clip, and the series does not count the name again',async()=>{
@@ -268,10 +275,12 @@ test('the series asks for a name that no earlier clip has counted',async()=>{
   assert.deepEqual(await counted(),{[tale1.id]:[],[friend.id]:['บอย']});
   for(const before of [tale1,friend])assert.match(await rules('คนชื่อ ตุ้ม ตอนต่อไป: ตุ้มหลงทาง',before.id),asks);
   assert.match(await rules('คนชื่อ บอย ตอนต่อไป: บอยหลงทาง',friend.id),again);
+  await query(`UPDATE drafts SET draft=jsonb_set(draft,'{script,0,text}','"มีคนชื่อ ตุ้ม อยู่คนหนึ่ง"') WHERE id=$1`,[tale1.id]);
+  assert.deepEqual((await counted())[tale1.id],[],'Outside the series these words are no count');
   // Once it was asked, every later part knows it, also behind a part that was told outside the series.
   const first=await clip([tum],{story_mode:'name_story',topic:'คนชื่อ ตุ้ม ในประเทศไทย มีกี่คน แล้วต่อด้วยเรื่อง: รถเมล์',continues:tale1.id},change),outside=await clip([tum],{topic:'ตุ้มไปทะเล',continues:first.id},change);
   assert.deepEqual([(await counted())[first.id],(await counted())[outside.id]],[['ตุ้ม'],['ตุ้ม']]);
-  assert.match(await rules('คนชื่อ ตุ้ม ตอนต่อไป: ตุ้มกลับบ้าน',outside.id),again);
+  for(const topic of ['คนชื่อ ตุ้ม ตอนต่อไป: ตุ้มกลับบ้าน','วันที่ฝนตกทั้งวัน'])assert.match(await rules(topic,outside.id),again);
   // Without a name in the topic the writer chose one, and the words of the clip tell which.
   const chosen=await clip([tum],{story_mode:'name_story',topic:'วันแรกที่โรงเรียนใหม่'},change);assert.deepEqual((await counted())[chosen.id],[]);
   await query(`UPDATE drafts SET draft=jsonb_set(draft,'{script,0,text}','"คนชื่อ ตุ้ม ในไทยมีกี่คนนะ"') WHERE id=$1`,[chosen.id]);
@@ -338,6 +347,15 @@ test('a person who was removed and uploaded again is known by the name',async()=
   assert.deepEqual((await approve(await next(same))).creative.earlier.people,['ยายแดง']);
   const other=await again(photo('ยายแดง ผมสั้น'));assert.deepEqual(await listed(),{people:[other],redrawn:[other]});
   const draft=await next(other);assert.deepEqual((await view('/app/api/studio/drafts/'+draft)).continues.redrawn,['ยายแดง']);assert.ok(!('earlier' in (await approve(draft)).creative));
+  // Small and capital letters make no other person.
+  const episode=async(id:string)=>(await view('/app/api/studio/characters')).episodes.find((e:any)=>e.id===id),old=await person('Mali'),latin=await clip([old],{},renamed({ยาย:'Mali'}));
+  await query('DELETE FROM characters WHERE id=$1',[old]);const mali=await person('MALI',photo('Mali')),listedLatin=await episode(latin.id);
+  assert.deepEqual([listedLatin.people,listedLatin.redrawn],[[mali],[]]);
+  assert.deepEqual((await approve(await written([mali],{topic:'Mali ไปตลาด',continues:latin.id},renamed({ยาย:'MALI'})))).creative.earlier.people,['MALI']);
+  // The pictures of two people were mixed up. After the repair both have another one.
+  const swapped=renamed({ยาย:'ยายดำ',หลาน:'หลานของยายดำ'}),pair=[await person('ยายดำ'),await person('หลานของยายดำ')],mixed=await clip(pair,{},swapped);
+  await query('UPDATE characters a SET reference_image=b.reference_image FROM characters b WHERE a.id=ANY($1::uuid[]) AND b.id=ANY($1::uuid[]) AND a.id<>b.id',[pair]);
+  assert.deepEqual((await episode(mixed.id)).redrawn,pair);assert.ok(!('earlier' in (await approve(await written(pair,{topic:'ยายดำไปวัด',continues:mixed.id},swapped))).creative));
 });
 
 test('a story that an idea begins twice does not go on with itself',async()=>{

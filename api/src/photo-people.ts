@@ -19,7 +19,8 @@ function isNamed(who: string, name: string) {
   const exactly = name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
   return new RegExp(`(^|[^\\p{L}\\p{M}\\p{N}])${exactly}($|[^\\p{L}\\p{M}\\p{N}]|ตอน|วัย|สมัย)`, 'u').test(who);
 }
-const same = (a: Chosen, b: Chosen) => a.id === b.id || a.name.toLowerCase() === b.name.toLowerCase();
+/** A person is known by the name. Two people on the page never share one, nobody is renamed, and who was removed and uploaded again has it still. */
+const same = (a: Chosen, b: Chosen) => a.name.toLowerCase() === b.name.toLowerCase();
 /** The main person first: whom the topic names, or else whoever is first already. Of two names in one place the longer one is meant. */
 export function mainFirst<P extends Chosen>(people: P[], topic: string): P[] {
   const [main] = people.filter(({name}) => topic.includes(name)).sort((a, b) => topic.indexOf(a.name) - topic.indexOf(b.name) || b.name.length - a.name.length);
@@ -85,9 +86,8 @@ const counted = (clips: Clip[]) => [...new Set(clips.filter(clip => clip.story_m
 const BEFORE = 5;
 const earlierPart = (clip: Clip) => clip.characters.find(person => person.after)?.after;
 
-// Another photo of a person since that clip was ordered means another look. Somebody who was removed and uploaded again is known by
-// the name. An old person with a small picture alone has none to compare.
-const samePhoto = (size = '') => `(r.reference_id=c.id OR lower(r.name)=lower(c.name)) AND ${size}(r.reference_image)=${size}(c.reference_image)`;
+// Another photo of a person since that clip was ordered means another look. An old person with a small picture alone has none to compare.
+const samePhoto = (size = '') => `lower(r.name)=lower(c.name) AND ${size}(r.reference_image)=${size}(c.reference_image)`;
 
 /** The clips with which a new story can go on, the newest part of a story first, for the people on the page. `redrawn` are those with
  *  another photo since then, and `counted` the names whose number nobody needs to hear again. */
