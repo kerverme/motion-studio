@@ -1293,6 +1293,21 @@ test('The series goes on with the name by which it called the person from the ph
   await choosePeople(page,'p1');await from.selectOption('e3');await controls(page).start.click();await page.locator('.drawer').waitFor();
   const sent=drafts(state)[0].body;assert.deepEqual([sent.topic,sent.continues],['คนชื่อ ชัย ตอนต่อไป','e3']);
 });
+test('An example of the telling is out of date when other people change the topic of the series',async({browser})=>{
+  const state=withPeople({episodes:[{...episodes[0],people:['p1','p2'],hero:'ชัย',counted:['ชัย','ลุงชัย']}]}),known=state.answer;
+  state.status.ai_suggestions=true;
+  state.answer=(method,p,body)=>p.includes('/narration-previews')?[{status:'done',model:'gpt-6.2-sol',narration_style:'auto',source_characters:0,example:{text:'ชัยเปิดประตูออกไปอีกครั้ง',notes:[]}}]:known(method,p,body);
+  const {page}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true});
+  await ready(page);
+  await by('โหมดการเล่าเรื่อง').selectOption('name_story');await by('Rendering engine').selectOption('lemo');await by('รูปแบบเรื่อง').selectOption('one_world');
+  await choosePeople(page,'p1');
+  await page.evaluate(()=>{for(const box of document.querySelectorAll('.composer details'))box.open=true;});
+  await composer.getByRole('button',{name:'ดูตัวอย่างการเล่า',exact:true}).click();
+  const example=composer.getByText('ชัยเปิดประตูออกไปอีกครั้ง',{exact:true}),old=composer.getByText('คุณเปลี่ยนข้อมูลหรือสไตล์แล้ว กดดูตัวอย่างใหม่เพื่อให้ตรงกับตัวเลือกปัจจุบัน',{exact:true});
+  await example.waitFor();
+  await choosePeople(page,'p2');await old.waitFor();assert.equal(await example.count(),0);
+  await choosePeople(page,'p1');await example.waitFor();assert.equal(await old.count(),0);
+});
 test('The owner can have a face drawn from the photo again and go on with the same story',async({browser})=>{
   for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
     const state=withPeople(),{page,context}=await open(browser,{width,height,state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true});
