@@ -30,7 +30,7 @@ import { PgSpendStore, SpendGuard, SpendCapError, firecrawlUsdPerCredit, guarded
 import { extractWebEvidence, verifySources, searchWeb, sourceKey, savedResearchEvidence, webObservedAt, type Seen, type SourceVerification, type WebEvidence } from './source-evidence.js';
 import { Storyboard, reviseStoryboard, validateStoryboardDraft, personCalls, withDepictionPolicy, type StoryboardT } from './storyboard.js';
 import { WORLD_SCENE_SECS, isWorld, recentWorlds, storyForms, worldAnswer, worldFeedback, worldInstructions, worldNotes, worldProblems, worldRests, worldSounds } from './one-world.js';
-import { PEOPLE_ACT, finishedStories, goOn, goesOn, peopleProblems, storySoFar, worldPeople, type Chosen } from './photo-people.js';
+import { PEOPLE_ACT, finishedStories, goOn, goesOn, mainFirst, peopleProblems, storySoFar, worldPeople, type Chosen } from './photo-people.js';
 import { HOOK_CHARS, HOOK_SECS, LEMO_CPS, MAX_STORY_RETURNS, REHOOK_SECS, STORY_LIMITS, storyFeedback, storyNotes, storyProblems, type StoryProblem } from './story-gate.js';
 import { draftRequest } from './draft-request.js';
 import { IS_STUDIO_DRAFT, STUDIO_DRAFT_BY_ID, DAILY_STUDIO_DRAFT_COUNT, DRAFT_SCENE_PROGRESS, REVIEW_NOTICE, shownError, waitsForReview, withReviewNotice } from './studio-draft-queries.js';
@@ -1574,7 +1574,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       const cw = (await db.query('SELECT payload FROM community_winners WHERE id=$1', [row.community_id])).rows[0];
       if (cw) userText += communityBlock(cw.payload);
     }
-    const reqChars: ReqChar[] = Array.isArray(row.characters) ? row.characters : [];
+    const people: ReqChar[] = Array.isArray(row.characters) ? row.characters : [], reqChars = active.world ? mainFirst(people, row.topic) : people;
     if (reqChars.length) {
       userText += `\n\nRequired characters (reference images follow): ${reqChars.map(c => JSON.stringify({name:c.name,look:((({backdrop,...look})=>look)(c.look))})).join('\n')}. ` +
         (active.world ? worldPeople(reqChars.map(c => c.name)) :
@@ -1590,9 +1590,9 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
       ? `\n\nRecent episodes, newest first — ${directionVersion===1?'use for inspiration without breaking this story’s causal continuity':'use a different format than the last two and do not repeat a scene sequence'}:\n${recent.map((r) => `- "${r.title}" | format: ${r.format || 'classic quiz'} | style: ${r.style} | music: ${r.music || '-'} | scenes: ${r.types.join(' > ')}`).join('\n')}`
       : `\n\nEarlier episodes used the classic order hook > number > myth > quiz > reveal > close; choose a different format.`;
     if (active.world) {
-      const before = await storySoFar(db, reqChars);
-      if (before) active.again = true;
-      userText += before + await recentWorlds(db, researchJob, row.topic);
+      const before = await storySoFar(db, reqChars, row.topic);
+      if (before?.counted) active.again = true;
+      userText += (before?.text ?? '') + await recentWorlds(db, researchJob, row.topic);
     }
     const model = row.model && MODEL_RE.test(row.model) ? row.model : MODEL;
     const effort = useEffort ?? REASONING;
@@ -2557,7 +2557,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
 
   app.get('/app/api/studio/characters', g, async (c) => {
     const r = await pool.query('SELECT id, name, look, thumb, created_at, (backdrop IS NOT NULL) AS has_backdrop, (reference_image IS NOT NULL) AS has_photo FROM characters ORDER BY created_at DESC LIMIT 60');
-    return c.json({ characters: r.rows, episodes: await finishedStories(pool) });
+    return c.json({ characters: r.rows, episodes: await finishedStories(pool, r.rows) });
   });
 
   app.post('/app/api/studio/characters', g, async (c) => {
@@ -2900,7 +2900,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const chars = ids.length ? (await pool.query('SELECT id, name, look, backdrop FROM characters WHERE id = ANY($1::uuid[]) ORDER BY array_position($1::uuid[], id)', [ids])).rows.map((x: any) => ({ id: x.id, name: x.name, look: x.backdrop ? { ...x.look, backdrop: x.backdrop } : x.look })) : [];
     let before: Awaited<ReturnType<typeof goOn>> | null = null;
     if (b.continues !== undefined && b.continues !== null) {
-      try { before = await goOn(pool, b.continues, creative?.settings, chars); creative.settings = before.settings; }
+      try { before = await goOn(pool, {id: b.continues, anew: b.anew === true}, creative?.settings, chars); creative.settings = before.settings; }
       catch (e) { return c.json({error: e instanceof Error ? e.message : String(e)}, 422); }
     }
     const style = typeof b.style === 'string' && (STYLES[b.style] || b.style==='auto') ? b.style : 'classic';
