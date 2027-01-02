@@ -166,7 +166,8 @@ test('the writer of a story in one world makes the chosen person the main one an
   const grandma=await person('ยายแก้ว'),child=await person('หลานแก้ว');
   const {said}=await asked(await create([grandma,child]));
   assert.match(said,/Required characters \(reference images follow\).*"name":"ยายแก้ว"/);assert.match(said,/ยายแก้ว is the main person of this story, unless the topic names somebody else, and acts/);assert.match(said,/spelled exactly like this, in characters/);
-  assert.match(said,/creative\.identity\.characters describes them as the photo shows them/);assert.match(said,/face a spot of its own.*within the first two scenes/);
+  assert.match(said,/creative\.identity\.characters describes them as the photo shows them/);assert.match(said,/Where look says something else, the photo counts/);
+  assert.match(said,/face a spot of its own.*nothing held in front of it, within the first two scenes/);assert.match(said,/What happens to them is a fable, never searched for, unless the owner's text tells it/);
   const without=await asked(await create([]));
   assert.doesNotMatch(without.said,/photo|Required characters/,'A story without a photo is written as before');
   assert.doesNotMatch(without.rules,/THE NAME:/,'Only the series asks for a name');
@@ -292,7 +293,7 @@ test('the approved job names the drawing of the earlier clip for every person wh
   assert.deepEqual((await approve(copy)).creative.earlier,{...drawn,people:['ยายจันทร์','หลานจันทร์']});
   // A replaced photo means another look: that person is drawn from it.
   const told=await asked(await create([grandma,child],{topic:'จันทร์ดูดาว',continues:first.id}));
-  assert.match(told.said,/Describe ยายจันทร์ in creative\.identity\.characters with the words used there, clothes included/);
+  assert.match(told.said,/Describe ยายจันทร์ in creative\.identity\.characters with the words used there, clothes included, also where the photo shows something else, unless/);
   assert.match(told.said,/The looks of หลานจันทร์ come from the photo again: describe what it shows, not what was written there/);
   const mixed=await next('จันทร์หลงทาง');
   assert.deepEqual((await shown(mixed)).redrawn,['หลานจันทร์']);assert.deepEqual((await approve(mixed)).creative.earlier,{...drawn,people:['ยายจันทร์']});

@@ -49,8 +49,9 @@ export function peopleProblems(people: Chosen[], {shots = [], creative}: Board):
 /** What the writer of a story in one world is told about them, below their looks. */
 export const worldPeople = (names: string[]) => `${names[0]} is the main person of this story, unless the topic names somebody else, and acts on the thing that carries the idea.${names.length > 1 ? ' The others have a part that changes what happens.' : ''}
 - Each of them acts in at least a third of the scenes and is named there, spelled exactly like this, in characters of the shot and of its creative scene.
-- creative.identity.characters describes them as the photo shows them: outline of the face, hair, brows, glasses or beard, age, build, and the clothes with their colors. Nobody becomes younger, slimmer or prettier than in the photo.
-- Whoever knows them should recognize them at once. Give each face a spot of its own at its own height, and let the camera go there within the first two scenes and once more later, with a zoom of about 1 / person, at most ${NEAREST}. From behind, from far away or as a hand alone nobody can tell who it is.
+- creative.identity.characters describes them as the photo shows them: outline of the face, hair, brows, glasses or beard, age, build, and the clothes with their colors. Where look says something else, the photo counts: it only names the nearest entry of a short list. Nobody becomes younger, slimmer or prettier than in the photo.
+- Whoever knows them should recognize them at once. Give each face a spot of its own at its own height, and let the camera go there, with nothing held in front of it, within the first two scenes and once more later, with a zoom of about 1 / person, at most ${NEAREST}. From behind, from far away or as a hand alone nobody can tell who it is.
+- The owner knows them, the web does not. What happens to them is a fable, never searched for, unless the owner's text tells it or the topic is about somebody known to the public.
 - Ignore old backdrops. The place comes from the story.`;
 /** The same rule for every other Lemo clip, after the sentences about their looks. */
 export const PEOPLE_ACT = ' Let each of them act in at least a third of the shots and name them there, spelled exactly like this, in characters.';
@@ -139,7 +140,7 @@ export async function storySoFar(db: Query, people: Chosen[], topic: string): Pr
     JSON.stringify({title: last.title, script: last.script, place: plan.world.place, thing_that_carried_the_idea: plan.world.hero,
       returning_sentence: plan.world.refrain, idea: plan.world.idea, people: plan.identity.characters, character_notes: notes}) +
     (before.length ? `\nBefore it, newest first: ${before.join(', ')}` : '') + `
-- What happened there stays true, and so do names, ages, relations and the way people talk.${kept.length ? ` Describe ${names(kept)} in creative.identity.characters with the words used there, clothes included, unless the new story changes them.` : ''}${others.length ? ` The looks of ${names(others)} come from the photo again: describe what it shows, not what was written there.` : ''}
+- What happened there stays true, and so do names, ages, relations and the way people talk.${kept.length ? ` Describe ${names(kept)} in creative.identity.characters with the words used there, clothes included, also where the photo shows something else, unless the new story changes them.` : ''}${others.length ? ` The looks of ${names(others)} come from the photo again: describe what it shows, not what was written there.` : ''}
 - Viewers may not know it. This film is understood alone: at most one short phrase recalls what was. Never retell it, and repeat neither its trouble nor its turn.
 - Tell what comes next for ${names(back)}: a new trouble, a new turn, another returning sentence, another thing that carries the idea and another closing question. Choose another place too, unless the story can only happen in the same one.`};
 }
