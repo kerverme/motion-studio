@@ -319,6 +319,12 @@ test('the writer hears when the topic calls the person from a photo otherwise',a
   assert.equal(await same(uncle,'คนชื่อ หมาน ในประเทศไทย มีกี่คน'),both('หมาน','ลุงหมาน'));
   assert.equal(await same(short,'คนชื่อ น้องแหวว ในประเทศไทย มีกี่คน แล้วต่อด้วยเรื่อง: วันแรกที่ตลาด'),both('น้องแหวว','แหวว'));
   for(const [who,topic] of [[uncle,'คนชื่อ ลุงหมาน ในประเทศไทย มีกี่คน'],[uncle,'คนชื่อ แบงค์ ในประเทศไทย มีกี่คน'],[uncle,'วันที่ฝนตก']])assert.equal(await same(who,topic),undefined,topic);
+  // Two people can have such names. Then the exact one counts, and of two that fit the words the longer one.
+  const young=await person('หมาน'),niece=await person('หมานตา');
+  const {said}=await asked(await create([uncle,young],{story_mode:'name_story',topic:'คนชื่อ หมาน ในประเทศไทย มีกี่คน'}));assert.match(said,/ หมาน is the main person/);assert.doesNotMatch(said,/The topic calls/);
+  const free=await clip([young,niece],{story_mode:'name_story',topic:'วันแรกที่ตลาด'},renamed({ยาย:'หมาน',หลาน:'หมานตา'}));
+  await query(`UPDATE drafts SET draft=jsonb_set(draft,'{script,0,text}','"คนชื่อหมานตา ในประเทศไทย มีกี่คน"') WHERE id=$1`,[free.id]);
+  assert.equal((await view('/app/api/studio/characters')).episodes.find((e:any)=>e.id===free.id).hero,'หมานตา');
   // The clip about น้องแหวว is the clip of แหวว, whichever name the next order has.
   const first=await clip([short],{story_mode:'name_story',topic:'คนชื่อ น้องแหวว ในประเทศไทย มีกี่คน'},renamed({ยาย:'แหวว'}));
   const {hero,counted}=(await view('/app/api/studio/characters')).episodes.find((e:any)=>e.id===first.id);
@@ -399,6 +405,9 @@ test('a person who was removed and uploaded again is known by the name',async()=
   await query('DELETE FROM characters WHERE id=$1',[old]);const mali=await person('MALI',photo('Mali')),listedLatin=await episode(latin.id);
   assert.deepEqual([listedLatin.people,listedLatin.redrawn],[[mali],[]]);
   assert.deepEqual((await approve(await written([mali],{topic:'Mali ไปตลาด',continues:latin.id},renamed({ยาย:'MALI'})))).creative.earlier.people,['MALI']);
+  // The photo of a waiting draft is named like the person in its plan.
+  const waits=await written([mali],{topic:'Mali ไปวัด',continues:latin.id},renamed({ยาย:'MALI'}));await query('DELETE FROM characters WHERE id=$1',[mali]);await person('mali',photo('Mali'));
+  const kept=await approve(waits);assert.deepEqual([kept.creative.earlier.people,await photos(kept.job)],[['MALI'],[{name:'MALI',reference_image:photo('Mali')}]]);
   // The pictures of two people were mixed up. After the repair both have another one.
   const swapped=renamed({ยาย:'ยายดำ',หลาน:'หลานของยายดำ'}),pair=[await person('ยายดำ'),await person('หลานของยายดำ')],mixed=await clip(pair,{},swapped);
   await query('UPDATE characters a SET reference_image=b.reference_image FROM characters b WHERE a.id=ANY($1::uuid[]) AND b.id=ANY($1::uuid[]) AND a.id<>b.id',[pair]);

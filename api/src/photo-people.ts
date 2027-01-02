@@ -21,8 +21,8 @@ function isNamed(who: string, name: string) {
 }
 /** A person is known by the name. Two people on the page never share one, nobody is renamed, and who was removed and uploaded again has it still. */
 const same = (a: Chosen, b: Chosen) => a.name.toLowerCase() === b.name.toLowerCase();
-/** The same for the table `characters c` and a parameter with names. */
-export const BY_NAME = (names: string) => `lower(c.name) IN (SELECT lower(name) FROM unnest(${names}::text[]) AS name)`;
+/** The same in a query: what is stored of them now, as `c`, with the name by which a draft knows each of them. */
+export const KNOWN = (names: string) => `unnest(${names}::text[]) AS known(name) JOIN characters c ON lower(c.name)=lower(known.name)`;
 /** Whom a topic of the series names. The page begins it with one of these. */
 const named = (topic: string) => /^คนชื่อ (.+?) (?:ในประเทศไทย|ตอนต่อไป)/.exec(topic)?.[1];
 /** One person can have two names: the series calls ลุงชัย only ชัย. */
@@ -170,9 +170,9 @@ async function drawing(db: Query, people: Chosen[]): Promise<Earlier | undefined
   // Every scene of it holds the whole world with its people.
   const job = (await db.query('SELECT id, error, package, stage_results FROM jobs WHERE id=$1', [clip.job_id])).rows[0], scenes = finishedScenes(job);
   const source_key = job.package.creative.selection.plan.scenes.map((scene: Scene) => scenes.get(scene.seg)?.source_key).find(Boolean);
-  const others: Chosen[] = (await db.query(`SELECT c.name FROM characters c WHERE ${BY_NAME('$2')} AND c.reference_image IS NOT NULL
-    AND NOT EXISTS (SELECT 1 FROM creative_job_references r WHERE r.job_id=$1 AND ${samePhoto()})`, [clip.job_id, wanted.map(person => person.name)])).rows;
-  const names = wanted.filter(person => !others.some(one => same(one, person)) && cast(clip).some(one => same(one, person))).map(person => person.name);
+  const others: string[] = (await db.query(`SELECT known.name FROM ${KNOWN('$2')} WHERE c.reference_image IS NOT NULL
+    AND NOT EXISTS (SELECT 1 FROM creative_job_references r WHERE r.job_id=$1 AND ${samePhoto()})`, [clip.job_id, wanted.map(person => person.name)])).rows.map(({name}) => name);
+  const names = wanted.filter(person => !others.includes(person.name) && cast(clip).some(one => same(one, person))).map(person => person.name);
   return source_key && names.length ? {job_id: clip.job_id, source_key, style: clip.style, people: names} : undefined;
 }
 
