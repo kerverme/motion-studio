@@ -1577,7 +1577,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
     const people: ReqChar[] = Array.isArray(row.characters) ? row.characters : [], reqChars = active.world ? mainFirst(people, row.topic) : people;
     if (reqChars.length) {
       userText += `\n\nRequired characters (reference images follow): ${reqChars.map(c => JSON.stringify({name:c.name,look:((({backdrop,...look})=>look)(c.look))})).join('\n')}. ` +
-        (active.world ? worldPeople(reqChars.map(c => c.name)) :
+        (active.world ? worldPeople(reqChars.map(c => c.name), row.topic) :
           active.lemo ? 'Preserve their identity, look and clothing in the creative identity and in the appropriate shot descriptions. Ignore old backdrops; choose locations from the story.' + (active.parallax ? '' : PEOPLE_ACT) :
           'Make these the first cast members in this order. Draw their actual visible features in portrait_code; every scene is custom. Show each in at least a third of the shots. Ignore any old backdrop; draw locations from the story.');
     }

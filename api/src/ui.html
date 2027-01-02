@@ -1253,14 +1253,15 @@ function earlierPicker(asked,redraw){
   anew.addEventListener('change',()=>{redraw=anew.checked?select.value:null;});
   const chosen=()=>clips.find(clip=>clip.id===select.value);
   // Whom the next clip is about, and whether the series has asked for the number of this name.
-  const next=()=>{const clip=chosen(),name=clip&&(hero||clip.back[0]);return clip&&{name,counted:clip.counted.includes(name)};};
+  const next=()=>{const clip=chosen(),name=clip&&(hero||clip.lead);return clip&&{name,counted:clip.counted.includes(name)};};
   const show=(ids,{hero:typed,series,ownStyle})=>{
     hero=typed;
     const names=from=>from.filter(id=>ids.includes(id)).map(id=>CHARS.find(person=>person.id===id).name);
-    clips=STORIES.map(clip=>({...clip,back:names(clip.people),redrawn:names(clip.redrawn)})).filter(clip=>clip.back.length);
+    // The series may have called ลุงชัย only ชัย. Whoever it was about leads the next part too, unless that person is from a photo and not chosen now.
+    clips=STORIES.map(clip=>{const back=names(clip.people);return {...clip,back,redrawn:names(clip.redrawn),lead:clip.hero&&ids.includes(clip.people[0])?clip.hero:back[0]};}).filter(clip=>clip.back.length);
     node.hidden=!clips.length;
     put(select,h('option',{value:'new'},'เริ่มเรื่องใหม่ · วาดจากรูป'),clips.map(clip=>h('option',{value:clip.id},[clip.number&&epTag(clip.number),clip.title,new Date(clip.made_at).toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'2-digit'})].filter(Boolean).join(' · '))));
-    const own=clip=>!hero||clip.back.includes(hero),usual=clips.filter(own).sort((a,b)=>b.back.length-a.back.length)[0];
+    const own=clip=>!hero||[...clip.counted,...clip.back].some(name=>name.endsWith(hero)||hero.endsWith(name)),usual=clips.filter(own).sort((a,b)=>b.back.length-a.back.length)[0];
     select.value=asked==='new'||clips.some(clip=>clip.id===asked)?asked:usual?usual.id:'new';
     const clip=chosen(),drawn=clip?clip.back.filter(name=>!clip.redrawn.includes(name)):[],others=clip?names(ids).filter(name=>!clip.back.includes(name)):[];
     choice.hidden=!drawn.length;anew.checked=!!clip&&redraw===clip.id;
@@ -1269,8 +1270,8 @@ function earlierPicker(asked,redraw){
         :'ใช้ตัวละคร '+quoted(drawn)+' ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา'+(ownStyle?'และเสื้อผ้าเหมือนเดิม แต่วาดด้วยสไตล์ที่คุณเลือก':' เสื้อผ้า และสไตล์ภาพเหมือนเดิม'),
       clip.redrawn.length?quoted(clip.redrawn)+' วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น':'',
       others.length?quoted(others)+' วาดจากรูป เพราะไม่ได้อยู่ในตอนนั้น':'',
-      'สมองเขียนบทรู้ว่าตอนนั้นเกิดอะไรขึ้น แล้วเล่าเรื่องใหม่ต่อจากนั้น'+(!series?'':next().counted?' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ':' โดยเปิดด้วยคำถามจำนวนคนชื่อ “'+next().name+'” เพราะยังไม่เคยถาม'),
-      own(clip)?'':'ช่องชื่อตัวเอกเขียนว่า “'+hero+'” แต่ตอนนั้นเป็นเรื่องของ '+quoted(clip.back)+' ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน']).filter(Boolean).map(text=>h('div',{},text)));
+      'สมองเขียนบทรู้ว่าตอนนั้นเกิดอะไรขึ้น แล้วเล่าเรื่องใหม่ต่อจากนั้น'+(!series?'':next().counted?' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ':' โดยเปิดด้วยคำถามจำนวนคนชื่อ “'+next().name+'” เพราะตอนนั้นไม่ได้ถาม'),
+      own(clip)?'':'ช่องชื่อตัวเอกเขียนว่า “'+hero+'” แต่ตอนนั้นเป็นเรื่องของ “'+clip.lead+'” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน']).filter(Boolean).map(text=>h('div',{},text)));
   };
   return {node,select,anew,chosen,next,show};
 }
@@ -1506,7 +1507,7 @@ function lengthRewrite(d,close,settings=()=>d.creative.settings,unsaved=''){
   const show=()=>{
     button.disabled=!changed();
     let now=d.creative?.settings;try{now=settings();}catch{}   // a field that is being corrected
-    style.hidden=!told()||!unfit(now||{});people.hidden=!told()||!form.chosen()||!d.recurring_character;begins.hidden=!told()||!d.continues||form.chosen()?.id==='one_world';
+    style.hidden=!told()||!unfit(now||{});people.hidden=!told()||!form.chosen()||!d.recurring_character;begins.hidden=!d.continues||form.chosen()?.id==='one_world';
   };
   for(const select of selects)select.addEventListener('change',show);
   return h('details',{class:'length-change'},h('summary',{},form.known?'สั่งเขียนใหม่ด้วยความยาวหรือรูปแบบเรื่องอื่น':'สั่งเขียนใหม่ด้วยความยาวอื่น'),
@@ -1783,7 +1784,7 @@ function studio(st, drafts){
     heroName.maxLength=engineSel.value==='lemo'?20:14;   // like the name of a person from a photo; the cover of Classic has room for 14 letters
     heroName.placeholder=next?next.name+' (ตัวเอกของตอนก่อน)':'เช่น แบงค์ (ว่างไว้ให้ AI เลือกชื่อ)';
     topic.placeholder=general?'หัวข้อหรือสิ่งที่อยากเล่า เช่น มอร์นิ่งรูทีนช่วยให้ตื่นสดชื่นอย่างไร':next?'ตอนต่อไปเกิดอะไรขึ้น (ว่างไว้ให้ AI คิดต่อ)':'เรื่องที่จะเล่าต่อจากคำถามชื่อ';
-    modeHint.textContent=general?'เปิดเรื่องตามหัวข้อ วาดฉาก สิ่งของ หรือภาพอธิบายตามบท ไม่ต้องกรอกชื่อตัวเอก':next?'เล่าตอนต่อไปของตัวเอกคนเดิม '+(next.counted?'จึงไม่เปิดด้วยคำถามจำนวนคนซ้ำ':'โดยเปิดด้วย “คนชื่อ '+next.name+' ในประเทศไทย มีกี่คน” เพราะยังไม่เคยถามชื่อนี้'):'เปิดด้วย “คนชื่อ … ในประเทศไทย มีกี่คน” และใช้ตัวเอกบนปก';
+    modeHint.textContent=general?'เปิดเรื่องตามหัวข้อ วาดฉาก สิ่งของ หรือภาพอธิบายตามบท ไม่ต้องกรอกชื่อตัวเอก':next?'เล่าตอนต่อไปของตัวเอกคนเดิม '+(next.counted?'จึงไม่เปิดด้วยคำถามจำนวนคนซ้ำ':'โดยเปิดด้วย “คนชื่อ '+next.name+' ในประเทศไทย มีกี่คน” เพราะตอนนั้นไม่ได้ถามชื่อนี้'):'เปิดด้วย “คนชื่อ … ในประเทศไทย มีกี่คน” และใช้ตัวเอกบนปก';
   };
   charsPanel.addEventListener('people',showEarlier);heroName.addEventListener('input',showEarlier);
   for(const select of [engineSel,form.select,creativeMode])select.addEventListener('change',showEarlier);

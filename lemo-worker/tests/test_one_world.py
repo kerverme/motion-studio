@@ -20,6 +20,7 @@ from test_scene_redraw import Versions
 from test_scene_review import RATES, REVIEW
 from lemo_worker import coding, lettering, main, render, review, stage, world
 from lemo_worker.typography import VERSION
+from motion_worker.creative_ledger import cache_key
 from motion_worker.timeline import build_timeline
 
 STORY = json.loads((Path(__file__).parent / 'fixtures' / 'one-world.json').read_text())
@@ -251,7 +252,12 @@ class OneWorld(Versions):
         self.assertEqual(len({self.blocks(i)[0]['text'] for i in range(2, 6)}), 1, 'the requests of all later scenes still begin alike')
 
     def test_the_check_of_the_world_compares_its_people_with_their_photos(self):
-        self.checked(people=['ตั้ม', 'มะลิ'])
+        begun, without = review.begun, []
+        with patch.object(review, 'begun', side_effect=lambda ctx, brain, asked: without.append(cache_key('coding', brain['model'], asked)) or begun(ctx, brain, asked)):
+            self.checked(people=['ตั้ม', 'มะลิ'])
+        # What a request shows is part of what it is known by: this is another one than the check that showed no heads.
+        self.assertEqual(len(without), 1)
+        self.assertNotIn(without[0], [call['call_key'] for call in self.drawing()])
         asked = self.asked(1)
         self.assertRegex(next(text for text in asked if 'CHECK YOUR OWN PICTURE' in text), r'ตั้ม and มะลิ: compare .* with the photo')
         # The head of each person fills a good part of a picture of its own, so that a likeness can be seen at all.
