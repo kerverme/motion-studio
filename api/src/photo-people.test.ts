@@ -309,13 +309,13 @@ test('the series may call a person otherwise than the photo is named',async()=>{
   // The writer chose how to call him, and only the question tells it.
   const free=await clip([aunt,uncle],series('วันแรกที่ตลาด'),change),says=(line:string)=>query(`UPDATE drafts SET draft=jsonb_set(draft,'{script}',jsonb_build_array(jsonb_build_object('text',$2::text))) WHERE id=$1`,[free.id,line]);
   assert.deepEqual((await about(free.id)),{people:[aunt,uncle],hero:undefined,counted:[]});
-  for(const line of ['คนชื่อโต้ง ในประเทศไทย มีกี่คนนะ','คนชื่อโต้งมีกี่คนในไทย','รู้ไหม คนชื่อ โต้ง มีกี่คนในไทย','มีคนชื่อโต้งกี่คนกัน','คนชื่อ “โต้ง” ทั่วประเทศ มีเท่าไร','คนชื่อโต้งทั้งประเทศ มีเท่าไร','คนชื่อโต้งที่เมืองไทย มีเท่าไร']){
+  for(const line of ['คนชื่อโต้ง ในประเทศไทย มีกี่คนนะ','คนชื่อโต้งมีกี่คนในไทย','รู้ไหม คนชื่อ โต้ง มีกี่คนในไทย','มีคนชื่อโต้งกี่คนกัน','คนชื่อโต้งในประเทศไทยมีกี่คน','คนชื่อ “โต้ง” มีเท่าไร','คนชื่อโต้งทั่วประเทศ มีเท่าไร','คนชื่อโต้งทั้งประเทศ มีเท่าไร','คนชื่อโต้งที่เมืองไทย มีเท่าไร']){
     await says(line);assert.deepEqual(await about(free.id),{people:[uncle,aunt],hero:tong,counted:['โต้ง','ลุงโต้ง']},line);
   }
   await says('คนชื่อ ป้าโต้งหญิง เมืองไทยมีเท่าไร');assert.deepEqual(await about(free.id),{people:[aunt,uncle],hero:{name:'ป้าโต้งหญิง',photo:'ป้าโต้งหญิง'},counted:['ป้าโต้งหญิง']});
   for(const line of ['คนชื่อลุงโต้งมีอยู่กี่คน','มีคนชื่อลุงโต้งกี่พันคน','คนชื่อ ลุงโต้ง มีทั้งหมดกี่คน','คนชื่อ“ลุงโต้ง”เยอะแค่ไหน','คนชื่อลุงโต้ง']){await says(line);assert.deepEqual(await about(free.id),{people:[uncle,aunt],hero:{name:'ลุงโต้ง',photo:'ลุงโต้ง'},counted:['ลุงโต้ง']},line);}
   // Somebody who is in no photo is only known when the topic has the name: words alone could be anything.
-  for(const line of ['คนชื่อ แบงค์ ในไทยมีกี่คน','รู้ไหม คนชื่อนี้ในประเทศไทยมีกี่คน','คนชื่อ ลุงโต้งเล็ก ในประเทศไทย มีกี่คน']){await says(line);assert.deepEqual(await about(free.id),{people:[aunt,uncle],hero:undefined,counted:[]},line);}
+  for(const line of ['คนชื่อ แบงค์ ในไทยมีกี่คน','รู้ไหม คนชื่อนี้ในประเทศไทยมีกี่คน']){await says(line);assert.deepEqual(await about(free.id),{people:[aunt,uncle],hero:undefined,counted:[]},line);}
   // Of two names that fit the words the longer one is meant, and a space inside a name may be missing there.
   const pair=[await person('โอม'),await person('โอม (พี่ชาย)')],brothers=await clip(pair,series('วันที่ฝนตก'),renamed({ยาย:'โอม',หลาน:'โอม (พี่ชาย)'}));
   for(const line of ['คนชื่อ โอม (พี่ชาย) ในประเทศไทย มีกี่คน','คนชื่อ โอม(พี่ชาย) มีกี่คน']){
@@ -325,6 +325,26 @@ test('the series may call a person otherwise than the photo is named',async()=>{
   const friend=await clip([aunt,uncle],series('คนชื่อ บอย ในประเทศไทย มีกี่คน'),change);
   await query('DELETE FROM characters WHERE id=$1',[uncle]);
   assert.deepEqual([await about(first.id),await about(friend.id)],[{people:[aunt],hero:tong,counted:['โต้ง','ลุงโต้ง']},{people:[aunt],hero:{name:'บอย'},counted:['บอย']}]);
+});
+
+test('whom an earlier clip asked about is known whatever stands behind the name',async()=>{
+  const min=await person('มิน'),mali=await person('มะลิ'),series={story_mode:'name_story',topic:'วันแรกที่ตลาด'};
+  const both=await clip([mali,min],series,renamed({ยาย:'มิน',หลาน:'มะลิ'})),friend=await clip([min],series,renamed({ยาย:'น้องมินนี่ (ตอนเด็ก)',หลาน:'มิน'}));
+  const about=async({id}:{id:string},...lines:string[])=>{
+    await query(`UPDATE drafts SET draft=jsonb_set(draft,'{script}',$2::jsonb) WHERE id=$1`,[id,JSON.stringify(lines.map(text=>({text})))]);
+    const {hero,counted}=await listed(id);assert.deepEqual(counted,hero?[hero.name]:[],lines[0]);return hero?.name;
+  };
+  // Thai has no gaps between words.
+  for(const line of ['คนชื่อมินในประเทศไทยมีกี่คน','คนชื่อมินเมืองไทยมีกี่คนนะ','คนชื่อมินอยู่กี่คน','คนชื่อมินไทยมีกี่คน','คนชื่อมินจะมีกี่คน','คนชื่อมินเท่าไร','คนชื่อมินเยอะแค่ไหน','คนชื่อมินเนี่ยมีกี่คน','คนชื่อมินอย่างฉันมีกี่คน','คนชื่อมินนี่ในไทยมีกี่คน'])
+    assert.equal(await about(both,line),'มิน',line);
+  // Another name begins like this one. Somebody in that clip has it, or no word can begin like the rest of it.
+  for(const line of ['คนชื่อมินนี่ในไทยมีกี่คน','คนชื่อ มินนี่ มีกี่คน','คนชื่อมินาในไทยมีกี่คน','คนชื่อมินี่ในไทยมีกี่คน'])assert.equal(await about(friend,line),undefined,line);
+  assert.equal(await about(friend,'คนชื่อมินในไทยมีกี่คน'),'มิน');
+  // The question comes first, also when it waits for the second segment. Later words may only introduce somebody.
+  assert.equal(await about(both,'ฝนตกทั้งวัน','คนชื่อมินในไทยมีกี่คน','อีกคนชื่อมะลิ ขายดอกไม้'),'มิน');
+  assert.equal(await about(both,'คนชื่อมะลิในไทยมีกี่คน','อีกคนชื่อมิน ขายขนม'),'มะลิ');
+  await query("UPDATE drafts SET topic='คนชื่อ มิน ในประเทศไทย มีกี่คน' WHERE id=$1",[both.id]);
+  assert.equal(await about(both,'อีกคนชื่อมะลิ ขายดอกไม้'),'มิน','The name in the topic counts first');
 });
 
 test('an earlier part counts behind any number of newer stories',async()=>{

@@ -14,8 +14,8 @@ export type Chosen = {id?: string; name: string; look?: unknown; after?: string;
 export type Earlier = {job_id: string; source_key: string; style: string; people: string[]};
 type Query = {query: (sql: string, args?: any[]) => Promise<{rows: any[]}>};
 
-/** A name as a part of a pattern, and what stands between two words. */
-const literally = (name: string) => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'), GAP = '[^\\p{L}\\p{M}\\p{N}]';
+/** A name as a part of a pattern, a letter of a word, and what stands between two words. */
+const literally = (name: string) => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'), LETTER = '[\\p{L}\\p{M}\\p{N}]', GAP = '[^\\p{L}\\p{M}\\p{N}]';
 /** "ลุงชัย (ตอนหนุ่ม)" and "ลุงชัยวัยเด็ก" are ลุงชัย, "ลุงชัยวัฒน์" is somebody else. */
 const isNamed = (who: string, name: string) => new RegExp(`(^|${GAP})${literally(name)}($|${GAP}|ตอน|วัย|สมัย)`, 'u').test(who);
 /** A person is known by the name. Nobody is renamed, and who was removed and uploaded again has it still. */
@@ -95,12 +95,18 @@ async function finished(db: Query, id: unknown): Promise<Clip | undefined> {
 }
 
 /** Whom a clip of the series is about, and for whose number it asked. Without a name in the topic the question says how the writer calls one of its people. */
-function hero({story_mode, topic, characters, script}: Clip) {
+function hero({story_mode, topic, characters, acting, script}: Clip) {
   if (story_mode !== 'name_story') return;
-  // How the name goes on behind "คนชื่อ" is only known of people from photos: ต้น is not meant in "คนชื่อต้นข้าวในประเทศไทย".
-  const asked = (who: string, end: string) => new RegExp(`คนชื่อ${GAP}*(${who})(?:${GAP}|ใน|ทั่ว|ทั้ง|ที่|${end})`, 'u').exec(script.join(' '))?.[1];
-  const people = characters.map(person => person.name).sort((a, b) => b.length - a.length), other = asked('.+?', 'มีกี่|กี่คน');
-  return named(topic) ?? people.find(name => asked(literally(name).replace(/\s+/g, '\\s*'), 'มี|กี่|$')) ?? (called(characters, other) && other);
+  const said = script.join(' '), question = `คนชื่อ${GAP}*`;
+  // Thai has no gaps between words, so anything can stand behind the name of somebody from a photo. But ต้น is not meant in
+  // "คนชื่อต้นข้าวมีกี่คน" when a ต้นข้าว acts in that clip, and no word begins with a vowel or a tone that belongs to the letter before it.
+  const place = (name: string) => {
+    const longer = Array.from(acting.join('\n').matchAll(new RegExp(`${literally(name)}(${LETTER}+)`, 'gu')), ([, rest]) => rest);
+    return said.search(new RegExp(`${question}${literally(name).replace(/\s+/g, '\\s*')}(?!${['[\\p{M}ะาำ]', ...longer].join('|')})`, 'u'));
+  };
+  const [first] = characters.map(({name}) => ({name, at: place(name)})).filter(({at}) => at >= 0).sort((a, b) => a.at - b.at || b.name.length - a.name.length);
+  const other = new RegExp(`${question}(.+?)(?:${GAP}|ใน|ทั่ว|ทั้ง|ที่|มีกี่|กี่คน)`, 'u').exec(said)?.[1];
+  return named(topic) ?? first?.name ?? (called(characters, other) && other);
 }
 /** Who from a photo is seen in this clip, the main person first. */
 const cast = (clip: Clip) => mainFirst(clip.characters, clip.topic, hero(clip)).filter(({name}) => clip.acting.some(who => isNamed(who, name)));

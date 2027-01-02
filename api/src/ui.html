@@ -1261,7 +1261,7 @@ function earlierPicker(asked,redraw){
   const show=(ids,{hero:typed,series,ownStyle})=>{
     hero=typed;
     // Two older cards can have one name. They are one person, and the card that was chosen first counts.
-    const called=id=>CHARS.find(person=>person.id===id).name,one=ids.filter((id,i)=>ids.findIndex(other=>called(other)===called(id))===i);
+    const called=id=>CHARS.find(person=>person.id===id).name,same=id=>called(id).toLowerCase(),one=ids.filter((id,i)=>ids.findIndex(other=>same(other)===same(id))===i);
     const names=from=>from.filter(id=>one.includes(id)).map(called),all=names(one);
     // Whoever it was about leads the next part too, unless that person is from a photo and not chosen now. The series may have called ลุงชัย only ชัย.
     // That name goes on, unless it fits somebody else who is chosen: then the one of the photo tells who is meant.

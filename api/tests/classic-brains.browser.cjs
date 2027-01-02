@@ -1317,16 +1317,19 @@ test('A name of the series that fits another photo as well does not change the m
     await context.close();
   }
 });
-test('Two cards with one name are one person in the texts',async({browser,state})=>{
-  // The second card has another photo than that clip. The one that is chosen first counts.
-  Object.assign(state,withPeople({characters:[...people,{...people[0],id:'p5'}],episodes:[{...episodes[0],people:['p1','p5'],redrawn:['p5']}]}));
-  const {page}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true}),cards=page.getByRole('checkbox',{name:/^ลุงชัย/});
-  await ready(page);
-  await by('Rendering engine').selectOption('lemo');await by('รูปแบบเรื่อง').selectOption('one_world');await by('ใช้ตัวละครจากรูปในเรื่องทั่วไป').check();
-  for(const [order,line] of [[[0,1],'ใช้ตัวละคร “ลุงชัย” ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา เสื้อผ้า และสไตล์ภาพเหมือนเดิม'],[[1,0],'“ลุงชัย” วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น']]){
-    for(const n of order)await cards.nth(n).locator('b').click();
-    assert.deepEqual(await composer.locator('.story-before .hint div').allInnerTexts(),[line,remembers]);
-    for(const n of order)await cards.nth(n).locator('b').click();
+test('Two cards with one name are one person in the texts',async({browser})=>{
+  // The second card has another photo than that clip. The one that is chosen first counts. Nobody else has this name in other letters.
+  for(const [name,again] of [['ลุงชัย','ลุงชัย'],['Mali','MALI']]){
+    const state=withPeople({characters:[{...people[0],name},...people.slice(1),{...people[0],id:'p5',name:again}],episodes:[{...episodes[0],people:['p1','p5'],redrawn:['p5']}]});
+    const {page,context}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true}),cards=page.getByRole('checkbox',{name:new RegExp('^'+name,'i')});
+    await ready(page);
+    await by('Rendering engine').selectOption('lemo');await by('รูปแบบเรื่อง').selectOption('one_world');await by('ใช้ตัวละครจากรูปในเรื่องทั่วไป').check();
+    for(const [order,line] of [[[0,1],`ใช้ตัวละคร “${name}” ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา เสื้อผ้า และสไตล์ภาพเหมือนเดิม`],[[1,0],`“${again}” วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น`]]){
+      for(const n of order)await cards.nth(n).locator('b').click();
+      assert.deepEqual(await composer.locator('.story-before .hint div').allInnerTexts(),[line,remembers]);
+      for(const n of order)await cards.nth(n).locator('b').click();
+    }
+    await context.close();
   }
 });
 test('An example of the telling is out of date when other people change the topic of the series',async({browser})=>{
