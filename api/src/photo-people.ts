@@ -16,8 +16,8 @@ type Query = {query: (sql: string, args?: any[]) => Promise<{rows: any[]}>};
 
 /** A name as a part of a pattern, a letter of a word, and what stands between two words. */
 const literally = (name: string) => name.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&'), LETTER = '[\\p{L}\\p{M}\\p{N}]', GAP = '[^\\p{L}\\p{M}\\p{N}]';
-/** "ลุงชัย (ตอนหนุ่ม)" and "ลุงชัยวัยเด็ก" are ลุงชัย, "ลุงชัยวัฒน์" is somebody else. */
-const isNamed = (who: string, name: string) => new RegExp(`(^|${GAP})${literally(name)}($|${GAP}|ตอน|วัย|สมัย)`, 'u').test(who);
+/** Where a name ends in a plan: "ลุงชัย (ตอนหนุ่ม)" and "ลุงชัยวัยเด็ก" are ลุงชัย, "ลุงชัยวัฒน์" is somebody else. */
+const END = `(?:$|${GAP}|ตอน|วัย|สมัย)`, isNamed = (who: string, name: string) => new RegExp(`(?:^|${GAP})${literally(name)}${END}`, 'u').test(who);
 /** A person is known by the name. Nobody is renamed, and who was removed and uploaded again has it still. */
 const same = (a: Chosen, b: Chosen) => a.name.toLowerCase() === b.name.toLowerCase();
 /** Two older cards can have one name. They are one person, and the card that was chosen first counts. */
@@ -97,16 +97,18 @@ async function finished(db: Query, id: unknown): Promise<Clip | undefined> {
 /** Whom a clip of the series is about, and for whose number it asked. Without a name in the topic the question says how the writer calls one of its people. */
 function hero({story_mode, topic, characters, acting, script}: Clip) {
   if (story_mode !== 'name_story') return;
-  const said = script.join(' '), question = `คนชื่อ${GAP}*`;
-  // Thai has no gaps between words, so anything can stand behind the name of somebody from a photo. But ต้น is not meant in
-  // "คนชื่อต้นข้าวมีกี่คน" when a ต้นข้าว acts in that clip, and no word begins with a vowel or a tone that belongs to the letter before it.
-  const place = (name: string) => {
-    const longer = Array.from(acting.join('\n').matchAll(new RegExp(`${literally(name)}(${LETTER}+)`, 'gu')), ([, rest]) => rest);
-    return said.search(new RegExp(`${question}${literally(name).replace(/\s+/g, '\\s*')}(?!${['[\\p{M}ะาำ]', ...longer].join('|')})`, 'u'));
+  // What the words say behind each "คนชื่อ". The question asks for a number, the others may only introduce somebody.
+  const places = script.join(' ').split(/คน(?:ที่)?ชื่อ/).slice(1), asked = places.find(words => /กี่|เท่าไ|แค่ไหน/.test(words)) ?? places[0] ?? '';
+  // Thai has no gaps between words, so anything can stand behind the name of somebody from a photo. But no word begins with a vowel or
+  // a tone that belongs to the letter before it, and ต้น is not meant in "คนชื่อต้นข้าวมีกี่คน" when a ต้นข้าว acts in that clip.
+  const whole = '(?![\\p{M}ะาำ\\p{Script=Latin}])';
+  const isAsked = (name: string) => {
+    const longer = Array.from(acting.join('\n').matchAll(new RegExp(`${literally(name)}(${LETTER}+?)(?=${END})`, 'gu')), ([, rest]) => `(?!${rest}${whole})`);
+    return new RegExp(`^${GAP}*${literally(name).replace(/\s+/g, '\\s*')}${whole}${longer.join('')}`, 'u').test(asked);
   };
-  const [first] = characters.map(({name}) => ({name, at: place(name)})).filter(({at}) => at >= 0).sort((a, b) => a.at - b.at || b.name.length - a.name.length);
-  const other = new RegExp(`${question}(.+?)(?:${GAP}|ใน|ทั่ว|ทั้ง|ที่|มีกี่|กี่คน)`, 'u').exec(said)?.[1];
-  return named(topic) ?? first?.name ?? (called(characters, other) && other);
+  const [first] = characters.map(({name}) => name).filter(isAsked).sort((a, b) => b.length - a.length);
+  const other = new RegExp(`^${GAP}*(.+?)(?:${GAP}|ใน|ทั่ว|ทั้ง|ที่|มีกี่|กี่คน)`, 'u').exec(asked)?.[1];
+  return named(topic) ?? first ?? (called(characters, other) && other);
 }
 /** Who from a photo is seen in this clip, the main person first. */
 const cast = (clip: Clip) => mainFirst(clip.characters, clip.topic, hero(clip)).filter(({name}) => clip.acting.some(who => isNamed(who, name)));

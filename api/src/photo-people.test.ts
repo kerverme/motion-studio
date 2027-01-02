@@ -307,11 +307,12 @@ test('the series may call a person otherwise than the photo is named',async()=>{
   const outside=await clip([aunt,uncle],{topic:'ไปทะเลกัน',continues:first.id},change);
   assert.deepEqual(await about(outside.id),{people:[uncle,aunt],hero:undefined,counted:['โต้ง','ลุงโต้ง']});
   // The writer chose how to call him, and only the question tells it.
-  const free=await clip([aunt,uncle],series('วันแรกที่ตลาด'),change),says=(line:string)=>query(`UPDATE drafts SET draft=jsonb_set(draft,'{script}',jsonb_build_array(jsonb_build_object('text',$2::text))) WHERE id=$1`,[free.id,line]);
+  const free=await clip([aunt,uncle],series('วันแรกที่ตลาด'),change),says=(...lines:string[])=>query(`UPDATE drafts SET draft=jsonb_set(draft,'{script}',$2::jsonb) WHERE id=$1`,[free.id,JSON.stringify(lines.map(text=>({text})))]);
   assert.deepEqual((await about(free.id)),{people:[aunt,uncle],hero:undefined,counted:[]});
   for(const line of ['คนชื่อโต้ง ในประเทศไทย มีกี่คนนะ','คนชื่อโต้งมีกี่คนในไทย','รู้ไหม คนชื่อ โต้ง มีกี่คนในไทย','มีคนชื่อโต้งกี่คนกัน','คนชื่อโต้งในประเทศไทยมีกี่คน','คนชื่อ “โต้ง” มีเท่าไร','คนชื่อโต้งทั่วประเทศ มีเท่าไร','คนชื่อโต้งทั้งประเทศ มีเท่าไร','คนชื่อโต้งที่เมืองไทย มีเท่าไร']){
     await says(line);assert.deepEqual(await about(free.id),{people:[uncle,aunt],hero:tong,counted:['โต้ง','ลุงโต้ง']},line);
   }
+  for(const later of ['มีคนชื่อป้าโต้งหญิงมาช่วยนับ','อีกคนชื่อป้าโต้งหญิง ขายขนม']){await says('คนชื่อโต้งในไทยมีกี่คน',later);assert.deepEqual(await about(free.id),{people:[uncle,aunt],hero:tong,counted:['โต้ง','ลุงโต้ง']},later);}
   await says('คนชื่อ ป้าโต้งหญิง เมืองไทยมีเท่าไร');assert.deepEqual(await about(free.id),{people:[aunt,uncle],hero:{name:'ป้าโต้งหญิง',photo:'ป้าโต้งหญิง'},counted:['ป้าโต้งหญิง']});
   for(const line of ['คนชื่อลุงโต้งมีอยู่กี่คน','มีคนชื่อลุงโต้งกี่พันคน','คนชื่อ ลุงโต้ง มีทั้งหมดกี่คน','คนชื่อ“ลุงโต้ง”เยอะแค่ไหน','คนชื่อลุงโต้ง']){await says(line);assert.deepEqual(await about(free.id),{people:[uncle,aunt],hero:{name:'ลุงโต้ง',photo:'ลุงโต้ง'},counted:['ลุงโต้ง']},line);}
   // Somebody who is in no photo is only known when the topic has the name: words alone could be anything.
@@ -335,14 +336,26 @@ test('whom an earlier clip asked about is known whatever stands behind the name'
     const {hero,counted}=await listed(id);assert.deepEqual(counted,hero?[hero.name]:[],lines[0]);return hero?.name;
   };
   // Thai has no gaps between words.
-  for(const line of ['คนชื่อมินในประเทศไทยมีกี่คน','คนชื่อมินเมืองไทยมีกี่คนนะ','คนชื่อมินอยู่กี่คน','คนชื่อมินไทยมีกี่คน','คนชื่อมินจะมีกี่คน','คนชื่อมินเท่าไร','คนชื่อมินเยอะแค่ไหน','คนชื่อมินเนี่ยมีกี่คน','คนชื่อมินอย่างฉันมีกี่คน','คนชื่อมินนี่ในไทยมีกี่คน'])
+  for(const line of ['คนชื่อมินในประเทศไทยมีกี่คน','คนชื่อมินเมืองไทยมีกี่คนนะ','คนชื่อมินอยู่กี่คน','คนชื่อมินไทยมีกี่คน','คนชื่อมินจะมีกี่คน','คนชื่อมินเท่าไร','คนชื่อมินเยอะแค่ไหน','คนชื่อมินเนี่ยมีกี่คน','คนชื่อมินอย่างฉันมีกี่คน','คนชื่อมินนี่ในไทยมีกี่คน','คนที่ชื่อมินในไทยมีกี่คน','ในไทยมีกี่คนที่ชื่อมิน'])
     assert.equal(await about(both,line),'มิน',line);
   // Another name begins like this one. Somebody in that clip has it, or no word can begin like the rest of it.
   for(const line of ['คนชื่อมินนี่ในไทยมีกี่คน','คนชื่อ มินนี่ มีกี่คน','คนชื่อมินาในไทยมีกี่คน','คนชื่อมินี่ในไทยมีกี่คน'])assert.equal(await about(friend,line),undefined,line);
   assert.equal(await about(friend,'คนชื่อมินในไทยมีกี่คน'),'มิน');
-  // The question comes first, also when it waits for the second segment. Later words may only introduce somebody.
+  // The other name can be longer by one letter with which the next word begins as well: มี is no ม of บีม, and อยู่ no อย of พลอย.
+  const pair=await clip([await person('บีม'),await person('บี')],series,renamed({ยาย:'บี',หลาน:'บีม'})),phon=await clip([await person('พล')],series,renamed({ยาย:'พล',หลาน:'พลอยวัยเด็ก'}));
+  for(const line of ['คนชื่อบีมีกี่คน','คนชื่อบีมีอยู่กี่คน','คนชื่อบีมีเท่าไร'])assert.equal(await about(pair,line),'บี',line);
+  for(const line of ['คนชื่อบีมมีกี่คน','คนชื่อบีมในไทยมีกี่คน'])assert.equal(await about(pair,line),'บีม',line);
+  assert.deepEqual([await about(phon,'คนชื่อพลอยู่กี่คน'),await about(phon,'คนชื่อพลอยในไทยมีกี่คน')],['พล',undefined]);
+  // A name in Latin letters ends with them.
+  const tom=await clip([await person('Tom')],series,renamed({ยาย:'Tom',หลาน:'ทอมมี่'}));
+  assert.deepEqual([await about(tom,'คนชื่อ Tom ในไทยมีกี่คน'),await about(tom,'คนชื่อTomในไทยมีกี่คน'),await about(tom,'คนชื่อ Tommy ในไทยมีกี่คน')],['Tom','Tom',undefined]);
+  // The question asks for a number. Other words may only introduce somebody, behind it or before it.
   assert.equal(await about(both,'ฝนตกทั้งวัน','คนชื่อมินในไทยมีกี่คน','อีกคนชื่อมะลิ ขายดอกไม้'),'มิน');
   assert.equal(await about(both,'คนชื่อมะลิในไทยมีกี่คน','อีกคนชื่อมิน ขายขนม'),'มะลิ');
+  assert.equal(await about(pair,'คนชื่อบีมีกี่คน','มีคนชื่อบีมมาช่วยนับ'),'บี');
+  assert.equal(await about(both,'คนชื่อมินถามว่า คนชื่อมะลิมีกี่คน'),'มะลิ');
+  for(const asks of ['คนชื่อมะลิเมืองไทยมีเท่าไร','คนชื่อมะลิเยอะแค่ไหน'])assert.equal(await about(both,'มีคนชื่อมินเดินมา',asks),'มะลิ',asks);
+  assert.equal(await about(both,'คนชื่อมินเยอะไหมนะ','อีกคนชื่อมะลิ ขายดอกไม้'),'มิน','No number is asked for, so the first one counts');
   await query("UPDATE drafts SET topic='คนชื่อ มิน ในประเทศไทย มีกี่คน' WHERE id=$1",[both.id]);
   assert.equal(await about(both,'อีกคนชื่อมะลิ ขายดอกไม้'),'มิน','The name in the topic counts first');
 });
