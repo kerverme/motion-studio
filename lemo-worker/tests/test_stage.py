@@ -356,6 +356,9 @@ class Request(unittest.TestCase):
         alone = world.prompt(given, 'GUIDE')
         self.assertIn('photo of ตั้ม and of มะลิ.', alone)
         self.assertNotIn('THE SAME PEOPLE AS BEFORE', alone)
+        # Somebody of that film whose photo was replaced looks like the new one, although the code shows the old look.
+        self.assertRegex(told, 'stay as they were too, except มะลิ: .*the photo counts')
+        self.assertNotIn('except', world.people({**given, 'references': PEOPLE[:1]}, None, before))
         # Who has no photo any more looks like in that film all the same.
         bare = world.prompt({**given, 'references': []}, 'GUIDE', before=before)
         self.assertIn('ตั้ม already appeared', bare)

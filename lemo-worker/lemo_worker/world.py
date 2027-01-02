@@ -100,9 +100,11 @@ The owner of this film attached a photo of {names}. This person is painted in th
 
 EARLIER = '''
 == THE SAME PEOPLE AS BEFORE ==
-{names} already appeared in an earlier film of this owner, and viewers should meet the same person again. The source of the world of that film follows after the plan. Take over from it how {names} is drawn: the same face, hair, build, clothes and way of walking, in the same colors. That drawing counts more than the photo. Fit it to the size of people in this world and add the poses and views that this plan needs. What the plan changes (older, younger, other clothes) changes only that. Other people of that film whom this plan names again stay as they were too. Take nothing else from that code: this film has a place and things of its own.{style}
+{names} already appeared in an earlier film of this owner, and viewers should meet the same person again. The source of the world of that film follows after the plan. Take over from it how {names} is drawn: the same face, hair, build, clothes and way of walking, in the same colors. That drawing counts more than the photo. Fit it to the size of people in this world and add the poses and views that this plan needs. What the plan changes (older, younger, other clothes) changes only that. Other people of that film whom this plan names again stay as they were too{others}. Take nothing else from that code: this film has a place and things of its own.{style}
 '''
 OTHER_STYLE = ' That film was made in another style: keep the person, and draw them in the material of this one.'
+# The code still shows the old look of somebody whose photo was replaced since then.
+NEW_PHOTO = ', except {names}: here the photo counts, however that film shows this person'
 
 # For a Gemini model, whose ceiling includes its reasoning and is lower: output_limit in scene_providers.py.
 BRIEF = OPENING.replace('250 to 400 lines and at most 45,000', '180 to 280 lines and at most 30,000')
@@ -160,7 +162,8 @@ def people(payload, painted, before=''):
     if painted:
         return PAINTED.format(names=' and of '.join(person['name'] for person in payload['references'])) if payload['references'] else ''
     return ((PHOTOS.format(names=' and of '.join(after)) if after else '')
-            + (EARLIER.format(names=' and '.join(known), style=OTHER_STYLE if payload['earlier'].get('style') != payload['style'] else '') if known else ''))
+            + (EARLIER.format(names=' and '.join(known), others=NEW_PHOTO.format(names=' and '.join(after)) if after else '',
+                              style=OTHER_STYLE if payload['earlier'].get('style') != payload['style'] else '') if known else ''))
 
 
 def prompt(payload, spec, world=None, previous='', beside=None, timed=None, before=''):

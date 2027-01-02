@@ -60,6 +60,11 @@ def final_source(ctx, seg, identity, source):
     return None
 
 
+def begun(ctx, brain, asked):
+    """Whether this check was asked before it showed the heads. It goes on as the same request, so that nobody pays for it twice."""
+    return ctx.db.one('SELECT 1 FROM creative_calls WHERE call_key=%s', (cache_key('coding', brain['model'], asked),))
+
+
 def reviewed_scene(ctx, scene, duration, identity, source, segment, start, render):
     """The scene for the full render: the one the brain wrote, or its single repair of it."""
     seg = scene['seg']
@@ -77,8 +82,11 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
         # The scene that paints the world also shows how later scenes will see it. The stage draws those views at negative times.
         plan = ctx.pkg['creative']['selection']['plan']
         views = stage.views(plan, next(shot for shot in plan['scenes'] if shot['seg'] == seg))
-        times = times + [-1 - i for i in range(len(views))] + [stage.ACTORS] + ([stage.HEADS] if references or written.get('earlier') else [])
+        times = times + [-1 - i for i in range(len(views))] + [stage.ACTORS]
     asked = {**written, 'attempt': 1, 'review': {'version': VERSION, 'source_key': source['source_key'], 'times': times}}
+    if opening and (references or written.get('earlier')) and not begun(ctx, brain, asked):
+        times = [*times, stage.HEADS]
+        asked['review'] = {**asked['review'], 'times': times}
     key = cache_key('coding', brain['model'], asked)
     answer = earlier(ctx, 'coding', brain['model'], asked)
     # A scene that another version of this clip paid for keeps the outcome it had there. It never costs anything again.

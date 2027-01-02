@@ -263,6 +263,24 @@ class OneWorld(Versions):
         for i in (3, 5):
             self.assertFalse([text for text in self.asked(i) if 'with the photo' in text or text.startswith('The head of every person')])
 
+    def test_a_check_that_began_before_there_was_a_picture_of_the_heads_is_not_paid_twice(self):
+        # The release arrives while the opening scene is looked at. The worker before it did not ask for the heads.
+        for asked_for, answered in ((answer(world=MENDED), True), (lost(), False)):
+            with self.subTest(answered=answered):
+                self.brain.reset_mock(side_effect=True)
+                self.begin(people=['ตั้ม'], scene_review=REVIEW, drawing_rates=RATES)
+                self.brain.side_effect = [answer('S1', WORLD), asked_for]
+                with patch.object(review, 'begun', return_value=True), patch.object(review, 'repair_problem', side_effect=KeyboardInterrupt), \
+                        patch.object(review, 'close_request', side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                    self.work()
+                self.assertEqual([self.brain.call_count, [text for text in self.asked(1) if str(text).startswith('The head of every person')]], [2, []])
+                self.db.q('UPDATE jobs SET locked_by=NULL,locked_until=NULL WHERE id=%s', (self.job,))
+                self.brain.side_effect = [answer('S2'), answer(), answer('S3'), answer()]
+                self.assertEqual(self.work()['status'], 'READY_TO_POST')
+                self.assertEqual(self.brain.call_count, 6, 'nobody asks for this check again')
+                self.assertEqual(self.source('s2')['world'], MENDED if answered else WORLD)
+                self.assertFalse([call for call in self.drawing() if call['status'] != 'complete'], 'an open request would stop every later version')
+
     def source_of(self, script, key):
         """A saved scene of an earlier clip."""
         self.store.put_bytes(key, stage.assemble(part('world', script) + part('scene', code('OLD'))).encode())
