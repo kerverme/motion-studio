@@ -1225,8 +1225,8 @@ function characterPanel(below){
         err.textContent=''; if(!(pend.name||'').trim()){ err.textContent='ตั้งชื่อตัวละครก่อน'; nm.focus(); return; }
         mk.disabled=true; mk.textContent='กำลังวิเคราะห์รูป…';
         try{ const r=await api('/app/api/studio/characters'+(pend.editId?'/'+pend.editId+'/reference':''),{method:pend.editId?'PUT':'POST',body:JSON.stringify({name:pend.name,image:pend.image,thumb:pend.thumb,pixels:pend.pixels})});
-          CHARS=[r.character,...CHARS.filter(x=>x.id!==r.character.id)];
-          STORIES=STORIES.map(clip=>clip.people.includes(r.character.id)?{...clip,redrawn:[...clip.redrawn,r.character.id]}:clip);   // a new photo means another look
+          CHARS=[r.character,...CHARS.filter(x=>x.id!==r.character.id)]; STORIES=[];
+          try{ ({characters:CHARS,episodes:STORIES=[]}=await api('/app/api/studio/characters')); }catch{}   // the server knows which clips have this person, and with which photo
           setSelectedChars([...new Set([...selectedChars(),r.character.id])].slice(-3)); S.charNew={}; Object.keys(pend).forEach(k=>delete pend[k]); toast('บันทึกรูปอ้างอิง '+r.character.name+' แล้ว'); draw(); }
         catch(x){ err.textContent=x.message; mk.disabled=false; mk.textContent='สร้างตัวละคร'; } }}},pend.editId?'อัปเดตรูปอ้างอิง':'สร้างตัวละคร'),
       h('button',{class:'btn quiet',on:{click:()=>{ Object.keys(pend).forEach(k=>delete pend[k]); draw(); }}},'ยกเลิก'))
@@ -1242,33 +1242,41 @@ function characterPanel(below){
 }
 const quoted=names=>names.map(name=>'“'+name+'”').join(' และ ');
 /** Lemo, a short story in one world: the finished clip with which the story of the chosen people goes on. That is the newest one with most
- *  of them, unless the owner chooses another one or begins anew. The name of another hero begins another story. */
-function earlierPicker(asked){
-  let clips=[];
+ *  of them, unless the owner chooses another one or begins anew. The name of another hero begins another story. `redraw`: the clip whose
+ *  drawing of these people the owner does not want again. */
+function earlierPicker(asked,redraw){
+  let clips=[],hero='';
   const select=h('select',{class:'field','aria-label':'เล่าต่อจากตอนก่อน'}),hint=h('div',{class:'hint','aria-live':'polite'});
-  const node=h('div',{class:'story-before',hidden:true},h('label',{class:'sub'},'เล่าต่อจากตอนก่อน',select),hint);
+  const anew=h('input',{type:'checkbox'}),choice=h('label',{class:'check'},anew,h('span',{},'วาดหน้าใหม่ตามรูป (ถ้าตอนนั้นวาดไม่เหมือน)'));
+  const node=h('div',{class:'story-before',hidden:true},h('label',{class:'sub'},'เล่าต่อจากตอนก่อน',select),choice,hint);
   select.addEventListener('change',()=>{asked=select.value;});
+  anew.addEventListener('change',()=>{redraw=anew.checked?select.value:null;});
   const chosen=()=>clips.find(clip=>clip.id===select.value);
-  const show=(ids,{hero,series,ownStyle})=>{
-    const people=CHARS.filter(person=>ids.includes(person.id)),named=from=>people.filter(person=>from.includes(person.id)).map(person=>person.name);
-    clips=STORIES.map(clip=>({...clip,back:named(clip.people),redrawn:named(clip.redrawn)})).filter(clip=>clip.back.length);
+  // Whom the next clip is about, and whether the series has asked for the number of this name.
+  const next=()=>{const clip=chosen(),name=clip&&(hero||clip.back[0]);return clip&&{name,counted:clip.counted.includes(name)};};
+  const show=(ids,{hero:typed,series,ownStyle})=>{
+    hero=typed;
+    const names=from=>from.filter(id=>ids.includes(id)).map(id=>CHARS.find(person=>person.id===id).name);
+    clips=STORIES.map(clip=>({...clip,back:names(clip.people),redrawn:names(clip.redrawn)})).filter(clip=>clip.back.length);
     node.hidden=!clips.length;
-    put(select,h('option',{value:'new'},'เริ่มเรื่องใหม่ · วาดจากรูป'),clips.map(clip=>h('option',{value:clip.id},[clip.number&&epTag(clip.number),clip.title,clip.finished_at&&new Date(clip.finished_at).toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'2-digit'})].filter(Boolean).join(' · '))));
+    put(select,h('option',{value:'new'},'เริ่มเรื่องใหม่ · วาดจากรูป'),clips.map(clip=>h('option',{value:clip.id},[clip.number&&epTag(clip.number),clip.title,new Date(clip.made_at).toLocaleDateString('th-TH',{day:'numeric',month:'short',year:'2-digit'})].filter(Boolean).join(' · '))));
     const own=clip=>!hero||clip.back.includes(hero),usual=clips.filter(own).sort((a,b)=>b.back.length-a.back.length)[0];
     select.value=asked==='new'||clips.some(clip=>clip.id===asked)?asked:usual?usual.id:'new';
-    const clip=chosen(),same=clip?.back.filter(name=>!clip.redrawn.includes(name)),others=people.map(person=>person.name).filter(name=>!clip?.back.includes(name));
+    const clip=chosen(),drawn=clip?clip.back.filter(name=>!clip.redrawn.includes(name)):[],others=clip?names(ids).filter(name=>!clip.back.includes(name)):[];
+    choice.hidden=!drawn.length;anew.checked=!!clip&&redraw===clip.id;
     put(hint,(!clip?['วาดตัวละครจากรูปใหม่ หน้าตาจึงอาจไม่เหมือนคลิปก่อน']:[
-      same.length?'ใช้ตัวละคร '+quoted(same)+' ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา'+(ownStyle?'และเสื้อผ้าเหมือนเดิม แต่วาดด้วยสไตล์ที่คุณเลือก':' เสื้อผ้า และสไตล์ภาพเหมือนเดิม'):'',
+      !drawn.length?'':anew.checked?quoted(drawn)+' วาดใหม่ตามรูป ตามที่คุณเลือก'+(ownStyle?'':' สไตล์ภาพเหมือนตอนนั้น')
+        :'ใช้ตัวละคร '+quoted(drawn)+' ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา'+(ownStyle?'และเสื้อผ้าเหมือนเดิม แต่วาดด้วยสไตล์ที่คุณเลือก':' เสื้อผ้า และสไตล์ภาพเหมือนเดิม'),
       clip.redrawn.length?quoted(clip.redrawn)+' วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น':'',
       others.length?quoted(others)+' วาดจากรูป เพราะไม่ได้อยู่ในตอนนั้น':'',
-      'สมองเขียนบทรู้ว่าตอนนั้นเกิดอะไรขึ้น แล้วเล่าเรื่องใหม่ต่อจากนั้น'+(series?' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ':''),
+      'สมองเขียนบทรู้ว่าตอนนั้นเกิดอะไรขึ้น แล้วเล่าเรื่องใหม่ต่อจากนั้น'+(!series?'':next().counted?' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ':' โดยเปิดด้วยคำถามจำนวนคนชื่อ “'+next().name+'” เพราะยังไม่เคยถาม'),
       own(clip)?'':'ช่องชื่อตัวเอกเขียนว่า “'+hero+'” แต่ตอนนั้นเป็นเรื่องของ '+quoted(clip.back)+' ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน']).filter(Boolean).map(text=>h('div',{},text)));
   };
-  return {node,select,chosen,show};
+  return {node,select,anew,chosen,next,show};
 }
 /** A draft that goes on with an earlier clip, and who is drawn from the photo again. */
 const goesOn=({continues:before})=>before?h('p',{class:'sub',style:'margin:0'},'เล่าต่อจาก '+(before.number?epTag(before.number)+' ':'')+'“'+before.title+'” · '+
-  (before.redrawn.length?quoted(before.redrawn)+' วาดจากรูปใหม่ เพราะเปลี่ยนรูปแล้วหรือคลิปนั้นถูกลบ':'ใช้ตัวละครที่วาดไว้ในตอนนั้น')):'';
+  (!before.redrawn.length?'ใช้ตัวละครที่วาดไว้ในตอนนั้น':quoted(before.redrawn)+(before.anew?' วาดใหม่ตามรูป ตามที่คุณเลือก':' วาดจากรูปใหม่ เพราะเปลี่ยนรูปแล้วหรือคลิปนั้นถูกลบ'))):'';
 
 
 /* ---------- visual style picker (all styles are drawn by code in the worker; no image generation) ---------- */
@@ -1485,6 +1493,7 @@ function lengthRewrite(d,close,settings=()=>d.creative.settings,unsaved=''){
   // What the new form cannot take along from this draft is left to the brain, and the owner reads that before the press.
   const style=h('p',{class:'sub',hidden:true},'แนวภาพที่เลือกไว้ใช้กับรูปแบบนี้ไม่ได้ AI จะเลือกแนวภาพที่เหมาะกับเรื่องให้');
   const people=h('p',{class:'sub',hidden:true},'รูปแบบนี้ใช้ตัวละครตามเนื้อเรื่อง ไม่ใช้ตัวละครหลักเดียวกันทุกฉาก');
+  const begins=h('p',{class:'sub',hidden:true},'รูปแบบนี้เล่าต่อจากตอนก่อนไม่ได้ ร่างใหม่จะเป็นเรื่องใหม่ และวาดตัวละครจากรูป');
   const unfit=s=>!!form.chosen()&&s.mode==='manual'&&!form.chosen().styles.includes(s.manual_style);
   const retold=s=>told()?{...s,story_form:form.select.value||null,...(unfit(s)?{mode:'auto',locked:false}:{})}:s;
   const button=h('button',{type:'button',class:'btn',disabled:true,on:{click:async()=>{
@@ -1497,12 +1506,12 @@ function lengthRewrite(d,close,settings=()=>d.creative.settings,unsaved=''){
   const show=()=>{
     button.disabled=!changed();
     let now=d.creative?.settings;try{now=settings();}catch{}   // a field that is being corrected
-    style.hidden=!told()||!unfit(now||{});people.hidden=!told()||!form.chosen()||!d.recurring_character;
+    style.hidden=!told()||!unfit(now||{});people.hidden=!told()||!form.chosen()||!d.recurring_character;begins.hidden=!told()||!d.continues||form.chosen()?.id==='one_world';
   };
   for(const select of selects)select.addEventListener('change',show);
   return h('details',{class:'length-change'},h('summary',{},form.known?'สั่งเขียนใหม่ด้วยความยาวหรือรูปแบบเรื่องอื่น':'สั่งเขียนใหม่ด้วยความยาวอื่น'),
     h('p',{class:'sub'},(form.known?'ความยาวหรือรูปแบบใหม่':'ความยาวใหม่')+'ต้องเขียนบทและวาดใหม่ทั้งหมด มีค่าใช้จ่าย LLM เพิ่ม และร่างใหม่จะแทนที่ร่างนี้'),
-    rewriteTerms(d),form.known?h('div',{class:'clip-form'},h('label',{class:'sub'},'รูปแบบเรื่อง',form.select),form.hint,style,people):'',length.node,unsaved,h('div',{},button),error);
+    rewriteTerms(d),form.known?h('div',{class:'clip-form'},h('label',{class:'sub'},'รูปแบบเรื่อง',form.select),form.hint,style,people,begins):'',length.node,unsaved,h('div',{},button),error);
 }
 
 const removalSelections = {create:new Set(), working:new Set()}, removalShown = {};
@@ -1626,7 +1635,7 @@ function studio(st, drafts){
   const keptField=key=>{try{return sessionStorage.getItem(key)||'';}catch{return '';}};
   const useChars=h('input',{type:'checkbox','aria-label':'ใช้ตัวละครจากรูปในเรื่องทั่วไป'});
   const charChoice=h('label',{class:'check'},useChars,h('span',{},'ใช้ตัวละครจากรูป (ไม่บังคับ)'));
-  const earlier=earlierPicker(keptField('ms.continues')),charsPanel=characterPanel(earlier.node);
+  const earlier=earlierPicker(keptField('ms.continues'),keptField('ms.anew')),charsPanel=characterPanel(earlier.node);
   const recurringCharacter=h('input',{type:'checkbox','aria-label':'ใช้ตัวละครหลักเดียวกันทุกฉาก','aria-describedby':'recurring-character-default'});
   try{recurringCharacter.checked=localStorage.getItem('ms.recurring_character_context')==='true';}catch{}
   recurringCharacter.addEventListener('change',()=>{try{localStorage.setItem('ms.recurring_character_context',String(recurringCharacter.checked));}catch{}});
@@ -1636,7 +1645,7 @@ function studio(st, drafts){
     h('label',{class:'check'},recurringCharacter,h('span',{},'ใช้ตัวละครหลักเดียวกันทุกฉาก (ไม่บังคับ)')),recurringRefused,
     h('div',{class:'hint'},'หากเปิด “ใช้ตัวละครจากรูป” ระบบจะใช้รูปที่เลือกเป็นอ้างอิงสำหรับตัวละครที่เกี่ยวข้องในเรื่อง'),
     h('div',{class:'hint'},'เมื่อเปิดใช้ตัวละครหลักเดียวกันทุกฉากและให้ AI เลือกสไตล์ภาพ ระบบจะใช้การ์ตูนเส้นเรียบ คุณยังเลือกสไตล์ภาพอื่นเองได้'));
-  const heroName = h('input',{class:'field',maxlength:14,'aria-label':'ชื่อตัวเอก',style:'max-width:260px'});
+  const heroName = h('input',{class:'field','aria-label':'ชื่อตัวเอก',style:'max-width:260px'});
   try{ heroName.value = sessionStorage.getItem('ms.hero')||''; }catch{}
   heroName.addEventListener('input',()=>{ try{ sessionStorage.setItem('ms.hero',heroName.value); }catch{} });
   const topic = h('textarea',{class:'topic',rows:2,maxlength:360,'aria-label':'เรื่องที่จะเล่าต่อ',placeholder:'เรื่องที่จะเล่าต่อจากคำถามชื่อ เช่น ถ้าคนไทยทุกคนเลิกกินน้ำตาล 1 เดือน จะเกิดอะไรขึ้น? (ว่างไว้ให้ AI เลือกเรื่อง)'});
@@ -1752,8 +1761,8 @@ function studio(st, drafts){
   const err = h('div',{class:'err',role:'alert'});
   // The topic as it is ordered. Who is known from an earlier clip is its hero, also while the field for the name is empty.
   const storyTopic=()=>{
-    const story=topic.value.trim(),hero=heroName.value.trim(),before=earlier.chosen();
-    return modeSel.value==='general'?story:before?nextTopic(hero||before.back[0],story):openerTopic(hero,story);
+    const story=topic.value.trim(),before=earlier.next(),name=before?before.name:heroName.value.trim();
+    return modeSel.value==='general'?story:before?.counted?nextTopic(name,story):openerTopic(name,story);
   };
   const go = h('button',{class:'btn primary',disabled:!ready,on:{click:async()=>{
     err.textContent=inputProblem();if(err.textContent)return; const general=modeSel.value==='general'; const t=storyTopic()||(general?sourceText.value.trim().slice(0,120):''); if (t.length<4){ err.textContent=general?'พิมพ์หัวข้อหรือเนื้อหาอย่างน้อย 4 ตัวอักษร':'ใส่ชื่อตัวเอก หรือพิมพ์เรื่องที่จะเล่าอย่างน้อย 4 ตัวอักษร'; topic.focus(); return; }
@@ -1761,23 +1770,25 @@ function studio(st, drafts){
     try{ const creative=creativeInput(),writer=creative.writing_brain,classicBrains=creative.engine==='classic'?classicPicker.value():undefined;
       if(isParallax()&&!parallaxConfig)throw Error('รอตรวจความพร้อมของ Parallax ก่อนเริ่มงาน');
       const parallax=isParallax()?parallaxConfig.value(creative):undefined;
-      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked&&!toldAs(),presenter_kind:'context',note:note.value,auto_produce:auto.checked,target_seconds:isParallax()?undefined:clip.chosen()?.seconds,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),continues:earlier.chosen()?.id,style:selectedStyle(),music_mode:selectedMusic()});
-      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); sessionStorage.removeItem('ms.spend_cap'); sessionStorage.removeItem('ms.target_seconds'); sessionStorage.removeItem('ms.continues'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
+      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked&&!toldAs(),presenter_kind:'context',note:note.value,auto_produce:auto.checked,target_seconds:isParallax()?undefined:clip.chosen()?.seconds,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),continues:earlier.chosen()?.id,anew:earlier.anew.checked||undefined,style:selectedStyle(),music_mode:selectedMusic()});
+      try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); sessionStorage.removeItem('ms.spend_cap'); sessionStorage.removeItem('ms.target_seconds'); sessionStorage.removeItem('ms.continues'); sessionStorage.removeItem('ms.anew'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
     catch(x){ err.textContent=x.message; go.disabled=false; go.textContent=startLabel(); } }}},'เริ่มค้นและเขียน');
   const heroGroup=h('label',{class:'sub'},'ชื่อตัวเอก ',heroName);
   const modeHint=h('div',{class:'sub'});
-  // Only a short story in one world goes on with an earlier clip. Then the series does not begin with its question again.
+  // Only a short story in one world goes on with an earlier clip. Then the series does not ask for the same name again.
   const showEarlier=()=>{
     const general=modeSel.value==='general';
     earlier.show(toldAs()?.id==='one_world'&&(!general||useChars.checked)?selectedChars():[],{hero:general?'':heroName.value.trim(),series:!general,ownStyle:creativeMode.value==='manual'});
-    const next=!general&&earlier.chosen();
-    heroName.placeholder=next?next.back[0]+' (ตัวเอกของตอนก่อน)':'เช่น แบงค์ (ว่างไว้ให้ AI เลือกชื่อ)';
+    const next=!general&&earlier.next();
+    heroName.maxLength=engineSel.value==='lemo'?20:14;   // like the name of a person from a photo; the cover of Classic has room for 14 letters
+    heroName.placeholder=next?next.name+' (ตัวเอกของตอนก่อน)':'เช่น แบงค์ (ว่างไว้ให้ AI เลือกชื่อ)';
     topic.placeholder=general?'หัวข้อหรือสิ่งที่อยากเล่า เช่น มอร์นิ่งรูทีนช่วยให้ตื่นสดชื่นอย่างไร':next?'ตอนต่อไปเกิดอะไรขึ้น (ว่างไว้ให้ AI คิดต่อ)':'เรื่องที่จะเล่าต่อจากคำถามชื่อ';
-    modeHint.textContent=general?'เปิดเรื่องตามหัวข้อ วาดฉาก สิ่งของ หรือภาพอธิบายตามบท ไม่ต้องกรอกชื่อตัวเอก':next?'เล่าตอนต่อไปของตัวเอกคนเดิม จึงไม่เปิดด้วยคำถามจำนวนคนซ้ำ':'เปิดด้วย “คนชื่อ … ในประเทศไทย มีกี่คน” และใช้ตัวเอกบนปก';
+    modeHint.textContent=general?'เปิดเรื่องตามหัวข้อ วาดฉาก สิ่งของ หรือภาพอธิบายตามบท ไม่ต้องกรอกชื่อตัวเอก':next?'เล่าตอนต่อไปของตัวเอกคนเดิม '+(next.counted?'จึงไม่เปิดด้วยคำถามจำนวนคนซ้ำ':'โดยเปิดด้วย “คนชื่อ '+next.name+' ในประเทศไทย มีกี่คน” เพราะยังไม่เคยถามชื่อนี้'):'เปิดด้วย “คนชื่อ … ในประเทศไทย มีกี่คน” และใช้ตัวเอกบนปก';
   };
   charsPanel.addEventListener('people',showEarlier);heroName.addEventListener('input',showEarlier);
   for(const select of [engineSel,form.select,creativeMode])select.addEventListener('change',showEarlier);
   earlier.select.addEventListener('change',()=>{try{sessionStorage.setItem('ms.continues',earlier.select.value);}catch{}showEarlier();});
+  earlier.anew.addEventListener('change',()=>{try{sessionStorage.setItem('ms.anew',earlier.anew.checked?earlier.select.value:'');}catch{}showEarlier();});
   const changeMode=()=>{const general=modeSel.value==='general';heroGroup.hidden=general;sourcePanel.hidden=!general;charChoice.hidden=!general;recurringPanel.hidden=!general;charsPanel.hidden=general&&!useChars.checked;topic.setAttribute('aria-label',general?'หัวข้อเรื่อง':'เรื่องที่จะเล่าต่อ');showEarlier();try{sessionStorage.setItem('ms.story_mode',modeSel.value);}catch{}};
   modeSel.addEventListener('change',changeMode);useChars.addEventListener('change',changeMode);changeMode();
   let topicSelection=null;try{topicSelection=JSON.parse(sessionStorage.getItem('ms.topic_selection')||'null');}catch{}
