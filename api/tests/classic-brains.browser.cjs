@@ -1263,8 +1263,9 @@ test('The series asks for a name that no earlier clip has counted, and the main 
   await by('Rendering engine').selectOption('classic');assert.equal(await by('ชื่อตัวเอก').getAttribute('maxlength'),'14','The cover of Classic has no room for more');
 });
 test('The series goes on with the name by which it called the person from the photo',async({browser,state})=>{
-  // The photo is ลุงชัย, and that clip asked how many people are called ชัย. e2 was told outside the series, and e1 was about somebody from no photo.
-  const counted=['ชัย','ลุงชัย'];
+  // The photo is ลุงชัย, and that clip asked how many people are called ชัย. The part before it had asked for มะลิ, who is in no photo.
+  // e2 was told outside the series, and e1 was about somebody from no photo.
+  const counted=['ชัย','ลุงชัย','มะลิ'];
   Object.assign(state,withPeople({episodes:[{...episodes[0],people:['p1','p2'],hero:'ชัย',counted},episodes[1],{...episodes[2],hero:'แบงค์',counted:['แบงค์']}]}));
   const {page}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true}),hero=by('ชื่อตัวเอก'),from=by(goOn),named=()=>hero.getAttribute('placeholder');
   const again=()=>composer.getByText(remembers+' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ',{exact:true}).isVisible(),asks=name=>composer.getByText(`${remembers} โดยเปิดด้วยคำถามจำนวนคนชื่อ “${name}” เพราะตอนนั้นไม่ได้ถาม`,{exact:true}).isVisible();
@@ -1277,6 +1278,7 @@ test('The series goes on with the name by which it called the person from the ph
   for(const name of ['ชัย','ลุงชัย']){await hero.fill(name);assert.deepEqual([await from.inputValue(),await again(),await advice.count()],['e3',true,0],name);}
   // So does a longer one. Nobody asked for its number.
   await hero.fill('คุณลุงชัย');assert.deepEqual([await from.inputValue(),await asks('คุณลุงชัย'),await advice.count()],['e3',true,0]);
+  await hero.fill('มะลิ');assert.deepEqual([await from.inputValue(),await again(),await advice.count()],['e3',true,0]);
   await hero.fill('แบงค์');assert.equal(await from.inputValue(),'new');
   await from.selectOption('e3');
   await composer.getByText('ช่องชื่อตัวเอกเขียนว่า “แบงค์” แต่ตอนนั้นเป็นเรื่องของ “ชัย” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน',{exact:true}).waitFor();
