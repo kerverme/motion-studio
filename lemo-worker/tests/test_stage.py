@@ -356,6 +356,10 @@ class Request(unittest.TestCase):
         alone = world.prompt(given, 'GUIDE')
         self.assertIn('photo of ตั้ม and of มะลิ.', alone)
         self.assertNotIn('THE SAME PEOPLE AS BEFORE', alone)
+        # Who has no photo any more looks like in that film all the same.
+        bare = world.prompt({**given, 'references': []}, 'GUIDE', before=before)
+        self.assertIn('ตั้ม already appeared', bare)
+        self.assertNotIn('THE PEOPLE IN THE PHOTOS', bare)
         # A film in another style keeps the person, not the material.
         self.assertIn('another style', world.prompt({**given, 'style': 'sumi-e'}, 'GUIDE', before=before))
 

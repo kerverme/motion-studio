@@ -54,10 +54,15 @@ async function finished(db: Query, id: unknown) {
   return typeof id === 'string' && UUID.test(id) ? (await db.query(`SELECT d.id, d.job_id, d.characters, d.storyboard, d.creative, d.draft FROM ${FINISHED} AND d.id=$1`, [id])).rows[0] : undefined;
 }
 
-/** The clips with which a new story can go on, the newest first. All versions of a story count once, as the clip that it is now. */
+// Another photo of a person since that clip was ordered means another look. An old person with a small picture alone has none to compare.
+const replaced = (job: string, size = '') => `characters c LEFT JOIN creative_job_references r ON r.reference_id=c.id AND r.job_id=${job}
+  WHERE c.reference_image IS NOT NULL AND ${size}(c.reference_image) IS DISTINCT FROM ${size}(r.reference_image)`;
+/** The clips with which a new story can go on, the newest first. All versions of a story count once, as the clip that it is now.
+ *  `redrawn` are its people with another photo since then. Photos are large, and for a list their size tells enough without reading them. */
 export async function finishedStories(db: Query) {
   return (await db.query(`SELECT * FROM (SELECT DISTINCT ON (d.research_job_id, d.topic) d.id, e.number, d.draft->>'title_th' AS title, j.finished_at,
-      (SELECT jsonb_agg(person->'id') FROM jsonb_array_elements(d.characters) person) AS people
+      (SELECT jsonb_agg(person->'id') FROM jsonb_array_elements(d.characters) person) AS people,
+      COALESCE((SELECT jsonb_agg(c.id) FROM ${replaced('j.id', 'octet_length')} AND d.characters @> jsonb_build_array(jsonb_build_object('id', c.id))), '[]') AS redrawn
     FROM ${FINISHED} ORDER BY d.research_job_id, d.topic, j.finished_at DESC NULLS LAST) AS stories ORDER BY finished_at DESC NULLS LAST LIMIT 60`)).rows;
 }
 
@@ -98,14 +103,14 @@ export async function storySoFar(db: Query, people: Chosen[]): Promise<string> {
 type Draft = {characters?: unknown; creative?: any; job_id?: string | null};
 const after = (draft: Draft) => isWorld(draft.creative?.settings) && Array.isArray(draft.characters) ? (draft.characters as Chosen[]).filter(person => person.after) : [];
 
-/** The drawing of the earlier clip, for the people whose photo is still the one from which it was made. */
+/** The drawing of the earlier clip, for everybody whose photo was not replaced since then. */
 async function drawing(db: DB, people: Chosen[]): Promise<Earlier | undefined> {
   const clip = people.length ? await finished(db, people[0].after) : undefined, job = clip && await pictureSource(db, clip.job_id);
   if (!job) return;
   // Every scene of it holds the whole world with its people.
   const {plan, selected} = job.package.creative.selection, scenes = finishedScenes(job), source_key = plan.scenes.map((scene: Scene) => scenes.get(scene.seg)?.source_key).find(Boolean);
-  const same = (await db.query(`SELECT r.reference_id AS id FROM creative_job_references r JOIN characters c ON c.id=r.reference_id AND c.reference_image=r.reference_image WHERE r.job_id=$1`, [clip.job_id])).rows;
-  const names = people.filter(person => same.some(({id}) => id === person.id)).map(person => person.name);
+  const others = (await db.query(`SELECT c.id FROM ${replaced('$1')} AND c.id=ANY($2::uuid[])`, [clip.job_id, people.map(person => person.id)])).rows;
+  const names = people.filter(person => !others.some(({id}) => id === person.id)).map(person => person.name);
   return source_key && names.length ? {job_id: job.id, source_key, style: selected.id, people: names} : undefined;
 }
 

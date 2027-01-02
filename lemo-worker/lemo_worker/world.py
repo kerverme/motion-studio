@@ -150,15 +150,15 @@ def request(payload, plan, brain, shared):
 
 def photographed(payload, before=''):
     """The names of the people who are drawn after their photo, and of those whose drawing comes from `before`, the world of an earlier film."""
-    names, known = [person['name'] for person in payload['references']], (payload.get('earlier') or {}).get('people') or [] if before else []
-    return [name for name in names if name not in known], [name for name in names if name in known]
+    known = (payload.get('earlier') or {}).get('people') or [] if before else []
+    return [person['name'] for person in payload['references'] if person['name'] not in known], known
 
 
 def people(payload, painted, before=''):
     """What the request says about them. Nothing for a film without a photo."""
     after, known = photographed(payload, before)
     if painted:
-        return PAINTED.format(names=' and of '.join(after + known)) if payload['references'] else ''
+        return PAINTED.format(names=' and of '.join(person['name'] for person in payload['references'])) if payload['references'] else ''
     return ((PHOTOS.format(names=' and of '.join(after)) if after else '')
             + (EARLIER.format(names=' and '.join(known), style=OTHER_STYLE if payload['earlier'].get('style') != payload['style'] else '') if known else ''))
 

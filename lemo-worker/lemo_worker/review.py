@@ -77,7 +77,7 @@ def reviewed_scene(ctx, scene, duration, identity, source, segment, start, rende
         # The scene that paints the world also shows how later scenes will see it. The stage draws those views at negative times.
         plan = ctx.pkg['creative']['selection']['plan']
         views = stage.views(plan, next(shot for shot in plan['scenes'] if shot['seg'] == seg))
-        times = times + [-1 - i for i in range(len(views))] + [stage.ACTORS] + ([stage.HEADS] if references else [])
+        times = times + [-1 - i for i in range(len(views))] + [stage.ACTORS] + ([stage.HEADS] if references or written.get('earlier') else [])
     asked = {**written, 'attempt': 1, 'review': {'version': VERSION, 'source_key': source['source_key'], 'times': times}}
     key = cache_key('coding', brain['model'], asked)
     answer = earlier(ctx, 'coding', brain['model'], asked)

@@ -2556,7 +2556,7 @@ export function registerStudio(app: Hono, pool: pg.Pool, deps: Deps) {
   app.get('/app/api/studio/styles', g, (c) => c.json({ styles: STYLE_NAMES.map((id) => ({ id, label: STYLES[id].th, about: STYLES[id].en, preview: previews[id] || null })) }));
 
   app.get('/app/api/studio/characters', g, async (c) => {
-    const r = await pool.query('SELECT id, name, look, thumb, created_at, (backdrop IS NOT NULL) AS has_backdrop FROM characters ORDER BY created_at DESC LIMIT 60');
+    const r = await pool.query('SELECT id, name, look, thumb, created_at, (backdrop IS NOT NULL) AS has_backdrop, (reference_image IS NOT NULL) AS has_photo FROM characters ORDER BY created_at DESC LIMIT 60');
     return c.json({ characters: r.rows, episodes: await finishedStories(pool) });
   });
 

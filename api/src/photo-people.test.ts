@@ -156,7 +156,7 @@ test('an order can go on with a finished clip of the same person, and the page g
   const grandma=await person('ยายมะลิ'),child=await person('หลานมะลิ'),other=await person('คนอื่น'),change=(b:any)=>{for(const s of [...b.shots,...b.creative.scenes])s.characters=s.characters.map((who:string)=>who+'มะลิ');};
   const named=(people:string[])=>clip(people,{},change),first=await named([grandma]),offered=async()=>(await view('/app/api/studio/characters')).episodes.map((e:any)=>e.id);
   const {episodes:list}=await view('/app/api/studio/characters');
-  assert.deepEqual(list.map(({finished_at,...e}:any)=>e),[{id:first.id,number:first.number,title:metadata.title_th,people:[grandma]}]);assert.ok(Date.parse(list[0].finished_at));
+  assert.deepEqual(list.map(({finished_at,...e}:any)=>e),[{id:first.id,number:first.number,title:metadata.title_th,people:[grandma],redrawn:[]}]);assert.ok(Date.parse(list[0].finished_at));
   const next=await create([child,grandma],{topic:'ยายมะลิไปตลาด',continues:first.id}),stored=await row(next);
   assert.deepEqual(stored.characters.map((p:any)=>[p.name,p.after??null]),[['หลานมะลิ',null],['ยายมะลิ',first.id]],'Only who was there comes from there');
   assert.deepEqual([stored.creative.settings.mode,stored.creative.settings.manual_style],['manual','rubber-hose'],'The same person in the same material');
@@ -170,6 +170,10 @@ test('an order can go on with a finished clip of the same person, and the page g
   assert.match(await refused([other],{continues:first.id}),/^ตอนที่เลือกไว้ไม่มีตัวละครจากรูปที่เลือก/);
   for(const gone of [crypto.randomUUID(),'ตอนที่ 1',7,next])assert.match(await refused([grandma],{continues:gone}),/^ตอนที่เลือกไว้ยังผลิตไม่เสร็จหรือถูกลบแล้ว/,String(gone));
   assert.equal(await count(),drafts);
+  // The page says before the order who will look like the new photo.
+  await query('UPDATE characters SET reference_image=$2 WHERE id=$1',[grandma,photo('ยายมะลิ คนใหม่')]);
+  assert.deepEqual((await view('/app/api/studio/characters')).episodes[0].redrawn,[grandma]);
+  await query('UPDATE characters SET reference_image=$2 WHERE id=$1',[grandma,photo('ยายมะลิ')]);
   // A clip that was made again counts once, as it is now. One that the owner deleted counts no more.
   const redraw=await send('/app/api/creative/'+first.id+'/regenerate-scene',{seg:'s7',note:'ให้ยิ้ม'}),copy=((await redraw.json()) as any).id;
   const version=await approve(copy);assert.deepEqual(await offered(),[first.id],'A version in production is not finished');
@@ -225,4 +229,23 @@ test('the approved job names the drawing of the earlier clip for every person wh
   assert.ok(!('earlier' in (await approve(late)).creative));
   assert.equal(await shown(whole),undefined);assert.ok(!('earlier' in (await approve(whole)).creative));
   assert.equal(creative.stage_version,STAGE_VERSION);
+});
+
+test('a person of whom only a small old picture is stored is drawn after it, and goes on like everybody else',async()=>{
+  const old=await person('ยายเก่า'),change=(b:any)=>{for(const s of [...b.shots,...b.creative.scenes])s.characters=s.characters.map((who:string)=>who==='ยาย'?'ยายเก่า':who);};
+  await query('UPDATE characters SET reference_image=NULL WHERE id=$1',[old]);
+  const listed=async()=>{const {characters,episodes}=await view('/app/api/studio/characters');return {photo:characters.find((c:any)=>c.id===old).has_photo,redrawn:episodes[0].redrawn};};
+  const first=await clip([old],{},change),given=async(job:string)=>(await query('SELECT name,reference_image FROM creative_job_references WHERE job_id=$1',[job])).rows;
+  assert.deepEqual(await given(first.job),[{name:'ยายเก่า',reference_image:photo('ยายเก่า')}],'The small picture is better than none');
+  assert.deepEqual(await listed(),{photo:false,redrawn:[]},'The page can say who needs a better one');
+  const order=()=>written([old],{continues:first.id},change),next=await order();
+  assert.deepEqual((await approve(next)).creative.earlier.people,['ยายเก่า']);
+  const late=await order();
+  await query('UPDATE characters SET reference_image=$2 WHERE id=$1',[old,photo('ยายเก่า ภาพใหญ่')]);
+  assert.deepEqual(await listed(),{photo:true,redrawn:[old]});
+  assert.ok(!('earlier' in (await approve(late)).creative),'A new photo means another look');
+  // Who was removed from the list since then still looks like in that clip: there is nothing else to draw from.
+  await query('UPDATE characters SET reference_image=NULL WHERE id=$1',[old]);
+  const gone=await order();await query('DELETE FROM characters WHERE id=$1',[old]);
+  assert.deepEqual((await approve(gone)).creative.earlier.people,['ยายเก่า']);
 });

@@ -146,7 +146,8 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       if(r.creative.reference_job){
         await cl.query('INSERT INTO creative_job_references(job_id,reference_id,name,look,reference_image,image_hash) SELECT $1,reference_id,name,look,reference_image,image_hash FROM creative_job_references WHERE job_id=$2',[job.id,r.creative.reference_job]);
       }else{
-        const refs=(await cl.query('SELECT id,name,look,reference_image FROM characters WHERE id=ANY($1::uuid[])',[(r.characters||[]).map((x:any)=>x.id)])).rows;
+        // Of a person from the first weeks only a small picture is stored. It is better than none.
+        const refs=(await cl.query('SELECT id,name,look,COALESCE(reference_image,thumb) AS reference_image FROM characters WHERE id=ANY($1::uuid[])',[(r.characters||[]).map((x:any)=>x.id)])).rows;
         for(const ref of refs)if(ref.reference_image)await cl.query('INSERT INTO creative_job_references(job_id,reference_id,name,look,reference_image,image_hash) VALUES($1,$2,$3,$4,$5,$6)',[job.id,ref.id,ref.name,ref.look,ref.reference_image,hash(ref.reference_image)]);
       }
       await cl.query('UPDATE creative_approvals SET job_id=$2 WHERE id=$1',[approval.id,job.id]);

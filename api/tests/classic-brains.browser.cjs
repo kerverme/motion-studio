@@ -1143,6 +1143,143 @@ test('A finished short story says what redrawing one scene can change, and a dra
   await drawer.getByText('ความยาวคลิป: 1 นาที · รูปแบบเรื่อง: เรื่องสั้นในโลกเดียว',{exact:true}).waitFor();
 });
 
+// People from photos (only names and colours here), and the finished short stories in which they played.
+const people=[['p1','ลุงชัย'],['p2','ป้าแก้ว'],['p3','น้องฟ้า']].map(([id,name])=>({id,name,look:{},thumb:null,has_backdrop:false,has_photo:id!=='p3'}));
+const episodes=[
+  {id:'e3',number:12,title:'ลุงชัยกับร่มคันสุดท้าย',finished_at:'2026-12-31T05:00:00Z',people:['p1'],redrawn:[]},
+  {id:'e2',number:null,title:'ตลาดเช้าวันฝนตก',finished_at:'2026-12-20T05:00:00Z',people:['p2','p1'],redrawn:[]},
+  {id:'e1',number:7,title:'ป้าแก้วกลับบ้าน',finished_at:'2026-12-01T05:00:00Z',people:['p2'],redrawn:[]}];
+const goOn='เล่าต่อจากตอนก่อน',fresh='เริ่มเรื่องใหม่ · วาดจากรูป',remembers='สมองเขียนบทรู้ว่าตอนนั้นเกิดอะไรขึ้น แล้วเล่าเรื่องใหม่ต่อจากนั้น';
+const withPeople=(more={})=>newState({status:{...status,clip_lengths:clipLengths,parallax:true,creative:{enabled:true,styles,story_forms:storyForms(styles)}},
+  answer:(method,p)=>p==='/app/api/studio/characters'?[{characters:people,episodes,...more}]:undefined});
+const choosePeople=async(page,...ids)=>{for(const {id,name} of people){const card=page.getByRole('checkbox',{name:new RegExp('^'+name)});if((await card.getAttribute('aria-checked')==='true')!==ids.includes(id))await card.locator('b').click();}};
+test('The next short story of a person from a photo goes on with the earlier clip, and says so before the order',async({browser})=>{
+  for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
+    const state=withPeople(),{page,context}=await open(browser,{width,height,state});
+    const composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true}),mode=by('โหมดการเล่าเรื่อง'),engine=by('Rendering engine'),form=by('รูปแบบเรื่อง'),from=by(goOn),photos=by('ใช้ตัวละครจากรูปในเรื่องทั่วไป');
+    const says=async(...lines)=>assert.deepEqual(await composer.locator('.hint',{hasText:lines[0]}).locator('div').allInnerTexts(),lines),clips=async()=>(await texts(from)).map(t=>t.replace(/ · \d.*$/,''));
+    await ready(page);
+    await photos.check();await choosePeople(page,'p1');
+    assert.equal(await from.isVisible(),false,'Classic draws people in another way');
+    await engine.selectOption('lemo');
+    assert.equal(await from.isVisible(),false,'nor does any other form go on');
+    await form.selectOption('one_world');
+    // The newest clip with this person is chosen: the next clip has the same one. The owner can start anew.
+    assert.deepEqual(await clips(),[fresh,'EP012 · ลุงชัยกับร่มคันสุดท้าย','ตลาดเช้าวันฝนตก']);
+    assert.equal(await from.inputValue(),'e3');
+    await says('ใช้ตัวละคร “ลุงชัย” ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา เสื้อผ้า และสไตล์ภาพเหมือนเดิม',remembers);
+    if(output)await composer.locator('.chars').filter({has:page.getByLabel(goOn,{exact:true})}).screenshot({path:path.join(output,name+'-story-goes-on.png'),animations:'disabled'});
+    await noOverflow(page);
+    // Two people: the clip with both of them. Who was not there is drawn from the photo.
+    await choosePeople(page,'p1','p2');
+    assert.deepEqual([await clips(),await from.inputValue()],[[fresh,'EP012 · ลุงชัยกับร่มคันสุดท้าย','ตลาดเช้าวันฝนตก','EP007 · ป้าแก้วกลับบ้าน'],'e2']);
+    await says('ใช้ตัวละคร “ลุงชัย” และ “ป้าแก้ว” ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา เสื้อผ้า และสไตล์ภาพเหมือนเดิม',remembers);
+    await from.selectOption('e1');
+    await says('ใช้ตัวละคร “ป้าแก้ว” ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา เสื้อผ้า และสไตล์ภาพเหมือนเดิม','“ลุงชัย” วาดจากรูป เพราะไม่ได้อยู่ในตอนนั้น',remembers);
+    // A style of one's own counts for the whole picture.
+    await by('การเลือกสไตล์').selectOption('manual');
+    await composer.getByText('ใช้ตัวละคร “ป้าแก้ว” ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตาและเสื้อผ้าเหมือนเดิม แต่วาดด้วยสไตล์ที่คุณเลือก',{exact:true}).waitFor();
+    await by('การเลือกสไตล์').selectOption('auto');
+    await choosePeople(page,'p3');
+    assert.equal(await from.isVisible(),false,'Nobody has met this person yet');
+    await choosePeople(page,'p1','p2');
+    assert.equal(await from.inputValue(),'e1','What the owner chose counts while it is offered');
+    for(const other of ['classic','parallax_25d']){await engine.selectOption(other);assert.equal(await from.isVisible(),false,other);}
+    await engine.selectOption('lemo');
+    await photos.uncheck();assert.equal(await from.isVisible(),false);await photos.check();
+    // The tab is drawn anew when the owner comes back to it.
+    await page.evaluate(()=>{document.querySelector('.composer').dataset.before='yes';return load();});
+    await page.locator('.composer:not([data-before])').waitFor();
+    await ready(page);
+    await engine.selectOption('lemo');await photos.check();
+    assert.equal(await from.inputValue(),'e1');
+    const sent=await start(page,state,'ป้าแก้วทำขนม');
+    assert.deepEqual([sent.continues,sent.topic,[...sent.characters].sort()],['e1','ป้าแก้วทำขนม',['p1','p2']]);
+    // The order after it begins without that choice.
+    await page.getByRole('dialog').getByRole('button',{name:'ปิด'}).click();
+    await ready(page);
+    await engine.selectOption('lemo');await photos.check();
+    assert.equal(await from.inputValue(),'e2');
+    assert.deepEqual(state.errors,[]);
+    await context.close();
+  }
+});
+test('In the series about a name the next clip about the same person does not ask the count again',async({browser,state})=>{
+  Object.assign(state,withPeople());
+  const {page}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true});
+  await ready(page);
+  await by('โหมดการเล่าเรื่อง').selectOption('name_story');
+  await by('Rendering engine').selectOption('lemo');await by('รูปแบบเรื่อง').selectOption('one_world');
+  await choosePeople(page,'p1');
+  const from=by(goOn),hero=by('ชื่อตัวเอก'),story=by('เรื่องที่จะเล่าต่อ'),start=controls(page).start,order=async()=>{
+    const before=drafts(state).length;
+    await start.click();await until(()=>drafts(state).length>before,'order');await page.locator('.drawer').waitFor();
+    const {topic,continues,story_mode}=drafts(state).at(-1).body;
+    await page.getByRole('dialog').getByRole('button',{name:'ปิด'}).click();await ready(page);await by('Rendering engine').selectOption('lemo');
+    return [story_mode,topic,continues];
+  };
+  await composer.getByText(remembers+' โดยไม่ถามจำนวนคนชื่อนี้ซ้ำ',{exact:true}).waitFor();
+  assert.equal(await composer.getByText(/^เปิดด้วย “คนชื่อ/).count(),0,'So nothing promises that question');
+  // The chosen person is the hero also when the field for the name is empty, and the field says so.
+  assert.equal(await hero.getAttribute('placeholder'),'ลุงชัย (ตัวเอกของตอนก่อน)');
+  await story.fill('ไปหาหมอฟัน');
+  assert.deepEqual(await order(),['name_story','คนชื่อ ลุงชัย ตอนต่อไป: ไปหาหมอฟัน','e3']);
+  assert.deepEqual(await order(),['name_story','คนชื่อ ลุงชัย ตอนต่อไป','e3'],'The writer finds the next story');
+  await story.fill('ไปหาหมอฟัน');await from.selectOption('new');
+  await composer.getByText('วาดตัวละครจากรูปใหม่ หน้าตาจึงอาจไม่เหมือนคลิปก่อน',{exact:true}).waitFor();
+  assert.match(await hero.getAttribute('placeholder'),/^เช่น .*ว่างไว้ให้ AI เลือกชื่อ/);
+  assert.deepEqual(await order(),['name_story','ไปหาหมอฟัน',undefined],'A new story is ordered as before');
+  // Another name begins another story, though the card of the last clip is still ticked.
+  await hero.fill('แบงค์');await story.fill('ลืมกระเป๋าเงิน');
+  assert.equal(await from.inputValue(),'new');
+  await from.selectOption('e3');
+  await composer.getByText('ช่องชื่อตัวเอกเขียนว่า “แบงค์” แต่ตอนนั้นเป็นเรื่องของ “ลุงชัย” ถ้าเป็นคนเดียวกัน ให้พิมพ์ชื่อเดียวกัน',{exact:true}).waitFor();
+  await from.selectOption('new');
+  assert.deepEqual(await order(),['name_story','คนชื่อ แบงค์ ในประเทศไทย มีกี่คน แล้วต่อด้วยเรื่อง: ลืมกระเป๋าเงิน',undefined]);
+  await hero.fill('ลุงชัย');
+  assert.equal(await from.inputValue(),'e3','The name of the person goes on again');
+  assert.deepEqual(await order(),['name_story','คนชื่อ ลุงชัย ตอนต่อไป','e3']);
+});
+test('Who has another photo since the earlier clip, or only a small one, can be seen before the order',async({browser,state})=>{
+  Object.assign(state,withPeople({episodes:[{...episodes[1],redrawn:['p2']},{...episodes[0],redrawn:['p1']},episodes[2]]}));
+  const {page}=await open(browser,{state}),composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true});
+  await ready(page);
+  await by('Rendering engine').selectOption('lemo');await by('รูปแบบเรื่อง').selectOption('one_world');
+  await by('ใช้ตัวละครจากรูปในเรื่องทั่วไป').check();await choosePeople(page,'p1','p2');
+  const lines=()=>composer.locator('.story-before .hint div').allInnerTexts();
+  assert.deepEqual(await lines(),['ใช้ตัวละคร “ลุงชัย” ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา เสื้อผ้า และสไตล์ภาพเหมือนเดิม','“ป้าแก้ว” วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น',remembers]);
+  await choosePeople(page,'p1');await by(goOn).selectOption('e3');
+  assert.deepEqual(await lines(),['“ลุงชัย” วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น',remembers]);
+  assert.deepEqual(await composer.locator('.char b').allInnerTexts(),['ลุงชัย','ป้าแก้ว','น้องฟ้า · มีแค่รูปย่อ']);
+  // A photo that is replaced on this page counts at once.
+  await choosePeople(page,'p2');await by(goOn).selectOption('e1');
+  assert.deepEqual(await lines(),['ใช้ตัวละคร “ป้าแก้ว” ที่วาดไว้ในตอนนั้น เพื่อให้หน้าตา เสื้อผ้า และสไตล์ภาพเหมือนเดิม',remembers]);
+  const known=state.answer;state.answer=(method,p,body)=>method==='PUT'&&p==='/app/api/studio/characters/p2/reference'?[{character:{...people[1],has_photo:undefined}}]:known(method,p,body);
+  const chooser=page.waitForEvent('filechooser');
+  await page.getByRole('checkbox',{name:/^ป้าแก้ว/}).getByRole('button',{name:'อัปเดตรูป'}).click();
+  await (await chooser).setFiles({name:'other.png',mimeType:'image/png',buffer:await page.screenshot({clip:{x:0,y:0,width:48,height:48}})});
+  await page.getByRole('button',{name:'อัปเดตรูปอ้างอิง',exact:true}).click();
+  await until(async()=>(await lines())[0]==='“ป้าแก้ว” วาดจากรูปใหม่ เพราะเปลี่ยนรูปหลังจากตอนนั้น','the new photo in the note');
+});
+test('A server that knows no earlier clips gets the order as before',async({browser,state})=>{
+  Object.assign(state,withPeople({episodes:undefined,characters:people.map(({has_photo,...person})=>person)}));
+  const {page}=await open(browser,{state}),by=label=>page.locator('.composer').getByLabel(label,{exact:true});
+  await ready(page);
+  await by('Rendering engine').selectOption('lemo');await by('รูปแบบเรื่อง').selectOption('one_world');
+  await by('ใช้ตัวละครจากรูปในเรื่องทั่วไป').check();await choosePeople(page,'p1');
+  assert.equal(await by(goOn).isVisible(),false);
+  assert.equal(await page.getByText(/มีแค่รูปย่อ$/).count(),0);
+  assert.ok(!('continues' in await start(page,state)));
+});
+test('A draft says with which clip it goes on and who is drawn from the photo again',async({browser,state})=>{
+  const show=async continues=>{state.draft={...worldDraft(),continues};return (await readyPage(browser,state)).drawer;};
+  await (await show({title:'ลุงชัยกับร่มคันสุดท้าย',number:12,redrawn:[]})).getByText('เล่าต่อจาก EP012 “ลุงชัยกับร่มคันสุดท้าย” · ใช้ตัวละครที่วาดไว้ในตอนนั้น',{exact:true}).waitFor();
+  await (await show({title:'ตลาดเช้าวันฝนตก',number:null,redrawn:['ป้าแก้ว']})).getByText('เล่าต่อจาก “ตลาดเช้าวันฝนตก” · “ป้าแก้ว” วาดจากรูปใหม่ เพราะเปลี่ยนรูปแล้วหรือคลิปนั้นถูกลบ',{exact:true}).waitFor();
+  // Also while the script is being written.
+  state.draft={...worldDraft(),status:'writing',draft:null,log:[],continues:{title:'ลุงชัยกับร่มคันสุดท้าย',number:12,redrawn:[]}};
+  await (await readyPage(browser,state)).drawer.getByText('เล่าต่อจาก EP012 “ลุงชัยกับร่มคันสุดท้าย” · ใช้ตัวละครที่วาดไว้ในตอนนั้น',{exact:true}).waitFor();
+});
+
 test('The list of drafts names a length that is not one minute',async({browser})=>{
   for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
     const row=(id,topic,target_seconds)=>({id,topic,target_seconds,status:'ready',created_at:'2026-12-29T03:00:00Z'});
