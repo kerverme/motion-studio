@@ -95,6 +95,24 @@ class CodingTests(unittest.TestCase):
         self.assertEqual(requests_['all-text-kanit-v3'][0],{'version':5,'typography':'all-text-kanit-v3',**frame})
         self.assertIn('MotionText.measureRole(ctx,text,{role,size,maxWidth})',requests_['all-text-kanit-v3'][1])
         for older in ('all-text-kanit-v2',None):self.assertNotIn('measureRole',requests_[older][1])
+    def test_a_person_from_a_photo_keeps_the_face_of_the_first_scene(self):
+        from lemo_worker.coding import scene_prompt,scene_request
+        people=[{'name':'ตั้ม','look':{},'reference_image':'data:image/png;base64,bW9jaw==','image_hash':'photo'}]
+        creative={'model':'gpt-6.1-sol','selection':{'selected':{'id':'rubber-hose'},'plan':{'identity':{},'scenes':[{'seg':'first'},{'seg':'second'}]}}}
+        with tempfile.TemporaryDirectory() as folder:
+            saved=Path(folder)/'first.html';saved.write_text('<script>function drawTum(){}</script>')
+            asked={}
+            for photos in (people,[]):
+                ctx=SimpleNamespace(pkg={'creative':creative,'script':[]},job={'id':'mock-job'},r={'LEMO_RENDER':{'scenes':[{'seg':'first','source_key':'saved'}]}},
+                                    db=SimpleNamespace(q=lambda *a:photos),fetch=lambda *a:str(saved),path=lambda *parts:str(Path(folder)/parts[-1]))
+                with patch('lemo_worker.coding.style_spec',return_value='STYLE'),patch('lemo_worker.coding.style_library',return_value='mock'):
+                    for seg in ('first','second'):
+                        _,_,spec,payload=scene_request(ctx,{'seg':seg},2)
+                        asked[seg,bool(photos)]=scene_prompt(ctx,spec,payload)
+        for seg in ('first','second'):
+            self.assertIn('photo of ตั้ม.',asked[seg,True]);self.assertNotIn('PHOTO',asked[seg,False])
+        kept='take over that drawing unchanged'
+        self.assertIn(kept,asked['second',True]);self.assertNotIn(kept,asked['first',True])
     def test_failed_security_preflight_happens_before_paid_audio(self):
         from lemo_worker import main
         with patch.object(main,'preflight',side_effect=RuntimeError('unverified limits')),patch.object(main.pipeline,'stage_audio') as audio:

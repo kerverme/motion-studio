@@ -14,9 +14,10 @@ from unittest.mock import MagicMock, patch
 
 import requests
 from PIL import Image
+from psycopg.types.json import Jsonb
 
 from test_scene_outcomes import CLAUDE, LemoJob, cut, drawn, film, lost, openai, refusal
-from test_scene_providers import SOURCE, claude, refused, stream
+from test_scene_providers import PHOTO, SOURCE, claude, refused, stream
 from lemo_worker import render, review, stills
 
 REVIEW = {'version': 1}
@@ -156,6 +157,20 @@ class SceneReview(LemoJob):
         self.assertEqual((sheet['storage_key'], sheet['meta']['seg']), (entry['before'], 'cover'))
         self.assertTrue(self.store.exists(sheet['storage_key']))
         self.nothing_waits()
+
+    def test_a_person_from_a_photo_is_named_and_compared_with_it(self):
+        self.start()
+        self.db.q('INSERT INTO creative_job_references(job_id,reference_id,name,look,reference_image,image_hash) VALUES(%s,%s,%s,%s,%s,%s)',
+                  (self.job, str(uuid.uuid4()), 'ตั้ม', Jsonb({'glasses': 'round'}), PHOTO['reference_image'], 'photo'))
+        self.brain.side_effect = [drawing_answer(), answer()]
+        self.assertEqual(self.work()['status'], 'READY_TO_POST')
+        for i in (0, 1):
+            text, name, photo = [part.get('text', part['type']) for part in self.brain.call_args_list[i].kwargs['json']['messages'][0]['content']][:3]
+            self.assertIn('exactly this person', text)
+            self.assertRegex(name, '^Photo of ตั้ม')
+            self.assertEqual(photo, 'image')
+        question = self.brain.call_args_list[1].kwargs['json']['messages'][0]['content'][3]['text']
+        self.assertRegex(question, r'(?m)^8\. ตั้ม: compare .* with the photo')
 
     def test_a_defect_is_repaired_and_the_repair_is_rendered(self):
         self.start()

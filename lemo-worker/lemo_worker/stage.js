@@ -822,26 +822,47 @@
     const view = data.survey[n % data.survey.length] ?? {}, z = (view.zoom ?? 1) * 1.045, p = view.spot ? spot(view.spot) : {x: view.x ?? WW / 2, y: view.y ?? WH / 2};
     return {mood: view.mood ?? Object.keys(moods)[0], level: view.level ?? .5, set: view.set ?? 1, cam: {z, x: clamp(p.x, W / 2 / z, WW - W / 2 / z), y: clamp(p.y + .075 * H / z, H / 2 / z, WH - H / 2 / z), run: null}};
   }
-  // All actors side by side in the order of the code, each as large as its place allows, in daylight and without a pose. Later scenes
-  // need them and cannot repaint them, so the check of the opening scene is the only look at those that it does not use itself.
-  function actors() {
-    const names = Object.keys(world.actors).filter(who => world.actors[who].draw), day = Object.keys(moods).sort((a, b) => moods[a].dark - moods[b].dark)[0], s = state(0, {mood: day, level: 1, set: 1});
-    const columns = Math.max(1, Math.round(Math.sqrt(names.length * W / H))), w = W / columns, h = H / Math.ceil(Math.max(1, names.length) / columns);
+  // Every actor alone in the order of the code, in daylight and without a pose. Later scenes need them and cannot repaint them, so the
+  // check of the opening scene is the only look at those that it does not use itself.
+  function alone() {
+    const day = Object.keys(moods).sort((a, b) => moods[a].dark - moods[b].dark)[0], s = state(0, {mood: day, level: 1, set: 1});
+    return Object.keys(world.actors).filter(who => world.actors[who].draw).map((who, i) => ({who, own: actorOf(s, {seed: i * 2.7})}));
+  }
+  // A place for each of them in one picture. `box` tells which part of an actor, in its own units, fills the place, at most this many
+  // times as large.
+  function lineUp(list, most, box) {
+    const columns = Math.max(1, Math.round(Math.sqrt(list.length * W / H))), w = W / columns, h = H / Math.ceil(Math.max(1, list.length) / columns);
     while ((depth.get(main) ?? 0) > 0) main.restore();
     main.setTransform(1, 0, 0, 1, 0, 0); main.globalAlpha = 1; main.globalCompositeOperation = 'source-over'; main.setLineDash([]);
     main.fillStyle = '#a4a9b0'; main.fillRect(0, 0, W, H); main.strokeStyle = '#e6e9ee'; main.lineWidth = 6; main.strokeRect(3, 3, W - 6, H - 6);
-    names.forEach((who, i) => {
-      const x = i % columns * w, y = Math.floor(i / columns) * h, own = actorOf(s, {seed: i * 2.7});
+    list.forEach((item, i) => {
+      const x = i % columns * w, y = Math.floor(i / columns) * h;
       main.save(); main.beginPath(); main.rect(x, y, w, h); main.clip();
       try {
-        const e = reach(feel(who, {}, own)) ?? [-50, -50, 50, 50], q = Math.min((w - 30) / (e[2] - e[0]), (h - 30) / (e[3] - e[1]), 12);
+        const e = box(item), q = Math.min((w - 30) / (e[2] - e[0]), (h - 30) / (e[3] - e[1]), most);
         main.setTransform(q, 0, 0, q, x + w / 2 - (e[0] + e[2]) / 2 * q, y + h / 2 - (e[1] + e[3]) / 2 * q);
-        brain(`Actor "${who}"`, 11, main, () => world.actors[who].draw(main, {}, own));
+        brain(`Actor "${item.who}"`, 11, main, () => world.actors[item.who].draw(main, {}, item.own));
       } catch { // it fails without a pose: a cross
         main.setTransform(1, 0, 0, 1, 0, 0); main.beginPath(); main.moveTo(x, y); main.lineTo(x + w, y + h); main.moveTo(x + w, y); main.lineTo(x, y + h); main.stroke();
       }
       main.restore(); main.strokeRect(x, y, w, h);
     });
+  }
+  const actors = () => lineUp(alone(), 12, ({who, own}) => reach(feel(who, {}, own)) ?? [-50, -50, 50, 50]);
+  // And their heads alone. In the picture above a face is as small as a thumb, and nobody can say whether it looks like a photo. Where
+  // a head is, the joints say that the actor asked for, in whatever size and place it draws on them: of several people the largest.
+  function heads() {
+    lineUp(alone().flatMap(item => {
+      const joints = item.own.body, u = PROBE / 2 / REACH; let head;
+      item.own.body = pose => {
+        const b = joints(pose), m = probe.getTransform(), [x, y] = b.head, r = b.r * Math.hypot(m.a, m.b) / u;
+        if (!(head?.r >= r)) head = {r, x: (m.a * x + m.c * y + m.e - PROBE / 2) / u, y: (m.b * x + m.d * y + m.f - PROBE * .7) / u};
+        return b;
+      };
+      try { feel(item.who, {}, item.own); } catch { return []; } // the picture of all actors shows that it fails
+      item.own.body = joints;
+      return head?.r > 0 ? [{...item, box: [head.x - 1.8 * head.r, head.y - 1.8 * head.r, head.x + 1.8 * head.r, head.y + 1.8 * head.r]}] : [];
+    }), 40, item => item.box);
   }
   const begin = () => {
     page = document.querySelector('canvas') ?? document.body.appendChild(canvas(W, H));
@@ -855,6 +876,7 @@
       if (!world) throw Error('The world is missing: Stage.world was not called');
       if (!scene && t >= 0) throw Error('The scene is missing: Stage.scene was not called');
       if (t <= -99) return bill();
+      if (t <= -60) return heads();
       if (t <= -50) return actors();
       if (t < 0) return draw(0, survey(Math.round(-t) - 1));
       if (held(t)) return;

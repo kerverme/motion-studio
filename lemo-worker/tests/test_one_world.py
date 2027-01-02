@@ -15,10 +15,10 @@ import numpy as np
 from psycopg.types.json import Jsonb
 
 from test_scene_outcomes import CLAUDE, lost
-from test_scene_providers import claude, stream
+from test_scene_providers import PHOTO, claude, stream
 from test_scene_redraw import Versions
 from test_scene_review import RATES, REVIEW
-from lemo_worker import coding, lettering, main, render, stage, world
+from lemo_worker import coding, lettering, main, render, review, stage, world
 from lemo_worker.typography import VERSION
 from motion_worker.timeline import build_timeline
 
@@ -26,6 +26,7 @@ STORY = json.loads((Path(__file__).parent / 'fixtures' / 'one-world.json').read_
 WORLD = "Stage.world({finish: 'crayon', layers: [{depth: 1, paint(c, k) { k.ground(c, '#b98d62', [[0, 1400], [1080, 1400]]); }}], actors: {granny: {draw(c, p, s) {}}}});"
 MENDED = WORLD.replace("'#b98d62'", "'#a87c51'")
 NOTE = 'ยายหันหลังให้ตะกร้าไหม ให้หันหน้ามา'
+BEFORE = WORLD.replace('granny', 'tum')  # The world of an earlier clip.
 COMPOSE = render.compose_video  # The harness replaces it. The films below go through the real one.
 VOICE, PLACE = 180, 3000  # Hertz of the two sounds, so that each can be measured in the finished film.
 
@@ -78,8 +79,8 @@ class OneWorld(Versions):
         self.db.q('UPDATE jobs SET stage_results=stage_results||%s WHERE id=%s', (Jsonb({
             'GENERATING_AUDIO': {'narration_key': 'voice.mp3'}, 'BUILDING_TIMELINE': {'timeline_key': key}}), self.job))
 
-    def begin(self, **more):
-        """An approved job for the first three scenes of the story, with its voice."""
+    def begin(self, people=(), **more):
+        """An approved job for the first three scenes of the story, with its voice and the photos of these people."""
         plan = copy.deepcopy(STORY['creative'])
         plan['scenes'] = plan['scenes'][:3]
         plan['identity']['palette'] = [*plan['identity']['palette'][:-1], f'#{uuid.uuid4().hex[:6]}']  # No other test may have paid for these scenes.
@@ -93,6 +94,9 @@ class OneWorld(Versions):
         self.db.q('UPDATE creative_approvals SET allocations=%s,max_usd=3 WHERE job_id=%s', (Jsonb(allocations), job))
         self.db.q("UPDATE drafts SET status='submitted',storyboard='{}',draft=%s,creative=%s WHERE job_id=%s", (
             Jsonb(content), Jsonb({'engine': 'lemo', 'settings': settings, 'selection': selection, 'character_notes': STORY['character_notes']}), job))
+        for i, name in enumerate(people):
+            self.db.q('INSERT INTO creative_job_references(job_id,reference_id,name,look,reference_image,image_hash) VALUES(%s,%s,%s,%s,%s,%s)',
+                      (job, f'00000000-0000-4000-8000-00000000000{i}', name, Jsonb({'glasses': 'round'}), PHOTO['reference_image'], 'hash of ' + name))
         self.narrate(content)
         return job
 
@@ -231,6 +235,62 @@ class OneWorld(Versions):
                          [f'{moment:.1f}' for moment in stage.looks(told['events'], told['duration'])])
         self.assertEqual(self.source('s3'), {'world': MENDED, 'scene': code('S3B')})
         self.assertEqual([self.limit(i) for i in range(6)], [92000, 92000, 40000, 40000, 40000, 40000])
+
+    def checked(self, *answers, **more):
+        """A finished clip whose scenes were all looked at."""
+        return self.clip(*(answers or [answer('S1', WORLD), answer(), answer('S2'), answer(), answer('S3'), answer()]), scene_review=REVIEW, drawing_rates=RATES, **more)
+
+    def test_every_photo_stands_below_the_name_of_its_person(self):
+        self.checked(people=['ตั้ม', 'มะลิ'])
+        for i in range(6):
+            first, photo, second, other = self.asked(i)[:4]
+            self.assertRegex(first, '^Photo of ตั้ม')
+            self.assertRegex(second, '^Photo of มะลิ')
+            self.assertEqual((photo, other), ('image', 'image'))
+            self.assertEqual(self.prompt(i).count('== THE PEOPLE IN THE PHOTOS =='), 1)
+        self.assertEqual(len({self.blocks(i)[0]['text'] for i in range(2, 6)}), 1, 'the requests of all later scenes still begin alike')
+
+    def test_the_check_of_the_world_compares_its_people_with_their_photos(self):
+        self.checked(people=['ตั้ม', 'มะลิ'])
+        asked = self.asked(1)
+        self.assertRegex(next(text for text in asked if 'CHECK YOUR OWN PICTURE' in text), r'ตั้ม and มะลิ: compare .* with the photo')
+        # The head of each person fills a good part of a picture of its own, so that a likeness can be seen at all.
+        self.assertEqual(len([text for text in asked if text.startswith('The head of every person')]), 1)
+        self.assertEqual(asked[-1], 'image')
+        times = json.loads(re.search(r'const times = (\[[^\]]*\])', self.renderer.call_args_list[0].args[0]['html'])[1])
+        self.assertEqual(times[-3:], [stage.ACTORS, stage.HEADS, stage.COST])
+        # Nobody can repaint them afterwards, so the checks of later scenes do not ask for it.
+        for i in (3, 5):
+            self.assertFalse([text for text in self.asked(i) if 'with the photo' in text or text.startswith('The head of every person')])
+
+    def source_of(self, script, key):
+        """A saved scene of an earlier clip."""
+        self.store.put_bytes(key, stage.assemble(part('world', script) + part('scene', code('OLD'))).encode())
+        return key
+
+    def test_a_person_from_an_earlier_clip_keeps_the_drawing_of_that_clip(self):
+        earlier = {'job_id': str(uuid.uuid4()), 'source_key': self.source_of(BEFORE, f'{uuid.uuid4()}.html'), 'style': 'crayon-book', 'people': ['ตั้ม']}
+        with patch.object(coding, 'cached_call', wraps=coding.cached_call) as drawn, patch.object(review, 'cached_call', wraps=review.cached_call) as looked:
+            self.checked(people=['ตั้ม', 'มะลิ'], earlier=earlier)
+        # The request that paints the world and its own check read that code. Later scenes have the person in their world.
+        self.assertEqual([self.prompt(i).count(BEFORE) for i in range(6)], [1, 1, 0, 0, 0, 0])
+        question = next(text for text in self.asked(1) if 'CHECK YOUR OWN PICTURE' in text)
+        self.assertRegex(question, r'มะลิ: compare .* with the photo')
+        self.assertRegex(question, r'ตั้ม: compare .* with the code of the earlier film')
+        self.assertEqual({self.source(seg)['world'] for seg in ('s1', 's2', 's3')}, {WORLD})
+        # What an answer was paid for is found by its request, so only the request that used the code knows it.
+        for calls in (drawn, looked):
+            self.assertEqual([call.args[3].get('earlier', 'none') for call in calls.call_args_list if call.args[1] == 'coding'], [earlier, 'none', 'none'])
+
+    def test_a_person_whose_earlier_drawing_is_gone_is_painted_from_the_photo(self):
+        self.checked(people=['ตั้ม'], earlier={'job_id': str(uuid.uuid4()), 'source_key': f'{uuid.uuid4()}.html', 'style': 'crayon-book', 'people': ['ตั้ม']})
+        for i in (0, 1):
+            self.assertNotIn('THE SAME PEOPLE AS BEFORE', self.prompt(i))
+            self.assertIn('photo of ตั้ม.', self.prompt(i))
+        self.assertRegex(next(text for text in self.asked(1) if 'CHECK YOUR OWN PICTURE' in text), r'ตั้ม: compare .* with the photo')
+        told = [row['message'] for row in self.db.q("SELECT message FROM job_events WHERE job_id=%s", (self.job,)) if 'ตอนก่อน' in row['message']]
+        self.assertEqual(len(told), 1)
+        self.assertIn('วาด ตั้ม จากรูป', told[0])
 
     def test_a_check_page_shows_the_places_of_later_scenes(self):
         self.clip(answer('S1', WORLD), answer(), answer('S2'), answer(), answer('S3'), answer(), scene_review=REVIEW, drawing_rates=RATES)
