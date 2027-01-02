@@ -1338,7 +1338,7 @@ test('A server that knows no earlier clips gets the order as before',async({brow
 test('A draft says with which clip it goes on and who is drawn from the photo again',async({browser,state})=>{
   const show=async continues=>{state.draft={...worldDraft(),continues};return (await readyPage(browser,state)).drawer;};
   await (await show({title:'ลุงชัยกับร่มคันสุดท้าย',number:12,redrawn:[]})).getByText('เล่าต่อจาก EP012 “ลุงชัยกับร่มคันสุดท้าย” · ใช้ตัวละครที่วาดไว้ในตอนนั้น',{exact:true}).waitFor();
-  await (await show({title:'ตลาดเช้าวันฝนตก',number:null,redrawn:['ป้าแก้ว']})).getByText('เล่าต่อจาก “ตลาดเช้าวันฝนตก” · “ป้าแก้ว” วาดจากรูปใหม่ เพราะเปลี่ยนรูปแล้วหรือคลิปนั้นถูกลบ',{exact:true}).waitFor();
+  await (await show({title:'ตลาดเช้าวันฝนตก',number:null,redrawn:['ป้าแก้ว']})).getByText('เล่าต่อจาก “ตลาดเช้าวันฝนตก” · “ป้าแก้ว” วาดจากรูปใหม่ เพราะรูปหรือคลิปนั้นเปลี่ยนไปหรือถูกลบแล้ว',{exact:true}).waitFor();
   await (await show({title:'ลุงชัยกับร่มคันสุดท้าย',number:12,redrawn:['ลุงชัย'],anew:true})).getByText('เล่าต่อจาก EP012 “ลุงชัยกับร่มคันสุดท้าย” · “ลุงชัย” วาดใหม่ตามรูป ตามที่คุณเลือก',{exact:true}).waitFor();
   // Also while the script is being written.
   state.draft={...worldDraft(),status:'writing',draft:null,log:[],continues:{title:'ลุงชัยกับร่มคันสุดท้าย',number:12,redrawn:[]}};

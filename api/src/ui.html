@@ -1276,7 +1276,7 @@ function earlierPicker(asked,redraw){
 }
 /** A draft that goes on with an earlier clip, and who is drawn from the photo again. */
 const goesOn=({continues:before})=>before?h('p',{class:'sub',style:'margin:0'},'เล่าต่อจาก '+(before.number?epTag(before.number)+' ':'')+'“'+before.title+'” · '+
-  (!before.redrawn.length?'ใช้ตัวละครที่วาดไว้ในตอนนั้น':quoted(before.redrawn)+(before.anew?' วาดใหม่ตามรูป ตามที่คุณเลือก':' วาดจากรูปใหม่ เพราะเปลี่ยนรูปแล้วหรือคลิปนั้นถูกลบ'))):'';
+  (!before.redrawn.length?'ใช้ตัวละครที่วาดไว้ในตอนนั้น':quoted(before.redrawn)+(before.anew?' วาดใหม่ตามรูป ตามที่คุณเลือก':' วาดจากรูปใหม่ เพราะรูปหรือคลิปนั้นเปลี่ยนไปหรือถูกลบแล้ว'))):'';
 
 
 /* ---------- visual style picker (all styles are drawn by code in the worker; no image generation) ---------- */
