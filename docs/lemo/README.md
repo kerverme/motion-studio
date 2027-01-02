@@ -101,6 +101,22 @@ On Railway, provision each private STYLE document in `LEMO_PRIVATE_STYLE_DATAVIZ
 - **Sound.** One or two recordings of the place (`beds`, 24 seconds each) are ordered once through the same approved ledger path as sound effects. Studio repeats them under the whole film, relative to the loudness of the voice. They stop on the planned key words and rise a little after the last one. `rest` lets a picture go on for up to 1.5 seconds without a voice.
 - **End.** When the last view equals the first one, the last 14 frames dissolve into the first picture and the clip plays in a circle.
 
+### People from photos, and the next clip about them
+
+Somebody whom the owner ticks under "ตัวละครจากรูป" should be recognizable, and look the same in the next clip. `api/src/photo-people.ts` holds the side of the writer, `world.py` the texts for the drawing brain. A clip without such people sends the same requests as before.
+
+- **Likeness.** Each photo stands below a line with the name. The request asks the brain to study what makes this face different from others, to draw these marks a little stronger and to keep them in every view and pose (`PHOTOS`, for every form of Lemo). In the check of the opening scene it also sees the heads of all people of its world alone and large (`heads()` in `stage.js`) and is asked whether a friend would know who it is. It stays a drawing in the style of the film.
+- **A real part.** The person is in at least a third of the scenes, and in one world the camera comes close enough once to see the face. A plan that misses this goes back to the writer at most twice. What is left then is shown above the approval and stops nothing.
+- **The next clip.** "เล่าต่อจากตอนก่อน" lists the finished clips of this form with the chosen people. The newest one is chosen at first; "เริ่มเรื่องใหม่" begins anew. `continues` in the order names the clip. The writer then reads what happened in it and tells what comes next, and the name series does not ask its count again. The request that paints the new world gets the code of the earlier one with the order to take the person over from it (`creative.earlier` in the package, `EARLIER`), and with "Auto" the clip keeps its style.
+- **Drawn from the photo after all.** That happens to a person whose photo was replaced since that clip, or when that clip was deleted before the approval. The page says so before the order and above the approval. When the code of the earlier clip is missing in storage, the log of the job says so and the photo is used.
+- **Where the link is kept.** With the people of the draft (`characters[].after`), so rewrites and new versions keep it and no migration was needed. An approved version never changes its people.
+
+The code of an earlier world makes the opening request and its check 15,000 to 20,000 tokens longer. The price quote stays the same, because it is a fixed amount for each drawing request, and so do the limits at which the worker stops.
+
+Deploy `lemo-worker` before `motion-api`, and go back in the opposite order. A worker from before this change ignores `creative.earlier` and draws the person from the photo.
+
+### Versions
+
 The quote and the approved package carry `stage_version`. A worker with another stage version refuses such a job before anything is paid. A worker from before this release does not know the field and would draw the clip the old way, so deploy `lemo-worker` and `motion-worker` before `motion-api`, and go back in the opposite order. An older `motion-api` still shows drafts of this form, but it cannot price, approve or change them, and it stops a waiting one before it asks a brain.
 
 ## Initial development results (before live provider tests)
