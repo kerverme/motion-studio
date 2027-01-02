@@ -309,7 +309,7 @@ test('the series may call a person otherwise than the photo is named',async()=>{
   // The writer chose how to call him, and only the question tells it.
   const free=await clip([aunt,uncle],series('วันแรกที่ตลาด'),change),says=(...lines:string[])=>query(`UPDATE drafts SET draft=jsonb_set(draft,'{script}',$2::jsonb) WHERE id=$1`,[free.id,JSON.stringify(lines.map(text=>({text})))]);
   assert.deepEqual((await about(free.id)),{people:[aunt,uncle],hero:undefined,counted:[]});
-  for(const line of ['คนชื่อโต้ง ในประเทศไทย มีกี่คนนะ','คนชื่อโต้งมีกี่คนในไทย','รู้ไหม คนชื่อ โต้ง มีกี่คนในไทย','มีคนชื่อโต้งกี่คนกัน','คนชื่อโต้งในประเทศไทยมีกี่คน','คนชื่อ “โต้ง” มีเท่าไร','คนชื่อโต้งทั่วประเทศ มีเท่าไร','คนชื่อโต้งทั้งประเทศ มีเท่าไร','คนชื่อโต้งที่เมืองไทย มีเท่าไร']){
+  for(const line of ['ในไทยมีกี่คนที่ชื่อโต้ง','คนชื่อโต้ง ในประเทศไทย มีกี่คนนะ','คนชื่อโต้งมีกี่คนในไทย','รู้ไหม คนชื่อ โต้ง มีกี่คนในไทย','มีคนชื่อโต้งกี่คนกัน','คนชื่อโต้งในประเทศไทยมีกี่คน','คนชื่อ “โต้ง” มีเท่าไร','คนชื่อโต้งทั่วประเทศ มีเท่าไร','คนชื่อโต้งทั้งประเทศ มีเท่าไร','คนชื่อโต้งที่เมืองไทย มีเท่าไร']){
     await says(line);assert.deepEqual(await about(free.id),{people:[uncle,aunt],hero:tong,counted:['โต้ง','ลุงโต้ง']},line);
   }
   for(const later of ['มีคนชื่อป้าโต้งหญิงมาช่วยนับ','อีกคนชื่อป้าโต้งหญิง ขายขนม']){await says('คนชื่อโต้งในไทยมีกี่คน',later);assert.deepEqual(await about(free.id),{people:[uncle,aunt],hero:tong,counted:['โต้ง','ลุงโต้ง']},later);}

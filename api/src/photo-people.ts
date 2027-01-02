@@ -97,7 +97,7 @@ async function finished(db: Query, id: unknown): Promise<Clip | undefined> {
 /** Whom a clip of the series is about, and for whose number it asked. Without a name in the topic the question says how the writer calls one of its people. */
 function hero({story_mode, topic, characters, acting, script}: Clip) {
   if (story_mode !== 'name_story') return;
-  // What each segment says behind "คนชื่อ", but not behind "คนชื่อนี้": that is whoever was named before. Where it says a number word, that
+  // What each segment says behind "คนชื่อ", but not behind "คนชื่อนี้": that is whoever it named before. Where it says a number word, that
   // is the question, and other places may only introduce somebody. Without one the first place counts.
   const places = script.flatMap(words => words.split(/คน(?:ที่)?ชื่อ(?!นี้|เดียวกัน|ซ้ำ|แบบนี้|อย่างนี้)/).slice(1));
   const asked = places.find(words => /(?<!เ|ไม่)กี่|เท่าไ|แค่ไหน/.test(words)) ?? places[0] ?? '';
@@ -109,7 +109,7 @@ function hero({story_mode, topic, characters, acting, script}: Clip) {
     return new RegExp(`^(?:ว่า|${GAP})*${literally(name).replace(/\s+/g, '\\s*')}${whole}${longer.join('')}`, 'u').test(asked);
   };
   const [first] = characters.map(({name}) => name).filter(isAsked).sort((a, b) => b.length - a.length);
-  const other = new RegExp(`^${GAP}*(.+?)(?:${GAP}|ใน|ทั่ว|ทั้ง|ที่|มีกี่|กี่คน)`, 'u').exec(asked)?.[1];
+  const other = new RegExp(`^${GAP}*(.+?)(?:$|${GAP}|ใน|ทั่ว|ทั้ง|ที่|มีกี่|กี่คน)`, 'u').exec(asked)?.[1];
   return named(topic) ?? first ?? (called(characters, other) && other);
 }
 /** Who from a photo is seen in this clip, the main person first. */
