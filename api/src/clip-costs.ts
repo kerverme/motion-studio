@@ -60,7 +60,8 @@ export function reserveRates(model:string):{input:number;output:number}|null{
 }
 // What a finished request cost at most at those rates. The Lemo worker counts the same way (request_cost in lemo-worker/lemo_worker/coding.py).
 export function reservedCost(rates:{input:number;output:number},u:Usage){
-  return ((n(u.input_tokens)+n(u.cache_read_input_tokens)+n(u.cache_creation_input_tokens)+n(u.promptTokenCount))*rates.input
+  // An hour in Claude's memory costs twice the plain price of input. The rate has 1.25 times that price: five minutes.
+  return ((n(u.input_tokens)+n(u.cache_read_input_tokens)+n(u.cache_creation_input_tokens)+.6*n(u.cache_creation?.ephemeral_1h_input_tokens)+n(u.promptTokenCount))*rates.input
     +(n(u.output_tokens)+n(u.candidatesTokenCount)+n(u.thoughtsTokenCount))*rates.output)/1e6;
 }
 // USD estimate for one planner request from its uncached/cached/written input and output.
@@ -79,11 +80,11 @@ function tokens(model:string,u:Usage,planner=false){
   const input=(raw??0)-(!planner&&(model.startsWith('gpt-')||gemini)?cached:0);
   const output=amount(u.output_tokens??u.candidatesTokenCount);
   const out=(output??0)+(gemini?n(u.thoughtsTokenCount):0);
-  const write=n(u.cache_creation_input_tokens);
+  const write=n(u.cache_creation_input_tokens),hour=n(u.cache_creation?.ephemeral_1h_input_tokens);
   const rate=model==='gemini-3.1-pro-preview'&&n(raw)>200000?[4,18,.4]:rates[model];
   const total=input+cached+write+out;
   const value=Array.isArray(rate)&&raw!=null&&output!=null&&total>0&&input>=0&&(!write||rate[3]!=null)?
-    (input*rate[0]+out*rate[1]+cached*rate[2]+write*(rate[3]??0))/1e6:null;
+    (input*rate[0]+out*rate[1]+cached*rate[2]+(write-hour)*(rate[3]??0)+hour*2*rate[0])/1e6:null; // kept for five minutes, or for an hour
   return {value,total:Math.max(0,total)};
 }
 function illustrationRate(resolution:string){

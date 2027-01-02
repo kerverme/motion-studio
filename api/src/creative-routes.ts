@@ -3,7 +3,7 @@ import type {Hono,Context,Next} from 'hono';
 import type pg from 'pg';
 import {z} from 'zod';
 import {randomUUID} from 'node:crypto';
-import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,hash} from './creative.js';
+import {CreativeSettings,CreativePlan,chooseStyle,estimateCreative,releaseGates,publicStyles,CATEGORIES,LEMO_TYPOGRAPHY_VERSION,hash,undrawable} from './creative.js';
 import {continuation,finishedScenes,lastDrawn,pictureSource,sceneStates,startingPoint} from './scene-reuse.js';
 import {brainFor,sceneCatalog,SceneBrain} from './lemo-scene-models.js';
 import {approveLemoRepair,reviseRepairQuote,repairPricing} from './lemo-repair-approval.js';
@@ -12,6 +12,7 @@ import {retryCreativeJob} from './creative-retry.js';
 import {approveVoice,voiceQuote} from './voice-retry.js';
 import {STUDIO_DRAFT_BY_ID} from './studio-draft-queries.js';
 import {MAX_SCENES,clipLength} from './clip-length.js';
+import {LETTERING_VERSION} from './one-world.js';
 
 // `redraw:false` takes a request back while the new version is not approved yet.
 const SceneRequest=z.object({seg:z.string().min(1).max(100),note:z.string().trim().max(500).optional()}).strict();
@@ -40,7 +41,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       };
       // Derived reporting data is never part of an approval or its signature.
       const drawn=r.creative.engine==='lemo'?await lastDrawn(pool,r.creative):null;
-      const next={...pkg,creative:{...r.creative,visual_version:q.visual_version}},requests=drawn&&continuation(next,drawn).scene_repairs;
+      const next={...pkg,creative:{...r.creative,visual_version:q.visual_version,stage_version:q.stage_version}},requests=drawn&&continuation(next,drawn).scene_repairs;
       const scenes=drawn?sceneStates(next,drawn).map(s=>({...s,note:requests![s.seg]?.note})):undefined;
       const attempts=2*(scenes||[]).filter(s=>s.state!=='kept').length;
       const costs=quoteCosts(r,{...q,items:q.items.map(i=>({...i,model:models[i.category],
@@ -59,6 +60,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       }:null);
       if(settings.engine!==r.creative.engine||hash(settings.writing_brain??null)!==hash(writer))
         throw Error('เปลี่ยนสมองเขียนบทด้วยการเขียนใหม่เท่านั้น');
+      if(settings.story_form!==(r.creative.settings.story_form??undefined))throw Error('เปลี่ยนรูปแบบเรื่องด้วยการเขียนใหม่เท่านั้น');
       if(settings.engine==='lemo'&&settings.scene_brain)await sceneCatalog.verify(settings.scene_brain);
       if(settings.mode==='auto')delete settings.manual_style;
       if(settings.locked){settings.mode='manual';settings.manual_style=b.settings?.manual_style||r.creative.selection.selected.id;}
@@ -111,7 +113,11 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
         // The single confirmation acknowledges the displayed quote, including its
         // unknown-price and style notices. No client-supplied allocations are trusted.
         b={revision:input.revision,quote_hash:input.quote_hash,max_usd:recommendation.max_usd,allocations:recommendation.allocations,unknown_ack:true,style_ack:true};
-      }else b=input;
+      }else{
+        const reason=undrawable(r.creative,pkg.script);
+        if(reason)throw Error(reason);
+        b=input;
+      }
       if(q.unknown.length&&!b.unknown_ack)throw Error('Unknown prices require explicit bounded approval');
       if(r.creative.selection.low_confidence&&!b.style_ack)throw Error('Review uncertain style selection first');
       if(b.max_usd>r.creative.settings.max_usd)throw Error('Approval exceeds the project budget');
@@ -124,6 +130,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       if(r.creative.engine==='lemo'){
         const drawn=await lastDrawn(cl,r.creative);
         pkg.creative.visual_version=q.visual_version;
+        if(q.stage_version)pkg.creative.stage_version=q.stage_version;
         Object.assign(pkg.creative,drawn?continuation(pkg,drawn):{typography_version:LEMO_TYPOGRAPHY_VERSION});
         pkg.creative.character_notes=r.storyboard.character_notes;
         pkg.creative.writing_brain=q.writing_brain;
@@ -243,7 +250,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
     try{return c.json(await approveVoice(pool,c.req.param('id'),input.data.revision));}
     catch(e){return c.json({error:e instanceof Error?e.message:String(e)},409);}
   });
-  for(const [route,repairStage,version,versionField] of [
+  for(const [route,repairStage,usual,versionField] of [
     ['repair-captions','CAPTION_REPAIR','kanit-portrait-v2','caption_version'],
     ['repair-typography','TYPOGRAPHY_REPAIR',LEMO_TYPOGRAPHY_VERSION,'typography_version'],
   ] as const) app.post('/app/api/creative/jobs/:id/'+route,g,async c=>{
@@ -252,6 +259,7 @@ export function registerCreative(app:Hono,pool:pg.Pool,deps:{guard:(c:Context,n:
       await cl.query('BEGIN');
       const job=(await cl.query("SELECT * FROM jobs WHERE id=$1 AND kind='lemo' FOR UPDATE",[c.req.param('id')])).rows[0];
       if(!job)throw Error('Lemo job not found');
+      const version=!fullText&&job.package?.creative?.stage_version?LETTERING_VERSION:usual;
       const stages=job.stage_results||{};
       if(stages[repairStage]?.version===version||stages.RENDERING?.[versionField]===version){
         await cl.query('COMMIT');return c.json({id:job.id,duplicate:true,status:job.status,[versionField]:version});

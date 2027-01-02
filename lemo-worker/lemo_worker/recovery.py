@@ -18,12 +18,14 @@ from motion_worker import pipeline
 from motion_worker.creative_ledger import AmbiguousCall, CallInProgress, UnusableReply, cache_key, digest, inspect_cache
 from motion_worker.db import ClaimLost
 from motion_worker.storage import sha256_file
-from .coding import DRAWING_SHARE, attempts, drawing_costs, generate_scene, in_progress
+from . import world
+from .coding import DRAWING_SHARE, attempts, drawing_costs, generate_scene, in_progress, shared_source
 from .previous import in_plan_order, take_over
 from .render import artifact_prefix, executor_tls, extract, render_request, scene_specs
 from .review import final_source
 from .scene_providers import scene_brain
-from .typography import LEGACY_VERSION, prepare_source
+from .stage import active, kept, prepare
+from .typography import LEGACY_VERSION
 
 FILES = {'video.mp4': 'scene_video', **{f'preview-{i}.png': 'preview' for i in range(3)}, 'metadata.json': 'render_metadata'}
 LIMIT = 96 * 1024 * 1024
@@ -171,7 +173,7 @@ def scene_result(ctx,seg,identity,source,result):
     return {'seg':seg,'identity':identity,'source_key':source['source_key'],'video_key':result['artifacts']['video.mp4'],
             'previews':[result['artifacts'][f'preview-{i}.png'] for i in range(3)],
             'typography_version':source.get('typography_version') or ctx.pkg['creative'].get('typography_version',LEGACY_VERSION),
-            'metadata':result['usage'],'provenance':source.get('provenance',{})}
+            'metadata':result['usage'],'provenance':source.get('provenance',{}),**kept(ctx,seg)}
 
 
 def written_source(ctx, scene, duration):
@@ -310,7 +312,7 @@ def inspect_job(ctx):
                 quote['replaces'][seg] = previous  # The approved replacement was never submitted.
             # Bind a new quote to the exact scene HTML after local preparation.
             # Completed clips and unsettled calls above keep their historical identity.
-            prepared=prepare_source(Path(source_path).read_text(),source.get('typography_version') or creative.get('typography_version',LEGACY_VERSION))
+            prepared=prepare(ctx,seg,Path(source_path).read_text(),source.get('typography_version') or creative.get('typography_version',LEGACY_VERSION))
             prepared_hash=hashlib.sha256(prepared.encode()).hexdigest()
             quote['sources'][seg]['prepared_sha256']=prepared_hash
             rejected=prior.get('rewrite_sources',{}).get(seg,{})
@@ -320,9 +322,13 @@ def inspect_job(ctx):
             if call:
                 owner=ctx.db.one("SELECT stage_results->'LEMO_SCENE_FAILURE' AS failure FROM jobs WHERE id=%s",(call['job_id'],))
                 failure=(owner or {}).get('failure') or {}
-                if (failure.get('reason')=='scene_ready_timeout' and failure.get('seg')==seg
-                        and failure.get('call_id')==str(call['id']) and failure.get('request_hash')==call['request_hash']
-                        and failure.get('prepared_sha256')==prepared_hash):
+                known=(failure.get('seg')==seg and failure.get('call_id')==str(call['id'])
+                       and failure.get('request_hash')==call['request_hash'] and failure.get('prepared_sha256')==prepared_hash)
+                if known and failure.get('error'):
+                    # Should the owner have this scene written again, its painter is told what the renderer saw. The quote keeps it,
+                    # because the next failure of this job takes the place of this one.
+                    quote['sources'][seg]['stopped']=world.stopped(failure['error'],shared_source(ctx,seg) is None)
+                if known and failure.get('reason')=='scene_ready_timeout':
                     failed_source=quote['sources'].pop(seg)
                     quote.setdefault('rewrite_sources',{})[seg]={**failed_source,'failed_prepared_sha256':prepared_hash}
                     quote['write'].append(seg)
@@ -337,7 +343,7 @@ def inspect_job(ctx):
         quote['render'].append(seg)
         quote['render_identities'].append(identity)
     # A changed image, source, parent or cache key must not reinterpret an outstanding call as a fresh scene.
-    outstanding = ctx.db.q("""SELECT c.id,c.provider,c.category,c.status,c.updated_at,c.job_id FROM creative_calls c WHERE c.job_id=ANY(%s::uuid[])
+    outstanding = ctx.db.q("""SELECT c.id,c.provider,c.category,c.status,c.usage,c.updated_at,c.job_id FROM creative_calls c WHERE c.job_id=ANY(%s::uuid[])
         AND c.status IN ('reserved','started','uncertain') AND NOT EXISTS
         (SELECT 1 FROM lemo_replaced_calls r WHERE r.call_id=c.id)""", (lineage,))
     for call in outstanding:
@@ -386,7 +392,10 @@ def inspect_job(ctx):
         # Drawing stops before its real cost passes the approved maximum. When a request really costs more than its ceiling,
         # an approval of the ceilings would stop again after one scene. Ask for all that is left, within the draft's maximum.
         share = (creative['max_usd'] - compute) / max(drawings, 1)
-        quote['coding_cap_per_scene'] = max(quote['coding_cap_per_scene'], min(share, drawing_costs(ctx)[1]/DRAWING_SHARE))
+        priced = drawing_costs(ctx)
+        # Only the first scene of a film without any code costs as much as its world. That one counts for all of them.
+        paints = active(creative) and not done and not quote['sources']
+        quote['coding_cap_per_scene'] = max(quote['coding_cap_per_scene'], min(share, (priced.dearest if paints else priced.scene)/DRAWING_SHARE))
     quote['allocations'] = {'coding': drawings * quote['coding_cap_per_scene'], 'compute': compute}
     quote['max_usd'] = sum(quote['allocations'].values())
     if rates:

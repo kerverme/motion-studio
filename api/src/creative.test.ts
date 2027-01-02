@@ -5,6 +5,7 @@ import {PGlite} from '@electric-sql/pglite';
 import {Hono} from 'hono';
 import {CreativeSettings,CreativePlanToolSchema,creativeSourceEvidence,chooseStyle,estimateCreative,hash,releaseGates,creativePrompt,lemoStyles} from './creative.js';
 import {registerCreative} from './creative-routes.js';
+import {LETTERING_VERSION,STAGE_VERSION} from './one-world.js';
 const fixtures=['nik','dream','cats'].map(k=>JSON.parse(readFileSync(new URL(`../../lemo-worker/tests/fixtures/${k}.json`,import.meta.url),'utf8')));
 test('planner receives nested sound constraints and fetched sources retain trusted retrieval evidence',()=>{
   const schema:any=CreativePlanToolSchema;
@@ -106,6 +107,26 @@ test('approval is revision-bound, gated, budgeted and duplicate-safe under concu
   }finally{process.env=env;}
 });
 
+test('the free repair of the words writes a story in one world in its own lettering',async()=>{
+  const episode=(await query("INSERT INTO episodes(topic,title_th,status,ui_status) VALUES('words','words','READY_TO_POST','ready') RETURNING id")).rows[0].id;
+  const stages={GENERATING_AUDIO:{narration_key:'cached-audio'},BUILDING_TIMELINE:{timeline_key:'saved-timeline'},LEMO_RENDER:{scenes:[{seg:'one',video_key:'cached-scene',source_key:'saved-original-source',identity:'scene-hash'}]},
+    RENDERING:{final_key:'old-final',caption_version:'an-older-lettering'},QUALITY_CHECK:{qa_ok:true},UPLOADING_DRIVE:{folder_name:'EP003_existing',video_url:'https://media.example/old.mp4'}};
+  const pkg={creative:{stage_version:STAGE_VERSION,selection:{plan:{scenes:[{seg:'one'}]}}}};
+  const job=(await query("INSERT INTO jobs(episode_id,kind,status,package,stage_results,result) VALUES($1,'lemo','READY_TO_POST',$2,$3,$4) RETURNING id",[episode,JSON.stringify(pkg),JSON.stringify(stages),JSON.stringify(stages.UPLOADING_DRIVE)])).rows[0].id;
+  const app=new Hono();registerCreative(app,pool as any,{guard:async(c,n)=>n(),prepare:r=>r});
+  const press=()=>app.request('/app/api/creative/jobs/'+job+'/repair-captions',{method:'POST'});
+  const first=await press();
+  assert.equal(first.status,202);
+  assert.equal((await first.json() as any).caption_version,LETTERING_VERSION);
+  const saved=(await query('SELECT * FROM jobs WHERE id=$1',[job])).rows[0];
+  assert.equal(saved.stage_results.CAPTION_REPAIR.version,LETTERING_VERSION,'the worker refuses any other way to write this clip');
+  assert.equal(saved.stage_results.UPLOADING_DRIVE_partial.folder_name,'EP003_existing_'+LETTERING_VERSION);
+  // A clip that already has the newest lettering is not made again.
+  await query("UPDATE jobs SET status='READY_TO_POST',stage_results=$2 WHERE id=$1",[job,JSON.stringify({...stages,RENDERING:{...stages.RENDERING,caption_version:LETTERING_VERSION}})]);
+  const again=await press();
+  assert.deepEqual([again.status,(await again.json() as any).duplicate],[200,true]);
+});
+
 test('caption repair preserves the episode, paid assets and old delivery, and concurrent requests queue once',async()=>{
   const episode=(await query("INSERT INTO episodes(topic,title_th,status,ui_status) VALUES('captions','captions','READY_TO_POST','ready') RETURNING id")).rows[0].id;
   const stages={GENERATING_AUDIO:{narration_key:'cached-audio'},BUILDING_TIMELINE:{timeline_key:'saved-timeline'},LEMO_RENDER:{scenes:[{seg:'one',video_key:'cached-scene',source_key:'saved-original-source',identity:'scene-hash'}]},RENDERING:{final_key:'old-final'},QUALITY_CHECK:{qa_ok:true},UPLOADING_DRIVE:{folder_name:'EP001_existing',video_url:'https://media.example/old.mp4'}};
@@ -149,12 +170,12 @@ test('caption repair preserves the episode, paid assets and old delivery, and co
 });
 
 // A produced Lemo clip with the owner routes that make a new version of it.
-async function producedClip(run:(clip:any)=>Promise<void>){
+async function producedClip(run:(clip:any)=>Promise<void>,story=fixtures[0],given:Record<string,unknown>={}){
   const env={...process.env};
   try{
     for(const gate of releaseGates().blockers)process.env[gate]='true';
     process.env.LEMO_ENABLED='true';
-    const story=fixtures[0],settings=CreativeSettings.parse({engine:'lemo'}),selection=chooseStyle(story.creative,settings,story.script);
+    const settings=CreativeSettings.parse({engine:'lemo',...given}),selection=chooseStyle(story.creative,settings,story.script);
     const app=new Hono();registerCreative(app,pool as any,{guard:async(_c,n)=>n(),prepare:r=>({title_th:r.topic,script:r.storyboard.script,storyboard:[],sfx:[],sources:[]})});
     const send=async(path:string,body:any,method='POST')=>{const r=await app.request('/app/api/creative/'+path,{method,headers:{'content-type':'application/json'},body:JSON.stringify(body)});return {status:r.status,...await r.json() as any};};
     const estimate=async(id:string)=>await(await app.request('/app/api/creative/'+id+'/estimate')).json() as any;
@@ -209,6 +230,19 @@ test('a new version collects what the owner wants different and says which scene
   assert.deepEqual(await states(id),all('kept'));
   assert.equal((await query("SELECT count(*)::int AS n FROM drafts WHERE parent_id=$1",[draft])).rows[0].n,1);
 }));
+
+test('a new version of a story in one world draws only what the owner asked for, and its job names the stage',()=>producedClip(async clip=>{
+  const {draft,first,segs,send}=clip,two=segs[1];
+  assert.equal(first.creative.stage_version,'one-world-v1');
+  await clip.finish(first.job,clip.rendered(first.job));
+  const {id}=await send(draft+'/regenerate-scene',{seg:two,note:'มือยายเล็กไป'});
+  const quote=await clip.estimate(id);
+  assert.deepEqual(quote.scenes.map((s:any)=>[s.seg,s.state]),segs.map((seg:string)=>[seg,seg===two?'requested':'kept']));
+  assert.equal(quote.costs.lines.find((l:any)=>l.category==='coding'&&l.phase==='next').units,2,'two attempts for one scene');
+  const next=await clip.approve(id);
+  assert.equal(next.creative.stage_version,'one-world-v1');
+  assert.deepEqual(Object.keys(next.creative.scene_repairs),[two],'No other scene is drawn or paid for again');
+},JSON.parse(readFileSync(new URL('../../lemo-worker/tests/fixtures/one-world.json',import.meta.url),'utf8')),{story_form:'one_world'}));
 
 test('the job of a new version starts edited scenes from the picture in the clip and drops notes that were already answered',()=>producedClip(async clip=>{
   const {draft,first,segs,send}=clip,[one,two,three]=segs;

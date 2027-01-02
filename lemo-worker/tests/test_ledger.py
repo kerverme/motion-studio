@@ -331,7 +331,7 @@ class LedgerTests(unittest.TestCase):
             self.assertNotIn('cover',quote['sources'])
             self.assertEqual(quote['rewrite_sources']['cover']['failed_prepared_sha256'],failed['prepared_sha256'])
             # A verified preparation fix makes the original raw scene eligible without another model call.
-            with patch.object(recovery,'prepare_source',return_value='corrected trusted runtime'):
+            with patch.object(recovery,'prepare',return_value='corrected trusted runtime'):
                 changed=recovery.inspect_job(ctx)['quote']
             self.assertEqual(changed['write'],[])
             self.assertEqual(changed['sources']['cover']['source_key'],source['source_key'])

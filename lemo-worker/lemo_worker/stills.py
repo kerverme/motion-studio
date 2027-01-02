@@ -19,7 +19,8 @@ def extract(video, folder, times):
     folder = Path(folder)
     folder.mkdir(parents=True, exist_ok=True)
     chosen = '+'.join(f'eq(n,{round(time * 30)})' for time in times)
-    subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-i', str(video), '-vf', f"select='{chosen}',setpts=N/30/TB,scale=540:-2",
+    # Every chosen frame is written whatever its time is. Otherwise ffmpeg fills or leaves out pictures until they fit a frame rate.
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-i', str(video), '-vf', f"select='{chosen}',scale=540:-2", '-fps_mode', 'passthrough',
                     '-q:v', '3', str(folder / 'frame-%d.jpg')], check=True, capture_output=True, timeout=60)
     return [folder / f'frame-{i + 1}.jpg' for i in range(len(times))]
 

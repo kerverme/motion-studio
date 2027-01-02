@@ -171,6 +171,7 @@ input[type=datetime-local],input[type=password]{width:100%;padding:10px 12px;bor
 .radio{display:flex;gap:10px;align-items:center;padding:6px 0;cursor:pointer}
 .err{color:var(--bad);font-size:14px;min-height:1px}
 .note{font-size:13.5px;color:var(--ink-2);background:var(--accent-soft);border-radius:var(--r-md);padding:10px 12px}
+.story-notes ul{margin:6px 0;padding-left:20px}.story-notes li{margin:3px 0}
 .summary li{margin:6px 0}
 .summary .cap{white-space:pre-wrap;color:var(--ink-2);font-size:13.5px}
 
@@ -375,7 +376,22 @@ details summary{cursor:pointer;color:var(--ink-2);font-size:14px;margin-top:10px
 .brain-spend{display:grid;gap:4px;margin-top:8px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 .brain-spend small{color:var(--ink-2);font-size:12px;line-height:1.55}
 .brain-change>*+*{margin-top:10px}
-.clip-length{display:grid;gap:8px;margin:12px 0}
+.clip-length,.clip-form{display:grid;gap:8px;margin:12px 0}
+.clip-form p{margin:0}
+.lemo-options{display:grid;gap:10px;min-width:0}
+.story-world>p{margin:8px 0}
+.scene-words{display:grid;gap:8px;margin:10px 0;min-width:0}
+.scene-words p{margin:0}
+.written{display:flex;flex-wrap:wrap;gap:8px;padding:12px;border-radius:var(--r-md);background:#150c12}
+.written button{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:0 7px;min-width:0;padding:5px 10px;border:0;border-radius:8px;background:none;color:#fff;font:inherit;font-weight:800;text-align:start;overflow-wrap:anywhere;cursor:pointer}
+.written button:disabled{cursor:default;opacity:1}
+.written .key{color:#ffd94a}
+.written .punch{background:#d9482b;color:#fff6e4}
+.written .name{font-size:1.25em;text-decoration:underline #ffd94a 3px;text-underline-offset:5px}
+.written small{font-size:11.5px;font-weight:500;color:inherit;opacity:.85}
+.written button[aria-pressed=true]{outline:2px solid #fff;outline-offset:-2px}
+.written-choice{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.written-choice[hidden]{display:none}
 .lemo-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .lemo-bar select.field{width:auto;min-width:165px}
 .lemo-brain{display:flex;flex-direction:column;gap:8px;padding:15px;border:1px solid var(--line);border-radius:var(--r-lg);min-width:0;background:var(--raised)}
@@ -1374,30 +1390,48 @@ const NARRATION_PRESETS = [
 ];
 const narrationLabel=id=>(NARRATION_PRESETS.find(x=>x.id===id)||NARRATION_PRESETS[0]).label;
 
+// Lemo: how the story is told. motion-api sends the forms that it can make, with the styles and the number of scenes of each.
+const STORY_FORMS={one_world:{label:'เรื่องสั้นในโลกเดียว',hint:'เล่าหัวข้อเป็นเรื่องสั้นที่เกิดในสถานที่เดียว วาดโลกตามเนื้อเรื่อง แล้วให้กล้อง แสง และเวลาพาเรื่องเดินไป คำสำคัญมีสีและลูกเล่นตามความหมาย พร้อมเสียงบรรยากาศและจังหวะเงียบ'}};
+const ENGLISH_LINE='มีบรรทัดภาษาอังกฤษตัวเล็กใต้คำพูด';
+const storyForm=d=>d.creative?.engine==='lemo'?STORY_FORMS[d.creative.settings?.story_form]?.label:'';
+const englishTick=checked=>h('label',{class:'check'},h('input',{type:'checkbox',checked}),h('span',{},ENGLISH_LINE));
+function formPicker(forms,value){
+  forms=(forms||[]).filter(f=>STORY_FORMS[f.id]);
+  const select=h('select',{class:'field','aria-label':'รูปแบบเรื่อง'},h('option',{value:''},'เล่าแบบปกติ'),forms.map(f=>h('option',{value:f.id},STORY_FORMS[f.id].label)));
+  select.value=forms.some(f=>f.id===value)?value:'';
+  const hint=h('div',{class:'hint sub','aria-live':'polite'}),show=()=>{hint.textContent=STORY_FORMS[select.value]?.hint||'แต่ละฉากวาดภาพของตัวเอง';};
+  select.addEventListener('change',show);show();
+  return {select,hint,known:forms.length>0,chosen:()=>forms.find(f=>f.id===select.value)};
+}
+
 // Classic and Lemo: how long the clip should be. motion-api sends the choices with their maxima. Parallax asks in its own settings.
 const clipName=secs=>secs<60?secs+' วินาที':Math.floor(secs/60)+' นาที'+(secs%60?'ครึ่ง':'');
 const clipChosen=d=>d.target_seconds&&d.target_seconds!==60?clipName(d.target_seconds):'';
 const clipRuns=d=>d.estimated_seconds?' · คลิปยาวราว '+fmtDur(d.estimated_seconds)+(clipChosen(d)?' (เลือกไว้ '+clipChosen(d)+')':''):'';
 // A finished draft whose script misses the chosen length: the owner reads it before the approval.
 const lengthNotice=d=>d.length_notice?h('div',{class:'note'},d.length_notice):'';
+// The weak points of a short story in one world. They never stop an order, so they stand where it is given.
+const storyNotes=d=>d.story_notes?.length?h('section',{class:'note story-notes','aria-label':'จุดที่ควรดูก่อนยืนยันผลิต'},h('b',{},'จุดที่ควรดูก่อนยืนยันผลิต'),
+  h('ul',{},d.story_notes.map(text=>h('li',{},text))),'ผลิตต่อได้เลยถ้าเรื่องดีพอแล้ว ถ้าไม่ ให้แก้บทเองหรือสั่งเขียนใหม่ด้านล่าง'):'';
 function lengthPicker(lengths,seconds){
   const select=h('select',{class:'field','aria-label':'ความยาวคลิป'},lengths.map(l=>h('option',{value:l.seconds},l.label)));
   select.value=String(seconds);
   const hint=h('div',{class:'hint sub','aria-live':'polite'});
   const chosen=()=>lengths.find(l=>String(l.seconds)===select.value);
   // The cost and the rendering time are estimates from finished clips of about one minute.
-  const show=lemo=>{
-    const l=chosen();
-    put(hint,!l?'':[h('div',{},'คลิปจบราว '+l.ends+' · '+l.scenes.join('–')+' ฉาก'),l.note?h('div',{},l.note):'',
+  const show=(lemo,form)=>{
+    const l=chosen(),scenes=form?.scenes?.[l?.seconds]||l?.scenes;
+    put(hint,!l?'':[h('div',{},'คลิปจบราว '+l.ends+' · '+scenes.join('–')+' ฉาก'),scenes[1]>l.scenes[1]?h('div',{},'ฉากถี่กว่าแบบปกติ ค่าวาดภาพจึงอาจสูงขึ้น'):'',l.note?h('div',{},l.note):'',
       l.cost?h('div',{},'ค่าใช้จ่าย'+l.cost+'ของคลิป 1 นาที (ประมาณการ)'):'',
       l.cost&&lemo?h('div',{},'Lemo ใช้เวลาเรนเดอร์ราว '+Math.round(l.seconds/12)*5+' นาที (ประมาณการ) และอาจต้องเพิ่มงบผลิตสูงสุด'):'']);
   };
   return {select,hint,chosen,show};
 }
-// Another length needs another script, so it is chosen where a draft is written again.
-function lengthChoice(d){
-  const lengths=d.clip_lengths||[],clip=lengthPicker(lengths,d.target_seconds),show=()=>clip.show(d.creative?.engine==='lemo');
-  clip.select.addEventListener('change',show);show();
+// Another length needs another script, so it is chosen where a draft is written again. So does another form of a Lemo story.
+function lengthChoice(d,form){
+  const lengths=d.clip_lengths||[],clip=lengthPicker(lengths,d.target_seconds),show=()=>clip.show(d.creative?.engine==='lemo',form?.chosen());
+  for(const select of [clip.select,form?.select])select?.addEventListener('change',show);
+  show();
   const changed=()=>lengths.length>0&&clip.chosen().seconds!==d.target_seconds;
   return {node:lengths.length?h('div',{class:'clip-length'},h('label',{class:'sub'},'ความยาวคลิป',clip.select),clip.hint):'',select:clip.select,changed,
     fields:()=>changed()?{target_seconds:clip.chosen().seconds}:{}};
@@ -1408,19 +1442,30 @@ const unsavedWords=drawn=>h('p',{class:'warn',hidden:true},drawn
   :'บทที่แก้ไว้ยังไม่ได้บันทึก ร่างใหม่จะเขียนต่อจากบทเดิม ถ้าต้องการใช้บทที่แก้ ให้กด “บันทึกการแก้ไข” ก่อน');
 /** `settings`: those of a Lemo draft as its page shows them, also when they are not saved. `unsaved`: what does not go along. */
 function lengthRewrite(d,close,settings=()=>d.creative.settings,unsaved=''){
-  const length=lengthChoice(d),error=h('p',{class:'err',role:'alert'});
+  const form=formPicker(d.story_forms,d.creative?.settings?.story_form),was=form.select.value,length=lengthChoice(d,form),error=h('p',{class:'err',role:'alert'});
   if(!length.node)return '';
+  const told=()=>form.select.value!==was,changed=()=>length.changed()||told(),selects=[length.select,form.select];
+  // What the new form cannot take along from this draft is left to the brain, and the owner reads that before the press.
+  const style=h('p',{class:'sub',hidden:true},'แนวภาพที่เลือกไว้ใช้กับรูปแบบนี้ไม่ได้ AI จะเลือกแนวภาพที่เหมาะกับเรื่องให้');
+  const people=h('p',{class:'sub',hidden:true},'รูปแบบนี้ใช้ตัวละครตามเนื้อเรื่อง ไม่ใช้ตัวละครหลักเดียวกันทุกฉาก');
+  const unfit=s=>!!form.chosen()&&s.mode==='manual'&&!form.chosen().styles.includes(s.manual_style);
+  const retold=s=>told()?{...s,story_form:form.select.value||null,...(unfit(s)?{mode:'auto',locked:false}:{})}:s;
   const button=h('button',{type:'button',class:'btn',disabled:true,on:{click:async()=>{
-    button.disabled=length.select.disabled=true;error.textContent='';
+    button.disabled=true;for(const select of selects)select.disabled=true;error.textContent='';
     try{
-      const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{note:d.note||'',...(d.creative?.engine==='lemo'?{creative:settings()}:{}),...length.fields()});
+      const r=await draftPost('/app/api/studio/drafts/'+d.id+'/rewrite',{note:d.note||'',...(d.creative?.engine==='lemo'?{creative:retold(settings())}:{}),...length.fields(),...(!people.hidden?{recurring_character:false}:{})});
       toast('เริ่มเขียนใหม่');close(true);openDraft(r.id);
-    }catch(e){error.textContent=e.message;length.select.disabled=false;button.disabled=!length.changed();}
-  }}},'เขียนใหม่ด้วยความยาวนี้');
-  length.select.addEventListener('change',()=>{button.disabled=!length.changed();});
-  return h('details',{class:'length-change'},h('summary',{},'สั่งเขียนใหม่ด้วยความยาวอื่น'),
-    h('p',{class:'sub'},'ความยาวใหม่ต้องเขียนบทและวาดใหม่ทั้งหมด มีค่าใช้จ่าย LLM เพิ่ม และร่างใหม่จะแทนที่ร่างนี้'),
-    rewriteTerms(d),length.node,unsaved,h('div',{},button),error);
+    }catch(e){error.textContent=e.message;for(const select of selects)select.disabled=false;button.disabled=!changed();}
+  }}},form.known?'เขียนใหม่ตามที่เลือก':'เขียนใหม่ด้วยความยาวนี้');
+  const show=()=>{
+    button.disabled=!changed();
+    let now=d.creative?.settings;try{now=settings();}catch{}   // a field that is being corrected
+    style.hidden=!told()||!unfit(now||{});people.hidden=!told()||!form.chosen()||!d.recurring_character;
+  };
+  for(const select of selects)select.addEventListener('change',show);
+  return h('details',{class:'length-change'},h('summary',{},form.known?'สั่งเขียนใหม่ด้วยความยาวหรือรูปแบบเรื่องอื่น':'สั่งเขียนใหม่ด้วยความยาวอื่น'),
+    h('p',{class:'sub'},(form.known?'ความยาวหรือรูปแบบใหม่':'ความยาวใหม่')+'ต้องเขียนบทและวาดใหม่ทั้งหมด มีค่าใช้จ่าย LLM เพิ่ม และร่างใหม่จะแทนที่ร่างนี้'),
+    rewriteTerms(d),form.known?h('div',{class:'clip-form'},h('label',{class:'sub'},'รูปแบบเรื่อง',form.select),form.hint,style,people):'',length.node,unsaved,h('div',{},button),error);
 }
 
 const removalSelections = {create:new Set(), working:new Set()}, removalShown = {};
@@ -1547,9 +1592,10 @@ function studio(st, drafts){
   const recurringCharacter=h('input',{type:'checkbox','aria-label':'ใช้ตัวละครหลักเดียวกันทุกฉาก','aria-describedby':'recurring-character-default'});
   try{recurringCharacter.checked=localStorage.getItem('ms.recurring_character_context')==='true';}catch{}
   recurringCharacter.addEventListener('change',()=>{try{localStorage.setItem('ms.recurring_character_context',String(recurringCharacter.checked));}catch{}});
+  const recurringRefused=h('div',{class:'hint',hidden:true},'เรื่องสั้นในโลกเดียวใช้ตัวละครตามเนื้อเรื่อง จึงเลือกตัวละครหลักเดียวกันทุกฉากไม่ได้');
   const recurringPanel=h('div',{class:'chars','aria-label':'ตัวละครตามเนื้อเรื่อง'},
     h('div',{class:'hint',id:'recurring-character-default'},h('b',{},'ค่าเริ่มต้น: ตัวละครตามเนื้อเรื่อง'),' · AI เลือกคน สัตว์ สิ่งของ และสถานที่ให้ตรงกับบท เปลี่ยนฉากตามจังหวะเรื่อง และวาดเหตุการณ์หรือตัวอย่างที่ระบุใน storyboard ลงในภาพ'),
-    h('label',{class:'check'},recurringCharacter,h('span',{},'ใช้ตัวละครหลักเดียวกันทุกฉาก (ไม่บังคับ)')),
+    h('label',{class:'check'},recurringCharacter,h('span',{},'ใช้ตัวละครหลักเดียวกันทุกฉาก (ไม่บังคับ)')),recurringRefused,
     h('div',{class:'hint'},'หากเปิด “ใช้ตัวละครจากรูป” ระบบจะใช้รูปที่เลือกเป็นอ้างอิงสำหรับตัวละครที่เกี่ยวข้องในเรื่อง'),
     h('div',{class:'hint'},'เมื่อเปิดใช้ตัวละครหลักเดียวกันทุกฉากและให้ AI เลือกสไตล์ภาพ ระบบจะใช้การ์ตูนเส้นเรียบ คุณยังเลือกสไตล์ภาพอื่นเองได้'));
   const heroName = h('input',{class:'field',maxlength:14,'aria-label':'ชื่อตัวเอก',placeholder:'เช่น แบงค์ (ว่างไว้ให้ AI เลือกชื่อ)',style:'max-width:260px'});
@@ -1596,12 +1642,26 @@ function studio(st, drafts){
   const creativeMode=h('select',{class:'field','aria-label':'การเลือกสไตล์'},h('option',{value:'auto'},'Auto — AI Director'),h('option',{value:'manual'},'Manual — เลือกเอง'));
   const creativeStyle=h('select',{class:'field','aria-label':'สไตล์ Lemo',hidden:true},lemoStyleOptions(st.creative?.styles||[]));
   creativeMode.addEventListener('change',()=>creativeStyle.hidden=creativeMode.value!=='manual');
+  const keptField=key=>{try{return sessionStorage.getItem(key)||'';}catch{return '';}};
+  const form=formPicker(st.creative?.story_forms,keptField('ms.story_form')),englishLine=englishTick(keptField('ms.english_line')!=='false'),english=englishLine.querySelector('input');
+  // Only Lemo tells a story in another form than the usual one.
+  const toldAs=()=>engineSel.value==='lemo'?form.chosen():undefined;
+  let ownStyle=creativeStyle.value;   // also while the form does not offer it
+  creativeStyle.addEventListener('change',()=>{ownStyle=creativeStyle.value;});
+  const showForm=()=>{
+    const told=toldAs(),styles=(st.creative?.styles||[]).filter(style=>!told||told.styles.includes(style.id));
+    put(creativeStyle,lemoStyleOptions(styles));
+    if(styles.some(style=>style.id===ownStyle))creativeStyle.value=ownStyle;
+    englishLine.hidden=recurringRefused.hidden=!told;recurringCharacter.disabled=!!told;
+  };
+  form.select.addEventListener('change',()=>{try{sessionStorage.setItem('ms.story_form',form.select.value);}catch{}showForm();showLength();});
+  english.addEventListener('change',()=>{try{sessionStorage.setItem('ms.english_line',String(english.checked));}catch{}});
   const voiceModel=h('select',{class:'field','aria-label':'โมเดลเสียง'},['eleven_v4','eleven_v3','eleven_multilingual_v2'].map(x=>h('option',{value:x},x)));
   const creativeBudget=h('input',{class:'field',type:'number',min:.01,max:1000,step:.01,value:10,'aria-label':'งบสูงสุด USD'});
   const sceneBrain=lemoBrains({writing:{provider:st.provider||'openai',model:st.model,reasoning:st.reasoning||'medium'},
     drawing:{provider:'openai'}});
   sceneBrain.node.hidden=true;
-  const lemoOptions=h('div',{hidden:true},h('label',{},'การกำกับภาพ',creativeMode),creativeStyle);
+  const lemoOptions=h('div',{class:'lemo-options',hidden:true},form.known?[h('label',{},'รูปแบบเรื่อง',form.select),form.hint,englishLine]:'',h('label',{},'การกำกับภาพ',creativeMode),creativeStyle);
   const lemoBudget=h('label',{hidden:true},'งบผลิตสูงสุด (USD)',creativeBudget);
   const productionNotice=h('p',{class:'sub'},'Classic จัดรายการผลิตให้แล้ว ตรวจสรุปและกดยืนยันครั้งเดียวเมื่อบทพร้อม');
   const classicMusic=musicPanel();
@@ -1616,6 +1676,7 @@ function studio(st, drafts){
     parallaxPanel.hidden=!px;
     if(lemo||px)sceneBrain.load();else void classicPicker.load();
     if(px)void showParallax();
+    showForm();
     if(!go.disabled)go.textContent=startLabel();
     productionNotice.textContent=px?'งบนี้ใช้กับขั้นตอนผลิตหลังตรวจสตอรีบอร์ด ต้องอนุมัติใบราคาอีกครั้งก่อนสร้างภาพและเสียง':
       lemo?'วางแผนเสียงให้ทุกฉาก · ตรวจราคาและอนุมัติก่อนผลิต':'Classic จัดรายการผลิตให้แล้ว ตรวจสรุปและกดยืนยันครั้งเดียวเมื่อบทพร้อม';
@@ -1623,7 +1684,8 @@ function studio(st, drafts){
   const creativePanel=h('div',{class:'chars'},h('h3',{},'เครื่องมือสร้างภาพ'),engineSel,sceneBrain.node,lemoOptions,parallaxPanel,h('div',{class:'row'},h('label',{},'เสียงบรรยาย',voiceModel),lemoBudget),productionNotice);
   const creativeInput=()=>({engine:isParallax()?'lemo':engineSel.value,tts_model:voiceModel.value,sfx_model:'eleven_text_to_sound_v3',
     ...(engineSel.value==='classic'?{mode:'auto'}:{...sceneBrain.value(),mode:isParallax()?'auto':creativeMode.value,
-      ...(!isParallax()&&creativeMode.value==='manual'?{manual_style:creativeStyle.value}:{}),max_usd:Number(creativeBudget.value)})});
+      ...(!isParallax()&&creativeMode.value==='manual'?{manual_style:creativeStyle.value}:{}),
+      ...(toldAs()?{story_form:toldAs().id,...(english.checked?{}:{english_line:false})}:{}),max_usd:Number(creativeBudget.value)})});
   const savedBrains=readClassicBrains();
   const defaultWriter={provider:st.provider||(String(st.model||'').startsWith('claude-')?'anthropic':'openai'),model:st.model,reasoning:st.reasoning||undefined};
   const classicPicker=classicBrainPicker({persist:true,saved:!!savedBrains,mode:savedBrains?.mode,
@@ -1641,7 +1703,7 @@ function studio(st, drafts){
   const lengthPanel=h('div',{class:'chars'},h('h3',{},'ความยาวคลิป'),clip.select,clip.hint);
   const showLength=()=>{
     const l=isParallax()?undefined:clip.chosen();
-    lengthPanel.hidden=!l;clip.show(engineSel.value==='lemo');
+    lengthPanel.hidden=!l;clip.show(engineSel.value==='lemo',toldAs());
     classicPicker.setLimits(l?.limits);
     creditLine.textContent='วันนี้ใช้ไป '+st.drafts_today+' จาก '+st.daily_limit+' ร่าง · ค่าเสียงไม่เกิน '+fmtN(l?l.limits.max_credits:st.max_credits)+' เครดิต/คลิป';
   };
@@ -1657,7 +1719,7 @@ function studio(st, drafts){
     try{ const creative=creativeInput(),writer=creative.writing_brain,classicBrains=creative.engine==='classic'?classicPicker.value():undefined;
       if(isParallax()&&!parallaxConfig)throw Error('รอตรวจความพร้อมของ Parallax ก่อนเริ่มงาน');
       const parallax=isParallax()?parallaxConfig.value(creative):undefined;
-      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked,presenter_kind:'context',note:note.value,auto_produce:auto.checked,target_seconds:isParallax()?undefined:clip.chosen()?.seconds,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
+      const r=await draftPost('/app/api/studio/drafts',{topic:t,topic_selection:topicSelection,creative,parallax,parallax_planning_approved:parallax?true:undefined,story_mode:modeSel.value,source_text:general?sourceText.value:'',narration_style:narrationSel.value,narration_custom:narrationSel.value==='custom'?narrationCustom.value.trim():'',recurring_character:general&&recurringCharacter.checked&&!toldAs(),presenter_kind:'context',note:note.value,auto_produce:auto.checked,target_seconds:isParallax()?undefined:clip.chosen()?.seconds,classic_brains:classicBrains,spend_cap_usd:classicBrains&&spendCap.value.trim()?spendCap.value.trim():undefined,drawing_reasoning:classicBrains?.drawing.reasoning,model:writer?.model||classicBrains?.writing.model,reasoning:writer?.reasoning||classicBrains?.writing.reasoning,characters:general&&!useChars.checked?[]:selectedChars(),style:selectedStyle(),music_mode:selectedMusic()});
       try{ sessionStorage.removeItem('ms.topic'); sessionStorage.removeItem('ms.topic_selection'); sessionStorage.removeItem('ms.hero'); sessionStorage.removeItem('ms.source_text'); sessionStorage.removeItem('ms.note'); sessionStorage.removeItem('ms.spend_cap'); sessionStorage.removeItem('ms.target_seconds'); }catch{} toast('เริ่มค้นข้อมูลแล้ว'); await load(); openDraft(r.id); }
     catch(x){ err.textContent=x.message; go.disabled=false; go.textContent=startLabel(); } }}},'เริ่มค้นและเขียน');
   const heroGroup=h('label',{class:'sub'},'ชื่อตัวเอก ',heroName);
@@ -2518,11 +2580,69 @@ function lemoJobTracker(production,d,close){
 
 // What the owner typed about the scenes of a draft and has not sent yet. The view is built again after every save.
 const unsentNotes={};
+// A short story in one world. Its plan says what the world is, how each word is written and where the clip is silent.
+const WORD_LEVELS={say:'สีขาว ปกติ',key:'สีเหลือง เน้น',punch:'ป้ายสี เน้นแรง',name:'ตัวใหญ่ ชื่อแนวคิด'};
+const WORD_TRICKS={none:'ไม่มีลูกเล่น',pop:'เด้งขึ้น',type:'พิมพ์ทีละตัว',shake:'สั่น',drop:'หล่นลง',rise:'ลอยขึ้น',shrink:'หดเล็กลง',grow:'ขยายใหญ่',glow:'เรืองแสง',wave:'เป็นคลื่น',fade:'จางหาย',strike:'ขีดฆ่า',stamp:'ประทับตรา'};
+const bareWords=text=>text.replace(/[\s.?!…,"“”'()[\]]/g,'');
+function storyWorld(plan,settings,editable,d){
+  const world=plan.world,scene=seg=>plan.scenes.findIndex(x=>x.seg===seg)+1,englishLine=englishTick(settings.english_line!==false),english=englishLine.querySelector('input');
+  english.disabled=!editable;
+  const fields=[],field=(from,key,label,name,least,most)=>{
+    const el=h('textarea',{class:'field',rows:3,maxlength:most,disabled:!editable,'aria-label':name});
+    el.value=from[key];el.addEventListener('input',()=>{from[key]=el.value;});
+    fields.push({el,label,least});
+    return h('label',{class:'sub'},label,el);
+  };
+  const check=()=>{
+    const short=fields.find(({el,least})=>el.value.trim().length<least);
+    if(short)throw Error('กรุณาเขียน “'+short.label+'” อย่างน้อย '+short.least+' ตัวอักษร');
+  };
+  const line=text=>h('p',{class:'sub'},text);
+  return {english,check,node:h('section',{class:'chars story-world','aria-label':'โลกของเรื่อง'},h('h3',{},'โลกของเรื่อง'),
+    d.job_id?h('p',{class:'hint'},'ทุกฉากใช้โลกเดียวกัน วาดฉากเดียวใหม่เปลี่ยนได้เฉพาะคนและเหตุการณ์ในฉากนั้น ถ้าต้องการเปลี่ยนสถานที่ทั้งเรื่อง ให้สั่งวาดฉากใหม่เพื่อเปิดเวอร์ชันใหม่ แล้วแก้กรอบนี้ในเวอร์ชันนั้น'):
+      d.creative.reference_job?h('p',{class:'hint'},'แก้สถานที่ สิ่งที่เล่าเรื่อง หรือแนวภาพแล้ว ทุกฉากจะวาดใหม่ในเวอร์ชันนี้'):'',
+    field(world,'place','สถานที่','สถานที่ของเรื่อง',2,500),world.second?field(world,'second','สถานที่เดิมในช่วงหลังของเรื่อง','สถานที่เดิมในช่วงหลังของเรื่อง',2,500):'',
+    field(world,'hero','สิ่งที่เล่าเรื่อง','สิ่งที่เล่าเรื่อง',2,500),field(world,'look','แนวภาพและวัสดุ','แนวภาพและวัสดุ',2,500),
+    line('แสงและเวลา: '+world.moods.map(mood=>mood.name).join(' → ')),
+    line('สิ่งที่เปลี่ยนไปตามเรื่อง: '+world.measure.name+(world.measure.badge?' (มีตัวนับที่มุมภาพ)':'')),
+    line('ประโยคที่กลับมา: “'+world.refrain+'”'+(world.idea?' · ชื่อของแนวคิด: “'+world.idea+'”':'')),
+    world.beds.map(bed=>field(bed,'prompt','เสียงบรรยากาศ · ฉาก '+scene(bed.from)+'–'+scene(bed.to),'เสียงบรรยากาศ '+bed.id,8,300)),englishLine)};
+}
+// The words of a scene as they are written over the picture. A tap on one chooses its weight and how it moves.
+function sceneWords(scene,line,editable){
+  let chosen;
+  const box=h('div',{class:'written'}),spoken=bareWords(line.value);
+  const choice=(key,names,label)=>{
+    const select=h('select',{class:'field','aria-label':label+' '+scene.seg},Object.entries(names).map(([value,name])=>h('option',{value},name)));
+    select.addEventListener('change',()=>{chosen[key]=select.value;show();});
+    return select;
+  };
+  const level=choice('level',WORD_LEVELS,'ระดับของคำ'),trick=choice('trick',WORD_TRICKS,'ลูกเล่นของคำ'),choices=h('div',{class:'written-choice',hidden:true},level,trick);
+  const show=()=>{
+    put(box,scene.lettering.map(piece=>h('button',{type:'button',class:piece.level,disabled:!editable,'aria-pressed':String(piece===chosen),
+      on:{click:()=>{chosen=piece===chosen?undefined:piece;if(chosen){level.value=piece.level;trick.value=piece.trick;}choices.hidden=!chosen;const at=scene.lettering.indexOf(piece);show();box.children[at].focus();}}},
+      piece.text,piece.trick==='none'?'':h('small',{},WORD_TRICKS[piece.trick]))));
+  };
+  show();
+  const changed=h('p',{class:'sub',hidden:true},'คำที่แก้ใหม่จะขึ้นเป็นตัวสีขาวธรรมดา คำที่ยังอยู่ในบทใช้สีและลูกเล่นเดิม'),compare=()=>{changed.hidden=bareWords(line.value)===bareWords(scene.lettering.map(piece=>piece.text).join(''));};
+  line.addEventListener('input',compare);compare();
+  return h('div',{class:'scene-words'},h('span',{class:'sub'},'ตัวหนังสือบนจอ'+(editable?' · แตะคำเพื่อเปลี่ยนสีหรือลูกเล่น':'')),box,choices,changed);
+}
+// Studio moves the camera of such a story from mark to mark, and stops every sound where one word stands alone.
+function sceneMarks(plan,scene,i,line){
+  const places=new Map(plan.world.spots.map(spot=>[spot.id,spot.what])),marks=[];
+  scene.keys.forEach((key,at)=>{
+    const before=scene.keys[at-1],step=before?.spot!==key.spot?places.get(key.spot):key.zoom>before.zoom*1.03?'เข้าใกล้':key.zoom<before.zoom/1.03?'ถอยออก':'';
+    if(step)marks.push(step);
+  });
+  const rest=i<plan.scenes.length-1&&scene.rest,said=({word,occurrence=0})=>line.split(word).length-1>occurrence,quiet=[...scene.hush.filter(said).map(hush=>'เงียบทุกเสียงที่คำว่า “'+hush.word+'” '+hush.seconds+' วินาที'),rest?'พูดจบแล้วภาพเดินต่อ '+rest+' วินาที':''].filter(Boolean);
+  return [h('p',{class:'sub'},'กล้อง: '+marks.join(' → ')),quiet.length?h('p',{class:'sub'},quiet.join(' · ')):''];
+}
 async function creativeDraftView(body,d,refresh,close){
   if(d.creative.engine==='classic')return classicDraftView(body,d,refresh);
   const title=h('h2',{class:'d-title'},d.draft?.title_th||d.topic);
   const production=h('section',{class:'chars','aria-label':d.job_id?'ติดตามงาน Lemo':'ยืนยันการผลิต Lemo'});
-  const runs=h('p',{class:'sub'},'Lemo Creative Motion'+clipRuns(d));
+  const runs=h('p',{class:'sub'},'Lemo Creative Motion'+(storyForm(d)?' · '+storyForm(d):'')+clipRuns(d));
   if(d.job_id){
     put(body,title,runs,production);lemoJobTracker(production,d,close);
     if(!d.creative.selection?.plan||!d.storyboard?.script||!d.draft)return;
@@ -2545,7 +2665,7 @@ async function creativeDraftView(body,d,refresh,close){
   editor.addEventListener('input',markEdited);
   editor.addEventListener('change',markEdited);
   if(d.job_id)body.append(status,details,err);
-  else put(body,title,runs,lengthNotice(d),production,status,details,editable&&!d.rewrite_refusal?lengthRewrite(d,close,shownSettings,unsaved):'',err);
+  else put(body,title,runs,lengthNotice(d),storyNotes(d),production,status,details,editable&&!d.rewrite_refusal?lengthRewrite(d,close,shownSettings,unsaved):'',err);
   const savedWriter=settings.writing_brain||{provider:d.model?.startsWith('claude-')?'anthropic':'openai',model:d.model,reasoning:d.reasoning||(d.model?.startsWith('claude-')?'auto':'medium')};
   const savedDrawing=settings.scene_brain||{provider:'openai',model:d.model};
   const sceneBrain=lemoBrains({review:true,mode:settings.brain_mode,writing:savedWriter,
@@ -2558,7 +2678,8 @@ async function creativeDraftView(body,d,refresh,close){
   const quoteReady=editable?Promise.all([sceneBrain.load(),loadQuote()]):Promise.resolve();
   if(LEMO_PREVIEWS===null){try{LEMO_PREVIEWS=(await api('/app/api/creative/capabilities')).styles||[];}catch{LEMO_PREVIEWS=[];}}
   const assessed=[selection.selected,...selection.alternatives];
-  const catalog=[...(LEMO_PREVIEWS||[])];
+  const told=storyForm(d)?d.story_forms?.find(f=>f.id===settings.story_form):undefined;
+  const catalog=(LEMO_PREVIEWS||[]).filter(style=>!told||told.styles.includes(style.id));
   if(!catalog.some(style=>style.id===selection.selected.id))catalog.unshift({id:selection.selected.id,name:selection.selected.id,category:'สไตล์ที่บันทึกไว้'});
   const styleSel=h('select',{class:'field','aria-label':'สไตล์หลัก',disabled:settings.locked||!editable},lemoStyleOptions(catalog,assessed));
   const modeSel=h('select',{class:'field','aria-label':'การเลือกสไตล์ตอนตรวจบท',disabled:settings.locked||!editable},
@@ -2585,19 +2706,22 @@ async function creativeDraftView(body,d,refresh,close){
     if(settings.writing_brain||pair.brain_mode==='linked'||sceneBrain.changed())Object.assign(shown,pair);
     else shown.scene_brain=lemoSceneChoice(savedDrawing,pair.scene_brain,d.reasoning);
     if(shown.mode==='manual')shown.manual_style=styleSel.value;else delete shown.manual_style;
+    if(world)shown.english_line=world.english.checked;
     return shown;
   }
   function shownSettings(){return dirty?formSettings():settings;}
   const save=async()=>{
     if(sceneBrain.changed())throw Error('กรุณาเขียนบทใหม่หรือเลือกสมองเขียนบทเดิม');
+    world?.check();
     const shown=formSettings();
     await api('/app/api/creative/'+d.id,{method:'PATCH',body:JSON.stringify({settings:shown,plan,...(creative.engine==='lemo'?{script}:{})})});
     settings=shown;savedWords=words();
   };
   const identity=h('div',{class:'chars'},h('h3',{},creative.engine==='lemo'?'Lemo Creative Motion':'Classic Motion Studio'),editable?sceneBrain.node:h('p',{},'สมองเขียนบท · '+lemoBrainSummary(savedWriter)+' · สมองวาดฉาก · '+lemoBrainSummary(savedDrawing,d.reasoning)),h('label',{},'การเลือกสไตล์',modeSel),h('label',{},'แนวภาพหลัก',styleSel),creative.engine==='lemo'?sample:'',h('div',{style:'display:flex;gap:8px;margin:12px 0'},plan.identity.palette.map(color=>h('span',{title:color,style:'display:block;border-radius:12px;width:45px;height:45px;background:'+color}))),h('p',{class:'sub'},'ตัวอย่างแนวภาพจาก fixture และพาเลต · เฟรมของเรื่องนี้จะปรากฏเมื่อเรนเดอร์ฉาก'),h('p',{},plan.identity.direction),h('ul',{},selection.selected.reasons.map(x=>h('li',{},x))),selection.low_confidence?h('p',{class:'warn'},selection.selected.unassessed?'เลือกสไตล์เอง · กรุณาตรวจแผนฉากก่อนผลิต':'AI ยังไม่มั่นใจในสไตล์นี้ กรุณาตรวจทางเลือกและยืนยันก่อนผลิต'):'',h('label',{class:'check'},locked,' ล็อกสไตล์ทั้งเรื่อง'),h('p',{class:'sub'},'ทางเลือก: '+selection.alternatives.map(x=>x.id+' '+Math.round(x.score*100)+'%').join(' · ')));
+  const world=plan.world?storyWorld(plan,settings,editable,d):null;
   const scenes=plan.scenes.map((scene,i)=>{
     const text=h('textarea',{class:'field',value:script[i].text,disabled:!editable||creative.engine!=='lemo','aria-label':'บทฉาก '+scene.seg});text.value=script[i].text;text.addEventListener('input',()=>script[i].text=text.value);
-    const fields=[['objective','จุดประสงค์'],['composition','องค์ประกอบภาพ'],['camera','กล้อง'],['location','สถานที่']].map(([key,label])=>{const el=h('textarea',{class:'field',value:scene[key],disabled:!editable||creative.engine!=='lemo','aria-label':label+' '+scene.seg});el.value=scene[key];el.addEventListener('input',()=>scene[key]=el.value);return h('label',{class:'sub'},label,el);});
+    const fields=[['objective','จุดประสงค์'],['composition','องค์ประกอบภาพ'],...(world?[]:[['camera','กล้อง'],['location','สถานที่']])].map(([key,label])=>{const el=h('textarea',{class:'field',value:scene[key],disabled:!editable||creative.engine!=='lemo','aria-label':label+' '+scene.seg});el.value=scene[key];el.addEventListener('input',()=>scene[key]=el.value);return h('label',{class:'sub'},label,el);});
     if(i<plan.scenes.length-1){
       const exits={cut:'ตัดตรง',dissolve:'ละลายภาพ','match cut':'ตัดต่อเนื่องตามการเคลื่อนไหว'};
       const transition=h('select',{class:'field',disabled:!editable,'aria-label':'เปลี่ยนฉาก '+scene.seg},
@@ -2609,7 +2733,7 @@ async function creativeDraftView(body,d,refresh,close){
     }
     const chars=h('input',{class:'field',value:scene.characters.join(', '),disabled:!editable||creative.engine!=='lemo','aria-label':'ตัวละคร '+scene.seg});chars.addEventListener('input',()=>scene.characters=chars.value.split(',').map(x=>x.trim()).filter(Boolean));
     const cues=scene.sound.cues.map(c=>{const el=h('textarea',{class:'field',value:c.prompt,disabled:!editable,'aria-label':'เสียง '+c.id});el.value=c.prompt;el.addEventListener('input',()=>c.prompt=el.value);return h('label',{class:'sub'},c.word+' · '+c.duration+' วินาที',el);});
-    return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),text,redrawForm(scene.seg),...fields,h('label',{class:'sub'},'ตัวละคร (คั่นด้วย ,)',chars),h('p',{class:'sub'},'การเคลื่อนไหว: '+scene.events.map(e=>e.action).join(' → ')),h('details',{},h('summary',{},'เสียงประกอบ · '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])),h('p',{},scene.sound.reason),...cues));
+    return h('section',{class:'chars'},h('h3',{},'ฉาก '+(i+1)),text,world?sceneWords(scene,text,editable):'',redrawForm(scene.seg),...fields,h('label',{class:'sub'},'ตัวละคร (คั่นด้วย ,)',chars),h('p',{class:'sub'},'การเคลื่อนไหว: '+scene.events.map(e=>e.action).join(' → ')),world?sceneMarks(plan,scene,i,script[i].text):'',h('details',{},h('summary',{},'เสียงประกอบ · '+({effects:'เอฟเฟกต์',ambience:'บรรยากาศ',silence:'เว้นเสียง'}[scene.sound.decision])),h('p',{},scene.sound.reason),...cues));
   });
   // A finished clip stays as it is and gets a new version. A version that is not approved yet collects the requests.
   async function sceneRequest(request){
@@ -2668,7 +2792,7 @@ async function creativeDraftView(body,d,refresh,close){
     }catch(e){err.textContent=e.message;markEdited();}
     finally{busy=false;editor.disabled=false;}
   }}},'ให้ AI ประเมินสไตล์ใหม่');
-  put(editor,editable?h('label',{},'วงเงินผลิตสูงสุด (USD)',budget):'',identity,...scenes,editable?h('div',{class:'row'},saveButton,reassess):'');
+  put(editor,editable?h('label',{},'วงเงินผลิตสูงสุด (USD)',budget):'',identity,world?.node,...scenes,editable?h('div',{class:'row'},saveButton,reassess):'');
   await quoteReady;
 
   async function loadQuote(){
@@ -2885,7 +3009,7 @@ function openDraft(id){
             await refresh();
           }catch(e){resumeError.textContent=e.message;this.disabled=false;}
         }}},'ทำร่างเดิมต่อ'):'';
-        put(body, head, d.clip_lengths?h('p',{class:'sub',style:'margin:0'},'ความยาวคลิป: '+clipName(d.target_seconds)):'', h('h2',{class:'d-title'}, receipt?'ร่างหยุดระหว่างค้นข้อมูล':draftState(d)[1]),
+        put(body, head, d.clip_lengths?h('p',{class:'sub',style:'margin:0'},'ความยาวคลิป: '+clipName(d.target_seconds)+(storyForm(d)?' · รูปแบบเรื่อง: '+storyForm(d):'')):'', h('h2',{class:'d-title'}, receipt?'ร่างหยุดระหว่างค้นข้อมูล':draftState(d)[1]),
           d.planning||d.scene_progress?h('p',{class:'sub'},plannerTiming(d)):'',
           receipt?h('p',{},'พบรหัสคำขอ OpenAI รอบที่ '+receipt.turn+' ระบบจะอ่านคำตอบเดิมและใช้ผลค้นหาที่เก็บไว้ การค้นหรือเขียนขั้นถัดไปอาจใช้เครดิตเพิ่ม เมื่อร่างพร้อมคุณจะได้ตรวจอีกครั้ง'):d.waits_for_review?
             [d.error?h('p',{},d.error):'',h('p',{},'บทและภาพครบทุกฉากแล้ว '+(d.error?'':'AI ทำงานครบเพดานของร่างนี้ก่อนตรวจภาพเสร็จ ')+'คุณตรวจเองได้ข้างล่างนี้ โดยไม่เสียเครดิต AI เพิ่ม')]:

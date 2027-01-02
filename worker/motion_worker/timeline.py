@@ -57,7 +57,8 @@ def build_timeline(segments, text, starts, ends):
     return out
 
 
-def word_time(timeline, seg, word, n=0):
+def word_time(timeline, seg, word, n=0, near=True):
+    """When a word of this segment is spoken, and whether it was found. `near`: a part of it is enough."""
     S = {s['id']: s for s in timeline}[seg]
     words = [w for p in S['phrases'] for w in p['words']]
     exact = [w for w in words if w['w'] == word]
@@ -78,7 +79,7 @@ def word_time(timeline, seg, word, n=0):
             start = idx + 1
         if idx >= 0:
             return words[owner[idx]]['s'], True
-    for exact in (True, False):
+    for exact in (True, False) if near else ():
         k = 0
         for p in S['phrases']:
             for w in p['words']:

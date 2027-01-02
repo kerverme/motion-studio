@@ -314,6 +314,28 @@ def write_scene_code(ctx):
     return p
 
 
+def place_sounds(ctx, T):
+    """What a story in one world adds to the mix, at the real times of its voice. None for every other clip."""
+    saved, line = ctx.r['GENERATING_AUDIO'].get('beds'), T['timeline']
+    if not saved:
+        return None
+    ids = [s['id'] for s in line]
+    begins = [0.0, *(s['s'] for s in line[1:]), T['end']]
+    beds = []
+    for bed in ctx.pkg['beds']:
+        first, last = ids.index(bed['from']), ids.index(bed['to'])
+        path = ctx.fetch(saved[bed['id']], ctx.path('audio', 'beds', bed['id'] + '.mp3'))
+        # A last segment before the first one: the recording goes on over the end of the film into its beginning.
+        for a, b in [(first, last)] if first <= last else [(0, last), (first, len(ids) - 1)]:
+            beds.append({'path': path, 'gain': bed['gain'], 'start': begins[a], 'end': begins[b + 1]})
+    hushes = []
+    for hush in ctx.pkg.get('hushes', []):
+        t, spoken = tl.word_time(line, hush['seg'], hush['word'], hush.get('n', 0), near=False)
+        if spoken:
+            hushes.append((t, t + hush['seconds']))
+    return {'beds': beds, 'hushes': hushes, 'rise': line[-1]['e']}
+
+
 def do_mix(ctx, T, gains_scale=None, trim_db=0.0):
     a = ctx.r['GENERATING_AUDIO']
     vo = ctx.fetch(a['narration_key'], ctx.path('audio', 'narration.mp3'))
@@ -324,7 +346,7 @@ def do_mix(ctx, T, gains_scale=None, trim_db=0.0):
         for c in cues:
             c['gain'] = round(c['gain'] * gains_scale.get(f"{c['sfx']}@{c['t']}", 1.0), 3)
     mvol = (ctx.pkg.get('music') or {}).get('volume', 0.3)
-    mixed, stems = audio.mix(vo, T['end'], sfx_files, cues, mus, mvol, duck_sfx=bool(ctx.pkg.get('creative')))
+    mixed, stems = audio.mix(vo, T['end'], sfx_files, cues, mus, mvol, duck_sfx=bool(ctx.pkg.get('creative')), place=place_sounds(ctx, T))
     raw = audio.write_wav(ctx.path('audio', 'mix_raw.wav'), mixed)
     fin = audio.finish(raw, ctx.path('audio', 'mix.wav'), trim_db=trim_db)
     return fin, stems, cues, sfx_files

@@ -48,8 +48,60 @@ def db(v):
     return 20 * np.log10(max(float(v), 1e-9))
 
 
-def mix(vo_path, end_s, sfx_files, cues, music_path=None, music_volume=0.3, duck_depth=0.6, fade_out=2.5, duck_sfx=False):
-    """Returns (mix, stems) as float32 stereo arrays of exactly end_s seconds."""
+def rms(x):
+    return float(np.sqrt(np.mean(np.square(x, dtype=np.float64)))) if len(x) else 0.0
+
+
+def even(x, n):
+    """A recording of a place as n samples of the same loudness (RMS 1). A generated recording often swells at its start and dies
+    at its end, so its quiet edges are cut off, slow swells evened out, and it follows itself with a crossfade."""
+    slow = np.sqrt(moving_avg((x.astype(np.float64) ** 2).mean(axis=1), SR))
+    usual = float(np.median(slow)) if len(x) else 0.0
+    if usual < 1e-5:
+        return np.zeros((n, 2), np.float32)
+    heard = np.flatnonzero(slow > usual * .4)
+    x, slow = x[heard[0]:heard[-1] + 1], slow[heard[0]:heard[-1] + 1]
+    x = x * np.clip(usual / slow, .4, 2.5)[:, None].astype(np.float32)
+    seam = min(int(1.5 * SR), len(x) // 3)
+    ramp = np.sqrt(np.linspace(0, 1, seam, dtype=np.float32))[:, None]
+    out, at = np.zeros((n, 2), np.float32), 0
+    while at < n:
+        part = x.copy()
+        part[len(part) - seam:] *= ramp[::-1]
+        if at:
+            part[:seam] *= ramp
+        part = part[:n - at]
+        out[at:at + len(part)] += part
+        at += len(x) - seam
+    return out / max(rms(out), 1e-9)
+
+
+def still(n, hushes, at=0):
+    """The gain of everything behind the voice for n samples from sample `at`: silence between the start and the end of every hush."""
+    gain = np.ones(n, np.float32)
+    for start, end in hushes:
+        t = np.array([start - .08, start, end, end + .3]) * SR - at
+        gain = np.minimum(gain, np.interp(np.arange(n), t, [1, 0, 0, 1]))
+    return gain.astype(np.float32)
+
+
+def scenery(vo, beds, hushes, rise):
+    """The place of the story under the whole film, as loud as its plan says next to this voice. After the last word it comes forward."""
+    n, out = len(vo), np.zeros_like(vo)
+    t, length, loudness = np.arange(n) / SR, n / SR, envelope(vo, .05)
+    spoken = rms(vo[loudness > .02]) or .1
+    for bed in beds:
+        # One place becomes the other during a second. The film itself begins and ends quickly, because it may run again and again.
+        come = np.interp(t, [0, .25], [0, 1]) if bed['start'] <= 0 else np.sqrt(np.interp(t, [bed['start'] - .5, bed['start'] + .5], [0, 1]))
+        go = np.interp(t, [length - .35, length], [1, 0]) if bed['end'] > length - .01 else np.sqrt(np.interp(t, [bed['end'] - .5, bed['end'] + .5], [1, 0]))
+        out += even(decode(bed['path']), n) * (spoken * bed['gain'] * come * go)[:, None].astype(np.float32)
+    speech = moving_avg(np.clip(loudness / .05, 0, 1), int(.3 * SR))
+    return out * (np.interp(t, [rise, rise + 1], [1, 1.8]) * (1 - .35 * speech) * still(n, hushes))[:, None].astype(np.float32)
+
+
+def mix(vo_path, end_s, sfx_files, cues, music_path=None, music_volume=0.3, duck_depth=0.6, fade_out=2.5, duck_sfx=False, place=None):
+    """Returns (mix, stems) as float32 stereo arrays of exactly end_s seconds. `place` is what a story in one world adds: its quiet
+    recordings `beds`, the `hushes` in which only the voice is heard, and when the place may `rise`."""
     N = int(round(end_s * SR))
     vo = np.zeros((N, 2), np.float32)
     v = decode(vo_path)[:N]
@@ -61,12 +113,14 @@ def mix(vo_path, end_s, sfx_files, cues, music_path=None, music_volume=0.3, duck
             cache[c['sfx']] = decode(sfx_files[c['sfx']])
         s = cache[c['sfx']] * float(c['gain'])
         i = int(round(c['t'] * SR))
+        if place:  # An effect that begins with a silence is what the silence is for.
+            s = s * still(len(s), [h for h in place['hushes'] if h[0] > c['t'] + .25], i)[:, None]
         j = min(N, i + len(s))
         if i < N:
             sfx[i:j] += s[:j - i]
     if duck_sfx:
         speech = np.clip(envelope(vo, .06) / .04, 0, 1)
-        gain = 1 - .78 * moving_avg(speech, int(.12 * SR))
+        gain = 1 - (.5 if place else .78) * moving_avg(speech, int(.12 * SR))
         sfx *= gain[:, None].astype(np.float32)
     mus = np.zeros((N, 2), np.float32)
     if music_path:
@@ -90,12 +144,16 @@ def mix(vo_path, end_s, sfx_files, cues, music_path=None, music_volume=0.3, duck
         m[-fo:] *= np.linspace(1, 0, fo, dtype=np.float32)[:, None]
         fi = int(0.4 * SR)
         m[:fi] *= np.linspace(0, 1, fi, dtype=np.float32)[:, None]
-        mus = m
+        mus = m * still(N, place['hushes'])[:, None] if place else m
+    stems = {'vo': vo, 'sfx': sfx, 'music': mus}
     out = vo + sfx + mus
+    if place:
+        stems['place'] = scenery(vo, **place)
+        out += stems['place']
     peak = np.abs(out).max()
     if peak > 0.89:
         out *= 0.89 / peak
-    return out, {'vo': vo, 'sfx': sfx, 'music': mus}
+    return out, stems
 
 
 def finish(mix_wav, out_m4a_input_wav, target_lufs=-14, trim_db=0.0):

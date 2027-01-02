@@ -6,16 +6,18 @@ import json
 import math
 import os
 import subprocess
+import tempfile
 import unittest
 import uuid
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import requests
+from PIL import Image
 
 from test_scene_outcomes import CLAUDE, LemoJob, cut, drawn, film, lost, openai, refusal
 from test_scene_providers import SOURCE, claude, refused, stream
-from lemo_worker import render, review
+from lemo_worker import render, review, stills
 
 REVIEW = {'version': 1}
 RATES = {'input': 4, 'output': 20}
@@ -29,6 +31,20 @@ def answer(html='', description='ภาพครบถ้วน ไม่ต้�
 
 def drawing_answer():
     return stream(*claude())
+
+
+class Pictures(unittest.TestCase):
+    def test_the_brain_sees_every_moment_it_is_told_about(self):
+        """ffmpeg 7.1 in the worker images took chosen frames for a film with 25 frames per second and left some out. So every check was skipped
+        and every redraw stopped. Version 6 does that only with a film that has fewer frames per second, like this one."""
+        with tempfile.TemporaryDirectory() as folder:
+            film, times = Path(folder) / 'video.mp4', stills.moments(3)
+            # Every frame is a little brighter than the one before it.
+            subprocess.run(['ffmpeg', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=black:s=108x192:r=10', '-vf', "geq=lum='16+2*N':cb=128:cr=128",
+                            '-frames:v', '90', '-pix_fmt', 'yuv420p', str(film)], check=True)
+            shown = [Image.open(path).convert('L').resize((1, 1)).getpixel((0, 0)) for path in stills.extract(film, Path(folder) / 'pictures', times)]
+        for time, light in zip(times, shown, strict=True):
+            self.assertAlmostEqual(light, time * 30 * 2 * 255 / 219, delta=2)
 
 
 class RendererAnswers(unittest.TestCase):

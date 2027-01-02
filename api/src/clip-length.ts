@@ -26,7 +26,7 @@ export type ClipLength = {
   cost?: string;       // for the owner: an estimate from the rounds of finished drafts, not a measurement of long clips
   note?: string;       // for the owner, beside the choice
 };
-const LENGTHS: readonly ClipLength[] = [
+export const LENGTHS: readonly ClipLength[] = [
   {seconds: 30, th: '30 วินาที', aim: [24, 36], hard: [18, 45], scenes: [4, 5], max_scenes: 14, sounds: [6, 8], max_sounds: 14,
     rounds: 1, tokens: 1, output: 1, credits: 1},
   {seconds: 60, th: '1 นาที', aim: [45, 75], hard: [0, Infinity], scenes: [6, 8], max_scenes: 14, sounds: [8, 12], max_sounds: 14,
@@ -68,24 +68,25 @@ export const clipCharacters = (secs: number, engine: Engine) => Math.round((secs
 
 export type LengthProblem = StoryProblem & {hard: boolean; short: boolean};
 /** What is wrong with the length of a script, or null. The default length has its own limits in checkDraft. The clip is measured in
- *  whole seconds, as the messages name it: up to nine characters outside the numbers of the instructions are no reason for a repair. */
-export function lengthProblem(length: ClipLength, script: {text: string}[], engine: Engine): LengthProblem | null {
+ *  whole seconds, as the messages name it: up to nine characters outside the numbers of the instructions are no reason for a repair.
+ *  `rests`: seconds of the plan in which nobody speaks. */
+export function lengthProblem(length: ClipLength, script: {text: string}[], engine: Engine, rests = 0): LengthProblem | null {
   if (length.seconds === DEFAULT_SECONDS) return null;
-  const secs = clipSeconds(script, engine);
+  const secs = clipSeconds(script, engine) + rests;
   if (Math.round(secs) >= length.aim[0] && Math.round(secs) <= length.aim[1]) return null;
-  const n = letters(script), [low, high] = length.aim.map(s => clipCharacters(s, engine)), short = n < low;
+  const n = letters(script), [low, high] = length.aim.map(s => clipCharacters(s - rests, engine)), short = n < low;
   const change = short ? `add ${low - n}–${high - n}` : `remove ${n - high}–${n - low}`;
   return {short, hard: engine === 'classic' && (n < clipCharacters(length.hard[0], engine) || n > clipCharacters(length.hard[1], engine)),
-    en: `clip length: the narration has ${n} characters without spaces and runs about ${Math.round(secs)} seconds; the owner chose about ${length.seconds} seconds, which is ${low}–${high} characters, so ${change} characters`,
+    en: `clip length: the narration has ${n} characters without spaces and runs about ${Math.round(secs)} seconds${rests ? ` with ${Math.round(rests * 10) / 10} s in which nobody speaks` : ''}; the owner chose about ${length.seconds} seconds, which is ${low}–${high} characters, so ${change} characters`,
     th: `บทยาวราว ${spoken(secs)} แต่เลือกความยาวคลิปไว้ ${length.th} (จบราว ${ends(length)})`};
 }
 
 /** For a finished draft: what the owner reads before the approval when its script misses the chosen length, or null.
  *  `open`: its script can still be changed. */
-export function lengthNotice(length: ClipLength, script: {text: string}[], engine: Engine, open = true): string | null {
-  const off = lengthProblem(length, script, engine);
+export function lengthNotice(length: ClipLength, script: {text: string}[], engine: Engine, open = true, rests = 0): string | null {
+  const off = lengthProblem(length, script, engine, rests);
   if (!off) return null;
-  const long = clipSeconds(script, engine) > clipLength(180).hard[1];
+  const long = clipSeconds(script, engine) + rests > clipLength(180).hard[1];
   return `${off.th}${long ? ' · อาจยาวเกิน 3 นาที ซึ่ง YouTube Shorts ไม่รับ' : ''}${open ? ' · ถ้าต้องการให้ตรงกับที่เลือก ให้ปรับบทก่อนยืนยันผลิต' : ''}`;
 }
 

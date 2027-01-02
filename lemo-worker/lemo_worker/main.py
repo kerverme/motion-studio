@@ -6,9 +6,8 @@ from motion_worker.db import DB, Heartbeat, lemo_claim_guard
 from motion_worker.storage import get_storage
 from .catalog import enabled, GATES
 from .activity import ClaimLost
-from .render import ExecutorTemporarilyUnavailable, RepairInspectionUpdated, stage_render, stage_recompose, stage_retype, preflight
+from .render import ExecutorTemporarilyUnavailable, RepairInspectionUpdated, caption_version, stage_render, stage_recompose, stage_retype, preflight
 from .scene_providers import KEYS, ProviderBusy
-from .subtitles import VERSION as CAPTION_VERSION
 from .typography import REPAIR_VERSIONS
 
 STOP=threading.Event()
@@ -66,9 +65,10 @@ def run(ctx):
         os.makedirs(ctx.dir,exist_ok=True)
         stages=[('RENDERING',stage_retype)]
     elif repair:
-        if repair.get('version')!=CAPTION_VERSION:raise RuntimeError('Unsupported caption repair version')
-        ctx.dir=os.path.join(ctx.dir,'revisions',CAPTION_VERSION)
-        ctx.prefix+='/revisions/'+CAPTION_VERSION
+        repair_version=caption_version(getattr(ctx,'pkg',{}).get('creative'))
+        if repair.get('version')!=repair_version:raise RuntimeError('Unsupported caption repair version')
+        ctx.dir=os.path.join(ctx.dir,'revisions',repair_version)
+        ctx.prefix+='/revisions/'+repair_version
         os.makedirs(ctx.dir,exist_ok=True)
         stages=[('RENDERING',stage_recompose)]
     else:

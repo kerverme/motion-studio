@@ -9,7 +9,7 @@ from .activity import ClaimLost, record_activity
 from .scene_providers import KEYS, scene_brain
 from .catalog import style_spec
 from .previous import in_plan_order, take_over
-from . import subtitles, typography, transitions
+from . import lettering, stage, subtitles, typography, transitions
 
 
 def executor_tls():
@@ -71,11 +71,12 @@ def preflight(ctx):
     style_spec(ctx.pkg['creative']['selection']['selected']['id'])
     approved=getattr(ctx,'r',{}).get('LEMO_REPAIR',{}).get('quote')
     creative=ctx.pkg['creative']
+    stage.check(creative)
     if creative.get('scene_brain'):
         signed=ctx.db.one('SELECT revision,quote FROM creative_approvals WHERE job_id=%s',(ctx.job['id'],))
         if (not signed or signed['revision']!=creative.get('revision')
                 or any(signed['quote'].get(k)!=creative.get(k)
-                       for k in ('scene_brain','writing_brain','visual_version','scene_review','drawing_rates'))):
+                       for k in ('scene_brain','writing_brain','visual_version','scene_review','drawing_rates','stage_version'))):
             raise RuntimeError('สมองเขียนฉากของงานไม่ตรงกับใบอนุมัติ ต้องขอราคาใหม่')
     provider=(approved.get('brain') if approved else scene_brain(creative))['provider']
     if (not approved or approved['write']) and not os.environ.get(KEYS[provider]):raise RuntimeError(f'{provider} ยังไม่ได้ตั้งค่าบน lemo-worker')
@@ -177,6 +178,7 @@ def scene_specs(ctx,T):
             identity_data.update(visual_version=transitions.VERSION, scene_brain=scene_brain(creative),
                                  storyboard=ctx.pkg.get('storyboard'), directions=creative['selection']['plan']['scenes'],
                                  character_notes=creative.get('character_notes'))
+        if stage.active(creative):identity_data['stage']=stage.directed(creative['selection']['plan'],T,i)
         yield i,scene,duration,digest(identity_data)
 
 
@@ -224,7 +226,7 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
         html=Path(ctx.fetch(source['source_key'],local)).read_text()
         # Code from an earlier version keeps the text rules it was drawn with.
         scene_text=source.get('typography_version') or text_version
-        html=typography.prepare_source(html,scene_text)
+        html=stage.prepare(ctx,seg_id,html,scene_text)
         prepared_hash=hashlib.sha256(html.encode()).hexdigest()
         if source.get('prepared_sha256') and prepared_hash!=source['prepared_sha256']:
             raise RuntimeError('โค้ดพร้อมเรนเดอร์เปลี่ยนหลังยืนยันใบราคา กรุณาตรวจฉากเดิมอีกครั้ง · '+seg_id)
@@ -252,13 +254,15 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
                                      'archive':ctx.store.signed_put(prefix+'archive.tar'),'stopped':ctx.store.signed_put(prefix+'stopped.json')}
                 try:
                     render(spec,folder)
-                except SceneStartupTimeout:
-                    # Startup evidence identifies the input. Only a separately verified
-                    # stop receipt or an existing artifact can settle this reservation.
-                    ctx.db.save_stage(ctx.job,'LEMO_SCENE_FAILURE',{
-                        'reason':'scene_ready_timeout','seg':seg_id,'call_id':str(reservation),
-                        'request_hash':digest(payload),'prepared_sha256':prepared_hash,
-                    })
+                except SceneFailed as error:
+                    late=isinstance(error,SceneStartupTimeout)
+                    if late or stage.active(creative):
+                        # Startup evidence identifies the input. Only a separately verified
+                        # stop receipt or an existing artifact can settle this reservation.
+                        ctx.db.save_stage(ctx.job,'LEMO_SCENE_FAILURE',{
+                            'reason':'scene_ready_timeout' if late else 'scene_stopped','seg':seg_id,'call_id':str(reservation),
+                            'request_hash':digest(payload),'prepared_sha256':prepared_hash,**({} if late else {'error':error.reason}),
+                        })
                     raise
                 artifacts={}
                 prefix=artifact_prefix(ctx.job['id'],identity,reservation,payload)
@@ -275,12 +279,12 @@ def stage_render(ctx, render=remote_render, code=generate_scene):
             # Never silently spend a second code attempt after a render failure.
             # Preserve source/paid assets; owner can inspect and explicitly regenerate.
             raise RuntimeError(f"Scene {scene['seg']} failed ({type(exc).__name__}): {str(exc)[:1800]}; source retained for targeted repair") from exc
-        item={'seg':scene['seg'],'identity':identity,'source_key':source['source_key'],'render_source_key':rendered_source_key,'typography_version':scene_text,'video_key':rendered['artifacts']['video.mp4'],'previews':[rendered['artifacts'][f'preview-{j}.png'] for j in range(3)],'metadata':rendered['usage'],'provenance':source.get('provenance',{})}
+        item={'seg':scene['seg'],'identity':identity,'source_key':source['source_key'],'render_source_key':rendered_source_key,'typography_version':scene_text,'video_key':rendered['artifacts']['video.mp4'],'previews':[rendered['artifacts'][f'preview-{j}.png'] for j in range(3)],'metadata':rendered['usage'],'provenance':source.get('provenance',{}),**stage.kept(ctx,seg_id)}
         done[scene['seg']]=item;ctx.db.save_stage(ctx.job,'LEMO_RENDER',in_plan_order(ctx,done))
         ctx.db.status(ctx.job,'RENDERING','RENDERING',.25+.5*(i+1)/len(T['timeline']),f"Lemo rendered {i+1}/{len(T['timeline'])}")
         parts.append(str(Path(folder)/'video.mp4'))
     record_activity(ctx,'composing')
-    return Ledger(ctx).execute('lemo-composition-'+subtitles.VERSION,'infrastructure','ffmpeg','compute',{'scenes':[s['identity'] for s in in_plan_order(ctx,done)['scenes']],'timeline':T,'captions':subtitles.VERSION},creative['allocations']['compute']/2,lambda _:compose_video(ctx,T,parts))
+    return Ledger(ctx).execute('lemo-composition-'+caption_version(creative),'infrastructure','ffmpeg','compute',{'scenes':[s['identity'] for s in in_plan_order(ctx,done)['scenes']],'timeline':T,'captions':caption_version(creative)},creative['allocations']['compute']/2,lambda _:compose_video(ctx,T,parts))
 
 
 def compose_video(ctx,T,parts):
@@ -290,7 +294,7 @@ def compose_video(ctx,T,parts):
     precise=creative.get('visual_version')==transitions.VERSION
     raw=parts if precise else rendering.concat(parts,ctx.path('raw.mp4'))
     Path(ctx.path('subtitles.srt')).write_text(timeline.srt(T['timeline'],T['end']))
-    silent=(subtitles.burn(raw,T,ctx.dir,scenes=creative['selection']['plan']['scenes'])
+    silent=(subtitles.burn(raw,T,ctx.dir,scenes=creative['selection']['plan']['scenes'],**lettering.film(creative,T))
             if precise else subtitles.burn(raw,T,ctx.dir))
     captions_key=ctx.save('captions',ctx.path('subtitles.ass'),ctype='text/x-ssa')
     mix,*_=pipeline.do_mix(ctx,T)
@@ -300,15 +304,20 @@ def compose_video(ctx,T,parts):
     scenes=ctx.r.get('LEMO_RENDER',{}).get('scenes',[])
     text_versions={scene.get('typography_version') for scene in scenes}
     text_version=next(iter(text_versions)) if len(text_versions)==1 else None
-    return {'silent_key':ctx.save('video_silent',silent),'final_key':ctx.save('video',final),'captions_key':captions_key,'caption_version':subtitles.VERSION,'typography_version':text_version,'missing_words':[],'frames':transitions.boundaries(T)[-1] if precise else round(T['end']*30),'usage':{'wall_seconds':time.monotonic()-started}}
+    return {'silent_key':ctx.save('video_silent',silent),'final_key':ctx.save('video',final),'captions_key':captions_key,'caption_version':caption_version(creative),'typography_version':text_version,'missing_words':[],'frames':transitions.boundaries(T)[-1] if precise else round(T['end']*30),'usage':{'wall_seconds':time.monotonic()-started}}
+
+
+def caption_version(creative):
+    """How the words of this clip are written. A story in one world has its own lettering instead of captions."""
+    return lettering.VERSION if stage.active(creative) else subtitles.VERSION
 
 
 def stage_recompose(ctx):
     """Caption-only repair cannot reach code generation, executor, or audio providers."""
-    if ctx.r.get('CAPTION_REPAIR',{}).get('version')!=subtitles.VERSION:
+    if ctx.r.get('CAPTION_REPAIR',{}).get('version')!=caption_version(ctx.pkg['creative']):
         raise RuntimeError('Unsupported caption repair version')
-    for stage in ('GENERATING_AUDIO','BUILDING_TIMELINE','LEMO_RENDER'):
-        if not ctx.r.get(stage):raise RuntimeError('Missing cached stage for caption-only repair: '+stage)
+    for name in ('GENERATING_AUDIO','BUILDING_TIMELINE','LEMO_RENDER'):
+        if not ctx.r.get(name):raise RuntimeError('Missing cached stage for caption-only repair: '+name)
     T=pipeline.load_timeline(ctx)
     scenes={s['seg']:s for s in ctx.r['LEMO_RENDER']['scenes']}
     parts=[]
@@ -320,7 +329,7 @@ def stage_recompose(ctx):
         parts.append(ctx.fetch(saved['video_key'],ctx.path('cached-scenes',saved['identity']+'.mp4')))
     record_activity(ctx,'composing')
     result=compose_video(ctx,T,parts)
-    ctx.db.event(ctx.job['id'],'Updated captions using saved scene videos and audio; no provider generation',{'caption_version':subtitles.VERSION,**result['usage']},status='RENDERING')
+    ctx.db.event(ctx.job['id'],'Updated captions using saved scene videos and audio; no provider generation',{'caption_version':caption_version(ctx.pkg['creative']),**result['usage']},status='RENDERING')
     return result
 
 
@@ -339,17 +348,19 @@ def stage_retype(ctx, render=remote_render):
         old=original[scene['seg']]
         record_activity(ctx,'preparing',scene['seg'])
         raw=Path(ctx.fetch(old['source_key'],ctx.path('original-source',scene['seg']+'.html'))).read_text()
-        clean=typography.repair_source(raw)
+        # The old helper that this repair rewrites was never part of a stage. Its scenes only need the newer letters.
+        clean=raw if stage.active(ctx.pkg['creative']) else typography.repair_source(raw)
         start=0 if i==0 else T['timeline'][i]['s']
         end=T['timeline'][i+1]['s'] if i+1<len(T['timeline']) else T['end']
         duration=end-start
-        identity=digest({'source':digest(clean),'duration':duration,'typography':text_version,'renderer':os.environ.get('LEMO_SANDBOX_IMAGE')})
+        directed=stage.timed(ctx,scene['seg'])
+        identity=digest({'source':digest(clean),'duration':duration,'typography':text_version,'renderer':os.environ.get('LEMO_SANDBOX_IMAGE'),**({'stage':directed} if directed else {})})
         saved=done.get(scene['seg'])
         if saved and saved['identity']==identity:
             parts.append(ctx.fetch(saved['video_key'],ctx.path('renders',identity,'video.mp4')));continue
         source=ctx.path('source',identity+'.html');Path(source).write_text(clean)
         source_key=ctx.save('lemo_source',source,meta={'seg':scene['seg'],'original_source_key':old['source_key'],'repair':'typography'})
-        html=typography.prepare_source(clean,text_version)
+        html=stage.prepare(ctx,scene['seg'],clean,text_version)
         source=ctx.path('source',identity+'-render.html');Path(source).write_text(html)
         render_source_key=ctx.save('lemo_render_source',source,meta={'seg':scene['seg'],'typography_version':text_version})
         folder=ctx.path('renders',identity)

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {quoteCosts,completedCosts} from './clip-costs.js';
+import {quoteCosts,completedCosts,reservedCost} from './clip-costs.js';
 import {IMAGE_MODEL} from './parallax-quote.js';
 const planner={model:'gpt-6.3-astra',usage:{input_tokens:1000,output_tokens:500,cache_read_input_tokens:1000,web_searches:2}};
 const call={category:'images',model:IMAGE_MODEL,call_key:'main:s01:abc',status:'complete',actual_usd:null,usage:{outputs:1,resolution:'1K'}};
@@ -57,6 +57,12 @@ test('Provider receipts override estimates including zero, and raw cached tokens
   assert.equal(report.actual_usd,.04);
   assert.equal(report.usd,.32673);
   assert.equal(report.partial,false);
+});
+test('A beginning that Claude keeps for an hour costs twice the plain input, in the list and for the limit of a repair',()=>{
+  const usage={input_tokens:1000,cache_creation_input_tokens:30000,cache_creation:{ephemeral_1h_input_tokens:30000,ephemeral_5m_input_tokens:0},cache_read_input_tokens:0,output_tokens:1000};
+  const report=completedCosts({calls:[{...call,category:'coding',model:'claude-opus-5-6',usage}]});
+  assert.equal(report.lines.find(l=>l.category==='coding')?.usd,(1000*4+30000*8+1000*20)/1e6);
+  assert.equal(reservedCost({input:5,output:20},usage),(1000*5+30000*8+1000*20)/1e6);
 });
 test('Missing or unsupported pricing is never interpreted as free or as reserved USD',()=>{
   const unknown=completedCosts({model:'unknown',usage:{input_tokens:200},calls:[{...call,status:'uncertain',reserved_usd:50}]});

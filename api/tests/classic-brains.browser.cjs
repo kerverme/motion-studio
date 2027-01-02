@@ -3,7 +3,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
 const {chromium}=require('playwright-core');
 require('tsx/cjs');
-const {lengthOptions}=require('../src/clip-length.ts');
+const {lengthOptions}=require('../src/clip-length.ts'),{storyForms}=require('../src/one-world.ts');
 const read=name=>fs.readFileSync(path.resolve(__dirname,'../src',name),'utf8');
 const origin='https://studio.test',draftId='00000000-0000-4000-8000-0000000000c1';
 const output=process.env.CLASSIC_BRAINS_OUTPUT;
@@ -872,8 +872,7 @@ test('The order buttons of a Lemo draft send what its form shows, also after a r
   const sent=()=>state.requests.filter(r=>r.method==='PATCH'||r.path.endsWith('/rewrite')).map(r=>r.body);
   const show=async()=>{
     state.requests=[];
-    await page.evaluate(()=>history.replaceState(null,'','/app'));   // else the page opens the draft of its address by itself
-    await page.reload();await ready(page);
+    await page.goto(origin+'/app');await ready(page);   // without the address of a draft, which the page would open by itself
     await page.evaluate(id=>openDraft(id),draftId);
     await drawer.getByText('ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต',{exact:true}).click();
     await change.locator('summary').click();
@@ -929,6 +928,219 @@ test('The order buttons of a Lemo draft send what its form shows, also after a r
   await other.click();
   await until(()=>sent().length,'the order after the list came');
   assert.equal(sent()[0].creative.max_usd,30);
+});
+
+// Three styles of the catalog. The last one draws charts and cannot carry a painted world.
+const styles=[['firefly-pointillism','จุดแสง','แสง'],['rubber-hose','การ์ตูนยุคแรก','การ์ตูน'],['dataviz','กราฟ','ข้อมูล']].map(([id,name,category])=>({id,name,category}));
+const englishLine='มีบรรทัดภาษาอังกฤษตัวเล็กใต้คำพูด',moreScenes='ฉากถี่กว่าแบบปกติ ค่าวาดภาพจึงอาจสูงขึ้น';
+test('Lemo can tell a short story in one world: the form says what it is, limits styles and scenes, and goes along with the order',async({browser})=>{
+  for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
+    const state=newState({status:{...status,clip_lengths:clipLengths,parallax:true,creative:{enabled:true,styles,story_forms:storyForms(styles)}}});
+    const {page,context}=await open(browser,{width,height,state});
+    const composer=page.locator('.composer'),by=label=>composer.getByLabel(label,{exact:true});
+    const engine=by('Rendering engine'),form=by('รูปแบบเรื่อง'),english=by(englishLine),style=by('สไตล์ Lemo'),presenter=by('ใช้ตัวละครหลักเดียวกันทุกฉาก');
+    const panel=composer.locator('.chars').filter({has:page.getByLabel('ความยาวคลิป',{exact:true})}),length=async()=>(await panel.locator('.hint').innerText()).split('\n');
+    await ready(page);
+    assert.equal(await form.isVisible(),false,'Classic has no such form');
+    await engine.selectOption('lemo');
+    assert.deepEqual(await texts(form),['เล่าแบบปกติ','เรื่องสั้นในโลกเดียว']);
+    assert.equal(await form.inputValue(),'','A clip stays as it was until the owner chooses');
+    assert.equal(await english.isVisible(),false);
+    await by('การเลือกสไตล์').selectOption('manual');
+    await style.selectOption('dataviz');
+    await presenter.check();
+    await form.selectOption('one_world');
+    await composer.getByText(/^เล่าหัวข้อเป็นเรื่องสั้นที่เกิดในสถานที่เดียว/).waitFor();
+    assert.deepEqual(await texts(style),['จุดแสง','การ์ตูนยุคแรก']);
+    assert.equal(await english.isChecked(),true);
+    assert.deepEqual(await length(),['คลิปจบราว 45–75 วินาที · 7–11 ฉาก',moreScenes]);
+    // Its people come from the story. The owner's own choice waits for the next clip.
+    assert.deepEqual([await off(presenter),await presenter.isChecked()],[true,true]);
+    await composer.getByText('เรื่องสั้นในโลกเดียวใช้ตัวละครตามเนื้อเรื่อง จึงเลือกตัวละครหลักเดียวกันทุกฉากไม่ได้',{exact:true}).waitFor();
+    await noOverflow(page);
+    if(output)await composer.screenshot({path:path.join(output,name+'-story-form.png'),animations:'disabled'});
+    await by('ความยาวคลิป').selectOption('30');
+    assert.deepEqual(await length(),['คลิปจบราว 24–36 วินาที · 4–5 ฉาก'],'as many scenes as any short clip');
+    await form.selectOption('');
+    assert.deepEqual([await texts(style),await style.inputValue()],[['จุดแสง','การ์ตูนยุคแรก','กราฟ'],'dataviz'],'The style that waited is back');
+    assert.deepEqual([await off(presenter),await english.isVisible()],[false,false]);
+    await form.selectOption('one_world');
+    await english.uncheck();
+    for(const other of ['classic','parallax_25d']){await engine.selectOption(other);assert.deepEqual([await form.isVisible(),await english.isVisible(),await off(presenter)],[false,false,false],other);}
+    // The tab is drawn anew when the owner comes back to it.
+    await page.evaluate(()=>{document.querySelector('.composer').dataset.before='yes';return load();});
+    await page.locator('.composer:not([data-before])').waitFor();
+    await ready(page);
+    await engine.selectOption('lemo');
+    assert.deepEqual([await form.inputValue(),await english.isChecked()],['one_world',false]);
+    const sent=await start(page,state);
+    assert.deepEqual([sent.creative.engine,sent.creative.story_form,sent.creative.english_line,sent.recurring_character],['lemo','one_world',false,false]);
+    assert.deepEqual(state.errors,[]);
+    await context.close();
+  }
+});
+test('An order of any other clip says nothing about story forms, and a server without them offers none',async({browser,state})=>{
+  state.status={...status,clip_lengths:clipLengths,creative:{enabled:true,styles,story_forms:storyForms(styles)}};
+  const {page}=await open(browser,{state});
+  await ready(page);
+  await page.getByLabel('Rendering engine',{exact:true}).selectOption('lemo');
+  await page.getByLabel('รูปแบบเรื่อง',{exact:true}).selectOption('one_world');
+  await page.getByLabel('Rendering engine',{exact:true}).selectOption('classic');
+  assert.deepEqual((await start(page,state)).creative,{engine:'classic',tts_model:'eleven_v4',sfx_model:'eleven_text_to_sound_v3',mode:'auto'});
+  const old=newState({status:{...status,creative:{enabled:true,styles}}}),second=await open(browser,{state:old});
+  await ready(second.page);
+  await second.page.getByLabel('Rendering engine',{exact:true}).selectOption('lemo');
+  assert.equal(await second.page.getByLabel('รูปแบบเรื่อง',{exact:true}).count(),0);
+  const {creative}=await start(second.page,old);
+  assert.ok(!('story_form' in creative)&&!('english_line' in creative));
+  assert.deepEqual(old.errors,[]);
+  await second.context.close();
+});
+
+const worldDraft=()=>{
+  const story=structuredClone(require('../../lemo-worker/tests/fixtures/one-world.json')),[selected,...alternatives]=story.creative.candidates.map(c=>({...c,score:.8})),draft=lemoDraft();
+  story.creative.scenes[3].rest=.8;
+  return {...draft,topic:'ผ้าพันคอของยาย',note:'',draft:{title_th:'ผ้าพันคอของยาย',script:story.script},storyboard:{script:story.script,creative:story.creative},target_seconds:60,estimated_seconds:44,length_notice:null,
+    creative:{...draft.creative,settings:{...draft.creative.settings,story_form:'one_world'},selection:{selected,alternatives,plan:story.creative,low_confidence:false}},story_forms:storyForms(styles)};
+};
+const readyPage=async(browser,state,size={width:390,height:844})=>{
+  const {page,context}=await open(browser,{...size,state});
+  await ready(page);
+  await page.evaluate(id=>openDraft(id),draftId);
+  return {page,context,drawer:page.locator('.drawer')};
+};
+test('A Lemo draft starts again as a short story in one world, and back again',async({browser,state})=>{
+  const draft=state.draft={...lemoDraft(),recurring_character:true,story_forms:storyForms(styles)};
+  Object.assign(draft.creative.settings,{mode:'manual',manual_style:'dataviz',locked:true});
+  const {page,drawer}=await readyPage(browser,state),change=drawer.locator('details.length-change'),by=label=>change.getByLabel(label,{exact:true}),hint=async()=>(await change.locator('.clip-length .hint').innerText()).split('\n');
+  assert.equal(await change.locator('summary').innerText(),'สั่งเขียนใหม่ด้วยความยาวหรือรูปแบบเรื่องอื่น');
+  await change.locator('summary').click();
+  const form=by('รูปแบบเรื่อง'),length=by('ความยาวคลิป'),order=change.getByRole('button',{name:'เขียนใหม่ตามที่เลือก',exact:true}),rewrites=()=>state.requests.filter(r=>r.path.endsWith('/rewrite')).map(r=>r.body);
+  const style='แนวภาพที่เลือกไว้ใช้กับรูปแบบนี้ไม่ได้ AI จะเลือกแนวภาพที่เหมาะกับเรื่องให้',people='รูปแบบนี้ใช้ตัวละครตามเนื้อเรื่อง ไม่ใช้ตัวละครหลักเดียวกันทุกฉาก';
+  assert.deepEqual([await form.inputValue(),await off(order)],['',true]);
+  assert.match((await hint())[0],/· 9–11 ฉาก$/);
+  await form.selectOption('one_world');
+  assert.deepEqual([(await hint())[0].split(' · ')[1],(await hint())[1]],['11–14 ฉาก',moreScenes]);
+  await change.getByText(style,{exact:true}).waitFor();await change.getByText(people,{exact:true}).waitFor();
+  await noOverflow(page);
+  assert.ok(await drawer.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  if(output)await change.screenshot({path:path.join(output,'mobile-story-form-rewrite.png'),animations:'disabled'});
+  await heldOrder(state,()=>order.click(),[form,length,order],change.getByText('เงินที่เหลือไม่พอ',{exact:true}));
+  await order.click();
+  await until(()=>rewrites().length,'rewrite request');
+  const {settings}=draft.creative;
+  assert.deepEqual(rewrites(),[{note:'เล่าแบบตลก',creative:{...settings,story_form:'one_world',mode:'auto',locked:false},recurring_character:false}]);
+  await answered(page);
+});
+test('A short story in one world is written again in the usual form, with another length in the same order',async({browser,state})=>{
+  const draft=state.draft=worldDraft();
+  Object.assign(draft.creative.settings,{mode:'manual',manual_style:'rubber-hose'});
+  const {page,drawer}=await readyPage(browser,state),change=drawer.locator('details.length-change'),by=label=>change.getByLabel(label,{exact:true});
+  await drawer.getByText('Lemo Creative Motion · เรื่องสั้นในโลกเดียว · คลิปยาวราว 44 วินาที',{exact:true}).waitFor();
+  await change.locator('summary').click();
+  const form=by('รูปแบบเรื่อง'),order=change.getByRole('button',{name:'เขียนใหม่ตามที่เลือก',exact:true}),rewrites=()=>state.requests.filter(r=>r.path.endsWith('/rewrite')).map(r=>r.body);
+  assert.deepEqual([await form.inputValue(),await off(order)],['one_world',true]);
+  await form.selectOption('');
+  assert.equal(await change.locator('.clip-length .hint').innerText(),'คลิปจบราว 45–75 วินาที · 6–8 ฉาก');
+  await by('ความยาวคลิป').selectOption('30');
+  await order.click();
+  await until(()=>rewrites().length,'rewrite request');
+  // Every style fits the usual form, so the chosen one stays.
+  assert.deepEqual(rewrites(),[{note:'',creative:{...draft.creative.settings,story_form:null},target_seconds:30}]);
+  await answered(page);
+});
+test('The draft of a short story shows its world, words and silences, and saves what the owner changes in them',async({browser})=>{
+  for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
+    const state=newState({draft:worldDraft(),answer:(method,p)=>p==='/app/api/creative/capabilities'?[{styles}]:undefined});
+    const {context,drawer}=await readyPage(browser,state,{width,height});
+    await drawer.getByText('ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต',{exact:true}).click();
+    const by=label=>drawer.getByLabel(label,{exact:true}),world=drawer.getByRole('region',{name:'โลกของเรื่อง',exact:true}),says=(box,text)=>box.getByText(text,{exact:true}).waitFor();
+    assert.deepEqual((await texts(by('สไตล์หลัก'))).map(t=>t.split(' · ')[0]),['จุดแสง','การ์ตูนยุคแรก'].concat(styles.some(s=>s.id===state.draft.creative.selection.selected.id)?[]:[state.draft.creative.selection.selected.id]));
+    await says(world,'แสงและเวลา: บ่ายฤดูใบไม้ร่วง → คืนฝนตก → คืนสุดท้าย ฟ้าเปิด → เช้าหิมะแรก');
+    await says(world,'สิ่งที่เปลี่ยนไปตามเรื่อง: ไหมที่เหลือ (มีตัวนับที่มุมภาพ)');
+    await says(world,'ประโยคที่กลับมา: “อีกแถวเดียวก็พอ” · ชื่อของแนวคิด: “เวลาที่ถักให้กัน”');
+    await says(world,'เสียงบรรยากาศ · ฉาก 1–7');
+    // One place for the whole clip, and Studio moves the camera: the scenes have no fields of their own for either.
+    assert.equal(await by('กล้อง s2').count()+await by('สถานที่ s2').count(),0);
+    const scene=n=>drawer.locator('section.chars').filter({has:drawer.page().getByRole('heading',{name:'ฉาก '+n,exact:true})});
+    await says(scene(2),'กล้อง: ประตูไม้ กระเป๋าเดินทางของหลานวางอยู่ข้างประตู → มือยายกับไม้นิตและผ้าพันคอบนตัก → เข้าใกล้');
+    await says(scene(4),'เงียบทุกเสียงที่คำว่า “สักคำ” 0.8 วินาที · พูดจบแล้วภาพเดินต่อ 0.8 วินาที');
+    const words=scene(2).locator('.written button');
+    assert.deepEqual(await words.evaluateAll(n=>n.map(b=>[b.className,b.textContent])),[['say','หลานจะไปเรียนไกลบ้าน'],['say','ยายเลยเริ่มถัก'],['say','แล้วบอกตัวเองว่า'],['key','อีกแถวเดียวก็พอพิมพ์ทีละตัว']]);
+    await words.nth(1).click();
+    await by('ระดับของคำ s2').selectOption('punch');await by('ลูกเล่นของคำ s2').selectOption('stamp');
+    assert.deepEqual(await words.nth(1).evaluate(b=>[b.className,b.textContent,b.getAttribute('aria-pressed')]),['punch','ยายเลยเริ่มถักประทับตรา','true']);
+    const changed=scene(2).getByText('คำที่แก้ใหม่จะขึ้นเป็นตัวสีขาวธรรมดา คำที่ยังอยู่ในบทใช้สีและลูกเล่นเดิม',{exact:true}),line=by('บทฉาก s2'),saved=await line.inputValue();
+    assert.equal(await changed.isVisible(),false);
+    await line.fill(saved.replace('ไกลบ้าน','ต่างเมือง'));
+    assert.equal(await changed.isVisible(),true);
+    await noOverflow(drawer.page());
+    assert.ok(await drawer.evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+    if(output){await world.screenshot({path:path.join(output,name+'-story-world.png'),animations:'disabled'});await scene(2).screenshot({path:path.join(output,name+'-story-scene.png'),animations:'disabled'});}
+    // A box that was emptied is named, and nothing is sent.
+    await by('เสียงบรรยากาศ room').fill('rain');
+    await drawer.getByRole('button',{name:'บันทึกการแก้ไข',exact:true}).click();
+    await drawer.getByText('กรุณาเขียน “เสียงบรรยากาศ · ฉาก 1–7” อย่างน้อย 8 ตัวอักษร',{exact:true}).waitFor();
+    assert.ok(!state.requests.some(r=>r.method==='PATCH'));
+    await by('สถานที่ของเรื่อง').fill('ห้องนั่งเล่นของยายริมแม่น้ำ');
+    await by('เสียงบรรยากาศ room').fill('quiet river house, water under the floor');
+    await world.getByLabel(englishLine,{exact:true}).uncheck();
+    await drawer.getByRole('button',{name:'บันทึกการแก้ไข',exact:true}).click();
+    await until(()=>state.requests.some(r=>r.method==='PATCH'),'saving');
+    const {settings,plan,script}=state.requests.find(r=>r.method==='PATCH').body,expected=worldDraft().storyboard.creative;
+    expected.world.place='ห้องนั่งเล่นของยายริมแม่น้ำ';expected.world.beds[0].prompt='quiet river house, water under the floor';
+    Object.assign(expected.scenes[1].lettering[1],{level:'punch',trick:'stamp'});
+    assert.deepEqual(plan,expected);
+    assert.deepEqual([settings.story_form,settings.english_line,script[1].text],['one_world',false,saved.replace('ไกลบ้าน','ต่างเมือง')]);
+    assert.deepEqual(state.errors,[]);
+    await context.close();
+  }
+});
+test('What is weak in a short story is read above its approval, and a silence without its word is not promised',async({browser})=>{
+  for(const [name,width,height] of [['desktop',1440,1000],['mobile',390,844]]){
+    const draft=worldDraft(),line=draft.storyboard.script[3],notes=['ฉาก 4 มีจังหวะที่ผูกกับ “สักคำ” ซึ่งไม่มีในบท ช่วงเงียบตรงนั้นจะไม่เกิด','ไม่มีภาพใกล้เลย ทุกฉากมองจากไกลเท่ากัน'];
+    line.text=line.text.replace('สักคำ','เลย');
+    const state=newState({draft:{...draft,story_notes:notes}}),{context,drawer}=await readyPage(browser,state,{width,height});
+    const told=drawer.getByRole('region',{name:'จุดที่ควรดูก่อนยืนยันผลิต',exact:true}),approval=drawer.getByRole('region',{name:'ยืนยันการผลิต Lemo',exact:true});
+    await told.waitFor();await approval.waitFor();
+    assert.deepEqual(await told.getByRole('listitem').allInnerTexts(),notes);
+    assert.ok((await told.boundingBox()).y<(await approval.boundingBox()).y,'They are read before the press');
+    await noOverflow(drawer.page());
+    if(output)await drawer.screenshot({path:path.join(output,name+'-story-notes.png'),animations:'disabled'});
+    await drawer.getByText('ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต',{exact:true}).click();
+    await drawer.getByText('พูดจบแล้วภาพเดินต่อ 0.8 วินาที',{exact:true}).waitFor();
+    assert.equal(await drawer.getByText('เงียบทุกเสียงที่คำว่า “สักคำ”').count(),0);
+    await drawer.getByText('เงียบทุกเสียงที่คำว่า “เส้นเดียว” 0.7 วินาที',{exact:true}).waitFor();
+    assert.deepEqual(state.errors,[]);
+    await context.close();
+  }
+  for(const story_notes of [[],undefined]){
+    const state=newState({draft:{...worldDraft(),story_notes}}),{context,drawer}=await readyPage(browser,state);
+    await drawer.getByRole('region',{name:'ยืนยันการผลิต Lemo',exact:true}).waitFor();
+    assert.equal(await drawer.getByText('จุดที่ควรดูก่อนยืนยันผลิต').count(),0);
+    await context.close();
+  }
+});
+test('A finished short story says what redrawing one scene can change, and a draft on the way names its form',async({browser,state})=>{
+  const redraw='ทุกฉากใช้โลกเดียวกัน วาดฉากเดียวใหม่เปลี่ยนได้เฉพาะคนและเหตุการณ์ในฉากนั้น ถ้าต้องการเปลี่ยนสถานที่ทั้งเรื่อง ให้สั่งวาดฉากใหม่เพื่อเปิดเวอร์ชันใหม่ แล้วแก้กรอบนี้ในเวอร์ชันนั้น';
+  const every='แก้สถานที่ สิ่งที่เล่าเรื่อง หรือแนวภาพแล้ว ทุกฉากจะวาดใหม่ในเวอร์ชันนี้';
+  const job='00000000-0000-4000-8000-0000000000d1',edit='ปรับบท สไตล์ และรายละเอียดฉาก รวมถึงวงเงินผลิต';
+  const show=async(title,change=()=>{})=>{
+    change(state.draft=worldDraft());
+    const {drawer}=await readyPage(browser,state);
+    if(title)await drawer.getByText(title,{exact:true}).click();
+    return {drawer,world:drawer.getByRole('region',{name:'โลกของเรื่อง',exact:true})};
+  };
+  const first=await show(edit);
+  await first.world.waitFor();
+  for(const text of [redraw,every])assert.equal(await first.world.getByText(text,{exact:true}).count(),0,'Nothing is drawn yet');
+  const version=await show(edit,draft=>{draft.creative.reference_job=job;});
+  await version.world.getByText(every,{exact:true}).waitFor();
+  const finished=await show('ดูบทและรายละเอียดฉาก หรือสั่งวาดฉากใหม่',draft=>Object.assign(draft,{status:'approved',job_id:job}));
+  await finished.world.getByText(redraw,{exact:true}).waitFor();
+  assert.deepEqual([await off(finished.drawer.getByLabel('สถานที่ของเรื่อง',{exact:true})),await off(finished.drawer.locator('.written button').first())],[true,true]);
+  const {drawer}=await show('',draft=>Object.assign(draft,{status:'writing',draft:null,log:[]}));
+  await drawer.getByText('ความยาวคลิป: 1 นาที · รูปแบบเรื่อง: เรื่องสั้นในโลกเดียว',{exact:true}).waitFor();
 });
 
 test('The list of drafts names a length that is not one minute',async({browser})=>{

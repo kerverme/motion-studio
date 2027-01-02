@@ -62,16 +62,23 @@ function answers(movie:any,before:any,pkg:any,seg:string){
   return nonce(before,seg)===nonce(pkg,seg)&&movie.source_key!==pkg.creative.scene_repairs[seg].source_key;
 }
 
+/** What a picture of a story in one world shows of its world. The other fields are about words and sound. */
+function painted(world:any){
+  if(!world)return null;
+  const {beds,refrain,idea,measure:{badge,unit,...measure},...rest}=world;
+  return {...rest,measure};
+}
+
 function ingredients(pkg:any,seg:string){
   const creative=pkg.creative,plan=creative.selection.plan,i=plan.scenes.findIndex((s:any)=>s.seg===seg);
   if(i<0)return null;
-  // Its sound is mixed later, and Studio makes cuts and dissolves itself.
-  const {sound,transition,...direction}=plan.scenes[i];
+  // Its sound is mixed later, its words are written over it, and Studio makes cuts and dissolves itself.
+  const {sound,transition,lettering,hush,rest,...direction}=plan.scenes[i];
   return {
     drawn:{direction,line:pkg.script.find((line:any)=>line.id===seg)??null,identity:plan.identity,style:creative.selection.selected.id,
-      voice:pkg.voice??null,visual_version:creative.visual_version||1},
-    // Only a match cut is drawn, into the scenes on both sides of it.
-    matches:[i-1,i].filter(j=>plan.scenes[j]?.transition==='match cut'),
+      voice:pkg.voice??null,visual_version:creative.visual_version||1,world:painted(plan.world),stage_version:creative.stage_version??null},
+    // Only a match cut is drawn, into the scenes on both sides of it. In a story that stays in one world the camera marks make it.
+    matches:plan.world?[]:[i-1,i].filter(j=>plan.scenes[j]?.transition==='match cut'),
   };
 }
 
