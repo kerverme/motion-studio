@@ -273,7 +273,7 @@ LINE_UP = ('Every actor of your world side by side, in the order of your code, e
            'Nobody can change them after this check. A cross: this actor fails without a pose.')
 # And of the one after it, in a film with people from photos.
 HEADS = ('The head of every person of your world alone and large, in the order of your code, by day and without a pose. Studio finds it with s.body: '
-         'who is not drawn on those joints is missing here.')
+         'who is not drawn on those joints is missing here, and an actor that is only a part of somebody, such as arms in front of a table, shows just that.')
 
 
 def view(seen):
