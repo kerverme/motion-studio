@@ -860,7 +860,6 @@
         return b;
       };
       try { feel(item.who, {}, item.own); } catch { return []; } // the picture of all actors shows that it fails
-      item.own.body = joints;
       return head?.r > 0 ? [{...item, box: [head.x - 1.8 * head.r, head.y - 1.8 * head.r, head.x + 1.8 * head.r, head.y + 1.8 * head.r]}] : [];
     }), 40, item => item.box);
   }

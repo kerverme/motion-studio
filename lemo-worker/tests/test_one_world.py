@@ -282,6 +282,15 @@ class OneWorld(Versions):
         for calls in (drawn, looked):
             self.assertEqual([call.args[3].get('earlier', 'none') for call in calls.call_args_list if call.args[1] == 'coding'], [earlier, 'none', 'none'])
 
+    def test_a_person_without_a_photo_of_today_keeps_the_earlier_drawing(self):
+        # The owner removed the person from the list after the order, so the code of the earlier film is all there is.
+        self.checked(people=[], earlier={'job_id': str(uuid.uuid4()), 'source_key': self.source_of(BEFORE, f'{uuid.uuid4()}.html'), 'style': 'crayon-book', 'people': ['ตั้ม']})
+        self.assertIn(BEFORE, self.prompt(0))
+        asked = self.asked(1)
+        self.assertRegex(next(text for text in asked if 'CHECK YOUR OWN PICTURE' in text), r'ตั้ม: compare .* with the code of the earlier film')
+        self.assertEqual(len([text for text in asked if text.startswith('The head of every person')]), 1)
+        self.assertFalse([text for i in range(6) for text in self.asked(i) if 'THE PEOPLE IN THE PHOTOS' in text or 'with the photo' in text])
+
     def test_a_person_whose_earlier_drawing_is_gone_is_painted_from_the_photo(self):
         self.checked(people=['ตั้ม'], earlier={'job_id': str(uuid.uuid4()), 'source_key': f'{uuid.uuid4()}.html', 'style': 'crayon-book', 'people': ['ตั้ม']})
         for i in (0, 1):

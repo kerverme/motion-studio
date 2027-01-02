@@ -462,6 +462,11 @@ test('the check of a world with people from photos shows every head alone and la
   assert.ok(tall.n > 9 * figure.n, `${tall.n} ${figure.n}`);
   assert.equal((await check.find(-60, [255, 255, 0])).n, 0);
   await check.render(1);
+  // Of several people in one actor the largest, wherever it stands. One that fails without a pose is missing.
+  const family = `{family(c, p, s) { for (const [x, h, color] of [[-300, 90, '#00ffff'], [200, 300, '#ff00ff'], [380, 120, '#00ffff']]) {
+    c.save(); c.translate(x, -50); const b = s.body({h}); s.oval(c, color, ...b.head, b.r); c.restore(); } }, broken(c, p) { p.hands[0].push(1); }}`;
+  const several = await stage(t, {world: `Stage.world({layers: [${GROUND}], actors: ${family}});`, proof: true, survey: []}), mother = await several.find(-60, [255, 0, 255]);
+  assert.ok(Math.abs(mother.x - 540) < 20 && Math.abs(mother.y - 960) < 30 && mother.right - mother.left > 420, JSON.stringify(mother));
   // Nobody of this world stands on joints: an empty picture, not an error.
   const empty = await stage(t, {proof: true, survey: []});
   await empty.render(-60); await empty.render(1);
